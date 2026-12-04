@@ -204,6 +204,14 @@ alarm and clears itself without polling the provider.
   (armed for more than an hour ago, so armed for now) and `fallback` (the object could not be
   reached, so the pass swept that connection itself, as in §3.2.1). After the first pass, `started`
   should stay at the number of new connections.
+- **The evidence outlives the logs.** Where the tenant due index is bound, each selected connection's
+  sweep outcome is also a receipt in its evidence, under the path that ran it: `connector-alarm`,
+  or `connector-pass` for the pass's fallback. Each checked pass's counts are one `connector-wake`
+  record (`checks`, `held`, `started`, `overdue`, `fallback`). They sit beside the copy probe's
+  receipts, are kept 90 days and are read by staff at `GET /tenant-due/evidence`. The alarm covers a
+  selected set when that read shows `connector-alarm` outcomes at the provider's interval, no
+  `connector-pass` receipt after the first arm, and `connector-wake` with `started`, `overdue` and
+  `fallback` at zero. With the switch unset, nothing is recorded.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
 - **One read per connection (#3376).** With the switch on, a vertical-defined connector whose

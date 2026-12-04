@@ -459,6 +459,10 @@ The pure SQLite host keeps one database.
 
 For the connector alarm pilot, `CONNECTOR_SWEEP_OWNER=connection:<id>` selects one live connection.
 The pass sweeps every other connection and takes over the pilot if its alarm object is unreachable.
+Where the tenant due index is bound, each selected connection's outcome is kept as a receipt under the
+path that ran it (`connector-alarm`, `connector-pass`), and each checked pass's counts as `connector-wake`,
+read by staff at `GET /tenant-due/evidence` for 90 days. That read is the evidence the pass's walk over
+connections waits on before the due-index query replaces it.
 
 **Replaces.** One `ControlPlaneDO` that every request's route read, every tenant's rows and
 every log pass through. The `*/15` platform sweep as the thing that does the work. The daily
