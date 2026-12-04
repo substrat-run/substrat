@@ -50,6 +50,29 @@ export {
   LIVE_RESUME_HEADER,
   SUPERVISOR_MARKER_TABLE,
 } from './scope-facets.js';
+// Track B (#3466): the delivery broker as a facet behind its supervisor, switched — nothing exports
+// them from a deployed script, and the uploader supplies the broker as an object.
+export {
+  defineDeliveryBrokerSupervisorDO,
+  brokerFacetEntrySource,
+  DEFAULT_BROKER_PREARM_MS,
+  type BrokerFacetCode,
+  type DeliveryBrokerSupervisorEnv,
+  type DeliveryBrokerSupervisorOptions,
+} from './delivery-broker-supervisor-do.js';
+export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet } from './delivery-broker-facet.js';
+export {
+  assertBrokerNotSupervised,
+  holdsBrokerData,
+  brokerRpcMethods,
+  BrokerFacetFenced,
+  BrokerSupervisedFenced,
+  type BrokerAsk,
+  type BrokerFacetEnv,
+  type BrokerPlatformHandle,
+  type BrokerScopeRead,
+  type BrokerSupervisedReply,
+} from './broker-facet-seam.js';
 export { ControlPlaneDO } from './control-plane-do.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.

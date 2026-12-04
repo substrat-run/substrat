@@ -1,0 +1,464 @@
+/**
+ * Track B (broker RFC §6.2, #3466): the delivery broker's supervisor — the class a script would
+ * execute for its brokers when a broker runs as a facet. Platform code only. Switched: nothing on
+ * `main` exports it from a deployed script, and the uploader supplies the broker as an object, so
+ * every broker still runs as it did (`docs/architecture/scope-facets.md` §8).
+ *
+ * One object per broker, `brokerName(tenant, app, environment)`, as today, in two layers:
+ *
+ * - **This supervisor** receives every call, holds the alarm, holds the platform's bindings (the
+ *   `SCOPE` namespace, the control plane's origin, the platform secret), and keeps one table of its
+ *   own, `_substrat_supervisor`, in the object's storage: the rollback fence's marker, the wake the
+ *   facet asked for, and the scopes whose handoffs it carried. Its SQL names that table literally.
+ * - **The facet** holds the broker: the kernel's `BrokerStore` over a SQLite database of its own,
+ *   its retries, pauses, lanes and dead letter. Its code arrives inert (`code`, the
+ *   `defineDeliveryBrokerFacet` class bundled as text), and is loaded through the Worker Loader with
+ *   `globalOutbound: null` and an empty env.
+ *
+ * **The pins** come from the object's own name, which the platform chose when it addressed the
+ * broker (`idFromName(brokerName(…))`), never from the facet. An object with no name, or named for
+ * another app than this script's, refuses every call. The isolate id is the whole name under the
+ * release, so two tenants, two apps or two environments never share an isolate, and the name can be
+ * compiled into the facet's entry as a constant: the loader caches an isolate's code under its id.
+ *
+ * **The alarm** is armed before every call into the facet but a read (`BROKER_READ_METHODS`) and `sync()`ed, as the scope supervisor's
+ * is (`spikes/scope-facet-wakeups`): a message the facet accepts lives in the facet's database and
+ * the alarm in this object's, so no single commit holds both, and the pre-arm is what keeps an
+ * accepted message from ever being left without a wake. After the call, the facet's answer carries
+ * the broker's next wake, read from its store, and the alarm moves to it once no call is in flight.
+ * A call that fails leaves a wake `prearmMs` out; the alarm arms again before it forwards, so a pass
+ * that dies halfway runs again from this alarm.
+ *
+ * **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope read, a
+ * witness, a drain or a lake ship. Each is pinned to this broker's tenant, and a scope is reachable
+ * only once a handoff from it has passed through this supervisor (`#admit`), so a facet can never
+ * read a scope of another tenant that shares the app's `SCOPE` namespace.
+ */
+import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import {
+  brokerIdsOf,
+  DeliveryFailure,
+  type BrokerMessage,
+  type DeliveryWitness,
+  type DriveAnswer,
+  type EventLakeState,
+  type HandoffMarks,
+  type HandOffOptions,
+  type IntentState,
+  type LakeShipAnswer,
+} from '@substrat-run/kernel';
+import {
+  BROKER_FACET,
+  BROKER_FACET_CLASS,
+  BROKER_READ_METHODS,
+  BROKER_SCOPE_READS,
+  BrokerFacetFenced,
+  brokerRpcMethods,
+  holdsBrokerData,
+  type BrokerAsk,
+  type BrokerPlatformHandle,
+  type BrokerScopeRead,
+  type BrokerSupervisedReply,
+} from './broker-facet-seam.js';
+import { askControlPlaneToDrain, askControlPlaneToShip, type PlatformBrokerEnv, type ScopeDeliveryRpc } from './delivery-broker-platform.js';
+import { servedBySupervisor } from './scope-facets.js';
+
+/** What the inert broker bundle is: modules as text, and the export `defineDeliveryBrokerFacet` produced. */
+export interface BrokerFacetCode {
+  /** The module the bundle's facet class is exported from. */
+  readonly mainModule: string;
+  /** Every module of the bundle, as source text. */
+  readonly modules: Readonly<Record<string, string>>;
+  /** The export naming the `defineDeliveryBrokerFacet` class. Default `BrokerFacet`. */
+  readonly className?: string;
+  readonly compatibilityDate: string;
+  readonly compatibilityFlags?: readonly string[];
+}
+
+/** The bindings a broker supervisor reads. The facet gets none of them. */
+export interface DeliveryBrokerSupervisorEnv extends PlatformBrokerEnv {
+  /** The Worker Loader the facet's code is loaded through: the one a supervised scope uses. */
+  SCOPE_LOADER: WorkerLoader;
+  /** The release this script serves: the first part of the isolate id. */
+  SUBSTRAT_VERSION_ID?: string;
+  /** The app's slug. A broker named for another app is refused. */
+  SUBSTRAT_VERTICAL?: string;
+}
+
+export interface DeliveryBrokerSupervisorOptions {
+  /** The facet's code, or how to read it from the env. */
+  readonly code: BrokerFacetCode | ((env: DeliveryBrokerSupervisorEnv) => BrokerFacetCode);
+  /** The app's slug when the env names none. */
+  readonly app: string;
+  /**
+   * How far ahead the alarm is armed before each call into the facet: the longest an accepted
+   * message can wait for its wake when the object resets between the facet's commit and the
+   * supervisor reading its wake back. Default `DEFAULT_BROKER_PREARM_MS`.
+   */
+  readonly prearmMs?: number;
+  /** Limits the Worker Loader applies to the facet's isolate. */
+  readonly limits?: { readonly cpuMs?: number; readonly subRequests?: number };
+  /** Methods beyond the broker's RPC surface to forward: a fixture's probe. Never read from the bundle. */
+  readonly forward?: readonly string[];
+}
+
+/** See `DeliveryBrokerSupervisorOptions.prearmMs`. */
+export const DEFAULT_BROKER_PREARM_MS = 30_000;
+
+/** The generated module the supervisor puts in front of the bundle, so the env stays empty. */
+const FACET_ENTRY_MODULE = 'substrat-broker-facet.js';
+
+/** The marker table's keys; a vouched scope is `scope:<id>`. */
+const KEY_SERVED_SINCE = 'served_since';
+const KEY_WANT_AT = 'want_at';
+const SCOPE_KEY = 'scope:';
+
+/**
+ * The module the facet is loaded through: the bundle's class, constructed with the broker's name as a
+ * constant compiled into code, so the Worker Loader's env stays `{}` and no binding or secret reaches
+ * the facet. The name is safe as a constant because the isolate id carries all of it. Exported for
+ * the test that reads it.
+ */
+export function brokerFacetEntrySource(mainModule: string, className: string, constants: Record<string, string>): string {
+  return [
+    `import * as bundle from ${JSON.stringify(`./${mainModule}`)};`,
+    `const constants = Object.freeze(${JSON.stringify(constants)});`,
+    `const Facet = bundle[${JSON.stringify(className)}];`,
+    `if (typeof Facet !== 'function') throw new Error(${JSON.stringify(`broker bundle: no export '${className}'`)});`,
+    `export class ${BROKER_FACET_CLASS} extends Facet {`,
+    `  constructor(ctx, env) { super(ctx, { ...constants }); }`,
+    `}`,
+  ].join('\n');
+}
+
+/** The stub the supervisor holds for its facet. */
+interface FacetStub {
+  supervisedCall(method: string, args: unknown[], handle?: BrokerPlatformHandle): Promise<BrokerSupervisedReply>;
+}
+
+/** Who this supervisor serves, from its object's name. */
+interface BrokerPins {
+  readonly name: string;
+  readonly tenantId: string;
+  readonly app: string;
+  readonly environment?: string;
+}
+
+/** A delivery failure as plain values, since its detail does not survive the RPC hop (`BrokerAsk`). */
+function askFailed(err: unknown): BrokerAsk<never> {
+  const message = err instanceof Error ? err.message : String(err);
+  if (!(err instanceof DeliveryFailure)) return { ok: false, message };
+  return {
+    ok: false,
+    message,
+    ...(err.status !== undefined ? { status: err.status } : {}),
+    ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+    ...(err.permanent !== undefined ? { permanent: err.permanent } : {}),
+  };
+}
+
+/**
+ * What a broker facet may ask its supervisor for during one call (`BrokerPlatformHandle`). Built per
+ * call and passed with it. Every request is pinned to this broker's tenant and to a scope whose
+ * handoff passed through this supervisor; the secret and the bindings are read here and never handed on.
+ */
+class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
+  readonly #pins: BrokerPins;
+  readonly #env: DeliveryBrokerSupervisorEnv;
+  readonly #vouched: (scopeId: string) => boolean;
+
+  constructor(pins: BrokerPins, env: DeliveryBrokerSupervisorEnv, vouched: (scopeId: string) => boolean) {
+    super();
+    this.#pins = pins;
+    this.#env = env;
+    this.#vouched = vouched;
+  }
+
+  #scope(what: string, scopeId: unknown): ScopeDeliveryRpc {
+    if (typeof scopeId !== 'string' || !this.#vouched(scopeId)) {
+      throw new Error(`broker supervisor: ${what} refused: no handoff from that scope has reached this broker`);
+    }
+    const ns = this.#env.SCOPE;
+    if (!ns) throw new Error(`broker supervisor: ${what} refused: no scope namespace is bound`);
+    return ns.get(ns.idFromName(scopeId)) as unknown as ScopeDeliveryRpc;
+  }
+
+  #message(what: string, m: { tenantId?: unknown; scopeId?: unknown } | undefined): { tenantId: string; scopeId: string } {
+    if (m?.tenantId !== this.#pins.tenantId) throw new Error(`broker supervisor: ${what} refused: it names another tenant than this broker's`);
+    this.#scope(what, m.scopeId);
+    return { tenantId: this.#pins.tenantId, scopeId: m.scopeId as string };
+  }
+
+  async scopeState(scopeId: string, read: BrokerScopeRead, id: string): Promise<IntentState | EventLakeState> {
+    if (!(BROKER_SCOPE_READS as readonly string[]).includes(read)) {
+      throw new Error(`broker supervisor: a scope read refused: '${String(read)}' is not a broker's`);
+    }
+    return this.#scope('a scope read', scopeId)[read](id);
+  }
+
+  async witness(scopeId: string, after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
+    return this.#scope('a witness read', scopeId).deliveryWitness(after, before, limit, ...(since === undefined ? [] : [since]));
+  }
+
+  async drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>> {
+    const m = this.#message('a drain ask', message);
+    try {
+      return { ok: true, value: await askControlPlaneToDrain(this.#env, m) };
+    } catch (err) {
+      return askFailed(err);
+    }
+  }
+
+  async ship(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<LakeShipAnswer>> {
+    const m = this.#message('a lake ship', message);
+    try {
+      return { ok: true, value: await askControlPlaneToShip(this.#env, m) };
+    } catch (err) {
+      return askFailed(err);
+    }
+  }
+}
+
+const FORWARD: unique symbol = Symbol('broker supervisor forward');
+
+export function defineDeliveryBrokerSupervisorDO(
+  options: DeliveryBrokerSupervisorOptions,
+): new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv> {
+  const prearmMs = options.prearmMs ?? DEFAULT_BROKER_PREARM_MS;
+  if (!(prearmMs > 0)) throw new Error('broker supervisor: prearmMs must be positive');
+  // The platform's own surface, whatever a bundle adds: no app code is read to decide it.
+  const forwarded = new Set([...brokerRpcMethods(), ...(options.forward ?? [])]);
+
+  class DeliveryBrokerSupervisor extends DurableObject<DeliveryBrokerSupervisorEnv> {
+    /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
+    #inflight = 0;
+    /** Why this object refuses every call (a fence, or a name it cannot serve), or null. */
+    readonly #fenced: string | null;
+    readonly #pins: BrokerPins | null;
+
+    constructor(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) {
+      super(ctx, env);
+      const storage = ctx.storage;
+      const named = ctx.id.name;
+      const ids = brokerIdsOf(named);
+      const app = env.SUBSTRAT_VERTICAL ?? options.app;
+      // Before anything is written: a name this supervisor cannot pin, or an existing broker's rows.
+      if (named === undefined || ids.tenantId === '' || ids.app === '') {
+        this.#pins = null;
+        this.#fenced = 'broker supervisor: this object has no broker name (tenant/app[@environment]) to pin its facet to';
+        return;
+      }
+      if (ids.app !== app) {
+        this.#pins = null;
+        this.#fenced = `broker supervisor: this object is named for app '${ids.app}', and this script serves '${app}'`;
+        return;
+      }
+      this.#pins = { name: named, tenantId: ids.tenantId, app: ids.app, ...(ids.environment ? { environment: ids.environment } : {}) };
+      if (!servedBySupervisor(storage) && holdsBrokerData(storage)) {
+        this.#fenced =
+          'BrokerFacetFenced: this broker holds messages in its own object storage (it ran before brokers ' +
+          'became facets). The broker supervisor serves new brokers only, and moving a broker into a facet ' +
+          'is not built: serve this script with the broker class as an object';
+        return;
+      }
+      this.#fenced = null;
+      // The rollback fence's marker, before any call can reach the facet (`assertBrokerNotSupervised`).
+      storage.sql.exec(`CREATE TABLE IF NOT EXISTS _substrat_supervisor (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      storage.sql.exec(
+        `INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, ?)`,
+        KEY_SERVED_SINCE,
+        new Date().toISOString(),
+      );
+    }
+
+    // -- the supervisor's own table ---------------------------------------------------------
+
+    #read(key: string): string | null {
+      const row = this.ctx.storage.sql
+        .exec(`SELECT value FROM _substrat_supervisor WHERE key = ?`, key)
+        .toArray()[0] as { value: string } | undefined;
+      return row?.value ?? null;
+    }
+
+    #write(key: string, value: string | null): void {
+      if (value === null) this.ctx.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = ?`, key);
+      else this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES (?, ?)`, key, value);
+    }
+
+    #wantAt(): number | null {
+      const v = this.#read(KEY_WANT_AT);
+      return v === null ? null : Number(v);
+    }
+
+    #want(at: number): void {
+      const current = this.#wantAt();
+      if (current === null || at < current) this.#write(KEY_WANT_AT, String(at));
+    }
+
+    /** Has a handoff from this scope passed through here? What the handle reaches a scope by. */
+    #vouched(scopeId: string): boolean {
+      return this.#read(SCOPE_KEY + scopeId) !== null;
+    }
+
+    // -- the pins ---------------------------------------------------------------------------
+
+    #refuseIfFenced(): BrokerPins {
+      if (this.#fenced !== null || this.#pins === null) throw new BrokerFacetFenced(this.#fenced ?? 'broker supervisor: unpinned');
+      return this.#pins;
+    }
+
+    /**
+     * What a call names, checked before it reaches the facet: every tenant a scope's call names is
+     * this broker's, and each scope a handoff names is recorded as one this broker may reach.
+     */
+    #admit(pins: BrokerPins, method: string, args: unknown[]): void {
+      const refuse = (what: string) => {
+        throw new Error(`broker supervisor: '${method}' refused: it names ${what} than this broker's`);
+      };
+      if (method === 'handOff') {
+        const messages = Array.isArray(args[0]) ? (args[0] as Partial<BrokerMessage>[]) : [];
+        const start = (args[1] as HandOffOptions | undefined)?.start;
+        const scopes = new Set<string>();
+        for (const m of [...messages, ...(start ? [start] : [])]) {
+          if (m?.tenantId !== pins.tenantId) refuse('another tenant');
+          if (typeof m.scopeId !== 'string' || m.scopeId === '') refuse('no scope');
+          scopes.add(m.scopeId as string);
+        }
+        for (const scopeId of scopes) {
+          this.ctx.storage.sql.exec(`INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, ?)`, SCOPE_KEY + scopeId, pins.tenantId);
+        }
+      } else if (method === 'marks') {
+        if (args[0] !== pins.tenantId) refuse('another tenant');
+      } else if (method === 'eraseSubject') {
+        if ((args[0] as { tenantId?: unknown } | undefined)?.tenantId !== pins.tenantId) refuse('another tenant');
+      }
+    }
+
+    // -- the facet --------------------------------------------------------------------------
+
+    #facet(pins: BrokerPins): FacetStub {
+      const release = this.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
+      const id = `${release}:broker:${pins.name}`;
+      return this.ctx.facets.get(BROKER_FACET, () => {
+        const worker = this.env.SCOPE_LOADER.get(id, () => this.#code(pins));
+        return { class: worker.getDurableObjectClass(BROKER_FACET_CLASS) };
+      }) as unknown as FacetStub;
+    }
+
+    #code(pins: BrokerPins): WorkerLoaderWorkerCode {
+      const code = typeof options.code === 'function' ? options.code(this.env) : options.code;
+      if (FACET_ENTRY_MODULE in code.modules) throw new Error(`broker bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
+      return {
+        compatibilityDate: code.compatibilityDate,
+        ...(code.compatibilityFlags ? { compatibilityFlags: [...code.compatibilityFlags] } : {}),
+        mainModule: FACET_ENTRY_MODULE,
+        modules: {
+          ...code.modules,
+          [FACET_ENTRY_MODULE]: brokerFacetEntrySource(code.mainModule, code.className ?? BROKER_FACET_CLASS, {
+            SUBSTRAT_BROKER_NAME: pins.name,
+          }),
+        },
+        env: {},
+        globalOutbound: null,
+        ...(options.limits ? { limits: { ...options.limits } } : {}),
+      };
+    }
+
+    #handle(pins: BrokerPins): BrokerPlatform {
+      return new BrokerPlatform(pins, this.env, (scopeId) => this.#vouched(scopeId));
+    }
+
+    // -- the alarm --------------------------------------------------------------------------
+
+    /** Arm no later than `prearmMs` from now, and wait until that is durable. */
+    async #preArm(): Promise<void> {
+      const at = Date.now() + prearmMs;
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      await this.ctx.storage.sync();
+    }
+
+    /** What a settled call tells the supervisor: the broker's next wake, or that the call failed. */
+    #note(reply: BrokerSupervisedReply | undefined): void {
+      if (reply === undefined) this.#want(Date.now() + prearmMs);
+      else if (reply.wakeAt !== null) this.#want(reply.wakeAt);
+    }
+
+    /** Move the alarm to the wake wanted; while a call is in flight, only ever earlier. */
+    async #settleAlarm(): Promise<void> {
+      const target = this.#wantAt();
+      const current = await this.ctx.storage.getAlarm();
+      if (this.#inflight > 0) {
+        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        return;
+      }
+      if (target === null) {
+        if (current !== null) await this.ctx.storage.deleteAlarm();
+      } else if (current !== target) {
+        await this.ctx.storage.setAlarm(target);
+      }
+    }
+
+    /** One call into the facet, under the pre-arm. */
+    async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
+      const pins = this.#refuseIfFenced();
+      if (!forwarded.has(method)) throw new Error(`broker supervisor: '${method}' is not forwarded`);
+      this.#admit(pins, method, args);
+      // A read accepts and moves nothing, so it needs no wake of its own: no pre-arm, no settle.
+      if (BROKER_READ_METHODS.has(method)) return (await this.#facet(pins).supervisedCall(method, args, this.#handle(pins))).value;
+      this.#inflight += 1;
+      let reply: BrokerSupervisedReply | undefined;
+      try {
+        await this.#preArm();
+        reply = await this.#facet(pins).supervisedCall(method, args, this.#handle(pins));
+        return reply.value;
+      } finally {
+        this.#inflight -= 1;
+        try {
+          this.#note(reply);
+          await this.#settleAlarm();
+        } catch (err) {
+          // The pre-arm stands, so a failure here costs an early alarm, never a lost one.
+          console.error('substrat: broker supervisor could not settle its alarm', err);
+        }
+      }
+    }
+
+    async alarm(): Promise<void> {
+      if (this.#fenced !== null || this.#pins === null) return;
+      const pins = this.#pins;
+      this.#inflight += 1;
+      let reply: BrokerSupervisedReply | undefined;
+      try {
+        // Arm again first, so this pass is covered whatever happens below.
+        await this.#preArm();
+        const want = this.#wantAt();
+        if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
+        reply = await this.#facet(pins).supervisedCall('alarm', [], this.#handle(pins));
+      } catch (err) {
+        console.error('substrat: broker facet alarm failed; armed again', err);
+      } finally {
+        this.#inflight -= 1;
+        try {
+          this.#note(reply);
+          await this.#settleAlarm();
+        } catch (err) {
+          console.error('substrat: broker supervisor could not settle its alarm', err);
+        }
+      }
+    }
+  }
+
+  // The broker's RPC surface, each method a call into the facet under the pre-arm.
+  for (const name of forwarded) {
+    if (Object.prototype.hasOwnProperty.call(DeliveryBrokerSupervisor.prototype, name)) continue;
+    Object.defineProperty(DeliveryBrokerSupervisor.prototype, name, {
+      value: function (this: DeliveryBrokerSupervisor, ...args: unknown[]) {
+        return this[FORWARD](name, args);
+      },
+      writable: true,
+      configurable: true,
+    });
+  }
+  return DeliveryBrokerSupervisor;
+}

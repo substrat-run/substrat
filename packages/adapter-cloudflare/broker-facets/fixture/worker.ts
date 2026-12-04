@@ -1,0 +1,74 @@
+/**
+ * The fixture script: platform code only. Its broker class is the supervisor, and the broker's code
+ * (`facet.ts`, bundled by the suite's config) arrives as a var holding text, never imported here.
+ *
+ * `FakeScopeDO` stands in for the app's scopes: it answers the three reads a broker's receivers
+ * make, and settles its intents when the suite's control plane says the drain ran. `ScratchDO` is a
+ * plain object whose storage the fence tests fill by hand.
+ */
+import { DurableObject } from 'cloudflare:workers';
+import type { DeliveryWitness, IntentState } from '@substrat-run/kernel';
+import { defineDeliveryBrokerSupervisorDO, type DeliveryBrokerSupervisorEnv } from '../../src/delivery-broker-supervisor-do.js';
+import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
+
+export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
+  /** The inert facet bundle (`facet.ts`, bundled), as text. */
+  BROKER_FACET_BUNDLE: string;
+  BROKER: DurableObjectNamespace;
+  FAKE_SCOPE: DurableObjectNamespace;
+  SCRATCH: DurableObjectNamespace;
+}
+
+const Supervisor = defineDeliveryBrokerSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).BROKER_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: FIXTURE_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['probe', 'misuse'],
+});
+
+/** The supervisor with the bindings an upload would give it: the app's scopes and the control plane. */
+export class BrokerDO extends Supervisor {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SCOPE: env.FAKE_SCOPE, CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL, PLATFORM_SECRET: FIXTURE_SECRET } as FixtureEnv);
+  }
+}
+
+export class FakeScopeDO extends DurableObject {
+  async intentDeliveryState(id: string): Promise<IntentState> {
+    await this.#count();
+    return (await this.ctx.storage.get<boolean>('drained')) ? 'settled' : (await this.ctx.storage.get<boolean>(`intent:${id}`)) ? 'pending' : 'absent';
+  }
+  async eventLakeState(_id: string): Promise<'absent'> {
+    await this.#count();
+    return 'absent';
+  }
+  async deliveryWitness(): Promise<DeliveryWitness[]> {
+    await this.#count();
+    return [];
+  }
+  /** An intent committed and pending in this scope. */
+  async commit(id: string): Promise<void> {
+    await this.ctx.storage.put(`intent:${id}`, true);
+  }
+  /** The drain ran: every intent of this scope is settled. */
+  async drained(): Promise<void> {
+    await this.ctx.storage.put('drained', true);
+  }
+  async reads(): Promise<number> {
+    return (await this.ctx.storage.get<number>('reads')) ?? 0;
+  }
+  async #count(): Promise<void> {
+    await this.ctx.storage.put('reads', ((await this.ctx.storage.get<number>('reads')) ?? 0) + 1);
+  }
+}
+
+export class ScratchDO extends DurableObject {}
+
+export default {
+  fetch: () => new Response('broker-facets fixture'),
+} satisfies ExportedHandler;

@@ -245,3 +245,51 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not
   measured: memory per facet, a `limits.cpuMs` per call, and whether the bill counts isolate ids or
   isolates.
+
+## 8. The delivery broker as a facet
+
+The same two layers serve the delivery broker (#3466, broker RFC §6.2), one object per
+`brokerName(tenant, app, environment)` as today. Both halves are in `@substrat-run/adapter-cloudflare`:
+`defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet`, with the platform's receivers as
+`definePlatformDeliveryBrokerFacet`. Nothing exports them from a deployed script: the uploader supplies
+the broker as an object (`SubstratDeliveryBrokerDO`), and every broker runs as it did. The local suite
+is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.config.ts`.
+
+- **The facet** is the broker class unchanged (`brokerClass` in `delivery-broker-do.ts`, run as a
+  facet): its store, retries, pauses, lanes and dead letter over the facet's own SQLite. It sets no
+  alarm, and answers `supervisedCall(method, args, handle)` with the value and the broker's next wake,
+  read from its store after the call.
+- **The supervisor** forwards the broker's RPC surface, read off the class the platform supplies, so a
+  method added there reaches a supervised broker too. It arms its alarm before every call but a read
+  (`BROKER_READ_METHODS`, which accept and move nothing) and moves it to the facet's wake afterwards, as
+  §3 does for a scope, and arms again before it forwards an alarm. A handle is held (`dup`) until no
+  call is inside the facet, since a receiver may use the newest call's handle while its own call runs.
+- **The pins** come from the object's name, never from the facet. An object with no name, or named for
+  another app than the script's, refuses every call. A call naming another tenant than the name's
+  (`handOff`, `marks`, `eraseSubject`) is refused before it reaches the facet. The isolate id is
+  `<release>:broker:<name>`, so the name is compiled into the facet's entry as its one constant
+  (`SUBSTRAT_BROKER_NAME`): no two objects of one isolate differ in it.
+- **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope's intent
+  or event state, a scope's witness, the control plane's drain and lake ship. The `SCOPE` namespace, the
+  control plane's origin and the platform secret stay in the supervisor. A scope is reachable only once a
+  handoff from it has passed through the supervisor, which records it in its own table: the `SCOPE`
+  namespace holds every tenant's scopes, and a scope id alone does not say whose it is. A failed ask
+  comes back as values (`BrokerAsk`), since a `DeliveryFailure`'s status and retry-after do not survive
+  the RPC hop, and the facet throws it again for the broker's policy.
+- **The fences** are §5's, for a broker: the supervisor refuses an object whose own storage holds rows
+  in any `broker_*` table (`holdsBrokerData`) with `BrokerFacetFenced`, and writes the same marker,
+  `_substrat_supervisor`, which the broker class as an object refuses to construct on
+  (`BrokerSupervisedFenced`). No broker's state moves.
+
+Shown in local workerd: the facet's env holds its name and nothing else and its `fetch` is refused; a
+handoff, the alarm that delivers it, a failed attempt's retry and the ack each survive facet reloads
+and a reset of the whole object; every request outside the pins is refused before it reaches a scope or
+the control plane; and both fences.
+
+Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and
+the delivery events') and the relay (#3469). Each is a binding the broker reads from its env, and a
+facet's env holds none, so the broker opens without them, as one in a script that binds none does
+today: its counts and delivery events are kept in the facet, bounded, and shipped nowhere. Carrying
+them is the supervisor writing on the facet's behalf, and waits on a decision, as scope work does
+(§7). Also not built: packaging the broker facet into an upload, the uploader supplying the supervisor,
+and the switch that would do either.
