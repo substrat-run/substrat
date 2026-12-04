@@ -3874,11 +3874,15 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
 export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
-  if (!rec || selected.mode !== 'live' || !switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical)) return selected;
+  if (!rec || selected.mode === 'off' || !switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical)) return selected;
 
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
-  // environment or an unknown or failed capability read.
-  if (isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET && await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false)) {
+  // environment or an unknown or failed capability read. An issuer can also arrive here already
+  // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
+  if (
+    selected.mode === 'live' && isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET &&
+    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false)
+  ) {
     return selected;
   }
   return deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false));
