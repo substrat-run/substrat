@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -2246,6 +2246,7 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/dead-letters\/(?:resend|discard)$/, pin: 'path' },
   // #3877: the same broker's queue, read WITH content on this credential, behind the same permission.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/queue$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/queue\/(?:resume|send-now)$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/denials$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/denials\/summary$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/effects$/, pin: 'path' },
@@ -7834,6 +7835,45 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     });
     return c.json(page);
   });
+
+  // #3877: the queue's two moves: end a receiver's pause now (its first send is still the one probe),
+  // or make a waiting message due now (its attempts kept, its lane never jumped). The tenant's own
+  // credential and staff alike, as resend and discard; the admin log keeps who asked, what was named
+  // and how much moved, written after the broker's move whether or not anything did.
+  for (const verb of ['resume', 'send-now'] as const) {
+    app.post(`/tenants/:tenantId/scopes/:scopeId/broker/queue/${verb}`, async (c) => {
+      const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+      const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+      const body = await c.req.json().catch(() => null);
+      const move =
+        verb === 'resume'
+          ? ((t) => (t.success ? { verb, target: t.data } : null))(brokerResumeTarget.safeParse(body))
+          : ((t) => (t.success ? { verb, target: t.data } : null))(brokerSendNowTarget.safeParse(body));
+      if (!move) return refuse(c, 'validation_failed', verb === 'resume' ? 'name the receiver: { receiver }' : 'name the message: { messageId, receiver? }');
+      const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+      const vertical = await verticalForScope(c, scope);
+      if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+      const environment = await brokerEnvironmentOf(c.var.admin, c.get('actor'), scope);
+      let answer;
+      try {
+        answer = await vertical.moveBrokerQueue(tenantId, move as Parameters<VerticalClient['moveBrokerQueue']>[1], environment);
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+        throw e;
+      }
+      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74); nothing was moved');
+      await c.var.admin.recordBrokerQueueMove(c.get('actor'), {
+        action: verb,
+        tenantId,
+        scopeId,
+        ...(environment ? { environment } : {}),
+        ...move.target,
+        moved: answer.moved,
+      });
+      return c.json(answer);
+    });
+  }
 
   // #3474: resend a broker dead letter (due again, its attempts afresh) or discard it (its lane moves
   // on). The tenant's own credential and staff alike; the admin log keeps who asked, what was named and

@@ -100,4 +100,40 @@ describe('/internal/broker/queue (#3877)', () => {
     expect((await mounted({})({ tenantId: T, content: false })).status).toBe(501);
     expect((await mounted({ deliveryQueue: async () => read([]) })({ tenantId: T })).status).toBe(400);
   });
+
+  it('resumes a receiver and sends a message now on the tenant\'s broker, answering what moved, and 501 for a broker built before (part 2)', async () => {
+    const calls: string[] = [];
+    const app = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(app, {
+      platformSecret: (env) => env.PLATFORM_SECRET,
+      hostFor: () => ({}) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'admin',
+      deliveryBroker: () => ({
+        acceptRelayed: async () => ({ outcome: 'no-broker' as const }),
+        resumeReceiver: async (r) => (calls.push(`resume ${r}`), r === 'webhook'),
+        sendNow: async (id, r) => (calls.push(`send-now ${id} ${r ?? '*'}`), 2),
+      }),
+    });
+    const send = (path: string, body: unknown) =>
+      app.request(`http://vertical${path}`, { method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: SECRET }, body: JSON.stringify(body) }, ENV);
+    expect(await (await send('/internal/broker/queue/resume', { tenantId: T, receiver: 'webhook' })).json()).toEqual({ moved: 1 });
+    expect(await (await send('/internal/broker/queue/resume', { tenantId: T, receiver: 'default' })).json()).toEqual({ moved: 0 });
+    expect(await (await send('/internal/broker/queue/send-now', { tenantId: T, messageId: 'm1' })).json()).toEqual({ moved: 2 });
+    expect(calls).toEqual(['resume webhook', 'resume default', 'send-now m1 *']);
+    expect((await send('/internal/broker/queue/resume', { tenantId: T })).status).toBe(400);
+
+    const before = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(before, {
+      platformSecret: (env) => env.PLATFORM_SECRET,
+      hostFor: () => ({}) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'admin',
+      deliveryBroker: () => ({ acceptRelayed: async () => ({ outcome: 'no-broker' as const }) }),
+    });
+    for (const [path, body] of [['/internal/broker/queue/resume', { tenantId: T, receiver: 'webhook' }], ['/internal/broker/queue/send-now', { tenantId: T, messageId: 'm1' }]] as const) {
+      const res = await before.request(`http://vertical${path}`, { method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: SECRET }, body: JSON.stringify(body) }, ENV);
+      expect(res.status, path).toBe(501);
+    }
+  });
 });

@@ -126,6 +126,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   redriveDelivery: after('intentId', 'eventId', 'executorId', 'moved'),
   resendBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
+  resumeBrokerReceiver: after('receiver', 'moved'),
+  sendBrokerMessageNow: after('messageId', 'receiver', 'moved'),
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.
   bindHostname: after('tenantId', 'scopeId', 'surface', 'region', 'canonical'),

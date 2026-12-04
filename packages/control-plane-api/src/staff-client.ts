@@ -4,6 +4,9 @@ import type {
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
   BrokerQueuePage,
+  BrokerQueueMoveAnswer,
+  BrokerResumeTarget,
+  BrokerSendNowTarget,
   AdminAction,
   AdminLogEntry,
   BuilderTurnDetail,
@@ -502,6 +505,11 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.call(`/tenants/${t}/scopes/${s}/broker/dead-letters`);
   // #3877: the same broker's queue: each receiver's share and pause, the oldest pending deliveries, no content.
   brokerQueue = (t: TenantId, s: ScopeId): Promise<BrokerQueuePage> => this.call(`/tenants/${t}/scopes/${s}/broker/queue`);
+  // …end a receiver's pause now, or make a waiting message due now, audited under the staff actor.
+  resumeBrokerReceiver = (t: TenantId, s: ScopeId, target: BrokerResumeTarget): Promise<BrokerQueueMoveAnswer> =>
+    this.post(`/tenants/${t}/scopes/${s}/broker/queue/resume`, target);
+  sendBrokerMessageNow = (t: TenantId, s: ScopeId, target: BrokerSendNowTarget): Promise<BrokerQueueMoveAnswer> =>
+    this.post(`/tenants/${t}/scopes/${s}/broker/queue/send-now`, target);
   // …resend or discard one, audited on the admin log under the staff actor.
   moveBrokerDeadLetter = (
     t: TenantId,

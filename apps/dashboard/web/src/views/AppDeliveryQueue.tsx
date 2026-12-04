@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button } from '@substrat-run/ui/wa';
+import { Button, Dialog } from '@substrat-run/ui/wa';
 import { teamApi, type AppRow } from '../lib/api';
 import { card, Eyebrow } from '../components/ui';
 import { relativeTime, shortId, untilTime } from '../lib/format';
@@ -55,10 +55,17 @@ function receiverState(r: BrokerQueueRead['receivers'][number]): { text: string;
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** A delivery waiting on its own backoff or first try, which "Send now" makes due; anything else waits on something it cannot skip. */
+const sendable = (d: QueuedDeliveryRow) => d.wait === 'retry' || d.wait === 'scheduled';
+
+type Move = { verb: 'resume'; receiver: string } | { verb: 'send-now'; delivery: QueuedDeliveryRow };
+
 /**
  * Data › Delivery's queue (K-74, #3877): what this app's delivery broker still owes each receiver,
  * each receiver's pause, and the oldest waiting messages with why each waits and their content, so
- * the team's owner or admin sees something stuck before it reaches dead letter. Reads only.
+ * the team's owner or admin sees something stuck before it reaches dead letter. Two moves, each
+ * confirmed and recorded in Audit: a paused receiver resumed now (its next send is still the one
+ * probe), and a message waiting on its retry sent now (never ahead of its ordering key).
  *
  * Owner and admin only, as the dead letter: a waiting message shows its content. The dashboard scope
  * refuses anyone else before the platform is asked; `canManage` only decides what to draw.
@@ -82,6 +89,9 @@ export function AppDeliveryQueue({
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [open, setOpen] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
+  const [pending, setPending] = useState<Move | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
 
   const load = async (): Promise<State> => {
     if (DEV_MOCK) return { kind: 'ready', queue: MOCK_BROKER_QUEUE };
@@ -100,6 +110,38 @@ export function AppDeliveryQueue({
       setState(await load());
     } finally {
       setReading(false);
+    }
+  };
+
+  const act = async () => {
+    if (!pending || busy) return;
+    setBusy(true);
+    try {
+      let moved: number;
+      if (DEV_MOCK) {
+        moved = 1;
+        setState((s) => (s.kind === 'ready' ? { ...s, queue: movedInMock(s.queue, pending) } : s));
+      } else {
+        ({ moved } =
+          pending.verb === 'resume'
+            ? await teamApi(teamId).resumeAppBrokerReceiver({ scopeId: scope, receiver: pending.receiver })
+            : await teamApi(teamId).sendAppBrokerMessageNow({ scopeId: scope, messageId: pending.delivery.messageId, receiver: pending.delivery.receiver }));
+        setState(await load());
+      }
+      setNote(
+        pending.verb === 'resume'
+          ? moved === 0
+            ? `Nothing moved: ‘${pending.receiver}’ was no longer paused when this was asked.`
+            : `Resumed ‘${pending.receiver}’: one message is sent to it within a few seconds. Recorded in Audit under your name.`
+          : moved === 0
+            ? 'Nothing moved: the message was no longer waiting for a retry (sent, in dead letter or behind another since this page was read).'
+            : `${pending.delivery.type} is sent to ${pending.delivery.receiver} within a few seconds. Recorded in Audit under your name.`,
+      );
+      setPending(null);
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -163,6 +205,7 @@ export function AppDeliveryQueue({
                   <th style={{ fontWeight: 500, padding: '4px 8px', textAlign: 'right' }}>Dead letter</th>
                   <th style={{ fontWeight: 500, padding: '4px 8px' }}>Oldest</th>
                   <th style={{ fontWeight: 500, padding: '4px 0 4px 8px' }}>State</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -176,6 +219,13 @@ export function AppDeliveryQueue({
                       <td style={{ padding: '6px 8px', textAlign: 'right' }}>{r.dead}</td>
                       <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{r.oldestAt ? relativeTime(r.oldestAt) : '—'}</td>
                       <td style={{ padding: '6px 0 6px 8px', color: s.tone }}>{s.text}</td>
+                      <td style={{ padding: '6px 0 6px 8px', textAlign: 'right' }}>
+                        {r.state === 'paused' && (
+                          <Button variant="secondary" size="sm" onClick={() => setPending({ verb: 'resume', receiver: r.receiver })}>
+                            Resume now
+                          </Button>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -201,6 +251,11 @@ export function AppDeliveryQueue({
                         <Button variant="ghost" size="sm" onClick={() => setOpen((o) => (o === id ? null : id))}>
                           {open === id ? 'Hide message' : 'Show message'}
                         </Button>
+                        {sendable(d) && (
+                          <Button variant="secondary" size="sm" onClick={() => setPending({ verb: 'send-now', delivery: d })}>
+                            Send now
+                          </Button>
+                        )}
                       </div>
                       <div style={{ fontSize: 12, color: d.wait === 'paused' || d.wait === 'expired' ? 'var(--status-warning-fg)' : 'var(--text-tertiary)' }}>
                         {waitLabel(d)}
@@ -234,6 +289,41 @@ export function AppDeliveryQueue({
           )}
         </>
       )}
+      {note && <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>{note}</div>}
+      <Dialog
+        open={pending !== null}
+        title={pending ? (pending.verb === 'resume' ? `Resume ‘${pending.receiver}’ now?` : `Send ${pending.delivery.type} now?`) : ''}
+        confirmLabel={busy ? 'Working…' : pending?.verb === 'resume' ? 'Resume now' : 'Send now'}
+        confirmDisabled={busy}
+        onCancel={() => setPending(null)}
+        onConfirm={act}
+      >
+        <div style={{ fontSize: 12.5, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+          {pending?.verb === 'resume'
+            ? `The pause ends now and one message is sent to ‘${pending.receiver}’ to test it. If that fails, it is paused again, for twice as long. Do this once whatever refused it is fixed.`
+            : pending
+              ? `The message is sent to ‘${pending.delivery.receiver}’ now instead of ${pending.delivery.wait === 'retry' ? 'at its next retry; its attempts so far still count' : 'at its first try'}. A message ahead of it with the same ordering key still goes first.`
+              : ''}{' '}
+          This is recorded in Audit under your name.
+        </div>
+      </Dialog>
     </div>
   );
+}
+
+/** The dev preview's answer to a move: the queue as the broker would read it a moment later. */
+function movedInMock(queue: BrokerQueueRead, move: Move): BrokerQueueRead {
+  if (move.verb === 'resume') {
+    return {
+      ...queue,
+      totals: { ...queue.totals, pausedReceivers: Math.max(0, queue.totals.pausedReceivers - 1) },
+      receivers: queue.receivers.map((r) => (r.receiver === move.receiver ? { ...r, state: 'open', blockedUntil: null } : r)),
+      deliveries: queue.deliveries.map((d) => (d.receiver === move.receiver && d.wait === 'paused' ? { ...d, wait: 'due', nextAt: null } : d)),
+    };
+  }
+  const { messageId, receiver } = move.delivery;
+  return {
+    ...queue,
+    deliveries: queue.deliveries.map((d) => (d.messageId === messageId && d.receiver === receiver ? { ...d, wait: 'due', nextAt: null } : d)),
+  };
 }

@@ -1,7 +1,13 @@
 import {
   BROKER_DEAD_LETTERS_PATH,
   BROKER_QUEUE_PATH,
+  BROKER_RECEIVER_RESUME_PATH,
+  BROKER_SEND_NOW_PATH,
+  brokerQueueMoveAnswer,
+  type BrokerQueueMoveAnswer,
   type BrokerQueueQuery,
+  type BrokerResumeTarget,
+  type BrokerSendNowTarget,
   BROKER_DEAD_LETTER_DISCARD_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
   brokerDeadLetterActionAnswer,
@@ -1885,6 +1891,26 @@ export class VerticalClient {
         BROKER_QUEUE_PATH,
         { tenantId, ...(environment ? { environment } : {}), ...query, content },
         'broker-queue',
+      );
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * #3877: one move on the broker's queue: a receiver's pause ended now, or a waiting message made due
+   * now. Null when the deployment runs no broker (404). `environment` as `brokerDeadLetters`'.
+   */
+  async moveBrokerQueue(
+    tenantId: TenantId,
+    move: { verb: 'resume'; target: BrokerResumeTarget } | { verb: 'send-now'; target: BrokerSendNowTarget },
+    environment?: string,
+  ): Promise<BrokerQueueMoveAnswer | null> {
+    const path = move.verb === 'resume' ? BROKER_RECEIVER_RESUME_PATH : BROKER_SEND_NOW_PATH;
+    try {
+      return brokerQueueMoveAnswer.parse(
+        await this.postInternal<unknown>(path, { tenantId, ...(environment ? { environment } : {}), ...move.target }, `broker-queue-${move.verb}`),
       );
     } catch (err) {
       if (err instanceof ControlPlaneError && err.status === 404) return null;

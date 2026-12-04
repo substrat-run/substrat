@@ -200,6 +200,10 @@ export interface DeliveryBrokerDeadLetterRpc {
    * first. Not `queue`: workerd reserves that name for a Queues consumer and never exposes it over RPC.
    */
   deliveryQueue(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<BrokerQueue>;
+  /** #3877: end a receiver's pause now; its first send is still the one probe. True when there was one to end. */
+  resumeReceiver(receiver: string): Promise<boolean>;
+  /** #3877: a waiting delivery due now, its attempts kept, its lane not jumped. Returns the deliveries moved. */
+  sendNow(messageId: string, receiver?: string): Promise<number>;
   resend(messageId: string, receiver?: string): Promise<number>;
   discard(messageId: string, receiver?: string): Promise<number>;
 }
@@ -407,6 +411,19 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
 
     async deliveryQueue(opts: { receiver?: string; limit?: number; content?: boolean } = {}): Promise<BrokerQueue> {
       return this.store.queue(opts, now());
+    }
+
+    async resumeReceiver(receiver: string): Promise<boolean> {
+      const resumed = this.store.resumeReceiver(receiver, now());
+      // Every path, as in `resend`: what the pause held is due now, and the alarm says so.
+      await this.armFor();
+      return resumed;
+    }
+
+    async sendNow(messageId: string, receiver?: string): Promise<number> {
+      const moved = this.store.sendNow(messageId, receiver, now());
+      await this.armFor();
+      return moved;
     }
 
     async resend(messageId: string, receiver?: string): Promise<number> {
