@@ -3759,32 +3759,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (since === null) throw new ControlPlaneError(400, `since must be an ISO 8601 instant with a zone, not '${q.since}'`);
     if (q.scopeId !== undefined && q.cursor !== undefined) throw new ControlPlaneError(400, 'a comparison of one scope takes no cursor');
     const named = q.environment && q.environment !== PRODUCTION_ENVIRONMENT ? q.environment : undefined;
+    const environment = named
+      ? (await c.var.admin.listEnvironments(c.get('actor'), q.tenantId, q.vertical)).find((e) => !e.production && e.name === named)
+      : undefined;
+    if (named && !environment?.scopeIds.length) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
     let at: Scope | undefined;
-    let environmentScopes: readonly string[] = [];
-    if (named) {
-      const env = (await c.var.admin.listEnvironments(c.get('actor'), q.tenantId, q.vertical)).find((e) => !e.production && e.name === named);
-      environmentScopes = env?.scopeIds ?? [];
-      const scopeId = env?.scopeIds[0];
-      at = scopeId ? await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, scopeId) : undefined;
-      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
-    } else {
-      const scopes = await c.var.admin.listScopes(c.get('actor'), { tenantId: q.tenantId, vertical: q.vertical, status: 'active' });
-      at = scopes.find((s) => s.vertical === q.vertical && s.status === 'active' && isPrimaryScope(s));
-      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no active install of ${q.vertical}`);
-    }
     if (q.scopeId !== undefined) {
       // K-3: another tenant's scope is no record here, the same as one that does not exist.
       const record = await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, q.scopeId);
       const ours =
         record !== undefined &&
         record.vertical === q.vertical &&
-        (named ? environmentScopes.includes(q.scopeId) : isPrimaryScope(record));
+        (environment ? environment.scopeIds.includes(q.scopeId) : isPrimaryScope(record));
       if (!ours) {
         throw new ControlPlaneError(
           404,
           `scope ${q.scopeId} is not a scope of ${q.vertical} in ${named ? `environment ${named}` : 'production'} of tenant ${q.tenantId}`,
         );
       }
+      // The named scope can run on a different deployment or earlier major from the first install.
+      at = record;
+    } else if (environment) {
+      at = await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, environment.scopeIds[0]!);
+      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
+    } else {
+      const scopes = await c.var.admin.listScopes(c.get('actor'), { tenantId: q.tenantId, vertical: q.vertical, status: 'active' });
+      at = scopes.find((s) => s.vertical === q.vertical && s.status === 'active' && isPrimaryScope(s));
+      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no active install of ${q.vertical}`);
     }
     const vertical = await verticalForScope(c, at);
     if (!vertical) throw new ControlPlaneError(502, `no deployment resolves for vertical ${q.vertical}`);

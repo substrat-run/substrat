@@ -333,6 +333,8 @@ export interface LatencyStats {
 export interface KindComparison {
   /** Messages in the window on either side. */
   compared: number;
+  /** The message that owns the latency sample when the window compared exactly one. */
+  onlyMessageId?: string;
   /** Delivered by both. */
   both: number;
   /** Delivered by the drain, never recorded by the broker: a handoff that did not happen, or was lost. */
@@ -370,6 +372,7 @@ export function compareKind(records: readonly ShadowRecord[], witnesses: readonl
   const ids = [...new Set([...recorded.keys(), ...witnessed.keys()])].sort();
   const out: KindComparison = {
     compared: ids.length,
+    ...(ids.length === 1 ? { onlyMessageId: ids[0]! } : {}),
     both: 0,
     drainOnly: 0,
     brokerOnly: 0,

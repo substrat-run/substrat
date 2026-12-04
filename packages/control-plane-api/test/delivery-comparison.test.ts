@@ -22,6 +22,7 @@ describe('/delivery-broker/comparison narrowed to a scope and a batch window (#3
   const B = tenantId.parse(ulid());
   const shop = 'acme/shop';
   const install = scopeId.parse(ulid());
+  const earlierMajor = scopeId.parse(ulid());
   const staging = scopeId.parse(ulid());
   const qa = scopeId.parse(ulid());
   const otherApp = scopeId.parse(ulid());
@@ -29,6 +30,7 @@ describe('/delivery-broker/comparison narrowed to a scope and a batch window (#3
 
   /** Every query the deployment was sent, and how it answers: naming the filters it applied, or (before #3684) none. */
   const asked: URLSearchParams[] = [];
+  const servingRefs: string[] = [];
   let current = true;
   const deployment = new VerticalClient({
     platformSecret: 'secret',
@@ -54,7 +56,15 @@ describe('/delivery-broker/comparison narrowed to a scope and a batch window (#3
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-delivery-comparison-'));
     host = new SqliteScopeHost({ dir });
-    app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), resolveVertical: async () => deployment });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      resolveVertical: async () => deployment,
+      resolveVerticalRef: async (ref) => {
+        servingRefs.push(ref);
+        return deployment;
+      },
+    });
     for (const [tenant, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) await host.admin.createTenant(staff, { id: tenant, slug, name: slug });
     const scope = async (tenant: typeof A, id: typeof install, vertical: string, preview?: string) => {
       await host.provisionScope(staff, {
@@ -66,6 +76,9 @@ describe('/delivery-broker/comparison narrowed to a scope and a batch window (#3
       await host.admin.activateScope(staff, tenant, id);
     };
     await scope(A, install, shop);
+    await scope(A, earlierMajor, shop);
+    await host.admin.setScopeServingRef(staff, A, install, 'shop-current-major');
+    await host.admin.setScopeServingRef(staff, A, earlierMajor, 'shop-earlier-major');
     await scope(A, staging, shop, 'staging');
     await scope(A, qa, shop, 'qa');
     await scope(A, otherApp, 'acme/other');
@@ -88,6 +101,13 @@ describe('/delivery-broker/comparison narrowed to a scope and a batch window (#3
     asked.length = 0;
     expect((await read(`&environment=staging&scopeId=${staging}`)).status).toBe(200);
     expect(asked.map((q) => [q.get('scopeId'), q.get('environment')])).toEqual([[staging, 'staging']]);
+  });
+
+  it('resolves each named production scope through its own serving script', async () => {
+    servingRefs.length = 0;
+    expect((await read(`&scopeId=${install}`)).status).toBe(200);
+    expect((await read(`&scopeId=${earlierMajor}`)).status).toBe(200);
+    expect(servingRefs).toEqual(['shop-current-major', 'shop-earlier-major']);
   });
 
   it("refuses a scope that is not this tenant's, this app's or this environment's, and asks no deployment", async () => {

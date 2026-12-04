@@ -35,8 +35,8 @@ export const DELIVERY_LAKE_BINDING = 'SUBSTRAT_BROKER_DELIVERY_LAKE';
 export const TRIAL_MS = 30 * 60_000;
 /**
  * A scope is quiet when its past rate predicts fewer than this many other events in the trial's half
- * hour: one stray event in four trials. `pickEvent` copes with a stray event (`--event`), so this is
- * about keeping the trial readable, not about correctness.
+ * hour: one stray event in four trials. The latency comparison needs a window with only the test
+ * event, even when `--event` supplies its id to the lake read.
  */
 export const QUIET_EXPECTED_MAX = 0.25;
 

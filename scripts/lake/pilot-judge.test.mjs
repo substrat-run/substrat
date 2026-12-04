@@ -28,7 +28,7 @@ const passing = () => ({
   },
   comparison: {
     filter: { scopeId: SCOPE, since },
-    event: { compared: 1, both: 1, drainOnly: 0, brokerOnly: 0, neither: 0, latencyMs: { drain: { n: 1, p50: 4_000, p95: 4_000, max: 4_000 } } },
+    event: { compared: 1, onlyMessageId: 'ev-1', both: 1, drainOnly: 0, brokerOnly: 0, neither: 0, latencyMs: { drain: { n: 1, p50: 4_000, p95: 4_000, max: 4_000 } } },
   },
   eventRows: [{ id: 'ev-1', scope_id: SCOPE, pii_class: 'personal', has_subject: true, payload: sealed }],
   messageDeliveryEvents: [],
@@ -106,9 +106,33 @@ test('a comparison that did not apply the filters, or saw an event the broker ne
   const unfiltered = passing();
   delete unfiltered.comparison.filter;
   assert.equal(verdictOf(unfiltered, 'latency'), 'fail');
+  const wrongSince = passing();
+  wrongSince.comparison.filter.since = new Date(T0).toISOString();
+  assert.equal(verdictOf(wrongSince, 'latency'), 'fail');
   const notHanded = passing();
   notHanded.comparison.event.drainOnly = 1;
   assert.equal(verdictOf(notHanded, 'latency'), 'fail');
+});
+
+test('a different event, an older report without the event id, and incomplete or multiple samples are inconclusive', () => {
+  const wrong = passing();
+  wrong.comparison.event.onlyMessageId = 'another-event';
+  const older = passing();
+  delete older.comparison.event.onlyMessageId;
+  const truncated = passing();
+  truncated.comparison.truncated = true;
+  const unread = passing();
+  unread.comparison.unread = [{ scopeId: SCOPE, error: 'unavailable' }];
+  const busy = passing();
+  busy.comparison.event.compared = 2;
+  const invalid = passing();
+  invalid.comparison.event.latencyMs.drain.max = null;
+  for (const input of [wrong, older, truncated, unread, busy, invalid]) {
+    const result = judgePilot(input);
+    assert.equal(result.outcome, 'inconclusive');
+    assert.equal(result.checks.find((c) => c.id === 'latency').verdict, 'unproven');
+    assert.equal(result.checks.find((c) => c.id === 'drain-idle').verdict, 'unproven');
+  }
 });
 
 test('a dead letter fails; retries that ended do not', () => {
