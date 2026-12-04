@@ -102,6 +102,15 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isDecision = (v: unknown): v is PeerCallDecision =>
   isObject(v) && (v['outcome'] === 'dispatch' || v['outcome'] === 'refused');
 
+/**
+ * The directory's answer for a key, as segments compare it: the decision without `depth`. Depth is
+ * the caller's own place in a call chain (`caller.depth + 1`), which the key does not carry, so one
+ * vertical calling the same target from its own request and from a peer call alternates it. Kept,
+ * every flip would open a segment and cut a long stale run into short ones.
+ */
+const answerOf = (d: PeerCallDecision | undefined): string =>
+  JSON.stringify(d?.outcome === 'dispatch' ? { ...d, depth: undefined } : d);
+
 const keyOf = (k: PeerReadModelComparison['key']): string =>
   `${k.tenantId}/${k.callerScopeId}/${k.callerVertical}/${k.vertical}`;
 
@@ -190,7 +199,7 @@ export function peerReadEvidence(input: {
     for (const c of list) {
       const last = segments[segments.length - 1];
       const previous = last?.[last.length - 1]?.directory;
-      if (!last || JSON.stringify(previous) !== JSON.stringify(c.directory)) {
+      if (!last || answerOf(previous) !== answerOf(c.directory)) {
         if (previous) {
           const d = c.directory;
           if (previous.outcome === 'dispatch' && d.outcome === 'refused') seen.revocations += 1;

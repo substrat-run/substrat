@@ -15,9 +15,9 @@ import {
 
 const key = { tenantId: 'T', callerScopeId: 'C', callerVertical: 'acme/board-room', vertical: 'acme/crm' };
 type Decision = PeerReadModelComparison['directory'];
-const dispatch = (scopeId = 'S1'): Decision => ({
+const dispatch = (scopeId = 'S1', depth = 1): Decision => ({
   outcome: 'dispatch', tenantId: 'T', scopeId, vertical: 'acme/crm', callerTenantSlug: 'acme', deploymentRef: 'crm',
-  outboundHosts: [], calls: [], depth: 1, environment: null,
+  outboundHosts: [], calls: [], depth, environment: null,
 });
 const refused: Decision = { outcome: 'refused', code: 'forbidden', message: 'suspended' };
 const T0 = Date.parse('2026-12-01T00:00:00.000Z');
@@ -73,6 +73,16 @@ describe('peer read evidence (K-72)', () => {
     expect(peerReadEvidence({ comparisons: [...BOTH, line(3, 'mismatch', 'memory', dispatch('S2'))] }).seen).toEqual({
       revocations: 0, changes: 1, grants: 0,
     });
+
+    // The caller calls from its own request (depth 1) and from a peer call (depth 2) by turns. Depth
+    // is the caller's, not the directory's answer, so it neither splits the run nor counts as a change.
+    const promoted = (s: number, depth: number) => line(s, 'mismatch', 'memory', dispatch('S2', depth), dispatch('S1', depth));
+    const alternating = peerReadEvidence({
+      comparisons: [...BOTH, ...[10, 100, 200, 10 + bound + 1].map((s, i) => promoted(s, 1 + (i % 2)))],
+    });
+    expect(alternating.seen.changes).toBe(1);
+    expect(alternating.runs).toEqual([expect.objectContaining({ kind: 'change', comparisons: 4, spanMs: (bound + 1) * 1000 })]);
+    expect(alternating.gaps).toEqual(['persistent-mismatch']);
   });
 
   it('reads the lines out of a tail export and a Workers Logs export once each, and counts the ones it cannot judge', () => {
