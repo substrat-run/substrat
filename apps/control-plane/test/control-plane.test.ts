@@ -739,6 +739,32 @@ describe('router kick — /internal/drain-scope', () => {
     const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
     expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
   });
+
+  it.each([
+    { appName: 'team-issuer', provides: ['oidc-issuer'] },
+    { appName: 'auth-server', provides: undefined },
+  ])('does not select issuer mail through the tenant switch for $appName', async ({ appName, provides }) => {
+    const tenant = tenantId.parse(ulid());
+    const actor = platformActorId.parse(ACTOR);
+    const tag = `broker-wave-${tenant.toLowerCase()}`;
+    const vertical = `${tag}/${appName}`;
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    await host.admin.createTenant(actor, { id: tenant, slug: tag, name: 'Broker wave issuer' });
+    await host.admin.registerVertical(actor, { slug: vertical, name: 'Issuer', source: 'cli', ownerTenant: tenant, provides });
+    const id = ulid();
+    await host.admin.publishVersion(actor, {
+      id, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker: true }),
+    });
+    await host.admin.setVerticalServing(actor, vertical, { versionId: id, ref: tag, doClasses: [], migrationTag: 'v1' });
+    const install = {
+      tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug: appName, servingRef: tag, verticalVersionId: id,
+    } as Scope;
+    const selected = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant };
+    const result = await effectiveDeliveryOfScope(selected as never, install);
+    expect(result).toEqual({ mode: 'shadow' });
+    expect(brokerHoldFrom(result.mode, false, Date.now())).toBeUndefined();
+  });
 });
 
 /** An unconfigured platform secret refuses every internal relay, even with a supplied header. */

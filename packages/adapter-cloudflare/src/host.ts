@@ -15298,6 +15298,10 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async servingPointerOf(scope: Scope, servingRef?: string | null): Promise<ServingPointer | null> {
     const vertical = scope.vertical && (scope.servingRef || servingRef) ? await this.cp.readVertical(scope.vertical) : undefined;
+    return this.servingPointerFromVertical(vertical);
+  }
+
+  private servingPointerFromVertical(vertical: VerticalRow | null | undefined): ServingPointer | null {
     if (!vertical?.serving_ref || !vertical.serving_version_id) return null;
     // K-65 (#3539 part 2): an install on an earlier major runs that major's version.
     const earlier = earlierMajorsOf(vertical.earlier_majors).map((m) => ({ ref: m.ref, versionId: m.versionId }));
@@ -15305,13 +15309,20 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
-   * Whether the version running this scope was given the platform's broker (K-74). A serving
-   * reference the registry cannot place is unproven, even if the scope has a bound version.
+   * Whether this scope can be selected by the additional-tenant broker rollout (K-74). An issuer's
+   * broker binding alone does not prove that the issuer has a live mail receiver. A serving
+   * reference the registry cannot place is unproven even if the scope has a bound version.
    * Like `versionImports`, this reads platform code metadata without an access row per wake.
    */
-  async scopeRunsPlatformBroker(scope: Scope): Promise<boolean> {
-    if (!scope.vertical) return false;
-    const serving = await this.servingPointerOf(scope);
+  async scopeSupportsTenantBrokerRollout(scope: Scope): Promise<boolean> {
+    if (!scope.vertical || scope.vertical.split('/').at(-1) === 'auth-server') return false;
+    const vertical = await this.cp.readVertical(scope.vertical);
+    if (!vertical) return false;
+    if (vertical.install_spec) {
+      const provides = registerVerticalInput.shape.provides.parse(JSON.parse(vertical.install_spec).provides);
+      if (provides?.includes('oidc-issuer')) return false;
+    }
+    const serving = this.servingPointerFromVertical(vertical);
     if (scope.servingRef && serving?.ref !== scope.servingRef && !serving?.earlier?.some((major) => major.ref === scope.servingRef)) {
       return false;
     }

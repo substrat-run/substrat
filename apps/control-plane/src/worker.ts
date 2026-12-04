@@ -3830,9 +3830,9 @@ export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | und
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode !== 'live' || !switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical)) return selected;
 
-  // The recorded platform broker applies to production installs. An own-connection preview's
-  // adapter support is not recorded. Keep the prior selection on an unknown or failed read.
-  if (isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET && await hostFor(env).scopeRunsPlatformBroker(rec).catch(() => false)) {
+  // Only regular production installs qualify. Keep the prior selection for an issuer, named
+  // environment or an unknown or failed capability read.
+  if (isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET && await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false)) {
     return selected;
   }
   return deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false));

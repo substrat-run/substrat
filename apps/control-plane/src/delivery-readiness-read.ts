@@ -397,7 +397,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   const { admin, actor } = deps;
   const registered = (await admin.listVerticals(actor)).find((v) => v.slug === q.app);
   if (!registered) throw new ReadinessNotFound(`no app ${q.app}`);
-  const issuer = q.app === LEGACY_ISSUER_SLUG || (registered.provides?.includes(OIDC_ISSUER) ?? false);
+  const issuer = q.app.split('/').at(-1) === LEGACY_ISSUER_SLUG || (registered.provides?.includes(OIDC_ISSUER) ?? false);
   const configuredGaps: string[] = [];
   const evidenceGaps: string[] = [];
   const kindOmissions: string[] = [...KIND_WINDOW_OMISSIONS];
