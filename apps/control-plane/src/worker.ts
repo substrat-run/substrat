@@ -130,6 +130,9 @@ import {
   readTenantDueIndexRows,
   runTenantDueNudge,
   tenantDueCoverage,
+  coverageEvidence,
+  nudgeEvidence,
+  type TenantDueEvidenceEntry,
   TENANT_DUE_INDEX_NAME,
   type TenantDueIndexDo,
   kickCoalescerName,
@@ -307,6 +310,7 @@ import {
   createCfModelCostReader,
   runModelReconciliationPass,
   type ModelCostReader,
+  type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
@@ -1066,8 +1070,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * log what it rescued that the index did and did not cover (`tenantDueIndex: 'coverage'`). It also
    * runs K-69's nudge at the head of each pass, before those checks (`tenantDueIndex: 'nudge'`): the
    * tenants the index selects as overdue past the hour, at most 500 a pass, are each asked to re-check
-   * themselves. Unset, nothing notes into or reads the index, no nudge runs, and the objects and the
-   * pass run as before. The handoff check stays as the reserve either way: it still rescues whatever
+   * themselves. Both lines are also recorded in the index as evidence, kept 90 days and read by staff at
+   * `GET /tenant-due/evidence`. Unset, nothing notes into, records into or reads the index, no nudge
+   * runs, and the objects and the pass run as before. The handoff check stays as the reserve either way: it still rescues whatever
    * the nudge did not reach, and its coverage line names those.
    */
   TENANT_DUE_INDEX_NOTES?: string;
@@ -3130,10 +3135,28 @@ async function ensureTenantDueWork(env: Env, tenant: string, items: readonly Ten
   return check;
 }
 
+/** K-69's safety net (#3540): the evidence the index keeps, for `GET /tenant-due/evidence`. A read: it records nothing. */
+function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQuery) {
+  return (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo).evidence(q);
+}
+
 /** K-69's safety net (#3540): the tenant due index, when `TENANT_DUE_INDEX_NOTES` is on. */
 function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
   if (env.TENANT_DUE_INDEX_NOTES !== 'on' || !env.TENANT_DUE_INDEX) return undefined;
   return env.TENANT_DUE_INDEX.get(env.TENANT_DUE_INDEX.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+}
+
+/**
+ * Keep a coverage or nudge reading in the index as evidence for the reserve's retirement (#3540,
+ * `tenant-due-evidence.ts`): Workers Logs keeps the line a week, the index keeps the tally 90 days.
+ * A record that fails is logged and dropped; it never fails the pass.
+ */
+async function recordTenantDueEvidence(index: TenantDueIndexDo, entry: TenantDueEvidenceEntry): Promise<void> {
+  try {
+    await index.record(entry);
+  } catch (err) {
+    console.error('tenant due evidence not recorded', { source: entry.source, err });
+  }
 }
 
 /**
@@ -3142,7 +3165,8 @@ function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
  * re-check itself. Run at the head of the pass, so the handoff checks after it, the reserve, rescue only
  * what the nudge did not reach, and their coverage line names those. A re-check that fails is counted
  * and named and left to the next pass; a nudge that fails as a whole is logged, and the pass goes on.
- * One line per pass: the index's lag as the nudge found it, and what the nudge did.
+ * One line per pass: the index's lag as the nudge found it, and what the nudge did, also recorded in
+ * the index as evidence.
  */
 async function nudgeTenantDueWork(env: Env): Promise<void> {
   const index = tenantDueIndexFor(env);
@@ -3158,6 +3182,7 @@ async function nudgeTenantDueWork(env: Env): Promise<void> {
       onError: (err, tenantId) => console.error('tenant due nudge: a re-check failed; the next pass asks again', { tenantId, err }),
     });
     console.log(JSON.stringify({ tenantDueIndex: 'nudge', lag, ...report }));
+    await recordTenantDueEvidence(index, nudgeEvidence(now, report));
   } catch (err) {
     console.error('tenant due nudge failed; the handoff checks still run', err);
   }
@@ -3171,7 +3196,8 @@ async function nudgeTenantDueWork(env: Env): Promise<void> {
  * `tenant-due-coverage.ts`): the index is read for these tenants BEFORE the handoff (each `ensure`
  * notes its object as it leaves), and one line says, of the tenants this check rescued (a lost alarm,
  * an overdue row), how many the index held and would have had the nudge find, and names those it did
- * not. That line is the evidence the check's retirement waits on; a read that fails is `unread`.
+ * not. That line is the evidence the check's retirement waits on, and is also recorded in the index,
+ * where it outlives the logs (`GET /tenant-due/evidence`); a read that fails is `unread`.
  */
 async function handOverTenantDueWork(
   env: Env,
@@ -3194,7 +3220,11 @@ async function handOverTenantDueWork(
       onFailure(tenant, err);
     }
   }
-  if (coverage) console.log(JSON.stringify({ tenantDueIndex: 'coverage', site, ...coverage.report() }));
+  if (index && coverage) {
+    const report = coverage.report();
+    console.log(JSON.stringify({ tenantDueIndex: 'coverage', site, ...report }));
+    await recordTenantDueEvidence(index, coverageEvidence(site, Date.now(), report));
+  }
   return failures;
 }
 
@@ -5855,6 +5885,9 @@ export default {
         ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
         // #1054: the ledger against Cloudflare's AI analytics, for staff. Absent the account token, 501.
         ...(modelCostReaderFor(env) ? { modelReconciliation: { reader: modelCostReaderFor(env)!, gatewayProviders: GATEWAY_PROVIDERS } } : {}),
+        // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
+        // on or off, so what a watch period recorded can still be read after the switch is turned off.
+        ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),
         // #2365: code reviews are metered to the tenant and zero-rated through the runner's phase 2.
         reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
         // #3108: a seeded preview's login, at this control plane's own persona issuer.

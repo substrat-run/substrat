@@ -426,11 +426,18 @@ describe('K-69 tenant due work', () => {
     const lines = (kind: string): Line[] => log.mock.calls
       .map(([line]) => (typeof line === 'string' && line.includes(`"tenantDueIndex":"${kind}"`) ? (JSON.parse(line) as Line) : null))
       .filter((line): line is Line => line !== null);
+    // The evidence the passes leave in the index (#3540): two UTC days, so a run across midnight still reads it.
+    const evidence = () => index.evidence({
+      since: new Date(Date.now() - 24 * H).toISOString().slice(0, 10),
+      until: new Date().toISOString().slice(0, 10),
+    });
     try {
       // Off: no nudge runs and the index is not touched; the reserve pass rescues what it always did.
       await loseAlarms();
       const off = objects(reap);
+      const before = await evidence();
       await pass({ ...reap, TENANT_DUE_WORK: off.TENANT_DUE_WORK });
+      expect(await evidence()).toEqual(before);
       expect([...off.reached.rechecked]).toEqual([]);
       expect(off.reached.ensured.has(missed.t)).toBe(true);
       expect(lines('nudge')).toEqual([]);
@@ -448,6 +455,13 @@ describe('K-69 tenant due work', () => {
       const live = objects(on);
       await pass({ ...on, TENANT_DUE_WORK: live.TENANT_DUE_WORK });
       expect(live.reached.rechecked.has(listed)).toBe(true);
+      // Both lines are kept in the index as well: the nudge's tally, and the reserve's rescue it did not cover.
+      const after = await evidence();
+      expect((after.totals['nudge']?.['reports'] ?? 0) - (before.totals['nudge']?.['reports'] ?? 0)).toBe(1);
+      expect((after.totals['nudge']?.['armed'] ?? 0) - (before.totals['nudge']?.['armed'] ?? 0)).toBeGreaterThanOrEqual(1);
+      expect(after.reserve.missed - before.reserve.missed).toBeGreaterThanOrEqual(1);
+      expect(after.named).toContainEqual(expect.objectContaining({ source: 'reap', tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
+      expect(after.named.map((n) => n.tenantId)).not.toContain(listed);
       expect(live.reached.rechecked.has(missed.t)).toBe(false);
       expect(live.reached.ensured.has(listed)).toBe(false);
       const [nudge] = lines('nudge');

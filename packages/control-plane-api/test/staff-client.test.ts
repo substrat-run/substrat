@@ -147,6 +147,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   readVerticalOwners: [(c) => c.readVerticalOwners('acme/crm'), 'GET', '/verticals/acme%2Fcrm/owners'],
   readReconcileProgress: [(c) => c.readReconcileProgress('acme/crm'), 'GET', '/verticals/acme%2Fcrm/reconcile-progress'],
   readReconcileParity: [(c) => c.readReconcileParity('acme/crm', { since: '2026-12-01T00:00:00.000Z', version: 'v 5' }), 'GET', '/verticals/acme%2Fcrm/reconcile-parity?since=2026-12-01T00%3A00%3A00.000Z&version=v+5'],
+  readTenantDueEvidence: [(c) => c.readTenantDueEvidence({ since: '2026-11-01', until: '2026-11-30' }), 'GET', '/tenant-due/evidence?since=2026-11-01&until=2026-11-30'],
   promoteVersion: [(c) => c.promoteVersion('v', 'prod' as never, 'ver1'), 'POST', '/verticals/v/channels/prod/promote', { versionId: 'ver1' }],
   promotionImpact: [(c) => c.promotionImpact('v', 'prod' as never, 'ver 1'), 'GET', '/verticals/v/channels/prod/promote-impact?versionId=ver%201'],
   versionRegistry: [(c) => c.versionRegistry('v', 'ver 1'), 'GET', '/verticals/v/versions/ver%201/registry'],

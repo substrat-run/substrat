@@ -471,6 +471,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
+import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
 import { deployedDoClasses, platformBrokerDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -635,6 +636,11 @@ export interface ControlPlaneApiOptions {
    * rows send their calls through AI Gateway. Unset: the route answers 501.
    */
   modelReconciliation?: { readonly reader: ModelCostReader; readonly gatewayProviders: readonly string[] };
+  /**
+   * K-69's safety net (#3540): what `GET /tenant-due/evidence` reads, the tallies the tenant due index
+   * keeps of the reserve's rescues and the nudge's re-checks. Unset: the route answers 501.
+   */
+  tenantDueEvidence?: TenantDueEvidenceReader;
   host: ScopeHost;
   /**
    * How edge health reaches the two ends of a cross-vertical edge (#1705 PR 3): the phase's own
@@ -12026,6 +12032,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const slug = verticalSlug.parse(c.req.param('slug'));
     const query = reconcileParityQuery.parse({ since: c.req.query('since'), until: c.req.query('until'), version: c.req.query('version') });
     return c.json(await readReconcileParity(c.var.admin, c.get('actor'), slug, query));
+  });
+
+  // K-69's safety net (#3540): the reserve's rescues against the index, and the nudge's re-checks, per
+  // UTC day and source, with the tenants each named: the evidence the reserve's retirement waits on.
+  // Staff-only, like the parity read beside it: absent from BUILDER_ROUTES and the tenant pins, since
+  // it names other tenants. Both days default to today; at most 90 a read, which is all the index keeps.
+  app.get('/tenant-due/evidence', async (c) => {
+    const read = options.tenantDueEvidence;
+    if (!read) return refuseStatus(c, 501, 'this control plane keeps no tenant due evidence');
+    const range = tenantDueEvidenceRange({ since: c.req.query('since'), until: c.req.query('until') }, Date.now());
+    if ('refused' in range) return refuse(c, 'validation_failed', range.refused);
+    return c.json(await read(range));
   });
 
   app.get('/verticals/:slug/channels', async (c) => {

@@ -1,4 +1,13 @@
 import { DurableObject } from 'cloudflare:workers';
+import {
+  readTenantDueEvidence,
+  recordTenantDueEvidence,
+  TENANT_DUE_EVIDENCE_DDL,
+  type TenantDueEvidence,
+  type TenantDueEvidenceEntry,
+  type TenantDueEvidenceQuery,
+  type TenantDueEvidenceRecorded,
+} from './tenant-due-evidence.js';
 
 /**
  * K-69 (no scheduled walk over tenants), the safety net's first half (#3540): which tenants' due-work
@@ -9,8 +18,10 @@ import { DurableObject } from 'cloudflare:workers';
  * of its rows is due (`null` once it holds none). This object keeps ONE row per tenant, ordered by
  * that time, so the tenants whose earliest row is more than an hour gone (K-69's overdue bound) are
  * the head of one index range and are read a bounded page at a time: `overdue`. `lag` says how far
- * behind the head is. Both are reads: nothing here wakes, arms or runs anything. The nudger that acts
- * on the selection is a later step, and until it exists the `*\/15` pass's handoff stays the check.
+ * behind the head is. Both are reads: nothing here wakes, arms or runs anything. The nudge that acts
+ * on the selection is `tenant-due-nudge.ts`, and the `*\/15` pass's handoff stays the reserve beside it.
+ * The same object keeps the evidence that reserve's retirement waits on (`record`, `evidence`:
+ * `tenant-due-evidence.ts`), in tables of its own beside `tenant_due`.
  *
  * A note is a hint, as a due row is: an object's alarm still decides when its rows run. So:
  * - a note carries a stamp, and one older than the row's is dropped (`stale`), so two notes that
@@ -91,6 +102,13 @@ export interface TenantDueIndexDo {
    * (`tenant-due-coverage.ts`): it wakes, arms and runs nothing.
    */
   rows(tenantIds: readonly string[]): Promise<TenantDueIndexRow[]>;
+  /**
+   * Keep one coverage or nudge reading as evidence for the reserve's retirement
+   * (`tenant-due-evidence.ts`): a tally per UTC day and source, and the tenants it names.
+   */
+  record(entry: TenantDueEvidenceEntry): Promise<TenantDueEvidenceRecorded>;
+  /** The evidence kept for a range of UTC days. */
+  evidence(query: TenantDueEvidenceQuery): Promise<TenantDueEvidence>;
 }
 
 const cursorOf = (earliestAt: number, tenantId: string) => `${earliestAt}:${tenantId}`;
@@ -112,6 +130,15 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       ctx.storage.sql.exec(
         `CREATE INDEX IF NOT EXISTS tenant_due_earliest ON tenant_due (earliest_at, tenant_id) WHERE earliest_at IS NOT NULL`,
       );
+      for (const ddl of TENANT_DUE_EVIDENCE_DDL) ctx.storage.sql.exec(ddl);
+    }
+
+    async record(entry: TenantDueEvidenceEntry): Promise<TenantDueEvidenceRecorded> {
+      return this.ctx.storage.transactionSync(() => recordTenantDueEvidence(this.ctx.storage.sql, entry));
+    }
+
+    async evidence(query: TenantDueEvidenceQuery): Promise<TenantDueEvidence> {
+      return readTenantDueEvidence(this.ctx.storage.sql, query);
     }
 
     async note(tenantId: string, stamp: number, earliestAt: number | null): Promise<TenantDueNote> {
