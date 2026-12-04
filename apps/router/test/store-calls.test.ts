@@ -26,6 +26,7 @@ describe('handleStoreCall', () => {
     ['an undeclared binding', { scopeId: SCOPE, binding: 'BLOBS', operation: 'read', proof: PROOF }, 404, 'substrat.undeclared_binding'],
     ['a reserved operation', { scopeId: SCOPE, binding: 'GRAPH', operation: 'substrat.wipe', proof: PROOF }, 403, 'substrat.reserved_operation'],
     ['a body that is not a store call', { scopeId: SCOPE, binding: 'GRAPH' }, 400, 'substrat.refused'],
+    ['a caller-supplied actor', { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF, actor: 'platform' }, 400, 'substrat.refused'],
     // #2996 (K-64): after the scope and the binding, before anything is signed or dispatched.
     ['a call with no proof', { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' }, 403, 'substrat.proof_required'],
   ])('refuses %s with its rule code (#2406)', async (_, request, status, code) => {
@@ -34,11 +35,12 @@ describe('handleStoreCall', () => {
     expect(await handleStoreCall({ STORE_CALLER_KEY: KEY, DISPATCH: dispatch }, caller, request)).toMatchObject({ ok: false, status, code });
   });
 
-  it('signs an envelope over the body it sends and dispatches that driver script', async () => {
+  it.each([[undefined, 1], ['another-store-script', 1], [' substrat-store-graph-docs ', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (selected, version) => {
     const seen: { script?: string; header?: string; signature?: string; name?: string; raw?: string } = {};
     const outcome = await handleStoreCall(
       {
         STORE_CALLER_KEY: KEY,
+        STORE_CALLER_ENVELOPE_V2_SCRIPT: selected,
         DISPATCH: {
           get: (scriptName) => ({
             fetch: async (request) => {
@@ -69,7 +71,8 @@ describe('handleStoreCall', () => {
       script: seen.script ?? '',
       nowSeconds: Math.floor(Date.now() / 1000),
     });
-    expect(verdict).toMatchObject({ ok: true, envelope: { aud: 'caller', script: 'substrat-store-graph-docs', name: seen.name, op: 'read' } });
+    expect(verdict).toMatchObject({ ok: true, envelope: { v: version, aud: 'caller', script: 'substrat-store-graph-docs', name: seen.name, op: 'read' } });
+    expect(verdict.ok && verdict.envelope.actor).toBe(version === 2 ? 'app' : undefined);
   });
 });
 

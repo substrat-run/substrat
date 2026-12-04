@@ -170,6 +170,8 @@ export interface Env {
    * every store call is refused.
    */
   STORE_CALLER_KEY?: string;
+  /** K-67: use envelope v2 with the app actor for this exact rebuilt store script. */
+  STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.

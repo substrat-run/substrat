@@ -106,6 +106,7 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
       settled: 3,
       pending: { total: 2, receipt: 1, followUp: 1 },
       receipts: { onWake: 1, pass: 2, other: 0 },
+      observedReceiptPaths: { onWake: 1, pass: 2, other: 0 },
       settledBy: { onWake: 1, pass: 1, other: 0, before: 1 },
     });
     // v1 keeps the receipt written for it on an install that runs v2 now, and nothing of v2's.
@@ -115,6 +116,7 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
       settled: 1,
       pending: { total: 0, receipt: 0, followUp: 0 },
       receipts: { onWake: 1, pass: 1, other: 0 },
+      observedReceiptPaths: { onWake: 1, pass: 1, other: 0 },
       settledBy: { onWake: 0, pass: 1, other: 0, before: 0 },
     });
     expect((await read(`since=${encodeURIComponent(since)}&version=${v1}`)).versions).toEqual([row(body, v1)]);
@@ -125,13 +127,18 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     const held = Date.now();
     while (Date.now() <= held);
     await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, T, s['halfway']!, v2, DONE);
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, T, s['halfway']!, v2, DONE);
 
     const now = await read(`since=${encodeURIComponent(since)}&version=${v2}`);
     expect(now.versions[0]).toMatchObject({ settled: 4, pending: { total: 1, followUp: 0 }, receipts: { onWake: 2, pass: 1 }, settledBy: { onWake: 2, pass: 1, before: 1 } });
+    // The later wake receipt cannot hide earlier pass work on the same install, and a repeated
+    // receipt from one path counts only once. The older v1 receipt for `moved` is absent from v2.
+    expect(now.versions[0].observedReceiptPaths).toEqual({ onWake: 2, pass: 2, other: 0 });
     // `until` bounds the receipts, not the scope rows: the install is settled now, and inside that
     // window its latest receipt is still the pass's half-done one.
     const then = await read(`since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&version=${v2}`);
     expect(then.versions[0]).toMatchObject({ settled: 4, receipts: { onWake: 1, pass: 2 }, settledBy: { onWake: 1, pass: 2, before: 1 } });
+    expect(then.versions[0].observedReceiptPaths).toEqual({ onWake: 1, pass: 2, other: 0 });
     expect(then.until).toBe(until);
   });
 

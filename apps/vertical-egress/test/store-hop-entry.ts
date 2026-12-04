@@ -10,11 +10,12 @@ import { handleStoreCall, type StoreCallCaller } from '../../router/src/store-ca
  * namespace does not host a user worker, so `get` here checks that script
  * name and fetches the store the suite bound.
  */
-export class ScopeStoreCalls extends WorkerEntrypoint<{ STORE_CALLER_KEY: string; STORE: Fetcher }> {
+export class ScopeStoreCalls extends WorkerEntrypoint<{ STORE_CALLER_KEY: string; STORE_CALLER_ENVELOPE_V2_SCRIPT?: string; STORE: Fetcher }> {
   invoke(caller: StoreCallCaller, request: unknown) {
     return handleStoreCall(
       {
         STORE_CALLER_KEY: this.env.STORE_CALLER_KEY,
+        STORE_CALLER_ENVELOPE_V2_SCRIPT: this.env.STORE_CALLER_ENVELOPE_V2_SCRIPT,
         DISPATCH: {
           get: (scriptName) => ({
             fetch: (req) => {
