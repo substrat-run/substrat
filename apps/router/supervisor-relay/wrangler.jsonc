@@ -1,0 +1,8 @@
+{
+  // The stand-in for a pushed script (vitest.supervisor-relay.config.ts adds its service bindings).
+  "name": "supervisor-relay-script",
+  "main": "fixture.ts",
+  "compatibility_date": "2025-01-01",
+  "durable_objects": { "bindings": [{ "name": "BROKER", "class_name": "RelayingBroker" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RelayingBroker"] }]
+}

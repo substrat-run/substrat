@@ -12,4 +12,5 @@ export { PeerCalls } from './peer-calls.js';
 export { ScopeStoreCalls } from './store-calls-entry.js';
 export { ConnectorCalls } from './connector-calls.js';
 export { BrokerRelayCalls } from './broker-relay-calls.js';
+export { SupervisorRelayCalls } from './supervisor-relay-calls.js';
 export type { Env } from './worker.js';

@@ -60,6 +60,7 @@ import {
   relayEnvelope,
   relayHandoff,
   type RelayAnswer,
+  type RelayHandoff,
   PLATFORM_REQUEST_HEADER,
   PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
@@ -1144,6 +1145,25 @@ export async function handleBrokerRelay(
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but this call was dispatched for scope ${caller.scopeId}`);
   }
+  return carryRelay(env, secret, caller, handoff, ctx);
+}
+
+/**
+ * Everything the relay decides once it knows who is calling: the same for the egress path above and
+ * the supervisor's (`supervisor-relay.ts`, #3491). `caller` is the router's own fact about the
+ * caller, never the sender's word, and its `scopeId` is the message's: both callers hold the two
+ * equal before they get here, so the K-66 lines below are written from what the router verified.
+ */
+export async function carryRelay(
+  env: Env,
+  secret: string,
+  caller: PeerCaller,
+  handoff: RelayHandoff,
+  ctx?: { waitUntil(promise: Promise<unknown>): void },
+): Promise<BrokerRelayOutcome> {
+  if (handoff.message.scopeId !== caller.scopeId) {
+    return refusedRelay(`the message names scope ${handoff.message.scopeId}, but its caller is scope ${caller.scopeId}`);
+  }
   const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(
     {
       ...caller,
@@ -1229,7 +1249,7 @@ export async function handleBrokerRelay(
   return { ok: true, answer: answer.data };
 }
 
-const refusedRelay = (message: string): BrokerRelayOutcome => ({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message } });
+export const refusedRelay = (message: string): BrokerRelayOutcome => ({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message } });
 
 /** What the relay entrypoint answers: a final answer, or a failure the sending broker retries. */
 export type BrokerRelayOutcome = { ok: true; answer: RelayAnswer } | { ok: false; status: number; message: string };
