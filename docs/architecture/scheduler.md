@@ -332,19 +332,28 @@ whitespace, whose copies are the alarm's while the global switch stays unset
 (`scopeCopyOwnedByTenant`, read alike by the directory's handoff, the pass and the tenant's object):
 - the directory hands a copy-ledger change to the tenant's object only for a named tenant, and that
   object runs only that tenant's copies; any other tenant's object drops a copies row unrun;
-- the pass's own copy sweep is unchanged and runs over every tenant, the named ones included: it is
-  their fallback, so a copy the alarm could not settle is settled by the pass;
-- for a named tenant alone, three receipts are written, each a `scopeCopyReceipt` log line and, where
+- the directory's handoff fires only on a copy-ledger write, so a copy already due when the
+  selector lands would never reach the alarm. The pass therefore hands each named tenant's due copies
+  to its object first (`handOverSelectedCopies`), one row per tenant;
+- the pass's own copy sweep still runs over every tenant, the named ones included: it is their
+  fallback, so a copy the alarm could not settle is settled by the pass. It skips only the eligible
+  copies whose handoff this same pass started, a new row, which the alarm has not had its chance at
+  yet. A row the object already held is swept, and an expired move's claim is never skipped, since
+  a claim is leased to one runner;
+- for a named tenant alone, four receipts are written, each a `scopeCopyReceipt` log line and, where
   `TENANT_DUE_INDEX` is bound, an evidence record under its own source: `copy-handoff` when the
-  object acknowledged a handoff (`started`, `held` or `overdue`), `copy-alarm` for each copy the
-  alarm looked at, and `copy-pass` for each copy the pass looked at (`done`, `foundWiped`, `kept`,
-  `retained`, `skipped` or `failed`). They read back at `GET /tenant-due/evidence` with the coverage
-  readings, and never add to `reserve`.
+  object acknowledged a handoff (`started`, `held` or `overdue`), `copy-pass-handoff` when the pass
+  made one (the same verdicts; the object's own `copy-handoff` is written for it too), `copy-alarm`
+  for each copy the alarm looked at, and `copy-pass` for each copy the pass looked at (`done`,
+  `foundWiped`, `kept`, `retained`, `skipped` or `failed`). They read back at
+  `GET /tenant-due/evidence` with the coverage readings, and never add to `reserve`. The index keeps
+  one entry a day per source and tenant: its latest verdict, and how many there were.
 
 For a single isolated scope, set `SCOPE_COPY_OWNER_PROBE` to its exact `<tenantId>:<scopeId>`
 pair with tenant-wide ownership unset for that tenant. The directory hands over only that
-scope's copy changes. The alarm claims expired moves and retries eligible copies within the same
-pair. Look for its `scopeId` and `moveId` in the copy receipt logs to distinguish the test from
+scope's copy changes, and the pass hands over that scope's due copies the same way, as the unit
+`scope:<scopeId>`, skipping in its own sweep only that scope's copies. The alarm claims expired
+moves and retries eligible copies within the same pair. Look for its `scopeId` and `moveId` in the copy receipt logs to distinguish the test from
 any earlier tenant-level receipts. Clear the setting to return the work to the reserve pass.
 
 So "which path delivered" is a read of the completion verdicts: `copy-alarm` `done` is the alarm's
