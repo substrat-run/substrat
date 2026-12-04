@@ -1,4 +1,4 @@
-import { scopeCopyOwnedByTenant, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { scopeCopyOwnedByTenant, scopeCopyProbeOf, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -284,7 +284,7 @@ import {
   type ServingPointer,
 } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, COPY_EXPIRED_SQL, COPY_EXPIRED_FOR_TENANT_SQL, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -309,7 +309,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
+import { cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
@@ -2023,15 +2023,24 @@ export class ControlPlaneDO extends DurableObject {
     const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
-    if (items[0]!.kind === 'copies') {
-      // Every tenant under SCOPE_COPY_OWNER=tenant, or one SCOPE_COPY_OWNER_TENANTS names (#3540).
-      if (!scopeCopyOwnedByTenant(env, tenantId)) return;
-    } else if (env.REAP_OWNER !== 'tenant') return;
+    if (items[0]!.kind !== 'copies' && env.REAP_OWNER !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
     } catch (err) {
       console.error('directory could not arm tenant due work', { tenantId, err });
+    }
+  }
+
+  private async handOverScopeCopy(tenantId: string, scopeId: string, dueAt: number): Promise<void> {
+    const env = this.env as ScopeCopyOwnerEnv;
+    if (scopeCopyOwnedByTenant(env, tenantId)) {
+      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
+      return;
+    }
+    const probe = scopeCopyProbeOf(env);
+    if (probe?.tenantId === tenantId && probe.scopeId === scopeId) {
+      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: probe.unit, dueAt }]);
     }
   }
 
@@ -2189,6 +2198,14 @@ export class ControlPlaneDO extends DurableObject {
   /** Where each tenant's flag stands: a page after `after`, or the one `tenantId` names. */
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number } = {}): CutoverStatus | { enabled: false } {
     return this.directoryCutover ? this.directoryCutover.status(query) : { enabled: false };
+  }
+
+  /** Staff can read whether a flip on currently passes the gate without attempting it. */
+  async directoryCutoverPreflight(tenantId: string): Promise<CutoverPreflight> {
+    if (!this.directoryCutover) {
+      return { tenantId, status: 'blocked', reason: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
+    }
+    return this.directoryCutover.preflight(tenantId);
   }
 
   /** The alarm's cut-over pass, now (staff, and tests): drains, flips off it can complete, registry records. */
@@ -5875,7 +5892,7 @@ export class ControlPlaneDO extends DurableObject {
     if (confirmedTenant !== undefined) {
       // Keep the copy handoff in this RPC. A detached handoff can be lost once the caller's
       // RPC ends, leaving the copy in the directory until the next reserve pass.
-      await this.handOverTenantDueWork(confirmedTenant, [{ kind: 'copies', unit: confirmedTenant, dueAt: Date.parse(now) }]);
+      await this.handOverScopeCopy(confirmedTenant, scopeId, Date.parse(now));
     }
     return written;
   }
@@ -6012,7 +6029,7 @@ export class ControlPlaneDO extends DurableObject {
     if (!scriptRef || !moveId) return 'invalid';
     const dueAt = Date.now() + leaseMs;
     if (this.insertPendingScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, role, loadStamp, dueAt)) {
-      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
+      await this.handOverScopeCopy(tenantId, scopeId, dueAt);
       return 'recorded';
     }
     const scope = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
@@ -6060,12 +6077,10 @@ export class ControlPlaneDO extends DurableObject {
     return renewed ? { renewedAt, leaseUntil } : null;
   }
 
-  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string }): ScopeScriptCopyRow[] {
-    const limit = assertRowLimit('limit', input.limit);
+  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string; scopeId?: string }): ScopeScriptCopyRow[] {
+    const query = expiredScopeCopiesQuery(input, assertRowLimit('limit', input.limit));
     return this.ctx.storage.transactionSync(() => {
-      const due = (input.tenantId !== undefined
-        ? this.sql.exec(COPY_EXPIRED_FOR_TENANT_SQL, input.now, input.tenantId, limit)
-        : this.sql.exec(COPY_EXPIRED_SQL, input.now, limit)).toArray() as
+      const due = this.sql.exec(query.sql, ...query.params).toArray() as
         { tenant_id: string; scope_id: string; script_ref: string; move_id: string }[];
       const claimed: ScopeScriptCopyRow[] = [];
       for (const r of due) {
@@ -6142,7 +6157,7 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<boolean> {
     const written = this.settleScopeScriptCopyRow(tenantId, scopeId, scriptRef, moveId, state, loadStamp, revision, claimedBy);
     if (written && state === 'eligible') {
-      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt: Date.now() }]);
+      await this.handOverScopeCopy(tenantId, scopeId, Date.now());
     }
     return written;
   }
@@ -6174,11 +6189,11 @@ export class ControlPlaneDO extends DurableObject {
     );
   }
 
-  nextScopeCopyDue(tenantId: string, now: string): string | null {
+  nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null {
     return this.sql.exec<{ dueAt: string | null }>(
       `SELECT MIN(CASE WHEN state = 'eligible' THEN ? ELSE COALESCE(lease_until, ?) END) AS dueAt
-       FROM scope_script_copies WHERE tenant_id = ? AND state IN ('eligible', 'pending')`,
-      now, now, tenantId,
+       FROM scope_script_copies WHERE tenant_id = ? AND state IN ('eligible', 'pending')${scopeId === undefined ? '' : ' AND scope_id = ?'}`,
+      now, now, tenantId, ...(scopeId === undefined ? [] : [scopeId]),
     ).one().dueAt;
   }
 
@@ -8961,7 +8976,7 @@ const ROUTE_KICK_EXEMPT = new Set([
   // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
   // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
   'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',
-  'recordScopeScriptCopy', 'settleScopeScriptCopy', 'handOverTenantDueWork',
+  'recordScopeScriptCopy', 'settleScopeScriptCopy', 'handOverScopeCopy', 'handOverTenantDueWork',
   // The retry path: its own return must not start a flush, or a failure is retried at once rather than
   // after `ROUTE_PUBLISH_RETRY_MS`; the alarm starts it (`retryRouteReadModel`).
   'armRouteReadModelRetry', 'retryRouteReadModel',
@@ -8971,6 +8986,7 @@ const ROUTE_KICK_EXEMPT = new Set([
   'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
+  'directoryCutoverPreflight',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;

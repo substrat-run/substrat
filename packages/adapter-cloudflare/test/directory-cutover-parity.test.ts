@@ -268,6 +268,9 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     expect(cutoverCoverageOf(['a'], receipt({ entries: { ...tally.entries, differ: 1 } }))).toMatchObject({ standing: 'differs' });
     expect(cutoverCoverageOf(['a'], receipt({ error: 'refused' }))).toMatchObject({ standing: 'incomplete', compared: [], uncompared: ['a'] });
     expect(cutoverCoverageOf(['a'], receipt({ truncated: 1 }))).toMatchObject({ standing: 'incomplete', compared: ['a'] });
+    expect(cutoverCoverageOf(['a'], receipt({ entries: { ...tally.entries, truncated: true } }))).toMatchObject({
+      standing: 'incomplete', reason: expect.stringContaining('routing entries'),
+    });
     // Changes in flight: the receipt still verifies, but keys were set aside unjudged, or entries not compared.
     expect(cutoverCoverageOf(['a'], receipt({ inFlight: 2 }))).toMatchObject({ standing: 'incomplete', compared: ['a'], reason: expect.stringMatching(/in flight/) });
     expect(cutoverCoverageOf(['a'], receipt({ entries: { ...tally.entries, checked: 0, inFlight: true } }))).toMatchObject({ standing: 'incomplete', reason: expect.stringMatching(/in flight/) });

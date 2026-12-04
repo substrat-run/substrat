@@ -53,8 +53,8 @@
  *
  * **The gate, in code** (`refusal`, in the same transaction as the flag's write): the switch is on;
  * 3b's dual-write is on for every table a tenant object holds; 3d's comparison is on and its last
- * finished comparison of this tenant verified, with nothing in flight, nothing truncated, after the
- * last table was switched on, within `verifyMaxAgeMs`, and its receipt (`DirectoryVerify.receiptOf`)
+ * finished comparison of this tenant verified, with nothing in flight and neither rows nor routing
+ * entries truncated, after the last table was switched on, within `verifyMaxAgeMs`, and its receipt (`DirectoryVerify.receiptOf`)
  * shows every table the flip freezes in (`CUTOVER_TABLES`) compared; 3c's backfill filled it if it ran; the
  * tenant is `active`; nothing for it is queued in the dual-write's outbox or its claim work; and the
  * object holds nothing parked (asked just before).
@@ -129,6 +129,13 @@ const storedTables = (tables: readonly string[]): string => `|${tables.join('|')
 const tablesOfStored = (stored: string | null): string[] => (stored ?? LEGACY_TABLES).split('|').filter((t) => t !== '');
 
 export type CutoverState = 'on' | 'draining' | 'off';
+
+/** A staff read of the gates for a future flip on. */
+export interface CutoverPreflight {
+  tenantId: string;
+  status: 'ready' | 'blocked' | 'on' | 'draining';
+  reason: string | null;
+}
 
 /** The flag as the registry records it (`directory_tenant_cutover`). */
 export interface CutoverRecord {
@@ -489,6 +496,7 @@ export interface CutoverDataCoverage {
 
 /** Why a receipt with changes in flight is not evidence: the gate's refusal (`refusal`) and this read's reason. */
 const CHANGES_IN_FLIGHT = 'the last comparison of this tenant had changes in flight';
+const ROUTES_TRUNCATED = 'the last comparison of this tenant read only part of its routing entries (truncated)';
 
 /** The flag's frozen tables judged against the tenant's comparison receipt (`DirectoryVerify.receiptOf`). */
 export function cutoverCoverageOf(frozen: readonly string[], receipt: ComparisonReceipt | null): CutoverDataCoverage {
@@ -506,6 +514,7 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
   }
   if (result.error !== null) return { standing: 'incomplete', ...at, reason: `the last comparison of this tenant stopped on an error: ${result.error}` };
   if (result.truncated > 0) return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant read a range only in part (truncated)' };
+  if (result.entries?.truncated) return { standing: 'incomplete', ...at, reason: ROUTES_TRUNCATED };
   if (!result.verified) return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant did not verify' };
   if (receipt.tables === null) {
     return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant finished in an earlier run, and no row keeps the tables it compared' };
@@ -684,6 +693,7 @@ const DRAIN_PAGES = 20;
 
 const tenantPrefix = tenantOwnerOf('');
 const conflict = (message: string): Error => substratError('conflict', message);
+const parkedReason = (count: number): string => `its object holds ${count} parked change(s)`;
 
 /** The directory's half of 3e, one per `ControlPlaneDO` instance while the switch is on or a tenant is not off. */
 export class DirectoryCutover {
@@ -772,7 +782,8 @@ export class DirectoryCutover {
     const result = report?.result;
     if (!report || !result || report.checkedAt === null) return 'the comparison has not finished for this tenant';
     if (!result.verified) return 'the last comparison of this tenant found differences';
-    if (result.inFlight > 0) return `${CHANGES_IN_FLIGHT}; compare again`;
+    if (result.inFlight > 0 || result.entries?.inFlight) return `${CHANGES_IN_FLIGHT}; compare again`;
+    if (result.entries?.truncated) return ROUTES_TRUNCATED;
     if (result.filled === false) return 'the backfill had not filled this tenant when it was compared';
     const lastSince = [...since.values()].sort().at(-1) ?? '';
     if (report.checkedAt < lastSince) return 'the last comparison is older than a table the dual-write copies';
@@ -795,6 +806,26 @@ export class DirectoryCutover {
     return null;
   }
 
+  private preflightGate(tenantId: string): CutoverPreflight {
+    const state = this.flag(tenantId)?.state;
+    if (state === 'on' || state === 'draining') return { tenantId, status: state, reason: null };
+    const reason = this.refusal(tenantId);
+    return { tenantId, status: reason === null ? 'ready' : 'blocked', reason };
+  }
+
+  /** Ask the same gates as a flip on, without changing either object's marker or data. */
+  async preflight(tenantId: string): Promise<CutoverPreflight> {
+    const before = this.preflightGate(tenantId);
+    if (before.status !== 'ready') return before;
+    const parked = await this.options.sender.parked(tenantOwnerOf(tenantId)).catch(() => undefined);
+    // The local conditions can change while the tenant object answers. A real flip will check again.
+    const after = this.preflightGate(tenantId);
+    if (after.status !== 'ready') return after;
+    if (parked === undefined) return { tenantId, status: 'blocked', reason: "the tenant object's parked changes could not be read" };
+    if (parked > 0) return { tenantId, status: 'blocked', reason: parkedReason(parked) };
+    return after;
+  }
+
   /**
    * Flip a tenant on (gated, `refusal`) or off (draining, then off once the directory holds every
    * write the object made first). Answers the tenant's row as it stands after the call.
@@ -807,7 +838,7 @@ export class DirectoryCutover {
       // Asked before the transaction (an RPC cannot be inside it). A change parks only from a batch,
       // and a batch for this tenant holds outbox rows until it is acknowledged, which the gate refuses.
       const parked = await this.options.sender.parked(owner);
-      if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: its object holds ${parked} parked change(s)`);
+      if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: ${parkedReason(parked)}`);
       this.options.transaction(() => {
         const refused = this.refusal(tenantId);
         if (refused) throw conflict(`directory cutover refused for ${tenantId}: ${refused}`);

@@ -104,7 +104,7 @@ beforeAll(async () => {
         name: 'router',
         modules: [{ type: 'ESModule', path: 'worker.mjs', contents: await bundle('./store-hop-entry.ts') }],
         compatibilityDate,
-        bindings: { STORE_CALLER_KEY: callerKey },
+        bindings: { STORE_CALLER_KEY: callerKey, STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT },
         serviceBindings: { STORE: SCRIPT },
       },
       {
@@ -153,6 +153,13 @@ async function direct(name: string, operation: string, options: { script?: strin
 }
 
 describe('a vertical reaches only its own scope store (#2207)', () => {
+  it('the rebuilt store entry gives the driver the signed app actor and still accepts v1', async () => {
+    expect(await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'actor', proof: PROOF })).toEqual({
+      status: 200, text: JSON.stringify({ result: 'app' }),
+    });
+    expect(await direct(scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH'), 'actor')).toBe('200 {"result":null}');
+  }, 20_000);
+
   it('the router signs a call the store entry admits, and another scope is refused before the store', async () => {
     const own = await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'increment', input: { by: 2 }, proof: PROOF });
     expect(own, own.text).toEqual({ status: 200, text: JSON.stringify({ result: 2 }) });

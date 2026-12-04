@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { TenantDueIndexDo } from './tenant-due-index-do.js';
 
 /**
@@ -38,7 +39,7 @@ const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-he
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
   kind: TenantDueKind;
-  /** The scope a scope's reap or lifecycle retry is for; the tenant's id for a tenant's reap and its copy cleanup; the hostname for its issuance or its heal. */
+  /** Scope, tenant or hostname for the kind above. A scoped copy probe uses `scope:<scopeId>`. */
   unit: string;
   /** Epoch ms it is due. */
   dueAt: number;
@@ -126,6 +127,8 @@ export interface ScopeCopyOwnerEnv {
    * fallback, and the receipts say which of the two settled each copy.
    */
   SCOPE_COPY_OWNER_TENANTS?: string;
+  /** One `tenantId:scopeId` pair for a scoped copy alarm probe, unset by default. */
+  SCOPE_COPY_OWNER_PROBE?: string;
   DISPATCH?: unknown;
   PLATFORM_SECRET?: string;
 }
@@ -144,6 +147,16 @@ export function scopeCopyOwnerTenants(raw: string | undefined): ReadonlySet<stri
 export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, tenantId: string): boolean {
   if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return false;
   return env.SCOPE_COPY_OWNER === 'tenant' || scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
+}
+
+/** The exact isolated copy probe. Missing wiring or a malformed pair leaves it off. */
+export function scopeCopyProbeOf(env: ScopeCopyOwnerEnv): { tenantId: TenantId; scopeId: ScopeId; unit: string } | undefined {
+  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  const pair = env.SCOPE_COPY_OWNER_PROBE?.trim().split(':');
+  if (pair?.length !== 2) return undefined;
+  const tenant = tenantId.safeParse(pair[0]);
+  const scope = scopeId.safeParse(pair[1]);
+  return tenant.success && scope.success ? { tenantId: tenant.data, scopeId: scope.data, unit: `scope:${scope.data}` } : undefined;
 }
 
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */

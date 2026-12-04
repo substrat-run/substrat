@@ -4,12 +4,15 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
 import {
+  ISSUER_MAIL_BROKER_BINDING,
+  SEND_EMAIL_KIND,
   PLATFORM_REQUEST_HEADER,
   TOKEN_EXCHANGE_GRANT_TYPE,
   resolveScopedEnvSpec,
   type ScopeDumpTable,
   type ScopeTable,
   type ScopeTablePage,
+  type IssuerMailBrokerCallsBinding,
 } from '@substrat-run/contracts';
 import { introspectTables, introspectTable } from './introspect.js';
 import { exportDump } from './dump.js';
@@ -58,7 +61,7 @@ import {
   type IssuerHandoffState,
   type ToldDeliveryMode,
 } from './broker-handoff.js';
-import { brokerName, type DeliveryWitness, type HandoffMarks } from '@substrat-run/kernel';
+import { brokerName, intentStateOf, type DeliveryWitness, type HandoffMarks, type IntentState } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -165,6 +168,7 @@ export interface AuthServerDoEnv {
   /** K-74 (#3695): the app's delivery broker, which the uploader supplies to a hosted issuer whose
    *  bundle registers one (`worker.ts`). Absent standalone, and the journal hands off nothing. */
   SUBSTRAT_DELIVERY_BROKER?: { idFromName(name: string): unknown; get(id: unknown): unknown };
+  [ISSUER_MAIL_BROKER_BINDING]?: IssuerMailBrokerCallsBinding;
   /** The app's name in its broker's (`brokerName`), as a kernel scope reads it. */
   SUBSTRAT_VERTICAL?: string;
 }
@@ -417,14 +421,20 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     tenantId: string,
     scopeId: string,
     /** #3695: the delivery mode the drain told on this read; absent from a control plane from before. */
-    broker?: { mode: ToldDeliveryMode; environment?: string },
-  ): Promise<unknown[] | null> {
+    broker?: { mode: ToldDeliveryMode; environment?: string; issuerMail?: true },
+  ): Promise<unknown[] | { rows: unknown[]; liveAfter: string } | null> {
     const owns = this.ownsScope(tenantId, scopeId);
     if (owns === false) return null;
     if (owns === null) return [];
     // Never in the way of the drain's read: a mode that cannot be stored is told again next pass.
-    if (broker) await this.learnDeliveryMode(broker.mode, broker.environment).catch((error: unknown) => log.error('delivery mode: not stored', { error }));
-    return pendingPlatformRequests(this.ctx.storage.sql);
+    const liveAfter = broker
+      ? await this.learnDeliveryMode(broker).catch((error: unknown) => {
+          log.error('delivery mode: not stored', { error });
+          return undefined;
+        })
+      : undefined;
+    const rows = pendingPlatformRequests(this.ctx.storage.sql);
+    return liveAfter === undefined ? rows : { rows, liveAfter };
   }
 
   /**
@@ -432,12 +442,21 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * comparison window at the journal's newest row; while on, a handoff runs now, so the window's
    * start and anything a lost handoff left reach the broker without waiting for the next mail.
    */
-  private async learnDeliveryMode(told: ToldDeliveryMode, environment?: string): Promise<void> {
+  private async learnDeliveryMode(broker: { mode: ToldDeliveryMode; environment?: string; issuerMail?: true }): Promise<string | undefined> {
     const storage = this.handoffStorage();
     const prior = await storage.getMode();
-    const next = deliveryModeAfter(prior, told, environment, () => journalMarks(this.ctx.storage.sql));
+    const capable = broker.issuerMail === true && !!this.env[ISSUER_MAIL_BROKER_BINDING] && !!this.env.SUBSTRAT_DELIVERY_BROKER;
+    const next = deliveryModeAfter(prior, broker.mode, broker.environment, () => journalMarks(this.ctx.storage.sql), capable);
     if (next !== prior) await storage.putMode(next);
     if (next) await this.armHandoff();
+    return next?.liveAfter;
+  }
+
+  /** Read just the state of this scope's mail, never the address, message or sign-in material. */
+  async intentDeliveryState(tenantId: string, scopeId: string, id: string): Promise<IntentState> {
+    if (this.ownsScope(tenantId, scopeId) !== true) return 'absent';
+    const rows = this.ctx.storage.sql.exec('SELECT status FROM platform_request WHERE id = ? AND kind = ?', id, SEND_EMAIL_KIND).toArray();
+    return intentStateOf(rows);
   }
 
   /**
