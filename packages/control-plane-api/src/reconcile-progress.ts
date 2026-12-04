@@ -184,11 +184,13 @@ export async function readReconcileParity(
   }
 
   // #3540: each pass receipt's kind, from the one row before it on its install (the previous receipt or
-  // a switch's), read newest first strictly before the receipt's own id. Bounded by `lookups`.
+  // a switch's), read newest first strictly before the receipt's own id. Bounded by `lookups`, which a
+  // reading of one version (`version`) spends on that version alone: the walk meets versions in no order.
   const switchOrReceipt = ['markScopeProvisioned', ...SWITCH_ACTIONS] as AdminLogEntry['action'][];
   let lookupsLeft = Math.max(0, lookups);
   const kindsByVersion = new Map<string, Record<PassReceiptKind, number>>();
   for (const [versionId, byScope] of receiptsByVersion) {
+    if (query.version !== undefined && versionId !== query.version) continue;
     for (const [scope, paths] of byScope) {
       if (paths.pass.length === 0) continue;
       const seen = new Set<PassReceiptKind>();
