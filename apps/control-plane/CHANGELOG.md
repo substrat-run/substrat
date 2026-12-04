@@ -1,5 +1,59 @@
 # @substrat-run/control-plane
 
+## 0.19.38
+
+### Patch Changes
+
+- 3c6fc24: A connector whose every field is optional can now be connected with them all left empty, instead of
+  being refused as an empty secret. The Connect form no longer shows "(optional)" twice when a field's
+  label already says it.
+- bd2be78: The staff delivery-readiness read lists `connect-provider` as settled by the consent page, with the
+  reason no delivery path applies, instead of as a kind whose receipt records none.
+- 82f1d4c: A named environment given connections of its own can send its queued mail through a mail connection its own scope owns, never through the tenant's and never as the platform. Off by default: the control plane lets such mail through only with `ENVIRONMENT_OWN_MAIL` set to `on` (#3530 step 6).
+- 8b9ef34: A named environment's queued peer call (`peer-invoke`) can reach the same environment of the app it calls, placed through the router so the target runs as no install, and never production's install in its place. Off by default: the control plane lets it through only with `ENVIRONMENT_QUEUED_PEER_CALLS` set to `on` and its `PEER_CALLS` binding present (#3530 step 5).
+- c7467af: The email relay sends a named environment's mail through a mail connection its own scope owns, on a call proven to come from that scope, never through the tenant's and never as the platform. Off by default, under the same `ENVIRONMENT_OWN_MAIL` switch as its queued mail (#3530 step 6).
+- cfa16a2: Record whether a broker kick or the ordinary drain settled a recorded `model-usage` intent in
+  broker-live mode, and count it in the staff delivery-readiness read.
+- 12c73be: Record whether a broker kick or the ordinary drain settled a delivered `peer-invoke` intent in
+  broker-live mode, and count it in the staff delivery-readiness read.
+- a43a42e: Record whether a broker kick or the ordinary drain settled a `provision-sibling`, `provision-child`,
+  `archive-scope`, `provision-tenant` or `set-entitlements` intent in broker-live mode, and count them
+  in the staff delivery-readiness read.
+- 150380b: Record whether a broker kick or the ordinary drain applied a `connection-bind`, `connection-unbind`,
+  `connect-link-revoke` or `mail-in-address` intent in broker-live mode, and count them in the staff
+  delivery-readiness read.
+- 560f4b5: A vertical that serves its scopes through the supervisor (`substrat.entry.scopes: "supervised"`) can
+  now be pushed to a control plane that says it ships the scope facet: `substrat push` carries the
+  facet as a Text module, and the upload binds the Worker Loader that loads it. No control plane says
+  so yet, so such a push is still refused everywhere, as before.
+- 9daa2a1: Record whether a broker kick or the ordinary drain settled a sent `send-email` intent or a landed
+  `sweep-runs` intent in broker-live mode, and count both in the staff delivery-readiness read.
+- 4277fa5: Say whether the tenant due index covers what the scheduled pass's handoff check rescues (K-69's safety net). A tenant's due-work object's `ensure` now reports what it held before the check (`heldEarliestAt`, `unarmed`) and the earliest of those rows once the check lowered any (`heldDueAt`), which a rescue is judged by, the index answers a read of given tenants' rows (`rows`), and `tenantDueCoverage` / `readTenantDueIndexRows` judge each rescued tenant `covered`, `late`, `missed` or `unread`. The control plane binds the index, and with `TENANT_DUE_INDEX_NOTES=on` (off by default) its objects note into it and each handoff site logs that reading; it moves no work.
+- b1c3a12: Keep the evidence the reserve's retirement waits on (K-69's safety net, #3540). The tenant due index object now keeps 90 days of what the scheduled pass's coverage readings and the nudge reported (`record`, `evidence`; `coverageEvidence` and `nudgeEvidence` turn a report into a record): a tally per UTC day and source, and the tenants each named, up to 100 a day per source. With `TENANT_DUE_INDEX_NOTES=on` (off by default) the control plane records each reading beside its log line, and staff read the range at `GET /tenant-due/evidence?since=&until=` (the staff client's `readTenantDueEvidence`), which answers 501 where no index is bound. It records and reads only; the reserve pass is unchanged.
+- 3a2e290: Run K-69's tenant due nudge from the control plane's scheduled pass behind `TENANT_DUE_INDEX_NOTES=on` (off by default): at the head of each pass, before the handoff checks, the tenants the index selects as overdue past the hour (at most 500 a pass) are asked to re-check themselves, and one line logs the index's lag and what the nudge did. The handoff checks stay as the reserve and rescue whatever the nudge did not reach. The nudge's own description now says where it runs.
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [450c0c7]
+- Updated dependencies [82f1d4c]
+- Updated dependencies [8b9ef34]
+- Updated dependencies [521a201]
+- Updated dependencies [9398f79]
+- Updated dependencies [cfa16a2]
+- Updated dependencies [12c73be]
+- Updated dependencies [a43a42e]
+- Updated dependencies [150380b]
+- Updated dependencies [f57b9ba]
+- Updated dependencies [560f4b5]
+- Updated dependencies [9daa2a1]
+- Updated dependencies [4277fa5]
+- Updated dependencies [b1c3a12]
+- Updated dependencies [3a2e290]
+  - @substrat-run/contracts@0.229.0
+  - @substrat-run/control-plane-api@0.235.0
+  - @substrat-run/kernel@0.235.0
+  - @substrat-run/adapter-cloudflare@0.235.0
+  - @substrat-run/vertical-host@0.235.0
+
 ## 0.19.37
 
 ### Patch Changes

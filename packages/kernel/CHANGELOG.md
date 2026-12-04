@@ -1,5 +1,29 @@
 # @substrat-run/kernel
 
+## 0.235.0
+
+### Minor Changes
+
+- 521a201: `localContainerPasses` takes a `fetch` per job: a job's own `fetch` is what its passes reach for every
+  host but the door, and the launcher's `fetch` stays the fallback for the jobs that name none. A job
+  with a public read can now be run locally beside one without, as each runs hosted. A pass that reaches
+  outside its door with no `fetch` to use is refused with its job's name. The job entry's type is
+  exported as `LocalContainerPassJob`.
+- 9398f79: A mail-in address request's allowlist is cleared once the request settles (#3374). Every settle (applied, refused, given up, settled inert on a preview, or settled "not carried" by a copy) replaces `allowlist` with the `_substratCleared` marker in the transaction that records the outcome, and keeps `action`. A broker handoff passes it on already cleared. A request with no allowlist is left as written. The list itself stays on the platform's address record. Kernel: `clearSettledIntentIn`, `clearedIntentPayload` and `clearedMailInPayload`, beside the email ones; `clearSettledEmailIn` is unchanged.
+
+### Patch Changes
+
+- ac408ee: A container pass no longer bundles the whole of `@substrat-run/contracts`: the pass SDK reads its one
+  attachment bound from the new import-free `@substrat-run/contracts/connector-attachment-limits`, so a
+  pass that does nothing bundles to about 10 KB instead of about 1.1 MB. `substrat push --check` now
+  bundles every container pass the way the push does and refuses one over the 5 MB cap, or one that does
+  not bundle, with the push's own message; both print each pass's bundled size.
+- 8b9ef34: A named environment's queued peer call (`peer-invoke`) can reach the same environment of the app it calls, placed through the router so the target runs as no install, and never production's install in its place. Off by default: the control plane lets it through only with `ENVIRONMENT_QUEUED_PEER_CALLS` set to `on` and its `PEER_CALLS` binding present (#3530 step 5).
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [560f4b5]
+  - @substrat-run/contracts@0.229.0
+
 ## 0.234.0
 
 ### Patch Changes

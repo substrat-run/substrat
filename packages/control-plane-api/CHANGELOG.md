@@ -1,5 +1,43 @@
 # @substrat-run/control-plane-api
 
+## 0.235.0
+
+### Minor Changes
+
+- 82f1d4c: A named environment given connections of its own can send its queued mail through a mail connection its own scope owns, never through the tenant's and never as the platform. Off by default: the control plane lets such mail through only with `ENVIRONMENT_OWN_MAIL` set to `on` (#3530 step 6).
+- 8b9ef34: A named environment's queued peer call (`peer-invoke`) can reach the same environment of the app it calls, placed through the router so the target runs as no install, and never production's install in its place. Off by default: the control plane lets it through only with `ENVIRONMENT_QUEUED_PEER_CALLS` set to `on` and its `PEER_CALLS` binding present (#3530 step 5).
+- 560f4b5: A vertical that serves its scopes through the supervisor (`substrat.entry.scopes: "supervised"`) can
+  now be pushed to a control plane that says it ships the scope facet: `substrat push` carries the
+  facet as a Text module, and the upload binds the Worker Loader that loads it. No control plane says
+  so yet, so such a push is still refused everywhere, as before.
+- b1c3a12: Keep the evidence the reserve's retirement waits on (K-69's safety net, #3540). The tenant due index object now keeps 90 days of what the scheduled pass's coverage readings and the nudge reported (`record`, `evidence`; `coverageEvidence` and `nudgeEvidence` turn a report into a record): a tally per UTC day and source, and the tenants each named, up to 100 a day per source. With `TENANT_DUE_INDEX_NOTES=on` (off by default) the control plane records each reading beside its log line, and staff read the range at `GET /tenant-due/evidence?since=&until=` (the staff client's `readTenantDueEvidence`), which answers 501 where no index is bound. It records and reads only; the reserve pass is unchanged.
+
+### Patch Changes
+
+- 3c6fc24: A connector whose every field is optional can now be connected with them all left empty, instead of
+  being refused as an empty secret. The Connect form no longer shows "(optional)" twice when a field's
+  label already says it.
+- cfa16a2: Record whether a broker kick or the ordinary drain settled a recorded `model-usage` intent in
+  broker-live mode, and count it in the staff delivery-readiness read.
+- 12c73be: Record whether a broker kick or the ordinary drain settled a delivered `peer-invoke` intent in
+  broker-live mode, and count it in the staff delivery-readiness read.
+- a43a42e: Record whether a broker kick or the ordinary drain settled a `provision-sibling`, `provision-child`,
+  `archive-scope`, `provision-tenant` or `set-entitlements` intent in broker-live mode, and count them
+  in the staff delivery-readiness read.
+- 150380b: Record whether a broker kick or the ordinary drain applied a `connection-bind`, `connection-unbind`,
+  `connect-link-revoke` or `mail-in-address` intent in broker-live mode, and count them in the staff
+  delivery-readiness read.
+- 9daa2a1: Record whether a broker kick or the ordinary drain settled a sent `send-email` intent or a landed
+  `sweep-runs` intent in broker-live mode, and count both in the staff delivery-readiness read.
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [8b9ef34]
+- Updated dependencies [521a201]
+- Updated dependencies [9398f79]
+- Updated dependencies [560f4b5]
+  - @substrat-run/contracts@0.229.0
+  - @substrat-run/kernel@0.235.0
+
 ## 0.234.0
 
 ### Minor Changes

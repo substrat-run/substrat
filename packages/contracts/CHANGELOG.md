@@ -1,5 +1,25 @@
 # @substrat-run/contracts
 
+## 0.229.0
+
+### Minor Changes
+
+- ac408ee: A container pass no longer bundles the whole of `@substrat-run/contracts`: the pass SDK reads its one
+  attachment bound from the new import-free `@substrat-run/contracts/connector-attachment-limits`, so a
+  pass that does nothing bundles to about 10 KB instead of about 1.1 MB. `substrat push --check` now
+  bundles every container pass the way the push does and refuses one over the 5 MB cap, or one that does
+  not bundle, with the push's own message; both print each pass's bundled size.
+- 560f4b5: A vertical that serves its scopes through the supervisor (`substrat.entry.scopes: "supervised"`) can
+  now be pushed to a control plane that says it ships the scope facet: `substrat push` carries the
+  facet as a Text module, and the upload binds the Worker Loader that loads it. No control plane says
+  so yet, so such a push is still refused everywhere, as before.
+
+### Patch Changes
+
+- 3c6fc24: A connector whose every field is optional can now be connected with them all left empty, instead of
+  being refused as an empty secret. The Connect form no longer shows "(optional)" twice when a field's
+  label already says it.
+
 ## 0.228.0
 
 ### Minor Changes
