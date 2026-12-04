@@ -6016,14 +6016,7 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'> {
     if (!scriptRef || !moveId) return 'invalid';
     const dueAt = Date.now() + leaseMs;
-    const written = this.writeAndAudit(() => this.sql.exec(
-      `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
-       SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
-       WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
-       ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
-      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
-    ).rowsWritten > 0);
-    if (written) {
+    if (this.insertPendingScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, role, loadStamp, dueAt)) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
       return 'recorded';
     }
@@ -6032,6 +6025,19 @@ export class ControlPlaneDO extends DurableObject {
     if (!scope) return 'missing';
     if (scope.reap_claimed_at !== null) return 'reaping';
     return 'recorded'; // idempotent retry of this move
+  }
+
+  private insertPendingScopeScriptCopy(
+    tenantId: string, scopeId: string, scriptRef: string, moveId: string,
+    role: ScopeCopyRole | null, loadStamp: string | null, dueAt: number,
+  ): boolean {
+    return this.sql.exec(
+      `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
+       SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
+       WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
+       ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
+      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
+    ).rowsWritten > 0;
   }
 
   /**
@@ -6139,7 +6145,18 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
     loadStamp: string | null, revision: string | null, claimedBy?: string,
   ): Promise<boolean> {
-    const written = this.writeAndAudit(() => {
+    const written = this.settleScopeScriptCopyRow(tenantId, scopeId, scriptRef, moveId, state, loadStamp, revision, claimedBy);
+    if (written && state === 'eligible') {
+      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt: Date.now() }]);
+    }
+    return written;
+  }
+
+  private settleScopeScriptCopyRow(
+    tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
+    loadStamp: string | null, revision: string | null, claimedBy?: string,
+  ): boolean {
+    return this.ctx.storage.transactionSync(() => {
       const settled = this.sql.exec(
         `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
            last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -6152,10 +6169,6 @@ export class ControlPlaneDO extends DurableObject {
       if (settled && state === 'done') this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, scopeId);
       return settled;
     });
-    if (written && state === 'eligible') {
-      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt: Date.now() }]);
-    }
-    return written;
   }
 
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void {
@@ -8950,8 +8963,8 @@ export class ControlPlaneDO extends DurableObject {
 const ROUTE_KICK_EXEMPT = new Set([
   'constructor', 'readRoute', 'kickRouteReadModel', 'settleRouteReadModel', 'publishRouteReadModel',
   'reconcileRouteReadModel', 'routeReadModelStatus', 'ownRouteFlush', 'routeQuiet',
-  // The copy RPCs wait for the owner after their writes commit. Only writeAndAudit participates
-  // in the publish guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
+  // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
+  // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
   'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',
   'recordScopeScriptCopy', 'settleScopeScriptCopy', 'handOverTenantDueWork',
   // The retry path: its own return must not start a flush, or a failure is retried at once rather than
