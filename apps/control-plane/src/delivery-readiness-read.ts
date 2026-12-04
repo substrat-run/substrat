@@ -20,8 +20,8 @@
  * written, no scope is drained, and no other tenant is read.
  *
  * Beside it, `evidenceByKind` accounts for every kind an install's journal settled: the newest
- * `READINESS_KIND_ROWS` settled intents of any kind, one more history read per install, grouped by
- * kind. A kind whose receipt writer records the path is counted by it: `provision-reconcile` (#3810),
+ * `READINESS_KIND_ROWS` settled intents, one more history read per install, grouped by kind. For
+ * a team issuer this is its only journal read, restricted to `send-email`. A kind whose receipt writer records the path is counted by it: `provision-reconcile` (#3810),
  * every `connector:` kind, first-party and vertical-defined (#3834), and each kind in
  * `PATH_RECORDING_KINDS`.
  * Every other kind is listed with all its rows `unattributed` and says why; its result is not read, so
@@ -31,9 +31,9 @@
  *
  * Coverage is reported, not assumed: a scope limit, an evidence limit and a read that failed each
  * make the answer `incomplete`, and the reason says which. An app that is a team issuer (it provides
- * `oidc-issuer`, or the legacy `auth-server` slug) is reported as `unsupported`: this read does not
- * verify the issuer's live negotiation or service binding. Scopes on versions that disagree about
- * the platform's broker are `unknown` (`mixed`), as is anything the classifier cannot tell.
+ * `oidc-issuer`, or the legacy `auth-server` slug) retains the `unsupported` configuration verdict:
+ * the mail receipt reports past delivery and does not verify the receiver binding. Scopes on versions
+ * that disagree about the platform's broker are `unknown` (`mixed`), as is anything the classifier cannot tell.
  */
 import {
   ARCHIVE_SCOPE_KIND,
@@ -153,7 +153,7 @@ export interface KindEvidence {
 }
 
 export interface ScopeKindEvidence {
-  /** Settled intents of any kind read, newest first. */
+  /** Settled intents read, newest first. For an issuer, only `send-email`. */
   read: number;
   /** `read` reached `READINESS_KIND_ROWS`: older rows were not read. */
   limited: boolean;
@@ -228,9 +228,9 @@ export interface ScopeReadiness {
    */
   evidenceNotApplicable: string | null;
   /**
-   * Every kind in the newest `READINESS_KIND_ROWS` settled intents, by kind. Null where `evidence`
-   * is not read (an issuer, a scope whose journal is not evidence) or when this read failed, which
-   * `DeliveryReadiness.evidenceByKind.omitted` names. Its failure is not one of `errors`.
+   * The newest `READINESS_KIND_ROWS` settled intents, by kind. An issuer reads `send-email` only.
+   * Null for a copy or when the read failed. `DeliveryReadiness.evidenceByKind.omitted` names the
+   * reason. A failure of this window is independent of `errors`.
    */
   evidenceByKind: ScopeKindEvidence | null;
   errors: string[];
@@ -400,7 +400,9 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   const issuer = q.app.split('/').at(-1) === LEGACY_ISSUER_SLUG || (registered.provides?.includes(OIDC_ISSUER) ?? false);
   const configuredGaps: string[] = [];
   const evidenceGaps: string[] = [];
-  const kindOmissions: string[] = [...KIND_WINDOW_OMISSIONS];
+  const kindOmissions: string[] = issuer
+    ? [KIND_WINDOW_OMISSIONS[0], `each issuer install's newest ${READINESS_KIND_ROWS} settled send-email intents: other kinds are not read`]
+    : [...KIND_WINDOW_OMISSIONS];
 
   // The app's active scopes in the tenant, listed whichever way the scopes are chosen: a verdict
   // over fewer than all of them does not cover the app, whether the rest are past the limit or
@@ -487,47 +489,55 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
 
     // Eligibility is the directory's rule, the one the reconcile handler and the drain apply, read
     // off the record the scope was verified by. A record that does not say it is a copy is read.
-    const evidenceNotApplicable = !issuer && !isPrimaryScope(scope) ? NOT_AN_INSTALL_EVIDENCE : null;
+    const primary = isPrimaryScope(scope);
+    const evidenceNotApplicable = !issuer && !primary ? NOT_AN_INSTALL_EVIDENCE : null;
     let evidence: ScopeEvidence | null = null;
     let evidenceByKind: ScopeKindEvidence | null = null;
-    if (!issuer && evidenceNotApplicable === null) {
+    if (primary) {
       let journal: Awaited<ReturnType<ReadinessReadDeps['journalFor']>> = undefined;
       try {
         journal = await deps.journalFor(scope);
         if (!journal) throw new Error('no deployment resolves for this scope');
-        const settled = await journal.listPlatformRequestHistory(q.tenantId, scope.id, {
-          kind: PROVISION_RECONCILE_KIND,
-          status: 'done',
-          limit: READINESS_EVIDENCE_ROWS,
-        });
-        evidence = { read: settled.length, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: settled.length >= READINESS_EVIDENCE_ROWS };
-        for (const row of settled) {
-          const result = isUndecodablePlatformRequest(row) || row.decodeError ? undefined : provisionReconcileResult.safeParse(row.result);
-          if (!result?.success) evidence.unreadable += 1;
-          else if (result.data.deliveryPath === 'broker-kick') evidence.brokerKick += 1;
-          else if (result.data.deliveryPath === 'drain') evidence.drain += 1;
-          else evidence.unattributed += 1;
+        if (!issuer) {
+          const settled = await journal.listPlatformRequestHistory(q.tenantId, scope.id, {
+            kind: PROVISION_RECONCILE_KIND,
+            status: 'done',
+            limit: READINESS_EVIDENCE_ROWS,
+          });
+          evidence = { read: settled.length, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: settled.length >= READINESS_EVIDENCE_ROWS };
+          for (const row of settled) {
+            const result = isUndecodablePlatformRequest(row) || row.decodeError ? undefined : provisionReconcileResult.safeParse(row.result);
+            if (!result?.success) evidence.unreadable += 1;
+            else if (result.data.deliveryPath === 'broker-kick') evidence.brokerKick += 1;
+            else if (result.data.deliveryPath === 'drain') evidence.drain += 1;
+            else evidence.unattributed += 1;
+          }
         }
       } catch (e) {
-        journalErrors.push(`journal: ${reason(e)}`);
+        if (issuer) kindOmissions.push(`scope ${scope.id}: journal: ${reason(e)}`);
+        else journalErrors.push(`journal: ${reason(e)}`);
       }
-      // Every kind, in its own window and its own failure: it changes nothing above.
+      // A separate window with its own failure accounting. The issuer only journals mail here.
       if (journal) {
         try {
-          const recent = await journal.listPlatformRequestHistory(q.tenantId, scope.id, { status: 'done', limit: READINESS_KIND_ROWS });
+          const recent = await journal.listPlatformRequestHistory(q.tenantId, scope.id, {
+            ...(issuer ? { kind: SEND_EMAIL_KIND } : {}),
+            status: 'done',
+            limit: READINESS_KIND_ROWS,
+          });
           evidenceByKind = { read: recent.length, limited: recent.length >= READINESS_KIND_ROWS, kinds: kindEvidenceOf(recent) };
           if (evidenceByKind.limited) kindOmissions.push(`scope ${scope.id}: window full, older settled intents not read`);
         } catch (e) {
           kindOmissions.push(`scope ${scope.id}: journal: ${reason(e)}`);
         }
-      } else kindOmissions.push(`scope ${scope.id}: journal not read`);
+      } else if (!issuer) kindOmissions.push(`scope ${scope.id}: journal not read`);
     } else {
-      kindOmissions.push(`scope ${scope.id}: journal not read: ${issuer ? 'a team issuer' : 'not an install'}`);
+      kindOmissions.push(`scope ${scope.id}: journal not read: not an install`);
     }
     if (errors.length > 0) configuredGaps.push(`scope ${scope.id}: ${errors.join('; ')}`);
     if (journalErrors.length > 0) evidenceGaps.push(`scope ${scope.id}: ${journalErrors.join('; ')}`);
     if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${READINESS_EVIDENCE_ROWS} settled ${PROVISION_RECONCILE_KIND} intents`);
-    rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary: isPrimaryScope(scope), mode, platformBroker, configured, evidence, evidenceNotApplicable, evidenceByKind, errors: [...errors, ...journalErrors] });
+    rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary, mode, platformBroker, configured, evidence, evidenceNotApplicable, evidenceByKind, errors: [...errors, ...journalErrors] });
   }
 
   const decided = rows.filter((r) => r.platformBroker !== 'unread').map((r) => r.platformBroker === true);
