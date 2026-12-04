@@ -288,6 +288,32 @@ export interface ConnectorCallsBucket {
 }
 
 /**
+ * K-69 (#3540): one UTC day of the rows a tenant's scope objects executed, summed per (vertical,
+ * script kind, origin, trigger), read off the scope-work dataset the scope host writes (#3316,
+ * `SCOPE_WORK_DATA_POINT_LAYOUT` in adapter-cloudflare). `fixedCadence` is the kernel's
+ * `isFixedCadenceWork` over the origin and trigger: the rows the scope sweeper's pass ran on its
+ * fixed cadence, which is the cost a cadence states per tenant.
+ *
+ * Counts are sampling-weighted (`_sample_interval`), so they are estimates at high volume. Rows the
+ * object ran before it was provisioned carry no tenant (`tenantId: null`).
+ */
+export interface ScopeWorkDay {
+  /** The UTC day, `YYYY-MM-DD`. */
+  day: string;
+  tenantId: string | null;
+  vertical: string | null;
+  /** `live` (the serving script) or `preview`, as the upload stamped it. */
+  kind: string | null;
+  origin: string;
+  /** `cadence` or `due` where the scope's due alarm can run; null elsewhere. */
+  trigger: string | null;
+  fixedCadence: boolean;
+  rowsWritten: number;
+  rowsRead: number;
+  statements: number;
+}
+
+/**
  * The per-request record's facets (#1746) — the stamped invocation line's fields a reader
  * may count by and filter on. A closed list rather than any key, because each one is a
  * published field of `InvocationLogLine` and a key that is not one matches nothing, which
@@ -738,6 +764,16 @@ export interface ObservabilityReader {
    * a chart draws as "no calls". `provider` narrows; absent means every provider.
    */
   connectorCallsSeries?(input: { hours: number; provider?: string; tenantId?: string; since?: string; until?: string }): Promise<ConnectorCallsBucket[]>;
+
+  /**
+   * K-69 (#3540): the rows scope objects executed per UTC day in `[since, until]` (inclusive days),
+   * by origin and trigger, so a fixed cadence's cost is counted per tenant. `tenantId` narrows; a
+   * staff read omits it for the fleet. At most `limit` rows, oldest day first.
+   *
+   * Optional for the reason `connectorCallsSeries` is: the backend must be told which dataset the
+   * scope host writes, and absent must 501, never answer "no work".
+   */
+  scopeWorkDays?(input: { since: string; until: string; tenantId?: string; limit: number }): Promise<ScopeWorkDay[]>;
 
   /**
    * ONE tenant's recent log events — the lines their own installations produced (§4.3).

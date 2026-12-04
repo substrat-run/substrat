@@ -3956,6 +3956,67 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(costRollupReading.parse({ since, until: q.until, rows: rows.slice(0, q.limit), truncated: rows.length > q.limit, days }));
   });
 
+  // K-69 (#3540): what a fixed cadence costs each tenant. The rows its scope objects executed per UTC
+  // day, by origin and by what ran a declared schedule's work (the sweeper's pass on its cadence, or
+  // the scope's own due alarm), read live off the scope-work dataset (#3316) — nothing is stored, so
+  // the directory gains no table and the window is what Analytics Engine keeps. `tenants` sums the
+  // returned rows per tenant, with the fixed cadence's share apart. Quantities only, never a price,
+  // as the cost rollup's. Staff-only like `/meters`; 501 when no dataset is named.
+  const SCOPE_WORK_WINDOW_DAYS = 31;
+  const SCOPE_WORK_PAGE_MAX = 5_000;
+  app.get('/meters/scope-work', async (c) => {
+    if (!options.observability?.scopeWorkDays) {
+      return refuseStatus(c, 501, 'scope-work analytics are not configured on this control plane');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const q = z
+      .object({
+        tenantId: tenantIdSchema.optional(),
+        since: utcDay.optional(),
+        until: utcDay.default(today),
+        limit: z.coerce.number().int().min(1).max(SCOPE_WORK_PAGE_MAX).default(1_000),
+      })
+      .parse({
+        tenantId: c.req.query('tenantId') || undefined,
+        since: c.req.query('since') || undefined,
+        until: c.req.query('until') || undefined,
+        limit: c.req.query('limit') || undefined,
+      });
+    const since = q.since ?? windowSince(q.until);
+    if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    const days = (Date.parse(`${q.until}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / 86_400_000 + 1;
+    if (days > SCOPE_WORK_WINDOW_DAYS) {
+      return refuse(c, 'validation_failed', `the window is ${days} days; at most ${SCOPE_WORK_WINDOW_DAYS}`);
+    }
+    // One row past the page says whether the window holds more than it returned.
+    const rows = await options.observability.scopeWorkDays({
+      since,
+      until: q.until,
+      ...(q.tenantId ? { tenantId: q.tenantId } : {}),
+      limit: q.limit + 1,
+    });
+    const page = rows.slice(0, q.limit);
+    const byTenant = new Map<string | null, { tenantId: string | null; rowsWritten: number; rowsRead: number; fixedCadence: { rowsWritten: number; rowsRead: number } }>();
+    for (const r of page) {
+      let t = byTenant.get(r.tenantId);
+      if (!t) byTenant.set(r.tenantId, (t = { tenantId: r.tenantId, rowsWritten: 0, rowsRead: 0, fixedCadence: { rowsWritten: 0, rowsRead: 0 } }));
+      t.rowsWritten += r.rowsWritten;
+      t.rowsRead += r.rowsRead;
+      if (r.fixedCadence) {
+        t.fixedCadence.rowsWritten += r.rowsWritten;
+        t.fixedCadence.rowsRead += r.rowsRead;
+      }
+    }
+    return c.json({
+      estimated: true,
+      since,
+      until: q.until,
+      rows: page,
+      truncated: rows.length > q.limit,
+      tenants: [...byTenant.values()],
+    });
+  });
+
   // #3316: load one day of a raw Cloudflare usage snapshot into the cost rollup, for the history the
   // analytics no longer answer for. The day is attributed through the directory by the same code the
   // scheduled pass runs. A day already read is refused, so a snapshot never replaces a read that

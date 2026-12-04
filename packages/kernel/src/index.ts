@@ -627,8 +627,11 @@ export {
 export {
   SCOPE_WORK_BINDING,
   SCOPE_WORK_KIND_BINDING,
+  SCOPE_WORK_SCHEDULED_ORIGINS,
   SCOPE_WORK_VERTICAL_BINDING,
+  isFixedCadenceWork,
   type ScopeWorkScriptKind,
+  type ScopeWorkTrigger,
 } from './scope-work-bindings.js';
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';

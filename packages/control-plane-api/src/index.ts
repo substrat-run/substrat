@@ -427,6 +427,7 @@ export type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  ScopeWorkDay,
   RequestFacetKey,
   RequestWhere,
   TenantRequestScope,

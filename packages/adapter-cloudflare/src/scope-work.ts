@@ -34,10 +34,22 @@
  * outbox event, and — while a preview is being forked off this object — the capture's trigger rows,
  * which SQLite counts in the cursor of the write that fired them.
  *
+ * **What ran it** (K-69, #3540). A declared schedule's work (`schedule`, `purge`, `sweep`) is run
+ * either by the scope sweeper's pass, on a fixed cadence, or by the scope's own due alarm, when its
+ * rows say something is due. Where the object's due alarm can run at all, each such point carries
+ * its trigger (`cadence` or `due`); elsewhere none, since all of it is the cadence's. A fixed cadence
+ * is counted in the cost per tenant from that (`isFixedCadenceWork` in the kernel).
+ *
  * Whose each origin is — the tenant's usage or the platform's — is an owner decision (#3316); this
  * only names them.
  */
-import { blankSqlComments, executableSqlStatements, piecesReproduce } from '@substrat-run/kernel';
+import {
+  SCOPE_WORK_SCHEDULED_ORIGINS,
+  blankSqlComments,
+  executableSqlStatements,
+  piecesReproduce,
+  type ScopeWorkTrigger,
+} from '@substrat-run/kernel';
 import { ASYNC_LOCAL_STORAGE_GLOBAL } from './async-local-storage-global.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 
@@ -145,6 +157,8 @@ export const SCOPE_WORK_DATA_POINT_LAYOUT = {
     { ordinal: 'blob5', name: 'substrat.deployment.kind', unit: null, absent: '' },
     { ordinal: 'blob6', name: 'substrat.scope_work.origin', unit: null, absent: '' },
     { ordinal: 'blob7', name: 'substrat.scope_work.entry', unit: null, absent: '' },
+    // K-69 (#3540): `cadence` or `due`, on a scheduled origin where the due alarm can run; else absent.
+    { ordinal: 'blob8', name: 'substrat.scope_work.trigger', unit: null, absent: '' },
   ],
   doubles: [
     { ordinal: 'double1', name: 'db.rows_written', unit: '{row}', absent: 0 },
@@ -165,6 +179,8 @@ export interface ScopeWorkRecord {
   readonly 'substrat.scope_work.origin': ScopeWorkOrigin;
   /** The RPC entry, or `wake` / `ambient` for what no entry ran. */
   readonly 'substrat.scope_work.entry': string;
+  /** K-69: what ran a scheduled origin's work, where the object's due alarm can run; else absent. */
+  readonly 'substrat.scope_work.trigger'?: ScopeWorkTrigger | null;
   readonly 'db.rows_written': number;
   readonly 'db.rows_read': number;
   readonly 'db.statements': number;
@@ -212,6 +228,7 @@ interface CountedCursor {
 interface Tally {
   readonly entry: string;
   readonly origin: ScopeWorkOrigin;
+  readonly trigger: ScopeWorkTrigger | null;
   cursors: CountedCursor[];
   /** Ended: a statement still arriving (work it left running) flushes on its own, after the turn. */
   closed: boolean;
@@ -251,7 +268,7 @@ export class ScopeWorkMeter {
     // One storage per object, never shared: an RPC from one scope object to another in the same
     // isolate must not find the caller's tally.
     this.context = Als ? new Als<Tally>() : undefined;
-    this.ambient = { entry: 'wake', origin: 'wake', cursors: [], closed: true, flushQueued: false };
+    this.ambient = { entry: 'wake', origin: 'wake', trigger: null, cursors: [], closed: true, flushQueued: false };
   }
 
   /** Points a dataset refused, since the object woke. A refused write never fails the work. */
@@ -314,11 +331,12 @@ export class ScopeWorkMeter {
 
   /**
    * Run one RPC entry under its own count. A call made while another entry's context is current is
-   * part of that entry (a nested call), and runs uncounted here.
+   * part of that entry (a nested call), and runs uncounted here. `trigger` is what ran a scheduled
+   * origin's work, when the caller can tell.
    */
-  run<R>(entry: string, origin: ScopeWorkOrigin, fn: () => R): R {
+  run<R>(entry: string, origin: ScopeWorkOrigin, fn: () => R, trigger: ScopeWorkTrigger | null = null): R {
     if (!this.context || this.context.getStore()) return fn();
-    return this.counted(this.context, entry, origin, fn);
+    return this.counted(this.context, entry, origin, fn, trigger);
   }
 
   /**
@@ -331,8 +349,14 @@ export class ScopeWorkMeter {
     return this.counted(this.context, entry, origin, fn);
   }
 
-  private counted<R>(context: AsyncLocalStorageLike<Tally>, entry: string, origin: ScopeWorkOrigin, fn: () => R): R {
-    const tally: Tally = { entry, origin, cursors: [], closed: false, flushQueued: false };
+  private counted<R>(
+    context: AsyncLocalStorageLike<Tally>,
+    entry: string,
+    origin: ScopeWorkOrigin,
+    fn: () => R,
+    trigger: ScopeWorkTrigger | null = null,
+  ): R {
+    const tally: Tally = { entry, origin, trigger, cursors: [], closed: false, flushQueued: false };
     return context.run(tally, () => {
       let result: R;
       try {
@@ -383,7 +407,7 @@ export class ScopeWorkMeter {
         tally.flushQueued = false;
         this.flush(tally);
         if (tally === this.ambient && tally.origin === 'wake') {
-          this.ambient = { entry: 'ambient', origin: 'unattributed', cursors: [], closed: true, flushQueued: false };
+          this.ambient = { entry: 'ambient', origin: 'unattributed', trigger: null, cursors: [], closed: true, flushQueued: false };
         }
       });
     }
@@ -418,6 +442,7 @@ export class ScopeWorkMeter {
           'substrat.deployment.kind': id.kind,
           'substrat.scope_work.origin': tally.origin,
           'substrat.scope_work.entry': tally.entry,
+          'substrat.scope_work.trigger': tally.trigger,
           'db.rows_written': written,
           'db.rows_read': read,
           'db.statements': cursors.length,
@@ -441,16 +466,22 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 /** How an entry's origin is decided: fixed, or from the call (`invoke`'s arguments). */
 export type ScopeWorkClassifier = ScopeWorkOrigin | ((self: unknown, args: readonly unknown[]) => ScopeWorkOrigin);
 
+/** K-69: whether an origin is a declared schedule's work, which a trigger says the runner of. */
+const scheduledOrigin = (origin: ScopeWorkOrigin): boolean => (SCOPE_WORK_SCHEDULED_ORIGINS as readonly string[]).includes(origin);
+
 /**
  * Wrap each entry `SCOPE_WORK_ORIGINS` names on `proto`, so a call runs through the instance's meter
  * — or straight through when the instance has none (no dataset bound). `classify` overrides an
- * entry's fixed origin. Refuses an entry `proto` has no method for: the table and the class are
+ * entry's fixed origin. `triggerOf` says what is running the instance's scheduled work right now
+ * (K-69), asked only for an entry whose origin is one of `SCOPE_WORK_SCHEDULED_ORIGINS`; null leaves
+ * the point without one. Refuses an entry `proto` has no method for: the table and the class are
  * held together at definition, where a rename is caught by the first test that defines the class.
  */
 export function meterScopeWorkEntries(
   proto: object,
   meterOf: (self: unknown) => ScopeWorkMeter | undefined,
   classify: Readonly<Record<string, ScopeWorkClassifier>> = {},
+  triggerOf: (self: unknown) => ScopeWorkTrigger | null = () => null,
 ): void {
   const target = proto as Record<string, unknown>;
   for (const [origin, entries] of Object.entries(SCOPE_WORK_ORIGINS) as [ScopeWorkOrigin, readonly string[]][]) {
@@ -465,7 +496,7 @@ export function meterScopeWorkEntries(
         const meter = meterOf(this);
         if (!meter) return original.apply(this, args);
         const o = typeof decide === 'function' ? decide(this, args) : decide;
-        return meter.run(entry, o, () => original.apply(this, args));
+        return meter.run(entry, o, () => original.apply(this, args), scheduledOrigin(o) ? triggerOf(this) : null);
       };
     }
   }

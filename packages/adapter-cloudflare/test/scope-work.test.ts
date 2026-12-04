@@ -56,6 +56,7 @@ describe('scope work: rows per invocation, by origin (#3316)', () => {
         { ordinal: 'blob5', name: 'substrat.deployment.kind', unit: null, absent: '' },
         { ordinal: 'blob6', name: 'substrat.scope_work.origin', unit: null, absent: '' },
         { ordinal: 'blob7', name: 'substrat.scope_work.entry', unit: null, absent: '' },
+        { ordinal: 'blob8', name: 'substrat.scope_work.trigger', unit: null, absent: '' },
       ],
       doubles: [
         { ordinal: 'double1', name: 'db.rows_written', unit: '{row}', absent: 0 },
@@ -84,6 +85,16 @@ describe('scope work: rows per invocation, by origin (#3316)', () => {
     ]);
     // An emitting operation writes its row and its outbox event, and reads its checks.
     expect(Math.min(...invoke.doubles)).toBeGreaterThan(0);
+  });
+
+  it('stamps no trigger where no due alarm can run: every scheduled point there is the cadence’s (K-69)', async () => {
+    const before = pointsOf(s).length;
+    const stub = env.METERED_SCOPE.get(env.METERED_SCOPE.idFromName(s)) as unknown as {
+      sweepFenceFacts(): Promise<{ tenant: string | null }>;
+    };
+    // A sweeper's own read of the scope: it reads the provisioned tenant, so it counts a row.
+    expect((await stub.sweepFenceFacts()).tenant).toBe(t);
+    expect(pointsOf(s).slice(before).map((p) => [p.blobs[5], p.blobs[7]])).toEqual([['sweep', '']]);
   });
 
   it('counts a nested entry, across its await, with the entry that called it', async () => {
