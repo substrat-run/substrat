@@ -9,7 +9,15 @@
  * tenant (step 3, K-68), the same reading is answered from the per-(vertical, version) projection
  * in the cross-tenant index instead of these rows; its shape does not change.
  */
-import { isPrimaryScope, provisionReconcileTarget, reconcileProgressOf, runningVersionOf, type HostAdmin, type ServingPointer } from '@substrat-run/kernel';
+import {
+  SWITCH_ACTIONS,
+  isPrimaryScope,
+  provisionReconcileTarget,
+  reconcileProgressOf,
+  runningVersionOf,
+  type HostAdmin,
+  type ServingPointer,
+} from '@substrat-run/kernel';
 import {
   instant,
   reconcileParityReading,
@@ -51,6 +59,11 @@ async function readInstalls(admin: Pick<HostAdmin, 'listScopes' | 'verticalServi
 /** One admin-log page of receipts, and how many pages' worth of rows one parity reading reads at most, across its tenants. */
 export const PARITY_RECEIPT_PAGE = 1_000;
 export const PARITY_RECEIPT_PAGES = 10;
+/**
+ * #3540: how many pass receipts one parity reading judges the kind of (`passReceiptKinds`), each one
+ * directory read of the row before it. Past it, a receipt is `unjudged`.
+ */
+export const PARITY_KIND_LOOKUPS = 200;
 
 type Path = 'onWake' | 'pass' | 'other';
 const pathOf = (actor: string): Path => (actor === RECONCILE_ON_WAKE_ACTOR ? 'onWake' : actor === PLATFORM_SWEEP_ACTOR ? 'pass' : 'other');
@@ -58,6 +71,32 @@ const pathOf = (actor: string): Path => (actor === RECONCILE_ON_WAKE_ACTOR ? 'on
 interface ReceiptPaths {
   latest: Path;
   observed: Set<Path>;
+  tenantId: TenantId;
+  /** The ids of the pass's receipts for this install and version in the window, newest first. */
+  pass: string[];
+}
+
+/** Why the pass wrote a receipt, judged from the row before it on the install (#3540). */
+type PassReceiptKind = 'first' | 'followUp' | 'behind' | 'unjudged';
+/** An install with several pass receipts counts under the first of these that any of them is. */
+const KIND_ORDER: readonly PassReceiptKind[] = ['behind', 'unjudged', 'followUp', 'first'];
+
+/**
+ * The kind of a pass receipt for `versionId`, from the row before it on the same install: the
+ * previous receipt (`markScopeProvisioned`, whose `after.versionId` is what the install's receipt
+ * named until then) or a kill switch's row. A switch call clears the receipt in the same write as its
+ * record (#2045), so an applied one means the receipt named nothing; any other phase may or may not
+ * have got that far.
+ */
+function passReceiptKindOf(prior: AdminLogEntry | undefined, versionId: string): PassReceiptKind {
+  if (prior === undefined) return 'first';
+  const after = (prior.after ?? null) as { versionId?: unknown; phase?: unknown } | null;
+  if (prior.action === 'markScopeProvisioned') {
+    const named = after?.versionId;
+    if (typeof named !== 'string') return 'first';
+    return named === versionId ? 'followUp' : 'behind';
+  }
+  return after?.phase === 'applied' ? 'first' : 'unjudged';
 }
 
 /**
@@ -82,9 +121,9 @@ export async function readReconcileParity(
   actor: PlatformActorId,
   vertical: string,
   query: ReconcileParityQuery,
-  opts: { now?: () => Date; page?: number; pages?: number } = {},
+  opts: { now?: () => Date; page?: number; pages?: number; lookups?: number } = {},
 ): Promise<ReconcileParityReading> {
-  const { now = () => new Date(), page: pageSize = PARITY_RECEIPT_PAGE, pages = PARITY_RECEIPT_PAGES } = opts;
+  const { now = () => new Date(), page: pageSize = PARITY_RECEIPT_PAGE, pages = PARITY_RECEIPT_PAGES, lookups = PARITY_KIND_LOOKUPS } = opts;
   const asOf = instant.parse(now().toISOString());
   const since = instant.parse(query.since);
   const until = query.until === undefined ? null : instant.parse(query.until);
@@ -132,15 +171,47 @@ export async function readReconcileParity(
         if (e.scopeId === null || !installs.has(e.scopeId) || typeof versionId !== 'string') continue;
         const byScope = receiptsByVersion.get(versionId) ?? new Map<string, ReceiptPaths>();
         const path = pathOf(e.actor);
-        const prior = byScope.get(e.scopeId);
-        if (prior) prior.observed.add(path);
-        else byScope.set(e.scopeId, { latest: path, observed: new Set([path]) });
+        let paths = byScope.get(e.scopeId);
+        if (paths) paths.observed.add(path);
+        else byScope.set(e.scopeId, (paths = { latest: path, observed: new Set([path]), tenantId: e.tenantId ?? installs.get(e.scopeId)!.tenantId, pass: [] }));
+        if (path === 'pass') paths.pass.push(e.id);
         receiptsByVersion.set(versionId, byScope);
       }
       if (entries.length < limit) break;
       cursor = entries.at(-1)!.id;
     }
     if (truncated) break;
+  }
+
+  // #3540: each pass receipt's kind, from the one row before it on its install (the previous receipt or
+  // a switch's), read newest first strictly before the receipt's own id. Bounded by `lookups`.
+  const switchOrReceipt = ['markScopeProvisioned', ...SWITCH_ACTIONS] as AdminLogEntry['action'][];
+  let lookupsLeft = Math.max(0, lookups);
+  const kindsByVersion = new Map<string, Record<PassReceiptKind, number>>();
+  for (const [versionId, byScope] of receiptsByVersion) {
+    for (const [scope, paths] of byScope) {
+      if (paths.pass.length === 0) continue;
+      const seen = new Set<PassReceiptKind>();
+      for (const id of paths.pass) {
+        if (lookupsLeft === 0) {
+          seen.add('unjudged');
+          continue;
+        }
+        lookupsLeft -= 1;
+        const [prior] = await admin.auditLog(actor, {
+          tenantId: paths.tenantId,
+          scopeId: scope as Scope['id'],
+          action: switchOrReceipt,
+          order: 'desc',
+          cursor: id,
+          limit: 1,
+        });
+        seen.add(passReceiptKindOf(prior, versionId));
+      }
+      const kinds = kindsByVersion.get(versionId) ?? { first: 0, followUp: 0, behind: 0, unjudged: 0 };
+      kinds[KIND_ORDER.find((k) => seen.has(k))!] += 1;
+      kindsByVersion.set(versionId, kinds);
+    }
   }
 
   const zero = () => ({ onWake: 0, pass: 0, other: 0 });
@@ -151,6 +222,7 @@ export async function readReconcileParity(
       r = {
         versionId, installs: 0, settled: 0, pending: { total: 0, receipt: 0, followUp: 0 },
         receipts: zero(), observedReceiptPaths: zero(), settledBy: { ...zero(), before: 0 },
+        passReceiptKinds: kindsByVersion.get(versionId) ?? { first: 0, followUp: 0, behind: 0, unjudged: 0 },
       };
       rows.set(versionId, r);
     }
