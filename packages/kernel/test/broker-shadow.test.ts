@@ -178,6 +178,14 @@ describe('the comparison', () => {
     expect(out).toMatchObject({ compared: 5, both: 1, brokerOnly: 2, drainOnly: 1, neither: 1, brokerOnlyIds: [b, c], drainOnlyIds: [d] });
     expect(out.latencyMs.broker).toEqual({ n: 3, p50: 200, p95: 300, max: 300 });
     expect(out.latencyMs.drain).toEqual({ n: 2, p50: 2_000, p95: 4_000, max: 4_000 });
+    expect(out).not.toHaveProperty('onlyMessageId');
+  });
+
+  it('names the compared message when the latency belongs to a single event', () => {
+    const id = '01A';
+    expect(compareKind([record(id, 'event', 100)], [witness(id, 'event', 2_000)])).toMatchObject({
+      compared: 1, onlyMessageId: id, both: 1, latencyMs: { drain: { n: 1, max: 2_000 } },
+    });
   });
 
   it('compares each scope inside its window, names a scope whose witness failed, and pages past a full read', async () => {

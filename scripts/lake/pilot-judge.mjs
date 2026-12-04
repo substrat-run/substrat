@@ -164,18 +164,25 @@ export function judgePilot({ scopeId, eventId, since, now, committedAt, readines
   else if (age < SHADOW_GRACE_MS) {
     checks.push(check('latency', 'pending', `the comparison counts an event ${SHADOW_GRACE_MS / 60_000} min after commit; ${secs(SHADOW_GRACE_MS - age)} to go`));
   } else if (!comparison) checks.push(check('latency', 'unproven', 'the comparison read was not made'));
-  else if (comparison.filter?.scopeId !== scopeId || comparison.filter?.since === undefined) {
-    checks.push(check('latency', 'fail', 'the comparison did not apply the scope and since filters (a broker from before #3684)'));
+  else if (comparison.filter?.scopeId !== scopeId || comparison.filter?.since !== since) {
+    checks.push(check('latency', 'fail', 'the comparison did not apply the requested scope and since filters'));
+  } else if (comparison.truncated || comparison.unread?.length > 0) {
+    checks.push(check('latency', 'unproven', 'the comparison window is incomplete'));
   } else {
     const ev = comparison.event;
     const drain = ev?.latencyMs?.drain;
     if (!ev || ev.compared === 0) checks.push(check('latency', 'fail', 'the comparison holds no event of the scope since the trial began'));
+    else if (ev.compared !== 1 || eventId === undefined || ev.onlyMessageId !== eventId) {
+      checks.push(check('latency', 'unproven', 'the comparison must name the controlled event as its only event'));
+    }
     else if (ev.drainOnly > 0) checks.push(check('latency', 'fail', `${ev.drainOnly} event(s) shipped that the broker never recorded: the scope did not hand them off`));
     else if (ev.brokerOnly > 0 || ev.neither > 0 || !drain) checks.push(check('latency', 'fail', `${ev.brokerOnly + ev.neither} event(s) older than the grace and still not stamped shipped`));
+    else if (ev.both !== 1 || drain.n !== 1 || !Number.isFinite(drain.max) || drain.max < 0) {
+      checks.push(check('latency', 'unproven', 'the controlled event has no usable paired latency sample'));
+    }
     else {
       shipMs = drain.max;
-      const many = ev.compared > 1 ? ` (over ${ev.compared} events: the scope was not quiet)` : '';
-      checks.push(check('latency', shipMs <= SHIP_TARGET_MS ? 'pass' : 'fail', `commit to shipped: max ${secs(shipMs)}, target ${secs(SHIP_TARGET_MS)}${many}`));
+      checks.push(check('latency', shipMs <= SHIP_TARGET_MS ? 'pass' : 'fail', `commit to shipped: ${secs(shipMs)}, target ${secs(SHIP_TARGET_MS)}`));
     }
   }
 

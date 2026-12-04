@@ -156,7 +156,10 @@ the event's lake row is in, it is the only commit time the checker has, and with
 - `ownership`: the scope's mode is `live`, intents and lake both `broker`, `platformBroker: true`.
 - `once`: one row in `kernel.events` with the event's id, in the scope asked about.
 - `sealed`: the payload is `{"__sealed": {keyId, ciphertext}}` and nothing else.
-- `latency`: commit to `drained_at` at most **60 s**. One lake-receiver attempt watches about 15 s
+- `latency`: commit to `drained_at` at most **60 s**. The comparison must come from the requested
+  scope's serving deployment and name the controlled event as its only event (`event.onlyMessageId`).
+  An older broker that omits the id, a busy scope or an incomplete window leaves latency unproven.
+  One lake-receiver attempt watches about 15 s
   for its ship to land, so a figure near that means one retry; over 60 s is a fail to look into
   even when the rest passes.
 - `drain-idle`: the ship came less than **10 minutes** after commit. For a scope whose lake the
