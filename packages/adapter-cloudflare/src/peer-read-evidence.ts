@@ -5,7 +5,7 @@
  * lines a person exported and decides nothing else.
  *
  * The same judge reads both kinds of evidence. The workerd parity check
- * (`test/peer-read-model-parity.test.ts`) drives the real directory, KV and the router's resolver
+ * (`test/peer-read-model.test.ts`, `K-72 peer parity`) drives the real directory, KV and the router's resolver
  * through every case it can stage: a warm and a cold cache, a policy and a route change, and access
  * revoked. Production's lines say what live traffic did in one window. A window cannot be told to
  * contain a revocation, so it holds warm and cold parity, and a change or a revocation only if one
@@ -129,7 +129,10 @@ function comparisonOf(line: Record<string, unknown>): PeerReadModelComparison | 
  * Every `router: 'peer-read-model'` line in an export, whatever wraps it: the lines themselves, a
  * `wrangler tail --format json` event (its `logs[].message[]` strings), or a Workers Logs query's
  * answer (an event's parsed `source`, or a message string). One line reached twice through the same
- * export (an event carrying it parsed and as text) is counted once.
+ * export (an event carrying it parsed and as text) is counted once. A line carries no id, so the
+ * test is its whole content: two comparisons alike in every field, the millisecond included (one
+ * key, one outcome, one path, the same two decisions), are also counted once. That can only lower a
+ * count; it never hides a mismatch, since one of them is kept.
  */
 export function peerComparisonsIn(values: unknown): {
   comparisons: PeerReadModelComparison[];
@@ -187,7 +190,9 @@ export function peerReadEvidence(input: {
     byPath[c.path][c.outcome] += 1;
     if (c.readModel !== undefined) answered[c.path] += 1;
     const k = keyOf(c.key);
-    perKey.set(k, [...(perKey.get(k) ?? []), c]);
+    const list = perKey.get(k);
+    if (list) list.push(c);
+    else perKey.set(k, [c]);
   }
 
   const runs: PeerMismatchRun[] = [];
