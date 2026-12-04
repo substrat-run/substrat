@@ -26,9 +26,14 @@
  *   answer to the last mismatch while it held. That is a lower bound on how long the read model was
  *   wrong (the change came before the first call that saw it), so a run over the bound is a defect.
  *
+ * Each revocation is also read out (`revocations`, `PeerRevocation`): how long its key was still
+ * seen wrong (a lower bound), and when a cold read first agreed (an upper bound on KV serving the old
+ * answer), against K-72's 240 s estimate and D-77's bound. It informs a window; parity is the runs'.
+ *
  * `miss` (the directory dispatches, the read model has no entry yet) is not a gap. `on` would ask
  * the directory, which is correct and slower. Every key's first call is one.
  */
+import { ROUTE_KV_CACHE_TTL_S, ROUTE_MEMORY_TTL_MS } from './route-read-model.js';
 import type { PeerCallDecision, PeerReadModelComparison } from './route-resolver.js';
 
 type Outcome = PeerReadModelComparison['outcome'];
@@ -39,6 +44,36 @@ const PATHS: readonly Path[] = ['memory', 'kv'];
 
 /** D-77's five minutes: the longest a published peer answer may stay wrong after a change. */
 export const PEER_READ_EVIDENCE_BOUND_MS = 300_000;
+
+/**
+ * K-72's estimate of how long a revocation takes to reach a router that read the answer: an
+ * isolate's memory (`ROUTE_MEMORY_TTL_MS`) plus KV's edge cache (`ROUTE_KV_CACHE_TTL_S`), 240 s.
+ */
+export const PEER_REVOCATION_ESTIMATE_MS = ROUTE_MEMORY_TTL_MS + ROUTE_KV_CACHE_TTL_S * 1000;
+
+/**
+ * One revocation (the directory's answer for a key moved from a dispatch to a refusal), read out
+ * against K-72's estimate and D-77's bound. Both times are measured from `at`, the first comparison
+ * that saw the refusal, since a line cannot say when the directory changed:
+ *
+ * - `staleMs`: to the last mismatch while the refusal held (0 when none). The read model was wrong
+ *   at least this long, so it is a LOWER bound.
+ * - `coldAgreeMs`: to the first comparison read from KV (a cold isolate) that agreed. KV was right
+ *   by then and may have been right sooner, since only traffic samples it, so it is an UPPER bound
+ *   on how long KV served the old answer. `null` when no cold read agreed while the refusal held.
+ *
+ * `verdict`: `over-bound` when the lower bound passes D-77's bound (the runs fail parity for the
+ * same reason); `not-established` when KV was not seen right within the bound and nothing proves it
+ * wrong past it (too little cold traffic); `within-bound` when either time passes the estimate;
+ * `within-estimate` otherwise.
+ */
+export interface PeerRevocation {
+  key: string;
+  at: string;
+  staleMs: number;
+  coldAgreeMs: number | null;
+  verdict: 'within-estimate' | 'within-bound' | 'not-established' | 'over-bound';
+}
 
 /**
  * One key's mismatches while the directory gave one answer: `first` is the first comparison that saw
@@ -91,6 +126,8 @@ export interface PeerReadEvidence {
   /** How the directory's own answer moved for a key within the window (informational). */
   seen: { revocations: number; changes: number; grants: number };
   runs: PeerMismatchRun[];
+  /** Every revocation in the window, read out (informational: parity is decided by `runs`). */
+  revocations: PeerRevocation[];
   unrecorded: number;
   unrecognised: number;
   gaps: PeerReadGap[];
@@ -196,6 +233,7 @@ export function peerReadEvidence(input: {
   }
 
   const runs: PeerMismatchRun[] = [];
+  const revocations: PeerRevocation[] = [];
   const seen = { revocations: 0, changes: 0, grants: 0 };
   for (const [key, list] of perKey) {
     // Split where the directory's answer changes: each segment is one answer, and its stale run (if
@@ -216,6 +254,30 @@ export function peerReadEvidence(input: {
         last.push(c);
       }
     }
+    segments.forEach((segment, i) => {
+      const before = segments[i - 1];
+      const first = segment[0]!;
+      if (!before || before[before.length - 1]!.directory.outcome !== 'dispatch' || first.directory.outcome !== 'refused') return;
+      const since = (c: PeerReadModelComparison) => Date.parse(c.at) - Date.parse(first.at);
+      const stale = segment.filter((c) => c.outcome === 'mismatch');
+      const coldAgree = segment.find((c) => c.path === 'kv' && c.outcome === 'agree');
+      const staleMs = stale.length ? since(stale[stale.length - 1]!) : 0;
+      const coldAgreeMs = coldAgree ? since(coldAgree) : null;
+      revocations.push({
+        key,
+        at: first.at,
+        staleMs,
+        coldAgreeMs,
+        verdict:
+          staleMs > PEER_READ_EVIDENCE_BOUND_MS
+            ? 'over-bound'
+            : coldAgreeMs === null || coldAgreeMs > PEER_READ_EVIDENCE_BOUND_MS
+              ? 'not-established'
+              : Math.max(staleMs, coldAgreeMs) > PEER_REVOCATION_ESTIMATE_MS
+                ? 'within-bound'
+                : 'within-estimate',
+      });
+    });
     for (const segment of segments) {
       const mismatches = segment.filter((c) => c.outcome === 'mismatch');
       const lastMismatch = mismatches[mismatches.length - 1];
@@ -255,6 +317,7 @@ export function peerReadEvidence(input: {
     answered,
     seen,
     runs,
+    revocations: revocations.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
     unrecorded,
     unrecognised,
     gaps,
@@ -298,6 +361,15 @@ export function renderPeerReadEvidence(e: PeerReadEvidence, labels?: ReadonlyMap
       lines.push(
         `  ${over ? 'FAIL' : 'ok  '} ${r.kind.padEnd(13)} ${(r.spanMs / 1000).toFixed(1).padStart(7)} s over ${r.comparisons} call(s), ` +
           `${r.converged ? 'converged' : 'not seen converging'}  ${labels?.get(r.key) ?? r.key}`,
+      );
+    }
+  }
+  if (e.revocations.length > 0) {
+    lines.push(`revocations (estimate ${PEER_REVOCATION_ESTIMATE_MS / 1000} s, bound ${PEER_READ_EVIDENCE_BOUND_MS / 1000} s):`);
+    for (const r of e.revocations) {
+      const cold = r.coldAgreeMs === null ? '     -  ' : `${(r.coldAgreeMs / 1000).toFixed(1).padStart(6)} s`;
+      lines.push(
+        `  ${r.verdict.padEnd(16)} stale ≥ ${(r.staleMs / 1000).toFixed(1).padStart(6)} s, KV right by ${cold}  ${labels?.get(r.key) ?? r.key}`,
       );
     }
   }
