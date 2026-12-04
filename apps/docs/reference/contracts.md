@@ -277,7 +277,10 @@ K-74): `attempts` (1 to 50), `backoff: { initialMs, multiplier, maxMs }` (waits 
 longer than `maxMs` is refused. If `maxMs` is left out, the limit is the platform's 10 minutes.
 `moduleManifest.parse` refuses it on an in-scope consume, which no broker delivers. A host refuses
 two modules importing one (source, type) under different resolved policies. `asyncapi.json` states
-each relayed receive with the policy resolved and `declared` true or false. The broker does not yet
+each relayed receive with the policy resolved and `declared` true or false. `substrat push` carries
+the declared policies in the manifest's `importDelivery` (one row per import that declares one, read
+back by `importDeliveryOfManifestJson`). That field is outside the permission registry, so a change of
+retries moves no permission digest. The broker does not yet
 apply a declared policy: relayed imports still run under the platform's.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
