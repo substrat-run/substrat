@@ -249,17 +249,52 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(reads.journal).toEqual([live.id, live.id]);
   });
 
-  it('answers a team issuer unsupported and reads no journal for it, an archive of it included', async () => {
+  it('reads only a primary issuer’s settled mail receipts and keeps its configuration verdict', async () => {
     const issuer = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in' });
     const archive = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in-snapshot', kind: 'archive', forkedFrom: issuer.id });
-    const { deps, reads } = depsOf({ scopes: [issuer, archive], switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_LAKE: 'all' } });
+    const { deps, reads } = depsOf({
+      scopes: [issuer, archive],
+      switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_LAKE: 'all' },
+      journals: {
+        [issuer.id]: [
+          settled({ messageId: 'private-provider-reference', deliveryPath: 'broker-kick' }, 'send-email'),
+          settled({ deliveryPath: 'drain' }, 'send-email'),
+          settled({}, 'send-email'),
+          settled({ deliveryPath: 'unknown' }, 'send-email'),
+          settled(null, 'send-email', 'pending'),
+          settled({ outcome: 'up-to-date', versionId: 'v-new', deliveryPath: 'broker-kick' }),
+        ],
+        [archive.id]: [settled({ deliveryPath: 'broker-kick' }, 'send-email')],
+      },
+    });
     const r = await readDeliveryReadiness(deps, { tenantId: a, app: ISSUER });
-    expect(r).toMatchObject({ issuer: true, verdict: 'unsupported', coverage: { evidence: [] } });
+    expect(r).toMatchObject({
+      issuer: true,
+      verdict: 'unsupported',
+      evidence: { brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0 },
+      coverage: { evidence: [] },
+    });
     expect(r.scopes.map((s) => [s.scopeId, s.configured?.intents, s.evidence, s.evidenceNotApplicable])).toEqual(
       [issuer, archive].map((s) => [s.id, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, null, null]),
     );
-    expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'live' });
-    expect(reads.journal).toEqual([]);
+    const kinds = [{ kind: 'send-email', attribution: 'send-email', settled: 4, brokerKick: 1, drain: 1, unattributed: 1, unreadable: 1, why: null }];
+    expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'live', evidenceByKind: { read: 4, limited: false, kinds } });
+    expect(r.scopes.find((s) => s.scopeId === archive.id)?.evidenceByKind).toBeNull();
+    expect(r.evidenceByKind.kinds).toEqual(kinds);
+    expect(r.evidenceByKind.omitted).toContain(`scope ${archive.id}: journal not read: not an install`);
+    expect(JSON.stringify(r)).not.toContain('private-provider-reference');
+    expect(reads.journal).toEqual([issuer.id]);
+    expect(reads.filters).toEqual([{ kind: 'send-email', status: 'done', limit: READINESS_KIND_ROWS }]);
+  });
+
+  it('reports an unreadable issuer journal without claiming reconcile evidence is missing', async () => {
+    const issuer = scope({ tenantId: a, vertical: ISSUER });
+    const { deps } = depsOf({ scopes: [issuer], journals: { [issuer.id]: new Error('vertical 503') } });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: ISSUER });
+    expect(r.verdict).toBe('unsupported');
+    expect(r.coverage.evidence).toEqual([]);
+    expect(r.scopes[0]?.evidenceByKind).toBeNull();
+    expect(r.evidenceByKind.omitted).toContain(`scope ${issuer.id}: journal: vertical 503`);
   });
 
   it('accounts for every settled kind by its own receipt writer: connectors and every path-recording kind attributed, the rest never inferred', async () => {
