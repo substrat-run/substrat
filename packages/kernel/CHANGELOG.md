@@ -1,5 +1,25 @@
 # @substrat-run/kernel
 
+## 0.237.0
+
+### Minor Changes
+
+- 33fcd4c: The delivery broker's queue has two moves, each recorded in Audit: resume a paused receiver now (its next send is still the one test message, and a failure pauses it again for twice as long), and send a message waiting on its retry now (its attempts kept, never ahead of an earlier message with its ordering key). The dashboard offers both on an app's Data › Delivery page to the team's owner or admin.
+- e52d388: Open sign-up for a generated entry (`substrat.entry.signUp`): a stranger whose sign-in verified their address is let in with the role it names, and given the declared bootstrap shapes on the record its operation makes, only where nobody holds them yet (`grantEntityShapeUnheldIn`, `grantSignUpShapesLocal`, `bindNewcomer`, `workerDoor`'s `signUp`).
+- c6dc32b: The platform sweep's provision-reconcile phase can leave one app's installs to their own on-wake asks (`provisionReconcileWakeOnly`, reported as `leftToWake`). It is off by default. Installs with no receipt yet and installs behind only on their follow-up stay in the phase. `reconcileWakeOnlyOf` reads the control plane's `PROVISION_RECONCILE_WAKE_ONLY`, and ignores it while the wake handler is switched off.
+
+### Patch Changes
+
+- ac552d3: Keep young lake events with their broker while the reserve drain ships older events from the same batch. A broker kick lifts the hold only for its own phase when intent and lake requests coalesce.
+- 394123b: Compare a requested scope on its own serving deployment. A broker comparison with a single message identifies that message so the operator can verify the exact event behind its latency.
+- c08b4b2: Allow a tenant-alarm copy cleanup probe for one explicit `tenantId:scopeId` pair. Both expired claims and eligible retries stay in that scope. The reserve pass continues to cover all scopes and can finish the selected copy after rollback.
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [eb876b3]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/contracts@0.231.0
+
 ## 0.236.0
 
 ### Minor Changes

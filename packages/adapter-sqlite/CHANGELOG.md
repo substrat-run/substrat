@@ -1,5 +1,27 @@
 # @substrat-run/adapter-sqlite
 
+## 0.237.0
+
+### Minor Changes
+
+- 33fcd4c: The delivery broker's queue has two moves, each recorded in Audit: resume a paused receiver now (its next send is still the one test message, and a failure pauses it again for twice as long), and send a message waiting on its retry now (its attempts kept, never ahead of an earlier message with its ordering key). The dashboard offers both on an app's Data › Delivery page to the team's owner or admin.
+
+### Patch Changes
+
+- c08b4b2: Allow a tenant-alarm copy cleanup probe for one explicit `tenantId:scopeId` pair. Both expired claims and eligible retries stay in that scope. The reserve pass continues to cover all scopes and can finish the selected copy after rollback.
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/contracts@0.231.0
+
 ## 0.236.0
 
 ### Minor Changes

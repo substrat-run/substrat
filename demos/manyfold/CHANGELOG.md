@@ -1,5 +1,34 @@
 # @substrat-run/demo-manyfold
 
+## 0.7.154
+
+### Patch Changes
+
+- Updated dependencies [ec6d857]
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [a58ad25]
+- Updated dependencies [9419c6f]
+- Updated dependencies [d2c5371]
+- Updated dependencies [26f8b71]
+- Updated dependencies [4b8adfc]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [b5f5616]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+- Updated dependencies [e8470fd]
+  - @substrat-run/adapter-cloudflare@0.237.0
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/contracts@0.231.0
+  - @substrat-run/adapter-sqlite@0.237.0
+  - @substrat-run/vertical-host@0.237.0
+  - @substrat-run/vertical-auth@0.42.0
+
 ## 0.7.153
 
 ### Patch Changes
