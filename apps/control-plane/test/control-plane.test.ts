@@ -6,7 +6,7 @@ import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type 
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
-import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { brokerHoldFrom } from '../src/delivery-broker-switch.js';
 
@@ -702,6 +702,42 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+  });
+
+  it('lets the additional tenant switch use only a proven running production version', async () => {
+    const tenant = tenantId.parse(ulid());
+    const actor = platformActorId.parse(ACTOR);
+    const slug = `broker-wave-${tenant.toLowerCase()}`;
+    const vertical = `acme/${slug}`;
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    await host.admin.createTenant(actor, { id: tenant, slug, name: 'Broker wave' });
+    await host.admin.registerVertical(actor, { slug: vertical, name: 'Broker wave', source: 'cli', ownerTenant: tenant });
+    const publish = async (version: string, platformBroker?: boolean) => {
+      const id = ulid();
+      await host.admin.publishVersion(actor, {
+        id, verticalSlug: vertical, version, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker }),
+      });
+      return id;
+    };
+    const [old, supported] = [await publish('1.0.0'), await publish('1.0.1', true)];
+    const install = { tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug, verticalVersionId: old } as Scope;
+    const switched = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant } as never;
+
+    expect(await effectiveDeliveryOfScope(switched, install)).toEqual({ mode: 'shadow' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, verticalVersionId: supported })).toEqual({ mode: 'live' });
+    const servingRef = slug;
+    await host.admin.setVerticalServing(actor, vertical, { versionId: supported, ref: servingRef, doClasses: [], migrationTag: 'v1' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, servingRef })).toEqual({ mode: 'live' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, servingRef: 'unrecorded', verticalVersionId: supported })).toEqual({ mode: 'shadow' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
+
+    // The fallback stays eligible for the regular drain immediately, while an existing exact
+    // pilot still uses its previous selection and never depends on the new manifest check.
+    const unsupported = await effectiveDeliveryOfScope(switched, install);
+    expect(brokerHoldFrom(unsupported.mode, false, Date.now())).toBeUndefined();
+    const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
+    expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
   });
 });
 

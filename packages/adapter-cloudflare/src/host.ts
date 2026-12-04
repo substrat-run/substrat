@@ -69,6 +69,7 @@ import {
   channelHistoryEntry,
   hostnameBinding,
   storedVersionInput,
+  storedDeployManifest,
   AUTO_ADMISSION_NOTE,
   registerVerticalInput,
   vertical as verticalSchema,
@@ -15301,6 +15302,27 @@ export class CloudflareScopeHost implements ScopeHost {
     // K-65 (#3539 part 2): an install on an earlier major runs that major's version.
     const earlier = earlierMajorsOf(vertical.earlier_majors).map((m) => ({ ref: m.ref, versionId: m.versionId }));
     return { ref: vertical.serving_ref, versionId: vertical.serving_version_id, ...(earlier.length ? { earlier } : {}) };
+  }
+
+  /**
+   * Whether the version running this scope was given the platform's broker (K-74). A serving
+   * reference the registry cannot place is unproven, even if the scope has a bound version.
+   * Like `versionImports`, this reads platform code metadata without an access row per wake.
+   */
+  async scopeRunsPlatformBroker(scope: Scope): Promise<boolean> {
+    if (!scope.vertical) return false;
+    const serving = await this.servingPointerOf(scope);
+    if (scope.servingRef && serving?.ref !== scope.servingRef && !serving?.earlier?.some((major) => major.ref === scope.servingRef)) {
+      return false;
+    }
+    const versionId = runningVersionOf(scope, serving);
+    if (!versionId) return false;
+    const version = await this.cp.readVersion(versionId);
+    if (!version?.manifest_json || version.vertical_slug !== scope.vertical || (!scope.servingRef && !version.deployment_ref)) return false;
+    const manifest: unknown = JSON.parse(version.manifest_json);
+    const field = manifest !== null && typeof manifest === 'object' ? Reflect.get(manifest, 'platformBroker') : undefined;
+    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field);
+    return parsed.success && parsed.data === true;
   }
 
   /**

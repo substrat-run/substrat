@@ -8,8 +8,9 @@
  *   implies shadow (the recorder keeps recording, so the comparison keeps running). Removing an entry
  *   restores the previous mode for the scopes it covered: the drain is the path again at once, and the broker hands back
  *   what it still owed (`declined`).
- * - `DELIVERY_BROKER_LIVE_TENANTS`: additional explicit tenant IDs, off by default. It leaves the
- *   existing live selectors in effect so a tenant can be added and removed independently.
+ * - `DELIVERY_BROKER_LIVE_TENANTS`: additional explicit tenant IDs, off by default. A serving
+ *   production install qualifies only if the platform recorded its version's broker at upload.
+ *   Existing live selectors still take precedence.
  *
  * The mode reaches each scope on the answer to its wake (`wake.broker` on `/internal/drain-scope`),
  * only for an active, primary install of a vertical: a preview or a fork is always `off` (#2005),
@@ -92,14 +93,19 @@ function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; 
 }
 
 /** A refused value is logged and the whole switch is read as off. */
-export function deliveryBrokerSwitchesOf(env: {
-  DELIVERY_BROKER_SHADOW?: string;
-  DELIVERY_BROKER_LIVE?: string;
-  DELIVERY_BROKER_LIVE_TENANTS?: string;
-  DELIVERY_BROKER_LAKE?: string;
-  DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
-}): {
+export function deliveryBrokerSwitchesOf(
+  env: {
+    DELIVERY_BROKER_SHADOW?: string;
+    DELIVERY_BROKER_LIVE?: string;
+    DELIVERY_BROKER_LIVE_TENANTS?: string;
+    DELIVERY_BROKER_LAKE?: string;
+    DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  },
+  allowAdditionalTenant = true,
+): {
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
+  /** Whether live depends solely on the new tenant opt-in and needs a serving capability check. */
+  liveFromAdditionalTenant(tenantId: string, app?: string | null): boolean;
   /**
    * A6: whether the lake is the broker's for this tenant and app, in `environment` (production's when
    * omitted). Only ever true where `modeFor` is `live`; a named environment needs
@@ -124,11 +130,11 @@ export function deliveryBrokerSwitchesOf(env: {
   const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
   const none = { tenants: OFF, apps: new Set<string>() };
   const live = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
-  const additionalLive = read(() => {
+  const additionalLive = allowAdditionalTenant ? read(() => {
     const parsed = parseTenantSwitch('DELIVERY_BROKER_LIVE_TENANTS', env.DELIVERY_BROKER_LIVE_TENANTS);
     if (parsed.all) throw new Error('DELIVERY_BROKER_LIVE_TENANTS: expected explicit tenant IDs');
     return parsed;
-  }, OFF);
+  }, OFF) : OFF;
   const lake = read(() => parseAppSwitch('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE), none);
   const lakeEnvironments = read(
     () => parseAppSwitch('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
@@ -141,6 +147,7 @@ export function deliveryBrokerSwitchesOf(env: {
     modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {
     modeFor,
+    liveFromAdditionalTenant: (tenantId, app) => holds(additionalLive, tenantId) && !listed(live, tenantId, app),
     lakeFor: (tenantId, app, environment) =>
       environment === undefined || environment === PRODUCTION_ENVIRONMENT
         ? modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app)
