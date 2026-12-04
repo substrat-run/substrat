@@ -14,6 +14,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
@@ -22,6 +23,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, 'scope-facets', 'fixture');
 
 const config = join(here, 'node_modules/.cache/scope-facets/wrangler.json');
+// #3466: the router's key pair for this run, so no key is written into the repository.
+const routerPair = await generateScopeStoreKeyPair();
 mkdirSync(dirname(config), { recursive: true });
 writeFileSync(
   config,
@@ -39,11 +42,15 @@ writeFileSync(
         { name: 'PLATFORM_SCOPE', class_name: 'PlatformScopeDO' },
         { name: 'FACET_BROKER', class_name: 'FacetBrokerDO' },
         { name: 'FACET_SWEEPER', class_name: 'FacetSweeperDO' },
+        // #3466: a supervised scope that takes signed relays, and the broker they reach.
+        { name: 'SIGNED_RELAY_SCOPE', class_name: 'SignedRelayScopeDO' },
+        { name: 'SIGNED_RELAY_BROKER', class_name: 'SignedRelayBrokerDO' },
       ],
     },
     migrations: [
       { tag: 'v1', new_sqlite_classes: ['ScopeDO', 'ScratchDO'] },
       { tag: 'v2', new_sqlite_classes: ['PlatformScopeDO', 'FacetBrokerDO', 'FacetSweeperDO'] },
+      { tag: 'v3', new_sqlite_classes: ['SignedRelayScopeDO', 'SignedRelayBrokerDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {
@@ -51,6 +58,8 @@ writeFileSync(
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
       SUBSTRAT_VERSION_ID: '01JTESTFACETRE1EASE0000000A',
       SUBSTRAT_VERTICAL: 'facets-fixture',
+      SIGNED_RELAY_ROUTER_PUBLIC: routerPair.publicKey,
+      SIGNED_RELAY_ROUTER_PRIVATE: routerPair.privateKey,
     },
   }),
 );

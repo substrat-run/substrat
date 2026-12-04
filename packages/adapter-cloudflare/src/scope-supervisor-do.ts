@@ -38,8 +38,9 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { environmentName, PLATFORM_SCOPE_FACET_KEY } from '@substrat-run/contracts';
-import { brokerName } from '@substrat-run/kernel';
+import { environmentName, PLATFORM_SCOPE_FACET_KEY, relayAnswer, supervisorSignedRelayOn, type RelayAnswer } from '@substrat-run/contracts';
+import type { WireNonceCache } from '@substrat-run/contracts/wire-signing';
+import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type WireNonceClaim } from '@substrat-run/kernel';
 import {
   isUpgradeRequest,
   readSubscription,
@@ -48,7 +49,7 @@ import {
   LIVE_SUBSCRIBE_PATH,
   type LiveSubscription,
 } from './live-reads.js';
-import { defineScopeDO } from './scope-do.js';
+import { defineScopeDO, switchSqlOver } from './scope-do.js';
 import {
   holdsScopeData,
   scopeRpcMethods,
@@ -69,6 +70,7 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
+import { admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -109,6 +111,14 @@ export interface ScopeSupervisorEnv {
   SWEEPER?: DurableObjectNamespace;
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
+  /**
+   * #3466: `on` takes a relayed message at this supervisor (`relaySigned`), verified here against the
+   * router's keys and this deployment's audience, the two wire settings an upload gives the script
+   * (`SUBSTRAT_WIRE_ROUTER_KEYS`, `SUBSTRAT_WIRE_AUDIENCE`). Anything else, and every relay is refused.
+   */
+  SUBSTRAT_SUPERVISOR_SIGNED_RELAY?: string;
+  SUBSTRAT_WIRE_ROUTER_KEYS?: string;
+  SUBSTRAT_WIRE_AUDIENCE?: string;
 }
 
 export interface ScopeSupervisorOptions {
@@ -634,6 +644,79 @@ export function defineScopeSupervisorDO(
         }
         await this.#catchUp();
       }
+    }
+
+    // -- a relayed message, signed -----------------------------------------------------------
+
+    /**
+     * #3466 (broker RFC §6.2): take one message another app's broker relayed here through the router
+     * (K-74), but only once this supervisor has verified, itself, that the router signed it for
+     * exactly the instance it serves: its pinned tenant, its app, its own scope, production
+     * (`admitSignedRelay`). Admitted, the message goes to the broker bound as
+     * `SUBSTRAT_DELIVERY_BROKER` for this (tenant, app): the platform-supplied one, never a
+     * deployment's own `deliveryBroker`. The facet is not called. Off unless
+     * `SUBSTRAT_SUPERVISOR_SIGNED_RELAY` is `on`.
+     *
+     * Two answers. A signed envelope that names another instance is refused, finally (`forbidden`).
+     * A relay that carries no signature, or only a version 1 one, says the router is not signing
+     * version 2 for this deployment yet: a rollout out of order, not a forgery the sender could
+     * correct. That throws, so the sending broker keeps the message and retries (in time it reaches
+     * the dead letter, where someone sees it), rather than dropping it as settled. A scope whose
+     * tenant no platform call has pinned yet throws for the same reason.
+     */
+    async relaySigned(proof: unknown): Promise<RelayAnswer> {
+      this.#refuseIfFenced();
+      if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_RELAY)) {
+        throw new Error('scope supervisor: a signed relay refused: this deployment does not take relays at the supervisor');
+      }
+      const tenantId = this.#read(KEY_TENANT);
+      const scopeId = this.ctx.id.name;
+      if (tenantId === null || !scopeId) {
+        throw new Error('scope supervisor: a signed relay refused for now: no tenant is pinned for this scope yet');
+      }
+      const now = () => Math.floor(Date.now() / 1000);
+      const verdict = await admitSignedRelay({
+        proof,
+        keys: await supervisorRouterKeys(this.env.SUBSTRAT_WIRE_ROUTER_KEYS),
+        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
+        // Production's: the envelope names no environment, and the router relays between installs only.
+        serves: { tenantId, app: this.#app(), scopeId, environment: null },
+        nonces: this.#nonces(),
+        nowSeconds: now(),
+        clockSeconds: now,
+      });
+      if (!verdict.ok) {
+        if (verdict.reason === 'missing' || verdict.reason === 'version') {
+          throw new Error('scope supervisor: a relay refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        }
+        console.warn(JSON.stringify({ supervisor: 'signed-relay-refused', reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
+        return { outcome: 'refused', reason: 'forbidden', message: 'the relay was not signed for this scope' };
+      }
+      const ns = this.env.SUBSTRAT_DELIVERY_BROKER;
+      if (!ns) return { outcome: 'no-broker' };
+      const broker = ns.get(ns.idFromName(brokerName(tenantId, this.#app()))) as unknown as {
+        acceptRelayed(envelope: unknown): Promise<unknown>;
+      };
+      return relayAnswer.parse(await broker.acceptRelayed(verdict.envelope));
+    }
+
+    /**
+     * This supervisor's own nonce store: the kernel's, in the object's storage beside the marker
+     * table, never in the facet's. A relay's nonce is spent once here, whatever the entry spent.
+     */
+    #nonces(): WireNonceCache {
+      return {
+        claim: (nonce, until) => {
+          const storage = this.ctx.storage;
+          let answer!: WireNonceClaim;
+          storage.transactionSync(() => {
+            storage.sql.exec(WIRE_NONCE_DDL);
+            answer = claimWireNonceIn(switchSqlOver(storage.sql), nonce, until, Math.floor(Date.now() / 1000));
+          });
+          if (answer === 'full') throw new Error(WIRE_NONCE_FULL);
+          return answer;
+        },
+      };
     }
 
     // -- live reads -------------------------------------------------------------------------
