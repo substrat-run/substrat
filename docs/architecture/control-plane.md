@@ -1248,6 +1248,14 @@ node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
 
 A window under `off` holds no line, and the report says `no-comparisons` rather than passing.
 
+Before a window, `scripts/peer-test-preflight.mjs --tenant <team>` (read-only, a staff `substrat login`
+session for that environment's control plane) says whether the window can show anything: the
+directory publishes to its routing namespace, one tenant holds one live, primary, unpinned install
+of `todo` and of `notes` with a hostname each, each install's version declares the call to the
+other, and whether a router has asked for a peer answer yet. It prints the steps still owed, then
+the window's own (the switch, the collection, a call each way, the judge). The switch is a secret,
+so it is always the owner's step.
+
 ### 4.8 Tenant delete lifecycle ([#36](https://github.com/substrat-run/substrat/issues/36))
 
 The tenant analogue of the §4.4 scope reap. Before this, `deleting` was a dead status —
