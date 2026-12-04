@@ -226,8 +226,11 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
-  Not carried, and waiting on an owner decision: scope work (its meter) and the control plane's
-  reads. In a supervised scope both stay off, the path every environment takes by default today.
+  Not carried, and waiting on an owner decision: scope work (its meter) and the scope's own reads
+  of the control plane (the directory a permission check reads over RPC when the control plane is
+  the scope's permission source). In a supervised scope both stay off, the path every environment
+  takes by default today. These are calls out of the scope; the control plane's calls into it are
+  the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
@@ -240,8 +243,9 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   snapshot and an export restored into a fresh scope each land in a facet of their own and leave
   the source as it was; and a delete reaps the facet, after which the scope answers as one never
   provisioned here, and the supervisor keeps its marker table (its pinned tenant included) and no
-  alarm. The switch-holds object a delete releases runs behind a supervisor too, and its release
-  goes through. Not run: a point-in-time rewind and the bookmarks taken before a migration, which
+  alarm. A rewind's claim on the scope, held on the switch-holds object (in this script a
+  supervisor too), is released by the delete, which swallows a failure to release it, so the suite
+  reads the claims back. Not run: a point-in-time rewind and the bookmarks taken before a migration, which
   are the facet's storage and which local workerd refuses; the paged copy and its capture, the
   kept-copy and carried-copy verbs, and a subject's erasure. Scope work is still to be run against
   a supervised scope.

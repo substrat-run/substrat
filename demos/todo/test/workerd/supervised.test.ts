@@ -362,15 +362,29 @@ describe('the control plane\'s calls into a supervised scope (#3466)', () => {
 
   it('reaps the facet on delete, and answers for it as for a scope never provisioned here', async () => {
     const { t, s } = await withMilk();
+    // A rewind's claim on the scope, held on the switch-holds object, which in this script is a
+    // supervisor as well: the delete releases it there, and swallows a failure to, so it is read back.
+    type SwitchHolds = {
+      switchHoldToken(): Promise<number>;
+      switchHoldClaim(scopeId: string, moduleIds: string[], claimId: string, token: number): Promise<void>;
+      switchHoldClaims(scopeId: string): Promise<{ claimId: string }[]>;
+    };
+    // `SWITCH_HOLDS_NAME` in adapter-cloudflare's host.ts, which the package does not export.
+    const holds = e.SCOPE.get(e.SCOPE.idFromName('substrat:switch-holds')) as unknown as SwitchHolds;
+    const claimId = ulid();
+    await holds.switchHoldClaim(s, [MODULES[0]!.manifest.id], claimId, await holds.switchHoldToken());
+    expect(await holds.switchHoldClaims(s)).toEqual([expect.objectContaining({ claimId })]);
+
     expect((await platform('POST', '/internal/delete-scope', { scopeId: s, tenantId: t })).status).toBe(200);
+    expect(await holds.switchHoldClaims(s)).toEqual([]);
 
     const never = scopeId.parse(ulid());
     const sizeOf = async (scope: ScopeId) => (await platform<unknown>('GET', '/internal/database-size', { scopeId: scope })).status;
     expect(await sizeOf(s)).toBe(await sizeOf(never));
     expect(await sizeOf(s)).not.toBe(200);
-    // Nothing of the scope's rows is left to export, however the reaped store answers.
-    const dump = await platform<unknown>('GET', '/internal/export', { scopeId: s });
-    expect(Array.isArray(dump.body) ? itemTexts(dump.body as ScopeDumpTable[]) : []).toEqual([]);
+    // Nothing of the scope is left to export: an empty dump, not a refusal.
+    const dump = await platform<ScopeDumpTable[]>('GET', '/internal/export', { scopeId: s });
+    expect([dump.status, dump.body]).toEqual([200, []]);
 
     // What the supervisor keeps of a reaped scope: its marker table, so the object form still
     // refuses to open the reaped scope as an empty one, and no alarm that would wake it again.
