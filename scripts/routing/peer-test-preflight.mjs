@@ -18,6 +18,16 @@
  * router's switch is a secret, which cannot be read back, so it is always the owner's step.
  */
 
+/**
+ * Each environment's Cloudflare names, as the wrangler configs spell them. Production is the
+ * TOP-LEVEL config (`substrat-router`, `substrat-control-plane`, no `--env`); test is `env.test`.
+ * `kvVar` is the variable `tools/wrangler-config.mjs` resolves the routing namespace's id from.
+ */
+export const WORKERS = {
+  prod: { router: 'substrat-router', controlPlane: 'substrat-control-plane', envFlag: '', kvVar: 'CF_KV_ROUTES_ID' },
+  test: { router: 'substrat-router-test', controlPlane: 'substrat-control-plane-test', envFlag: ' --env test', kvVar: 'CF_KV_ROUTES_ID_TEST' },
+};
+
 /** The bare slug of an app id (`team/todo` → `todo`). */
 export const bareOf = (app) => (app.includes('/') ? app.slice(app.indexOf('/') + 1) : app);
 
@@ -46,6 +56,8 @@ const livePrimary = (s) => s.status === 'active' && !s.forkedFrom && s.kind !== 
 export function judgePeerTestPreflight(input) {
   const items = [];
   const steps = [];
+  const w = WORKERS[input.env];
+  if (!w) throw new Error(`no worker names for environment '${input.env}': expected ${Object.keys(WORKERS).join(' or ')}`);
   const facts = { env: input.env, tenantId: input.tenantId, apps: input.apps, installs: {} };
   const item = (id, state, says) => items.push({ id, state, says });
   const owe = (id, says) => steps.push({ who: 'owner', id, says });
@@ -57,7 +69,7 @@ export function judgePeerTestPreflight(input) {
     item('publisher', 'unread', 'the read model status was not read');
   } else if (!s.enabled) {
     item('publisher', 'owed', `the ${input.env} control plane runs with no routing namespace bound, so its directory publishes nothing`);
-    owe('publisher', `redeploy the ${input.env} control plane from main (its config binds ROUTES to CF_KV_ROUTES_ID_TEST), then run this again`);
+    owe('publisher', `redeploy the ${input.env} control plane from main (its config binds ROUTES to ${w.kvVar}), then run this again`);
   } else {
     facts.publisher = {
       published: s.published ?? 0, outbox: s.outbox ?? 0, routable: s.routable ?? 0, refused: s.refused ?? 0,
@@ -67,7 +79,7 @@ export function judgePeerTestPreflight(input) {
     const owedEntries = p.routable + p.refused + p.verticals;
     if (owedEntries > 0 && p.published === 0) {
       item('publisher', 'owed', `on, but it has published nothing of ${owedEntries} entr${owedEntries === 1 ? 'y' : 'ies'} (outbox ${p.outbox})`);
-      owe('publisher', `read why: \`wrangler tail substrat-control-plane-${input.env} --search "route read model"\` while a request reaches the control plane (a failed namespace check or publish is logged there and retried from the alarm)`);
+      owe('publisher', `read why: \`wrangler tail ${w.controlPlane} --search "route read model"\` while a request reaches the control plane (a failed namespace check or publish is logged there and retried from the alarm)`);
     } else if (p.outbox > 0) {
       item('publisher', 'met', `on, ${p.published} published, ${p.outbox} still queued (run again to see it drain)`);
     } else if (owedEntries === 0) {
@@ -171,11 +183,12 @@ export function judgePeerTestPreflight(input) {
 
 /** The steps of the window itself, all the owner's: always printed, since the switch cannot be read. */
 function windowSteps(input, facts) {
+  const w = WORKERS[input.env];
   const [a, b] = input.apps;
   const hostOf = (app) => facts.installs[app]?.hostnames?.[0] ?? `<${bareOf(app)} hostname>`;
   return [
-    { who: 'owner', id: 'switch', says: `on the ${input.env} router: \`cd apps/router && wrangler secret put PEER_READ_MODEL --env ${input.env}\`, value \`compare\` (the directory still serves every call)` },
-    { who: 'owner', id: 'collect', says: `\`wrangler tail substrat-router-${input.env} --format json --search peer-read-model > peer.ndjson\` for the window` },
+    { who: 'owner', id: 'switch', says: `on the ${input.env} router (${w.router}): \`cd apps/router && wrangler secret put PEER_READ_MODEL${w.envFlag}\`, value \`compare\` (the directory still serves every call)` },
+    { who: 'owner', id: 'collect', says: `\`wrangler tail ${w.router} --format json --search peer-read-model > peer.ndjson\` for the window` },
     {
       who: 'owner',
       id: 'drive',
@@ -187,7 +200,7 @@ function windowSteps(input, facts) {
         `call both ways within three minutes and again after more than three, then unsuspend it the same way`,
     },
     { who: 'owner', id: 'judge', says: '`node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson` (exit 0: parity)' },
-    { who: 'owner', id: 'off', says: `\`wrangler secret delete PEER_READ_MODEL --env ${input.env}\` after the window, or leave compare on for a longer one` },
+    { who: 'owner', id: 'off', says: `\`cd apps/router && wrangler secret delete PEER_READ_MODEL${w.envFlag}\` after the window, or leave compare on for a longer one` },
   ];
 }
 

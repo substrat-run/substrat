@@ -108,3 +108,25 @@ test('a read that failed is unread, never met, and the tenant is judged too', ()
   assert.equal(stateOf(judge({ tenant: { id: T, slug: 'acme', status: 'suspended' } }), 'tenant'), 'owed');
   assert.equal(stateOf(judge({ tenant: null }), 'tenant'), 'owed');
 });
+
+test('each environment’s steps name its own workers: production is the top-level config, with no --env', () => {
+  const stuck = { status: { ...status, published: 0, outbox: 12 } };
+  const off = { status: { enabled: false } };
+  const says = (env, change) => judge({ env, ...change }).steps.map((s) => s.says).join('\n');
+  const prod = `${says('prod', stuck)}\n${says('prod', off)}`;
+  assert.match(prod, /wrangler secret put PEER_READ_MODEL`/);
+  assert.match(prod, /wrangler secret delete PEER_READ_MODEL`/);
+  assert.match(prod, /wrangler tail substrat-router --format json/);
+  assert.match(prod, /wrangler tail substrat-control-plane --search/);
+  assert.match(prod, /binds ROUTES to CF_KV_ROUTES_ID\)/);
+  assert.doesNotMatch(prod, /--env|-prod\b|-test\b|_TEST/);
+
+  const testEnv = `${says('test', stuck)}\n${says('test', off)}`;
+  assert.match(testEnv, /wrangler secret put PEER_READ_MODEL --env test`/);
+  assert.match(testEnv, /wrangler secret delete PEER_READ_MODEL --env test`/);
+  assert.match(testEnv, /wrangler tail substrat-router-test --format json/);
+  assert.match(testEnv, /wrangler tail substrat-control-plane-test --search/);
+  assert.match(testEnv, /binds ROUTES to CF_KV_ROUTES_ID_TEST\)/);
+
+  assert.throws(() => judge({ env: 'staging' }), /no worker names for environment 'staging'/);
+});

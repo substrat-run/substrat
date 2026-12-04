@@ -10,7 +10,8 @@
  * judge of the window is `apps/router/scripts/peer-read-evidence.mjs`.
  *
  *   node scripts/peer-test-preflight.mjs --tenant <id | team slug>
- *     [--env test]           the environment (default test; prod reads the same way)
+ *     [--env test|prod]      the environment (default test). Its steps name that environment's own
+ *                            workers: production is the top-level config (`substrat-router`, no `--env`)
  *     [--cp <url>]           the control plane (default: the environment's console)
  *     [--json]               print the verdict as JSON
  *
