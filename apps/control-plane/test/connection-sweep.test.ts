@@ -9,11 +9,15 @@ import { connectionId, platformActorId, tenantId, type Connection } from '@subst
 import type { ScopeHost, SweepRunInput } from '@substrat-run/kernel';
 import {
   checkConnectionSweeps,
+  checkOverdueConnectionSweeps,
+  CONNECTOR_INDEX_PAGES,
+  connectorSweepCheckOf,
   connectorSweepOwnerOf,
   connectorSweepReceiptOf,
   connectorWakeEvidenceOf,
   ownsConnectionSweep,
   sweepOwnConnection,
+  walksConnectionsThisPass,
 } from '../src/connection-sweep.js';
 
 const ACTOR = platformActorId.parse('01JZ00000000000000000000SV');
@@ -178,5 +182,64 @@ describe("the pilot's receipts in the tenant due index's evidence (#3376)", () =
       expect.objectContaining({ source: 'connector-alarm', tenantId: T, verdict: 'failed', times: 2, firstAt: at, lastAt: at + 1 }),
       expect.objectContaining({ source: 'connector-pass', tenantId: T, verdict: 'ok', times: 1 }),
     ]);
+  });
+});
+
+describe("the pass's read of the due index instead of the walk (#3376)", () => {
+  it('walks unless CONNECTOR_SWEEP_CHECK says otherwise, and under `index` only in the first quarter of an hour', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect([undefined, 'walk', ' compare ', 'index', 'indexes'].map(connectorSweepCheckOf)).toEqual(['walk', 'walk', 'compare', 'index', 'walk']);
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+    const at = (hhmm: string) => Date.parse(`2026-12-05T${hhmm}:00.000Z`);
+    expect(walksConnectionsThisPass('compare', at('10:30'))).toBe(true);
+    expect(walksConnectionsThisPass('index', at('10:00'))).toBe(true);
+    expect(walksConnectionsThisPass('index', at('10:15'))).toBe(false);
+    // A pass whose time is unknown walks.
+    expect(walksConnectionsThisPass('index', undefined)).toBe(true);
+  });
+
+  it('ensures every connection the index calls overdue, page by page, and counts what it could not reach or read', async () => {
+    const [a, b, lost] = [conn(), conn(), conn()];
+    const entry = (c: Connection) => ({ ...refOf(c), nextAt: 0, lagMs: 2 * 60 * 60_000 });
+    const answers = new Map<string, string>([[a.id, 'overdue'], [b.id, 'held']]);
+    const ensured: unknown[] = [];
+    const ns = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        ensure: async (ref: { id: string }) => {
+          ensured.push(ref);
+          const answer = answers.get(ref.id);
+          if (!answer) throw new Error('unreachable');
+          return answer;
+        },
+      }),
+    } as unknown as DurableObjectNamespace;
+    const pages = [{ connections: [entry(a)], next: 'p2' }, { connections: [entry(b), entry(lost)], next: null }];
+    const asked: (string | undefined)[] = [];
+    const index = { overdueConnections: async (q: { after?: string }) => (asked.push(q.after), pages[asked.length - 1]!) };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await checkOverdueConnectionSweeps(index, ns, 0)).toEqual({ selected: 3, held: 1, started: 0, overdue: 1, failed: 1, truncated: 0, readFailed: 0 });
+      expect(asked).toEqual([undefined, 'p2']);
+      expect(ensured).toEqual([refOf(a), refOf(b), refOf(lost)]);
+
+      // Past the pages one pass reads, the rest wait for the next; a read that fails leaves the walk to check.
+      const endless = { overdueConnections: async () => ({ connections: [], next: 'more' }) };
+      expect((await checkOverdueConnectionSweeps(endless, ns, 0)).truncated).toBe(1);
+      let reads = 0;
+      const counting = { overdueConnections: async () => ((reads += 1), { connections: [], next: 'more' }) };
+      await checkOverdueConnectionSweeps(counting, ns, 0);
+      expect(reads).toBe(CONNECTOR_INDEX_PAGES);
+      const broken = { overdueConnections: async () => Promise.reject(new Error('index down')) };
+      expect((await checkOverdueConnectionSweeps(broken, ns, 0)).readFailed).toBe(1);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
   });
 });

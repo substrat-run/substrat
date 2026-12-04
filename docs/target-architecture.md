@@ -463,6 +463,12 @@ Where the tenant due index is bound, each selected connection's outcome is kept 
 path that ran it (`connector-alarm`, `connector-pass`), and each checked pass's counts as `connector-wake`,
 read by staff at `GET /tenant-due/evidence` for 90 days. That read is the evidence the pass's walk over
 connections waits on before the due-index query replaces it.
+The due-index query is built and `switched` behind `CONNECTOR_SWEEP_CHECK` (unset by default, #3376):
+each connection's object notes when its alarm is next due in the tenant due index (rows of its own,
+never a tenant's), a connection a tenant stores is armed at that write, and the pass first reads the
+connections overdue past the hour and checks only those. Under `compare` the walk still runs on every
+pass after that read, so what it rescues is what the index missed; under `index` the walk runs once an
+hour as the fallback. Connections minted by the platform (mail-in) are armed by the walk alone.
 
 **Replaces.** One `ControlPlaneDO` that every request's route read, every tenant's rows and
 every log pass through. The `*/15` platform sweep as the thing that does the work. The daily

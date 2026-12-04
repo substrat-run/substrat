@@ -29,6 +29,16 @@
  * and each checked pass's `connector-wake-check` tally is one record (`connector-wake`). All three
  * are read by staff at `GET /tenant-due/evidence`, 90 days back. A `connector-pass` receipt for a
  * selected connection is the pass's fallback. Unset, nothing is recorded.
+ *
+ * The walk's replacement (#3376), behind a second switch, `CONNECTOR_SWEEP_CHECK`, meaningful only while
+ * the first selects connections and the tenant due index is bound. Set, each connection's object notes
+ * in the index when its alarm is next due, a connection a tenant just stored is armed at once
+ * (`onConnectionUpserted`), and every pass first reads the index's overdue connections and `ensure`s
+ * those (`connector-index`, recorded beside the receipts above):
+ * - `compare`: the walk still runs on every pass, after the index read, so what it still finds
+ *   `started` or `overdue` is what the index did not cover;
+ * - `index`: the walk runs only on the pass in the first quarter of each hour, as the fallback.
+ * Unset (`walk`), nothing notes, arms at a write or reads the index, and the pass walks as above.
  */
 import { connectionId, tenantId as tenantIdSchema, type Connection, type ConnectionId, type PlatformActorId } from '@substrat-run/contracts';
 import { runConnectorSweep, type ConnectorSweepOptions, type ConnectorSweepReport, type ScopeHost, type SweepRunInput } from '@substrat-run/kernel';
@@ -39,6 +49,7 @@ import {
   type ConnectionSweepRef,
   type ConnectionSweepRun,
   type TenantDueEvidenceEntry,
+  type TenantDueIndexDo,
 } from '@substrat-run/adapter-cloudflare';
 
 /** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
@@ -62,6 +73,27 @@ export function connectorSweepOwnerOf(raw: string | undefined, bound: boolean): 
 
 export function ownsConnectionSweep(owner: ConnectorSweepOwner, id: string): boolean {
   return owner === 'connection' || (typeof owner === 'object' && owner.connectionId === id);
+}
+
+/** How the pass finds the connections whose alarm needs it (`CONNECTOR_SWEEP_CHECK`). */
+export type ConnectorSweepCheckMode = 'walk' | 'compare' | 'index';
+
+/** `CONNECTOR_SWEEP_CHECK` → how the pass checks. An invalid setting walks, as unset does. */
+export function connectorSweepCheckOf(raw: string | undefined): ConnectorSweepCheckMode {
+  const word = (raw ?? '').trim();
+  if (word === '' || word === 'walk') return 'walk';
+  if (word === 'compare' || word === 'index') return word;
+  console.warn('CONNECTOR_SWEEP_CHECK: expected walk, compare or index; the pass walks');
+  return 'walk';
+}
+
+/**
+ * Whether this pass walks every connection. Under `index` only the pass scheduled in the first quarter
+ * of an hour does; a pass whose time is unknown walks.
+ */
+export function walksConnectionsThisPass(mode: ConnectorSweepCheckMode, scheduledTime: number | undefined): boolean {
+  if (mode !== 'index' || typeof scheduledTime !== 'number' || !Number.isFinite(scheduledTime)) return true;
+  return new Date(scheduledTime).getUTCMinutes() < 15;
 }
 
 /** What the pass's check found across one pass: the `connector-wake-check` log line. */
@@ -101,6 +133,31 @@ export function connectorSweepReceiptOf(
   };
 }
 
+/** What the pass's read of the index found and did: the `connector-index-check` log line. */
+export interface ConnectorIndexCheck {
+  /** Connections the index called overdue, each `ensure`d. */
+  selected: number;
+  held: number;
+  started: number;
+  overdue: number;
+  /** Objects that could not be reached: left to the walk. */
+  failed: number;
+  /** 1 when the index held more overdue connections than one pass reads. */
+  truncated: number;
+  /** 1 when the index could not be read: the walk is the pass's only check this time. */
+  readFailed: number;
+}
+
+export const CONNECTOR_INDEX_SOURCE = 'connector-index';
+
+/** The most pages of overdue connections one pass reads (100 a page). */
+export const CONNECTOR_INDEX_PAGES = 5;
+
+/** One pass's read of the index, as an evidence record. No key is a coverage verdict. */
+export function connectorIndexEvidenceOf(check: ConnectorIndexCheck, at: number): TenantDueEvidenceEntry {
+  return { at, source: CONNECTOR_INDEX_SOURCE, counts: { reads: 1, ...check } };
+}
+
 /** One checked pass's `connector-wake-check` tally, as an evidence record. */
 export function connectorWakeEvidenceOf(check: ConnectorWakeCheck, at: number): TenantDueEvidenceEntry {
   return { at, source: CONNECTOR_WAKE_SOURCE, counts: { checks: 1, ...check } };
@@ -111,6 +168,29 @@ export const connectionSweepRefOf = (c: Connection): ConnectionSweepRef => ({ id
 
 /** How many objects the check asks at once. */
 const CHECK_CONCURRENCY = 8;
+
+/** `ensure` each connection's object, a few at a time: what each answered, or `unreachable`. */
+async function ensureEach<T>(
+  ns: DurableObjectNamespace,
+  items: readonly T[],
+  refOf: (item: T) => ConnectionSweepRef,
+  onFound: (item: T, found: ConnectionSweepCheck | 'unreachable', err?: unknown) => void,
+): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++]!;
+      const ref = refOf(item);
+      try {
+        const stub = ns.get(ns.idFromName(connectionSweepName(ref.id))) as unknown as ConnectionSweepDo;
+        onFound(item, await stub.ensure(ref));
+      } catch (err) {
+        onFound(item, 'unreachable', err);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, items.length) }, worker));
+}
 
 /**
  * Make sure each selected live connection's object is armed. The pass sweeps live connections
@@ -128,25 +208,55 @@ export async function checkConnectionSweeps(
     if (connection.revokedAt !== null) continue;
     (ownsConnectionSweep(owner, connection.id) ? selected : sweepInPass).push(connection);
   }
-  let next = 0;
-  const worker = async () => {
-    while (next < selected.length) {
-      const c = selected[next++]!;
-      let found: ConnectionSweepCheck;
-      try {
-        const stub = ns.get(ns.idFromName(connectionSweepName(c.id))) as unknown as ConnectionSweepDo;
-        found = await stub.ensure(connectionSweepRefOf(c));
-      } catch (err) {
-        console.warn('connector wake check: the connection object could not be reached; the pass sweeps it', { connectionId: c.id, err });
-        check.fallback += 1;
-        sweepInPass.push(c);
-        continue;
-      }
+  await ensureEach(ns, selected, connectionSweepRefOf, (c, found, err) => {
+    if (found !== 'unreachable') {
       check[found] += 1;
+      return;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, selected.length) }, worker));
+    console.warn('connector wake check: the connection object could not be reached; the pass sweeps it', { connectionId: c.id, err });
+    check.fallback += 1;
+    sweepInPass.push(c);
+  });
   return { check, sweepInPass };
+}
+
+/**
+ * The pass's read of the index (#3376): the connections whose alarm was noted due more than an hour
+ * ago, at most {@link CONNECTOR_INDEX_PAGES} pages, each `ensure`d. Whatever the selection names is
+ * asked, selected by the switch or not: an object the switch no longer selects clears itself, and its
+ * row, on the alarm this arms. An object that cannot be reached is counted and left to the walk. A read
+ * that fails is counted, never thrown, so the walk after it still runs.
+ */
+export async function checkOverdueConnectionSweeps(
+  index: Pick<TenantDueIndexDo, 'overdueConnections'>,
+  ns: DurableObjectNamespace,
+  now: number,
+): Promise<ConnectorIndexCheck> {
+  const check: ConnectorIndexCheck = { selected: 0, held: 0, started: 0, overdue: 0, failed: 0, truncated: 0, readFailed: 0 };
+  let after: string | undefined;
+  for (let page = 0; page < CONNECTOR_INDEX_PAGES; page += 1) {
+    let read: Awaited<ReturnType<typeof index.overdueConnections>>;
+    try {
+      read = await index.overdueConnections({ now, ...(after !== undefined ? { after } : {}) });
+    } catch (err) {
+      console.error('connector index check: the index could not be read; the walk checks', err);
+      check.readFailed = 1;
+      return check;
+    }
+    check.selected += read.connections.length;
+    await ensureEach(ns, read.connections, (c) => ({ id: c.id, tenantId: c.tenantId, vertical: c.vertical, provider: c.provider }), (c, found, err) => {
+      if (found !== 'unreachable') {
+        check[found] += 1;
+        return;
+      }
+      console.warn('connector index check: the connection object could not be reached; the walk checks it', { connectionId: c.id, err });
+      check.failed += 1;
+    });
+    if (read.next === null) return check;
+    after = read.next;
+  }
+  check.truncated = 1;
+  return check;
 }
 
 export interface OwnConnectionSweepDeps {
