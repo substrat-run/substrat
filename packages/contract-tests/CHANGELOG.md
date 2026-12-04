@@ -1,5 +1,19 @@
 # @substrat-run/contract-tests
 
+## 0.238.0
+
+### Minor Changes
+
+- 3796955: Add `lakeSealContractSuite`: the lake's seal on a host with no wrapping key or another one, and on rows written before the seal was turned on.
+
+### Patch Changes
+
+- Updated dependencies [354b35d]
+- Updated dependencies [96a37a4]
+- Updated dependencies [1c447c8]
+  - @substrat-run/kernel@0.238.0
+  - @substrat-run/contracts@0.232.0
+
 ## 0.237.0
 
 ### Minor Changes

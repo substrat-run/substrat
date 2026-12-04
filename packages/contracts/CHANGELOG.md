@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.232.0
+
+### Minor Changes
+
+- 96a37a4: A subscription to another app's events may declare its receiver policy (`events.consumes[].delivery`: attempts, backoff, jitter, ordered). The generated AsyncAPI contract states it, and a host refuses two modules that disagree on one import. The broker does not apply it yet.
+
 ## 0.231.0
 
 ### Minor Changes
