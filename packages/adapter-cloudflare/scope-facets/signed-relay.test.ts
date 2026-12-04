@@ -9,7 +9,8 @@
  *     broker takes the message once;
  *   - any other tenant, app, scope, audience or environment, a body whose caller or target is not
  *     the signed one, a signature by another key and a replay are refused, finally, spending no
- *     nonce on a refusal it can see first;
+ *     nonce on a refusal it can see first; so is a body changed after signing, and the second of two
+ *     overlapping uses of one proof;
  *   - a call with no signature or only a version 1 one is refused for now: it throws, so the sending
  *     broker retries (a rollout out of order, the router not signing version 2 yet), never settles;
  *   - off by default, and a scope whose tenant no platform call has pinned refuses for now.
@@ -103,6 +104,11 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
     // The same proof again is a replay, spent in the supervisor's own store.
     expect(await host.relaySignedLocal(s, proof)).toEqual(FORBIDDEN);
     expect(await relayed(t)).toHaveLength(1);
+    // Two overlapping uses of one fresh proof: the nonce claim admits exactly one of them.
+    const fresh = await relayTo(t, s);
+    const answers = await Promise.all([host.relaySignedLocal(s, fresh.proof), host.relaySignedLocal(s, fresh.proof)]);
+    expect(answers).toEqual(expect.arrayContaining([{ outcome: 'accepted', duplicate: false }, FORBIDDEN]));
+    expect(await relayed(t)).toEqual([envelope, fresh.envelope]);
   });
 
   it('refuses another tenant, app, scope or audience, and a body whose caller or target is not the signed one', async () => {
@@ -121,6 +127,12 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
     for (const change of changes) {
       expect(await host.relaySignedLocal(s, (await relayTo(t, s, change)).proof), JSON.stringify(Object.keys(change))).toEqual(FORBIDDEN);
     }
+    // A signed proof whose message content is changed afterwards, its signature kept: the
+    // signature binds the body, so the lines still matching is not enough.
+    const { proof } = await relayTo(t, s);
+    const tampered = { ...proof, body: proof.body.replace('"relay.probe"', '"relay.tampered"') };
+    expect(tampered.body).not.toBe(proof.body);
+    expect(await host.relaySignedLocal(s, tampered)).toEqual(FORBIDDEN);
     expect(await relayed(t)).toEqual([]);
   });
 
