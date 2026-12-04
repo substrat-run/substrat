@@ -34,6 +34,17 @@ const authed = {
 };
 
 describe('shared control-plane worker', () => {
+  it('lets only staff read the preflight for one valid directory cut-over tenant', async () => {
+    const tenant = ulid();
+    const url = `https://cp.test/api/directory-split/cutover/${tenant}/preflight`;
+    expect((await SELF.fetch(url)).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { 'x-service-token': 'test-service-token' } })).status).toBe(403);
+    expect((await SELF.fetch('https://cp.test/api/directory-split/cutover/not-a-tenant/preflight', { headers: authed })).status).toBe(400);
+    const response = await SELF.fetch(url, { headers: authed });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+  });
+
   it('serves the tenant registry before this suite creates anything', async () => {
     const res = await SELF.fetch('https://cp.test/api/tenants', { headers: authed });
     expect(res.status).toBe(200);

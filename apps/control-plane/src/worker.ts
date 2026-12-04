@@ -4366,6 +4366,7 @@ interface DirectorySplitDirectory {
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
+  directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -6026,6 +6027,14 @@ export default {
       const after = c.req.query('after') ?? undefined;
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(await directorySplit(c.env).directoryCutoverParity({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }));
+    });
+    app.get('/api/directory-split/cutover/:tenantId/preflight', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const tenant = tenantId.safeParse(c.req.param('tenantId'));
+      if (!tenant.success) return refuse('validation_failed', 'tenantId must be a tenant id');
+      return c.json(await directorySplit(c.env).directoryCutoverPreflight(tenant.data));
     });
     app.post('/api/directory-split/cutover/:tenantId', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
