@@ -90,9 +90,10 @@ describe('scope work: rows per invocation, by origin (#3316)', () => {
   it('stamps no trigger where no due alarm can run: every scheduled point there is the cadence’s (K-69)', async () => {
     const before = pointsOf(s).length;
     const stub = env.METERED_SCOPE.get(env.METERED_SCOPE.idFromName(s)) as unknown as {
-      scheduleLastRun(operation: string): Promise<string | null>;
+      sweepFenceFacts(): Promise<{ tenant: string | null }>;
     };
-    expect(await stub.scheduleLastRun('never/ran')).toBeNull();
+    // A sweeper's own read of the scope: it reads the provisioned tenant, so it counts a row.
+    expect((await stub.sweepFenceFacts()).tenant).toBe(t);
     expect(pointsOf(s).slice(before).map((p) => [p.blobs[5], p.blobs[7]])).toEqual([['sweep', '']]);
   });
 
