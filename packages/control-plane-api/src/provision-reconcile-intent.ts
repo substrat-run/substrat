@@ -18,7 +18,7 @@
  * intent gave up is still reached.
  */
 import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
-import { platformActorId, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
 /**
@@ -57,6 +57,19 @@ export interface ProvisionReconcileIntentDeps {
 export function reconcileOnWakeEnabled(raw: string | undefined): boolean {
   const v = raw?.trim().toLowerCase();
   return !(v === 'off' || v === '0' || v === 'false');
+}
+
+/**
+ * `PROVISION_RECONCILE_WAKE_ONLY` (#3540): the one app whose installs the batched phase leaves to this
+ * handler (`runPlatformSweep`'s `provisionReconcileWakeOnly`). Unset, empty, not one vertical slug (a
+ * list included) or with this handler switched off, it is `undefined` and the phase reconciles every
+ * app as before: leaving an app to a handler that settles every ask `switched-off` would leave its
+ * installs to nobody. Unsetting it is the restore; the next pass takes the app's installs back.
+ */
+export function reconcileWakeOnlyOf(raw: string | undefined, onWakeEnabled: boolean): string | undefined {
+  if (!onWakeEnabled) return undefined;
+  const parsed = verticalSlug.safeParse(raw?.trim());
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): PlatformRequestHandler {
