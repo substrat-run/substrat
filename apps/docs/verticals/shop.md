@@ -88,9 +88,12 @@ shop's `public` service account, which the entry mints at provision and which ma
 catalogue and nothing more. The second roastery the cross-tenant beat turns away is the scenario
 test's, since a local run is one scope.
 
-Self-service sign-up is not carried: the entry's door admits someone who signs in only by the
-owner seat, an invite or a verified address, so a new visitor signing in locally would take the
-scope's open owner seat, as on a new install. The cast has no such visitor.
+Anyone else who signs in with an address their sign-in verified becomes a shopper: the entry
+declares open sign-up (`substrat.entry.signUp`), which gives a newcomer the `shopper` role and a
+customer record of their own, made by `shop/sign-up` and shared with nobody else. The cast's
+newcomer is Ny Kund (`dev|nykund`). For its first quarter hour a fresh scope's owner seat is
+still open, and the first person outside the cast to sign in takes it, as on a new install; Ny
+Kund signs up as a shopper after that.
 
 Two suites: `test/scenario.test.ts` (the oversell throw on the last-unit race, checkout mot faktura
 with a discount, frozen order lines, the invoicing underlag with provenance, lazy TTL release, the

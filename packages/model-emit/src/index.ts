@@ -31,6 +31,7 @@ export {
   type EntryConfig,
   type EntryOperationsImport,
   type EntryPeople,
+  type EntrySignUp,
   type EntrySupervisor,
   type ScopeFacetConfig,
 } from './emit-entry.js';

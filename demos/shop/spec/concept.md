@@ -290,3 +290,9 @@ stateDiagram-v2
   the entry mints at provision, holding the `public` role as the seeded browse principal did. A new
   sign-in no longer becomes a shopper with a customer of its own: the entry's door has no open
   sign-up, so that path and the persona that showed it are gone until it does.
+- 2026-12-04: Open sign-up is back, as an entry declaration (`substrat.entry.signUp`, #3378). A
+  stranger whose sign-in verified their address, and whom no binding, owner seat or invite lets in,
+  is given the `shopper` role, and the new `shop/sign-up` operation (checking `cart:checkout`) opens
+  their own customer record, on which the door gives the `customer` shape only if nobody holds it
+  there yet. No key, role or shape changed; `PERMISSIONS.md` gains the operation's row. `dev|nykund`
+  is back in the cast.

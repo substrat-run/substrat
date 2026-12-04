@@ -5,7 +5,7 @@
 
 # Conformance receipt — @substrat-run/demo-shop
 
-21 operations · 1 narrowed check · 1 conformance pair driven
+22 operations · 1 narrowed check · 1 conformance pair driven
 
 ## 1. Kernel-enforced properties
 
@@ -61,7 +61,7 @@ as an assessment rather than as silence.
 
 | Kind | Count | Operations |
 | --- | --- | --- |
-| Node-level check | 18 | `shop/add-to-cart`, `shop/add-variant`, `shop/cart`, `shop/catalog`, `shop/checkout`, `shop/close-order`, `shop/create-cart`, `shop/create-customer`, `shop/create-discount`, `shop/create-product`, `shop/fulfil-order`, `shop/orders`, `shop/publish-product`, `shop/quote`, `shop/remove-line`, `shop/set-line-qty`, `shop/set-stock`, `shop/stock-overview` |
+| Node-level check | 19 | `shop/add-to-cart`, `shop/add-variant`, `shop/cart`, `shop/catalog`, `shop/checkout`, `shop/close-order`, `shop/create-cart`, `shop/create-customer`, `shop/create-discount`, `shop/create-product`, `shop/fulfil-order`, `shop/orders`, `shop/publish-product`, `shop/quote`, `shop/remove-line`, `shop/set-line-qty`, `shop/set-stock`, `shop/sign-up`, `shop/stock-overview` |
 | Per-entity proof walk (`narrows`) | 2 | `shop/my-customer`, `shop/portal-orders` |
 
 ## 5. Not covered by this artifact

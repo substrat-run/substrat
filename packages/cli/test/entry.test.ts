@@ -216,6 +216,32 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).refreshTokens).toBe(true);
   });
 
+  const declareSignUp = (signUp: unknown, ops = `'desk/join': { input: { shape: { displayName: 1 } } }, 'desk/sign-up': {}`) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.signUp = signUp;
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'spec/model.ts', `export const deskOperations = { ${ops} };\n`);
+  };
+
+  it('passes an open sign-up to the emitter (#3378)', async () => {
+    declareSignUp({ role: 'member', record: 'desk/sign-up' });
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', record: 'desk/sign-up' });
+  });
+
+  it.each<[string, unknown, string | undefined, RegExp]>([
+    ['no role', { record: 'desk/sign-up' }, undefined, /names the role a newcomer is given/],
+    ['a role the provision module does not define', { role: 'guest' }, undefined, /gives 'guest', which no role/],
+    ["the owner's role", { role: 'admin' }, undefined, /owner's role 'admin'/],
+    ['a record operation nobody declares', { role: 'member', record: 'desk/enrol' }, undefined, /names 'desk\/enrol', which/],
+    ['a record operation taking input', { role: 'member', record: 'desk/sign-up' }, `'desk/join': { input: { shape: { displayName: 1 } } }, 'desk/sign-up': { input: { shape: { name: 1 } } }`, /takes \{ name \}/],
+  ])('sign-up (#3378): refuses %s', async (_label, signUp, ops, refusal) => {
+    declareSignUp(signUp, ops);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
   const declareScopes = (patch: (s: Record<string, any>) => void) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     pkg.substrat.slug = 'desk';

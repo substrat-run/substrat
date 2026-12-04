@@ -90,6 +90,7 @@ shapes.
 | `shop/remove-line` | `cart:checkout` | the scope | `@substrat-run/demo-shop` |
 | `shop/set-line-qty` | `cart:checkout` | the scope | `@substrat-run/demo-shop` |
 | `shop/set-stock` | `stock:manage` | the scope | `@substrat-run/demo-shop` |
+| `shop/sign-up` | `cart:checkout` | the scope | `@substrat-run/demo-shop` |
 | `shop/stock-overview` | `stock:manage` | the scope | `@substrat-run/demo-shop` |
 
 ## 6. Not covered by this artifact

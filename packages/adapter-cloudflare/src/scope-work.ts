@@ -85,7 +85,7 @@ export const SCOPE_WORK_ORIGINS = {
   ],
   permissions: [
     'writeTuple', 'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'grantEntityShape',
-    'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor',
+    'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld', 'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor',
     'revokeTuple', 'revokeTupleAndAuditIntent', 'setPermissionSource', 'applyProjection', 'applyProjectionReply',
     'applyJudgedProjectionReply', 'canAssignFor', 'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor',
     'changeScopeRoleBoundedFor', 'revokeScopeRolesBoundedFor', 'reservedRoleRefusalFor', 'reservedRoleRefusalHere',

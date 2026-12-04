@@ -4,7 +4,8 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src", "test", "vitest.config.ts"],
-  // The entry and the modules it mounts compile against workerd's types (tsconfig.worker.json).
-  "exclude": ["src/worker.generated.ts", "src/entry-routes.ts", "src/door.ts"]
+  "include": ["src", "test", "vitest.config.ts", "vitest.workers.config.ts"],
+  // The entry and the modules it mounts compile against workerd's types (tsconfig.worker.json), and
+  // test/workerd runs inside workerd, not node — its own project (tsconfig.workerd-test.json).
+  "exclude": ["src/worker.generated.ts", "src/entry-routes.ts", "src/door.ts", "test/workerd"]
 }

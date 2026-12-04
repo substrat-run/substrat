@@ -812,6 +812,109 @@ describe('service accounts', () => {
   });
 });
 
+describe('open sign-up (#3378)', () => {
+  const customer = { entityType: 'customer', entityId: ulid() };
+
+  /** A door over a directory that knows nobody and holds no invite, opening sign-up as `shopper`. */
+  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean } = {}) {
+    const calls: string[] = [];
+    const stub = { tenantId: node.tenantId, scopeId: node.scopeId, invoke: vi.fn() };
+    const directory = {
+      resolvePrincipal: vi.fn(async () => null),
+      claimOwnerByAddress: vi.fn(async () => null),
+      openInviteFor: vi.fn(async () => (over.invite ? { principal: ann, capabilityId: capabilityId.parse(ulid()) } : null)),
+      admitInvite: vi.fn(async (_scope: string, _sub: string, _id: string, principal: string) => principal),
+      bindNewcomer: vi.fn(async (_scope: string, _sub: string, principal: string) => {
+        calls.push('bind');
+        return over.winner ?? principal;
+      }),
+    };
+    const host = {
+      getScope: vi.fn(async () => stub),
+      grantSelfShapesLocal: vi.fn(async () => []),
+      exchangeBecomeLinkById: vi.fn(async () => ({ kind: 'principal', capabilityId: ulid(), principal: ann })),
+      assignScopeRole: vi.fn(async (_scope: string, _principal: string, role: string, by: string) => { calls.push(`seat ${role} as ${by}`); }),
+      revokeScopeRole: vi.fn(async (_scope: string, _principal: string, role: string) => { calls.push(`unseat ${role}`); return true; }),
+      grantSignUpShapesLocal: vi.fn(async () => { calls.push('shapes'); return !over.held; }),
+    };
+    const record = vi.fn(async () => { calls.push('record'); return customer; });
+    const built = workerDoor<object>({
+      directory: () => directory as never,
+      nodeFor: () => node,
+      hostFor: () => host as never,
+      envSpec: [],
+      signUp: { role: 'shopper', ...(over.record === false ? {} : { record }) },
+    });
+    const app = new Hono<{ Bindings: object }>();
+    app.get('/', async (c) => {
+      await built.scope(c);
+      return c.text('in');
+    });
+    return { app, calls, directory, host, record };
+  }
+  const quiet = () => [vi.spyOn(console, 'log').mockImplementation(() => {}), vi.spyOn(console, 'error').mockImplementation(() => {})];
+
+  it('seats a newcomer as a person, makes their record as them, gives its shapes, then binds them', async () => {
+    subject = signedIn({ sub: 'nykund', email: 'Ny@Kund.example' });
+    const { app, calls, host, record } = signingUp();
+    const logs = quiet();
+    expect((await app.request('/')).status).toBe(200);
+    for (const l of logs) l.mockRestore();
+    expect(calls).toEqual(['seat shopper as person', 'record', 'shapes', 'bind']);
+    const newcomer = host.assignScopeRole.mock.calls[0]![1];
+    expect(host.getScope).toHaveBeenNthCalledWith(1, newcomer, node.tenantId, node.scopeId, { verifiedEmail: 'Ny@Kund.example' });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(host.grantSignUpShapesLocal).toHaveBeenCalledWith(node.scopeId, newcomer, customer);
+    expect(host.getScope).toHaveBeenLastCalledWith(newcomer, node.tenantId, node.scopeId, { verifiedEmail: 'Ny@Kund.example' });
+  });
+
+  it.each([
+    ['an address the issuer did not verify', { emailVerified: false }, {}, []],
+    ['a record somebody already holds a shape on', {}, { held: true }, ['seat shopper as person', 'record', 'shapes', 'unseat shopper']],
+  ])('admits nobody for %s, and takes back any role it gave', async (_label, who, over, steps) => {
+    subject = signedIn({ sub: 'nykund', ...who });
+    const { app, calls } = signingUp(over);
+    const logs = quiet();
+    expect((await app.request('/')).status).toBe(401);
+    for (const l of logs) l.mockRestore();
+    expect(calls).toEqual(steps);
+  });
+
+  it('a first request that loses the binding to a concurrent one is the winner, and its own role is taken back', async () => {
+    subject = signedIn({ sub: 'nykund' });
+    const winner = principalId.parse(ulid());
+    const { app, calls, host } = signingUp({ winner, record: false });
+    expect((await app.request('/')).status).toBe(200);
+    expect(calls).toEqual(['seat shopper as person', 'bind', 'unseat shopper']);
+    expect(host.getScope).toHaveBeenCalledWith(winner, node.tenantId, node.scopeId, expect.anything());
+  });
+
+  it('an invite naming the address admits first: nobody signs up', async () => {
+    subject = signedIn({ sub: 'cleo' });
+    const { app, calls } = signingUp({ invite: true });
+    const logs = quiet();
+    expect((await app.request('/')).status).toBe(200);
+    for (const l of logs) l.mockRestore();
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['with `people`', { people: { master: 'todo', resolveOperation: 'todo/resolve-person', roles: () => [], delegations: [] } }],
+    ["giving a service account's role", { services: { roles: ['shopper'], record: 'shop:services' } }],
+  ])('refuses to open sign-up %s', (_label, extra) => {
+    expect(() =>
+      workerDoor<object>({
+        directory: () => ({}) as never,
+        nodeFor: () => node,
+        hostFor: () => ({}) as never,
+        envSpec: [],
+        signUp: { role: 'shopper' },
+        ...extra,
+      }),
+    ).toThrow(/signUp/);
+  });
+});
+
 describe("the owner claim's options (#3524)", () => {
   it('names the claimed thing, and runs onClaimed as the owner just seated', async () => {
     const stub = { invoke: vi.fn() };

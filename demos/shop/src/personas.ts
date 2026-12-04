@@ -20,11 +20,12 @@ export const PERSONAS: DevPersona[] = [
   { sub: 'dev|gustav', name: 'Gustav (lager)', email: 'gustav@kallkalla.se', note: 'warehouse · lager och plock' },
   { sub: 'dev|elin', name: 'Elin – Café Pascal', email: 'elin@cafepascal.se', note: 'kund · ser bara sina egna ordrar' },
   { sub: 'dev|otto', name: 'Otto – Kontoret', email: 'otto@kontoret.se', note: 'kund · ser bara sina egna ordrar' },
+  // Deliberately absent from `PERSONA_PRINCIPALS` below and from the world's seating: picking Ny
+  // Kund is a stranger signing in, whom the entry's open sign-up admits as a shopper with a customer
+  // record of their own (`substrat.entry.signUp`, #3378). On a fresh local run the scope's owner
+  // seat is still open for its first quarter hour, and a stranger signing in then takes that instead.
+  { sub: 'dev|nykund', name: 'Ny Kund', email: 'ny@exempel.se', note: 'ny besökare · registrerar sig som kund' },
 ];
-
-// No self-service shopper persona: the generated entry's door admits a signed-in stranger only
-// by the owner seat, an invite or a verified address, so a new visitor signing in would take the
-// open owner seat rather than become a shopper. Open sign-up is not carried yet (#3378).
 
 /** Which seeded principal each persona IS — the key into `ShopWorld`. */
 export const PERSONA_PRINCIPALS: Record<string, 'astrid' | 'gustav' | 'elin' | 'otto'> = {

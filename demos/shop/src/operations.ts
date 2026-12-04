@@ -258,6 +258,13 @@ export const shopOperations = defineOperations(shopEntities, SHOP_PERMISSIONS)({
     },
     output: customerView.nullable(),
   },
+  'shop/sign-up': {
+    summary: "Open the caller's own customer record: what open sign-up runs for a newcomer",
+    // A shopper's key: the record is theirs to buy as, and the door gives them its `customer`
+    // shape only where nobody holds it yet (#3378). Making any other customer stays `customer:manage`.
+    permission: 'cart:checkout',
+    output: z.object({ entityType: z.literal('customer'), entityId: z.string() }),
+  },
   'shop/fulfil-order': {
     summary: 'Advance an order to fulfilled',
     permission: 'order:fulfil',

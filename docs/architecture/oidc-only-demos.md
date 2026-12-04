@@ -87,11 +87,15 @@ row. One provider constant on both sides is what fixes it. The provider is now n
 the POOL (`oidc:<slug>`) rather than for whatever issuer currently fills it — a string
 carrying the issuer's name orphans every link in the directory the day the issuer changes.
 
-**Since #3378 the binding half is gone.** Shop runs on a generated worker entry, whose door
-admits a signed-in stranger only by the owner seat, an invite or a verified address: there is no
-open sign-up for it to bind. `dev|nykund` and the TOFU adapter were removed with the node server,
-since a new visitor signing in locally would take the open owner seat. The anonymous browse
-principal stays, as a service account (`generated-entry.md`).
+**Since #3378 the binding half is the door's.** Shop runs on a generated worker entry, and the
+TOFU adapter went with the node server. Its entry declares open sign-up instead
+(`substrat.entry.signUp`, `generated-entry.md`): a stranger whose issuer verified their address,
+and whom no binding, owner seat or invite lets in, is given a new principal holding `shopper`,
+`shop/sign-up` opens their customer record as them, the `customer` shape is given on it only if
+nobody holds it there, and the identity is bound, first write wins. The address must be verified,
+so a sign-in that asserts any address it likes opens nothing. `dev|nykund` is back in the cast,
+still absent from `PERSONA_PRINCIPALS`; on a fresh local run the owner seat is open for its first
+quarter hour and a stranger signing in then takes it, so Ny Kund signs up after that. The anonymous browse principal stays, as a service account.
 
 ## Handlebar, added later — the deferral resolved
 

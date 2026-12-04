@@ -124,6 +124,14 @@ export interface EntryConfig {
    */
   readonly refreshTokens?: boolean;
   /**
+   * Open sign-up (#3378, `substrat.entry.signUp`): someone signed in whom neither the owner seat nor
+   * an invite admits, with a verified address, is admitted holding `role`, and `record`, the
+   * vertical's operation run once as them with no input, answers the record made for them, on which
+   * the door gives the declared bootstrap shapes nobody holds yet. Absent, nobody is admitted so.
+   * Written by the entry alone: a door module may not set it.
+   */
+  readonly signUp?: EntrySignUp;
+  /**
    * Serve the scopes through the platform's supervisor (#3466, Track B, `substrat.entry.scopes:
    * "supervised"`): `ScopeDO` is `defineScopeSupervisorDO`, and the scope class over the provision
    * module's `MODULES` runs as its facet, loaded from the bundle the upload carries as `SCOPE_FACET`
@@ -138,6 +146,14 @@ export interface EntryConfig {
 export interface EntrySupervisor {
   /** The app's slug (`substrat.slug`): the last part of the facet's isolate id when the env names none. */
   readonly app: string;
+}
+
+/** An open sign-up, as `renderEntry` writes it into the door (#3378). */
+export interface EntrySignUp {
+  /** The role a newcomer is given: one of `ROLES`, never the owner seat's. */
+  readonly role: string;
+  /** The operation run once as the newcomer, with no input, answering the record made for them. */
+  readonly record?: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -203,6 +219,13 @@ export function renderEntry(config: EntryConfig): string {
       fail(`people: ttlSeconds ${ttl} is not a whole number of seconds from 0 to ${PEOPLE_TTL_SECONDS} (K-63)`);
     }
     if (config.join !== undefined) fail('people: a vertical that takes its people from another app owns none, so it declares no join');
+  }
+  const signUp = config.signUp;
+  if (signUp !== undefined) {
+    if (!signUp.role) fail('signUp: name the role a newcomer is given');
+    if (signUp.role === config.ownerRole) fail(`signUp: '${signUp.role}' is the owner seat's role; a newcomer never takes it`);
+    if (signUp.record !== undefined && !OPERATION.test(signUp.record)) fail(`signUp: "${signUp.record}" is not an operation name (<namespace>/<name>)`);
+    if (people !== undefined) fail('signUp: a vertical that takes its people from another app owns none, so it opens no sign-up');
   }
   const supervisor = config.supervisor;
   if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not a vertical slug`);
@@ -351,7 +374,8 @@ export function renderEntry(config: EntryConfig): string {
     // `people` and `refreshTokens` are the entry's to write from the declaration, never the module's.
     // A dependent owns no people (#3161), so its module may name no invite and no member verb either:
     // a compile error here, rather than `workerDoor` throwing as the worker starts.
-    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'refreshTokens'];
+    // `signUp` too (#3378): who may let themselves in is the reviewed declaration's to say, never a module's.
+    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'refreshTokens', 'signUp'];
     if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
     line('/** What this vertical\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
@@ -423,6 +447,12 @@ export function renderEntry(config: EntryConfig): string {
     line('    // What the master may do here for a person, as this version declares it: the token is capped to it.');
     line('    delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
     line('  },');
+  }
+  if (signUp !== undefined) {
+    line('  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in');
+    line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
+    const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
+    line(`  signUp: { role: ${lit(signUp.role)}${record} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');

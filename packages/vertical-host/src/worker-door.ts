@@ -25,6 +25,12 @@
  * on their first request (`admitByAddress`), and then arrives as anyone does. No link is involved:
  * the address is the proof, as strong as the issuer's `email_verified`.
  *
+ * A vertical may open sign-up (#3378): it names `signUp` with a role, and someone signed in whom
+ * neither the owner seat nor an invite admits, and whose issuer verified their address, is given
+ * that role as a new principal. With `record`, the vertical's own operation then runs once as them
+ * and answers a record it made for them, and the door gives them the shapes declared on its type,
+ * only if nobody holds them there yet. Off unless named: a vertical that names none admits nobody so.
+ *
  * And, when the worker names its `invites`, it mounts the two routes that make one:
  *
  *   POST /api/member-invites                     { email, roleKey } → 201 { principal, email, roleKey, expiresAt }
@@ -61,6 +67,7 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import {
   PEER_CLIENT_OPERATION,
+  entityRef,
   errorCodeOf,
   peerClientAnswer,
   principalId,
@@ -146,7 +153,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -264,11 +271,47 @@ export interface WorkerDoorDeps<E extends object> {
    */
   admitByAddress?: false;
   /**
+   * Open sign-up (#3378): someone signed in and bound to nobody here, whom neither the owner seat
+   * nor an invite admits, and whose issuer verified their address, is admitted as a new principal
+   * holding `role` alone. Off unless named. Not with `people`: a dependent owns no people.
+   */
+  signUp?: DoorSignUp;
+  /**
    * Mount vertical-auth's unbind route (#1686) over this door, for a vertical that binds a person
    * to a record through an invite: `POST /api/bindings/:entityType/:entityId/unbind`, for any
    * signed-in caller, bounded by the scope (`unbindEntityHolderBounded`).
    */
   unbind?: true;
+}
+
+/**
+ * A vertical's open sign-up (#3378): the role a newcomer is given and, optionally, the record made
+ * for them.
+ *
+ * The role is seated through a person's door, so one holding a key reserved to a system principal
+ * is refused (#2430). It may be neither a service account's role nor, as the entry's renderer
+ * holds, the owner seat's.
+ *
+ * `record` is the vertical's own operation, run once as the newcomer before anyone is bound to
+ * them, answering the record it made for them (a shop's customer). The door then gives them every
+ * shape the host's `permissions` declare `bootstrap` on that record's type, other than a `'self'`
+ * one, and only where nobody holds that shape's marker or a key of it, live or tombstoned
+ * (`grantSignUpShapesLocal`): an operation that answers somebody else's record gives the newcomer
+ * nothing there, and they are refused. A throw from the operation is the request's answer, and
+ * nothing is bound, so their next request tries again as a new principal. The first binding wins
+ * a race between two first requests; the other's role is taken back, and a record its operation
+ * made stays, held by a principal nobody is bound to.
+ */
+export interface DoorSignUp {
+  /** The role a newcomer is given: one of the vertical's `ROLES`. */
+  role: string;
+  /** The vertical's operation, run once as the newcomer, answering the record made for them. */
+  record?: (scope: ScopeStub) => Promise<unknown>;
+}
+
+/** The host verb a sign-up with a `record` gives its shapes with (#3378). `CloudflareScopeHost` has it. */
+export interface SignUpHost {
+  grantSignUpShapesLocal?(scopeId: ScopeId, principal: PrincipalId, entity: EntityRef): Promise<boolean>;
 }
 
 /** A vertical's service accounts (#3524): the roles, and where their principals are recorded. */
@@ -523,6 +566,12 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.people && (deps.invites || deps.inviteLinks || deps.members || deps.join)) {
     throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks`, `members` nor `join`');
   }
+  if (deps.people && deps.signUp) {
+    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it opens no `signUp`');
+  }
+  if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
+    throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);
+  }
   const people = deps.people;
 
   /** `delegation` admits a delegated token on the `peer` channel only: the dependent's call door. */
@@ -684,6 +733,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       principal = deps.admitByAddress === false
         ? await directory.claimOwnerByAddress(node.scopeId, subject.sub, verifiedEmailOf(subject))
         : await admit(env, node, directory, subject);
+      if (!principal && deps.signUp) principal = await signUp(env, node, directory, subject, deps.signUp);
     }
     return { node, subject, principal, identity: instance.identity, instance, place };
   };
@@ -715,6 +765,45 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     }
     // Only a refused exchange or bind can mean a racing request bound them meanwhile.
     return contested ? directory.resolvePrincipal(node.scopeId, subject.sub) : null;
+  };
+
+  /**
+   * Open sign-up (#3378): someone signed in whom nothing else admitted, with a verified address, as
+   * a new principal holding `open.role`, then the record `open.record` makes for them, then bound.
+   * Bound last, so a refusal or a throw on the way leaves nobody signed in as a half-made newcomer;
+   * the role given on the way is taken back. Null for an unverified address and for a record
+   * somebody already holds a shape on.
+   */
+  const signUp = async (env: E, node: DoorNode, directory: IdentityStub, subject: AuthSubject, open: DoorSignUp): Promise<string | null> => {
+    if (verifiedEmailOf(subject) === null) return null;
+    const host = deps.hostFor(env);
+    const { assignScopeRole, revokeScopeRole, grantSignUpShapesLocal } = host;
+    if (!assignScopeRole || !revokeScopeRole || (open.record && !grantSignUpShapesLocal)) {
+      throw substratError('unavailable', 'this scope host cannot seat a newcomer — redeploy it');
+    }
+    const newcomer = principalId.parse(ulid());
+    let admitted = false;
+    try {
+      // A person's door, so a role holding a key reserved to a system principal is refused (#2430).
+      await assignScopeRole.call(host, node.scopeId, newcomer, open.role, 'person');
+      if (open.record) {
+        const record = entityRef.parse(await open.record(await scopeFor(env, node, newcomer, subject)));
+        if (!(await grantSignUpShapesLocal!.call(host, node.scopeId, newcomer, record))) {
+          console.error(JSON.stringify({ host: 'door-sign-up-record-held', ...node, entityType: record.entityType, entityId: record.entityId }));
+          return null;
+        }
+      }
+      const bound = await directory.bindNewcomer(node.scopeId, subject.sub, newcomer);
+      admitted = bound === newcomer;
+      if (admitted) console.log(JSON.stringify({ host: 'door-signed-up', ...node, principal: newcomer, role: open.role }));
+      return bound;
+    } finally {
+      if (!admitted) {
+        await revokeScopeRole.call(host, node.scopeId, newcomer, open.role).catch((err: unknown) =>
+          console.error(JSON.stringify({ host: 'door-sign-up-unwind-failed', ...node, principal: newcomer, message: err instanceof Error ? err.message : String(err) })),
+        );
+      }
+    }
   };
 
   /** The caller, bound here, with their stub — 401 for nobody. */
