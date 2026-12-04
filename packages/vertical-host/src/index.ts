@@ -239,8 +239,12 @@ import {
   BROKER_DEAD_LETTERS_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
   BROKER_DEAD_LETTER_DISCARD_PATH,
+  BROKER_QUEUE_PATH,
   brokerDeadLetterActionRequest,
   brokerDeadLettersRequest,
+  brokerQueueRequest,
+  queueOnTheWire,
+  queueView,
   environmentName,
   deadLetterView,
   relayAnswer,
@@ -1424,6 +1428,8 @@ export interface DeploymentBroker {
   >;
   resend?(messageId: string, receiver?: string): Promise<number>;
   discard?(messageId: string, receiver?: string): Promise<number>;
+  /** #3877: what the broker still owes each receiver. A broker built before it has none, and the door answers 501. */
+  queue?(opts: { receiver?: string; limit?: number; content?: boolean }): Promise<Parameters<typeof queueOnTheWire>[0]>;
 }
 
 export interface PlatformSurfaceDeps<Env> {
@@ -2853,6 +2859,22 @@ export function mountPlatformSurface<Env extends object>(
         ...(body.content ? { lastError: r.lastError, ...(r.body === undefined ? {} : { body: r.body }) } : {}),
       }));
     return externalJson(c, deadLetterView({ entries }, body.content));
+  });
+
+  // #3877: the broker's queue, read by the platform: each receiver's share and pause, and the oldest
+  // pending deliveries with why each waits. Content as the dead letter's door: only when the control
+  // plane says so, and otherwise left behind here. 404 with no broker; 501 for one built before.
+  app.post(BROKER_QUEUE_PATH, async (c) => {
+    const body = brokerQueueRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId, body.environment);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    if (!broker.queue) return refuseStatus(c, 501, "this deployment's broker cannot list its queue (#3877) — redeploy it");
+    const read = await broker.queue({
+      ...(body.receiver ? { receiver: body.receiver } : {}),
+      ...(body.limit ? { limit: body.limit } : {}),
+      content: body.content,
+    });
+    return externalJson(c, queueView(queueOnTheWire(read, body.tenantId, body.content), body.content));
   });
 
   app.post(BROKER_DEAD_LETTER_RESEND_PATH, async (c) => brokerDeadLetterMove(c, 'resend'));

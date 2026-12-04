@@ -3,6 +3,7 @@ import type {
   BrokerDeadLetterActionAnswer,
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
+  BrokerQueuePage,
   AdminAction,
   AdminLogEntry,
   BuilderTurnDetail,
@@ -499,6 +500,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // nothing here can ask for more. A plane predating the route, or an app running no broker, is a 404.
   brokerDeadLetters = (t: TenantId, s: ScopeId): Promise<BrokerDeadLettersPage> =>
     this.call(`/tenants/${t}/scopes/${s}/broker/dead-letters`);
+  // #3877: the same broker's queue: each receiver's share and pause, the oldest pending deliveries, no content.
+  brokerQueue = (t: TenantId, s: ScopeId): Promise<BrokerQueuePage> => this.call(`/tenants/${t}/scopes/${s}/broker/queue`);
   // …resend or discard one, audited on the admin log under the staff actor.
   moveBrokerDeadLetter = (
     t: TenantId,

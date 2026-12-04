@@ -87,6 +87,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listCapabilities: [(c) => c.listCapabilities(T as never, S as never, { includeRevoked: true, limit: 5 }), 'GET', `/tenants/${T}/scopes/${S}/capabilities?includeRevoked=true&limit=5`],
   revokeCapability: [(c) => c.revokeCapability(T as never, S as never, 'C' as never), 'POST', `/tenants/${T}/scopes/${S}/capabilities/C/revoke`],
   brokerDeadLetters: [(c) => c.brokerDeadLetters(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/broker/dead-letters`],
+  brokerQueue: [(c) => c.brokerQueue(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/broker/queue`],
   moveBrokerDeadLetter: [(c) => c.moveBrokerDeadLetter(T as never, S as never, 'resend', { messageId: 'm1' }), 'POST', `/tenants/${T}/scopes/${S}/broker/dead-letters/resend`, { messageId: 'm1' }],
   systemGrantsStatus: [(c) => c.systemGrantsStatus(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/system-grants`],
   switchScheduleOff: [(c) => c.switchScheduleOff(T as never, S as never, 'm' as never, 'why'), 'DELETE', `/tenants/${T}/scopes/${S}/system-grants`, { moduleId: 'm', reason: 'why' }],

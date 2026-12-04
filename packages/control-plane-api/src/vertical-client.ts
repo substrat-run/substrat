@@ -1,5 +1,7 @@
 import {
   BROKER_DEAD_LETTERS_PATH,
+  BROKER_QUEUE_PATH,
+  type BrokerQueueQuery,
   BROKER_DEAD_LETTER_DISCARD_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
   brokerDeadLetterActionAnswer,
@@ -1865,6 +1867,24 @@ export class VerticalClient {
         BROKER_DEAD_LETTERS_PATH,
         { tenantId, ...(environment ? { environment } : {}), ...query, content },
         'broker-dead-letters',
+      );
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * #3877: the app's delivery-broker queue for one tenant, raw: the caller passes it through
+   * `queueView`, where the content rule is applied. Null when the deployment runs no broker (404).
+   * `environment` as `brokerDeadLetters`'.
+   */
+  async brokerQueue(tenantId: TenantId, query: BrokerQueueQuery, content: boolean, environment?: string): Promise<unknown | null> {
+    try {
+      return await this.postInternal<unknown>(
+        BROKER_QUEUE_PATH,
+        { tenantId, ...(environment ? { environment } : {}), ...query, content },
+        'broker-queue',
       );
     } catch (err) {
       if (err instanceof ControlPlaneError && err.status === 404) return null;

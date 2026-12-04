@@ -1012,7 +1012,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters',
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
@@ -1188,6 +1188,14 @@ export const delegatedReadRecord = z.union([
   // reader was given content, which only the tenant's own credential is.
   z.object({
     method: z.literal('brokerDeadLetters'),
+    tenantId,
+    scopeId,
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
+  // #3877: a read of an app's delivery-broker queue, through one of its instances, as the dead letter's.
+  z.object({
+    method: z.literal('brokerQueue'),
     tenantId,
     scopeId,
     params: z.unknown(),

@@ -794,6 +794,7 @@ export {
 export {
   advanceMarks,
   BROKER_HELD_RETENTION_MS,
+  BROKER_QUEUE_DEFAULT_LIMIT,
   BrokerStore,
   brokerIdsOf,
   brokerName,
@@ -812,6 +813,7 @@ export type {
   BrokerStoreOptions,
   BrokerSubscriptionSpec,
   DeadLetter,
+  BrokerQueue,
   BrokerStats,
   DeliveryBroker,
   DeliveryObserver,
@@ -821,6 +823,9 @@ export type {
   FailureOutcome,
   HandOffAnswer,
   HandoffMarks,
+  QueuedDelivery,
+  QueuedWait,
+  ReceiverQueue,
   SenderDeliveryIndex,
 } from './delivery-broker.js';
 // #3484: a subject's erasure reaching a delivery broker's stored messages.

@@ -30,6 +30,7 @@ deliveryPolicyContractSuite('adapter-sqlite', async (deliver) => {
         handOff: (messages) => b.handOff(messages),
         deliverDue: () => b.deliverDue(),
         deadLetters: async (opts) => b.deadLetters(opts),
+        queue: async (opts) => b.queue(opts),
         resend: async (id, receiver) => b.resend(id, receiver),
         discard: async (id, receiver) => b.discard(id, receiver),
       };

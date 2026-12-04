@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -2244,6 +2244,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // discarded. The dashboard checks who inside the tenant may (its dead-letter permission) first.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/dead-letters$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/dead-letters\/(?:resend|discard)$/, pin: 'path' },
+  // #3877: the same broker's queue, read WITH content on this credential, behind the same permission.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/broker\/queue$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/denials$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/denials\/summary$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/effects$/, pin: 'path' },
@@ -7793,6 +7795,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       scopeId,
       params: { content, ...(environment ? { environment } : {}), ...(query.data.receiver ? { receiver: query.data.receiver } : {}) },
       resultCount: page.entries.length,
+    });
+    return c.json(page);
+  });
+
+  // #3877 (K-74): the app's delivery-broker queue, through one of its instances: what the broker still
+  // owes each receiver, each receiver's pause, and the oldest pending deliveries with why each waits.
+  // The dead letter's rule, decided here the same way: content (each waiting message's row and the
+  // receiver's last error) for the tenant's own credential only; staff get the rest, the deployment
+  // is asked without it, and `queueView` strips it again. The read leaves an access row.
+  app.get('/tenants/:tenantId/scopes/:scopeId/broker/queue', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const query = brokerQueueQuery.safeParse(c.req.query());
+    if (!query.success) return refuse(c, 'validation_failed', 'the query takes `receiver` and `limit` (1 to 200) only');
+    const principal = c.get('principal');
+    const content = principal.kind === 'tenant' && principal.tenantId === tenantId;
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+    const environment = await brokerEnvironmentOf(c.var.admin, c.get('actor'), scope);
+    let answer: unknown;
+    try {
+      answer = await vertical.brokerQueue(tenantId, query.data, content, environment);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74), so nothing of it is queued there');
+    const page = queueView(answer, content, environment ?? PRODUCTION_ENVIRONMENT);
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'brokerQueue',
+      tenantId,
+      scopeId,
+      params: { content, ...(environment ? { environment } : {}), ...(query.data.receiver ? { receiver: query.data.receiver } : {}) },
+      resultCount: page.deliveries.length,
     });
     return c.json(page);
   });

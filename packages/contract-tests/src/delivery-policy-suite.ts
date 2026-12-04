@@ -16,6 +16,7 @@ import {
   DeliveryFailure,
   ulid,
   type BrokerMessage,
+  type BrokerQueue,
   type BrokerSubscriptionSpec,
   type BrokerTiming,
   type DeadLetter,
@@ -52,6 +53,8 @@ export interface PolicyBroker {
   /** One delivery pass at the fixture's clock. */
   deliverDue(): Promise<DeliveryPass>;
   deadLetters(opts?: { receiver?: string; content?: boolean }): Promise<DeadLetter[]>;
+  /** #3877: the queue still owed, read at the fixture's clock. */
+  queue(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<BrokerQueue>;
   resend(messageId: string, receiver?: string): Promise<number>;
   discard(messageId: string, receiver?: string): Promise<number>;
 }
@@ -113,6 +116,60 @@ export function deliveryPolicyContractSuite(
         attempts: (receiver: string, id?: string) => mine(receiver).filter((t) => id === undefined || t.id === id).length,
       };
     };
+
+    it('the queue says, per receiver and per delivery, what is owed and why it waits: due, ordering, retry, paused, and behind a dead head (#3877)', async () => {
+      const { broker, message, answers } = await fresh();
+      const [k17a, k17b, free1, free2] = [message('17'), message('17'), message(), message()];
+      answers((receiver, m) => {
+        if (receiver === 'plain') throw new DeliveryFailure('receiver down', { status: 503 });
+        if (m.id === k17a.id) throw new DeliveryFailure('boom', { status: 500 });
+      });
+      await broker.handOff([k17a, k17b, free1, free2]);
+      const t0 = fixture.now();
+
+      // Before any pass: everything is due but key 17's second message, which waits on its head.
+      const before = await broker.queue({ receiver: 'ordered' });
+      expect(before.deliveries.map((d) => [d.messageId, d.wait])).toEqual([
+        [k17a.id, 'due'], [k17b.id, 'ordering'], [free1.id, 'due'], [free2.id, 'due'],
+      ]);
+
+      // One pass: `ordered` takes the free messages and k17a fails once; `plain` fails four in a row and pauses.
+      await broker.deliverDue();
+      const q = await broker.queue();
+      expect(q.stats).toEqual({ depth: 4, oldestAt: t0, pausedReceivers: 1, deadLetters: 0 });
+      expect(q.held).toBe(0);
+      expect(q.receivers).toEqual([
+        { receiver: 'ordered', pending: 2, retrying: 1, dead: 0, oldestAt: t0, state: 'open', blockedUntil: null, failures: 0 },
+        { receiver: 'plain', pending: 4, retrying: 4, dead: 0, oldestAt: t0, state: 'paused', blockedUntil: t0 + 10_000, failures: 4 },
+      ]);
+      expect(q.deliveries.map((d) => [d.messageId, d.receiver, d.wait, d.nextAt])).toEqual([
+        [k17a.id, 'ordered', 'retry', t0 + 1_000],
+        [k17a.id, 'plain', 'paused', t0 + 10_000],
+        [k17b.id, 'ordered', 'ordering', null],
+        [k17b.id, 'plain', 'paused', t0 + 10_000],
+        [free1.id, 'plain', 'paused', t0 + 10_000],
+        [free2.id, 'plain', 'paused', t0 + 10_000],
+      ]);
+      expect(q.deliveries[0]).toMatchObject({ attempts: 1, lastStatus: 500, key: '17', kind: 'event', type: 'policy.happened' });
+
+      // Content only when asked for: the body as committed, and the receiver's error text.
+      expect(q.deliveries[0]).not.toHaveProperty('body');
+      expect(q.deliveries[0]).not.toHaveProperty('lastError');
+      const [first] = (await broker.queue({ content: true, limit: 1 })).deliveries;
+      expect(first).toMatchObject({ messageId: k17a.id, body: k17a.body, lastError: expect.stringMatching(/boom/) });
+
+      // k17a gives up at `ordered`: it is dead there, and k17b still waits behind it rather than going.
+      fixture.advance(1_000);
+      await broker.deliverDue();
+      fixture.advance(2_000);
+      await broker.deliverDue();
+      const after = await broker.queue({ receiver: 'ordered' });
+      expect(after.receivers).toEqual([
+        // Two failures in a row since `free1` landed: under the four that pause it.
+        { receiver: 'ordered', pending: 1, retrying: 0, dead: 1, oldestAt: t0, state: 'open', blockedUntil: null, failures: 2 },
+      ]);
+      expect(after.deliveries.map((d) => [d.messageId, d.wait])).toEqual([[k17b.id, 'ordering']]);
+    });
 
     it('a poisoned message stops only its own lane: it dead-letters, its key waits, and a resend delivers it, then the rest in order, once', async () => {
       const { broker, message, answers, delivered, attempts } = await fresh();
