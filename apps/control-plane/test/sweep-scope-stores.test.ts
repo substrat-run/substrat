@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { scopeId, tenantId, type Scope, type StoreDriverRegistration } from '@substrat-run/contracts';
+import { scopeId, scopeStoreScriptName, tenantId, type Scope, type StoreDriverRegistration } from '@substrat-run/contracts';
+import { scopeStoreSignerPublicKey, verifyScopeStoreCall } from '@substrat-run/contracts/scope-store-envelope';
 import { ulid } from '@substrat-run/kernel';
 import { declaredScopeStoresFence, declaredStoreSizes, platformStoresFor } from '../src/worker.js';
 
@@ -38,24 +39,40 @@ describe('the sweep reaches a serving-pinned store, and never skips one silently
     }
   });
 
-  it('with a route, a serving-pinned install is wiped and sized through its store script', async () => {
-    const asked: string[] = [];
+  it('a serving-pinned install is fenced and sized with the enabled platform envelope for its script', async () => {
+    // The shared vector's PKCS8 key (packages/contracts/test/vectors/scope-store-envelope.json).
+    const key = 'MC4CAQAwBQYDK2VwBCIEIOPA7a30FgDjM6aB-oV3_tRs_eDbRaDFHMxNOY5aAiZJ';
+    const { publicKey } = await scopeStoreSignerPublicKey(key);
+    const scriptName = scopeStoreScriptName('graphy', 'graph');
+    const asked: { script: string; op: string; v: number; actor?: string }[] = [];
     const routed = {
-      // The shared vector's PKCS8 key (packages/contracts/test/vectors/scope-store-envelope.json).
-      STORE_PLATFORM_KEY: 'MC4CAQAwBQYDK2VwBCIEIOPA7a30FgDjM6aB-oV3_tRs_eDbRaDFHMxNOY5aAiZJ',
+      STORE_PLATFORM_KEY: key,
       DISPATCH: {
         get: (script: string) => ({
           fetch: async (request: Request) => {
-            const { operation } = (await request.json()) as { operation: string };
-            asked.push(`${script} ${operation}`);
-            return Response.json({ result: operation === 'substrat.size' ? { bytes: 7 } : {} });
+            const body = await request.text();
+            const result = await verifyScopeStoreCall({
+              envelope: request.headers.get('x-substrat-store-envelope'), signature: request.headers.get('x-substrat-store-signature'),
+              script, body, keys: { platform: [publicKey], caller: [] }, nowSeconds: Math.floor(Date.now() / 1000),
+            });
+            if (!result.ok) throw new Error('test store rejected the envelope');
+            const { op, v, actor } = result.envelope;
+            asked.push({ script, op, v, actor });
+            return Response.json({ result: op === 'substrat.size' ? { bytes: 7 } : {} });
           },
         }),
       },
-    } as never;
-    await fence(routed, scope('graphy-stable'), [driver]);
-    expect(await declaredStoreSizes(routed, admin, scope('graphy-stable'), [driver])).toEqual([{ binding: 'GRAPH', bytes: 7 }]);
-    expect(asked.map((a) => a.split(' ')[1])).toEqual(['substrat.fence', 'substrat.size']);
+    } as unknown as Parameters<typeof platformStoresFor>[0];
+    const selected = { ...routed, STORE_PLATFORM_ENVELOPE_V2_SCRIPT: ` ${scriptName} ` };
+    const s = scope('graphy-stable');
+    await fence(selected, s, [driver]);
+    expect(await declaredStoreSizes(selected, admin, s, [driver])).toEqual([{ binding: 'GRAPH', bytes: 7 }]);
+    await fence(routed, s, [driver]);
+    expect(asked).toEqual([
+      { script: scriptName, op: 'substrat.fence', v: 2, actor: 'platform' },
+      { script: scriptName, op: 'substrat.size', v: 2, actor: 'platform' },
+      { script: scriptName, op: 'substrat.fence', v: 1, actor: undefined },
+    ]);
   });
 
   it('a scope whose version cannot be told refuses once a driver is registered', async () => {
