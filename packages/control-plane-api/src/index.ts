@@ -190,6 +190,7 @@ export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 export {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
+  reconcileWakeOnlyOf,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   type ProvisionReconcileIntentDeps,

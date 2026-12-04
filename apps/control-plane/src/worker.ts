@@ -264,6 +264,7 @@ import {
   sweepRunsHandler,
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
+  reconcileWakeOnlyOf,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
@@ -987,6 +988,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * several promotes.
    */
   PROVISION_RECONCILE_ON_WAKE?: string;
+  /**
+   * #3540: one app slug whose installs the batched phase above leaves to their own on-wake asks
+   * (`reconcileWakeOnlyOf`). Unset by default. First receipts and follow-ups stay in the phase, and it
+   * is ignored while `PROVISION_RECONCILE_ON_WAKE` is off. Unsetting it is the restore.
+   */
+  PROVISION_RECONCILE_WAKE_ONLY?: string;
   /**
    * #2314: the orphan-attachment sweep. Unset or `off` (the default) skips it. `dry-run` reports, in
    * the admin log, what each visited scope's pass would delete and deletes nothing. `delete`
@@ -4468,6 +4475,8 @@ export default {
         // vertical's promote puts every install of it behind at once. At most this many
         // per pass; the rest on the passes after.
         provisionReconcileBatch: parseReconcileBatch(env.PROVISION_RECONCILE_BATCH),
+        // #3540 — one app left to its installs' own asks, when the setting names one.
+        provisionReconcileWakeOnly: reconcileWakeOnlyOf(env.PROVISION_RECONCILE_WAKE_ONLY, reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE)),
         // K-24 §4.4 — ship the staff access log to Tier 2, then prune what was shipped.
         // Rides the DIRECTORY backup bucket rather than a binding of its own: this is the
         // platform's own record (no tenant owns it), the `access-log/` prefix cannot collide

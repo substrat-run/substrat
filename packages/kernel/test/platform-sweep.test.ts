@@ -161,13 +161,13 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
   const sweep = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
   ) => sweepAs(host, async (t, s, e) => (await fn(t, s, e)) ?? DONE, extra);
 
   const sweepAs = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
   ) =>
     runPlatformSweep(host, {
       actor: ACTOR,
@@ -323,6 +323,30 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
     ]);
     const report = await runPlatformSweep(host, { actor: ACTOR, fetch: FETCH, sweepers: {} });
     expect(report.provisionReconcile).toBeNull();
+  });
+
+  /**
+   * #3540: one vertical's installs left to the on-wake reconcile. Only an install behind on a receipt
+   * that names a version is the wake's; a first receipt, a follow-up and every other vertical stay in
+   * the window, and unsetting it puts the left install back in the next pass.
+   */
+  it('leaves only the named vertical\'s receipt-behind installs to the wake, and gives them back when unset', async () => {
+    const left: FakeScope = { id: sid(), tenantId: T, vertical: 'acme', verticalVersionId: 'v2', provisionedVersionId: 'v1' };
+    const firstReceipt: FakeScope = { id: sid(), tenantId: T, vertical: 'acme', verticalVersionId: 'v2', provisionedVersionId: null };
+    const followUp: FakeScope = {
+      id: sid(), tenantId: T, vertical: 'acme', verticalVersionId: 'v2', provisionedVersionId: 'v2', retirementsFinishedVersionId: null,
+    };
+    const other: FakeScope = { id: sid(), tenantId: T, vertical: 'other', verticalVersionId: 'v2', provisionedVersionId: 'v1' };
+    const { host, marked } = hostWithScopes([left, firstReceipt, followUp, other]);
+
+    const skipped = await sweep(host, async () => undefined, { provisionReconcileWakeOnly: 'acme' });
+    expect(marked.map((m) => m.id).sort()).toEqual([firstReceipt.id, followUp.id, other.id].sort());
+    expect(skipped.provisionReconcile).toEqual({ ...tally({ behind: 4, reconciled: 3, failed: 0 }), leftToWake: 1 });
+
+    // Restored: the option unset, the install nobody woke is the pass's again.
+    const restored = await sweep(host, async () => undefined);
+    expect(marked.slice(3)).toEqual([{ id: left.id, versionId: 'v2' }]);
+    expect(restored.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
   });
 
   /**

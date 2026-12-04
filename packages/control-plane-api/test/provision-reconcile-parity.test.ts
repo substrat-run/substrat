@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { PROVISION_RECONCILE_KIND, instant, platformActorId, platformRequestId, scopeId, tenantId, type PlatformRequest, type Scope } from '@substrat-run/contracts';
 import { runPlatformSweep, ulid, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
-import { RECONCILE_ON_WAKE_ACTOR, provisionReconcileHandler } from '../src/provision-reconcile-intent.js';
+import { RECONCILE_ON_WAKE_ACTOR, provisionReconcileHandler, reconcileWakeOnlyOf } from '../src/provision-reconcile-intent.js';
 import { readReconcileProgress } from '../src/reconcile-progress.js';
 import type { PlatformDrainContext } from '../src/platform-drain.js';
 
@@ -82,8 +82,15 @@ function directory(rows: Row[]) {
     return { retirementsFinished: true, boundShapes: [] };
   };
   const host = { admin, drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }) } as unknown as ScopeHost;
-  const pass = (batch?: number) =>
-    runPlatformSweep(host, { actor: SWEEP, fetch: FETCH, sweepers: {}, reconcileScopeFn: reconcile as never, ...(batch === undefined ? {} : { provisionReconcileBatch: batch }) });
+  const pass = (batch?: number, wakeOnly?: string) =>
+    runPlatformSweep(host, {
+      actor: SWEEP,
+      fetch: FETCH,
+      sweepers: {},
+      reconcileScopeFn: reconcile as never,
+      ...(batch === undefined ? {} : { provisionReconcileBatch: batch }),
+      ...(wakeOnly === undefined ? {} : { provisionReconcileWakeOnly: wakeOnly }),
+    });
   const handler = provisionReconcileHandler({ admin: admin as never, actor: RECONCILE_ON_WAKE_ACTOR, enabled: true, reconcile: reconcile as never });
   /** The scope `name` wakes and its ask is drained. */
   const wake = async (name: string) => {
@@ -153,6 +160,36 @@ describe('the on-wake reconcile against the batched pass (K-69 parity)', () => {
     expect(writtenBy(RECONCILE_ON_WAKE_ACTOR)).toEqual(['earlier major', 'no receipt yet', 'serving, receipt behind']);
     expect(writtenBy(SWEEP)).toEqual(['follow-up only', 'pinned']);
     expect(d.receipts).toHaveLength(5);
+    expect(await d.progress()).toMatchObject({ complete: true });
+  });
+
+  // #3540: one app left to the wake (`PROVISION_RECONCILE_WAKE_ONLY`). Its installs behind on a receipt
+  // are reconciled by their own asks, the classes the wake never asks for stay the pass's, and unsetting
+  // it gives the pass back the install that never woke. Nothing else about the phase changes.
+  it('leaves one app to its own asks, keeps first receipts and follow-ups in the pass, and the restore gives the batch back', async () => {
+    const d = directory(seed());
+    const writtenBy = (actor: string) => d.receipts.filter((r) => r.actor === actor).map((r) => r.name).sort();
+    const wakeOnly = reconcileWakeOnlyOf(' acme ', true);
+    // A handler switched off would settle every ask without reconciling, so nothing is left to it then.
+    expect([wakeOnly, reconcileWakeOnlyOf('acme', false), reconcileWakeOnlyOf('acme,other', true), reconcileWakeOnlyOf(undefined, true)]).toEqual(['acme', undefined, undefined, undefined]);
+
+    const left = await d.pass(undefined, wakeOnly);
+    expect(left.provisionReconcile).toMatchObject({ behind: 5, reconciled: 2, deferred: 0, leftToWake: 3 });
+    expect(writtenBy(SWEEP)).toEqual(['follow-up only', 'no receipt yet']);
+
+    // Two of the three wake: their receipts are the wake's. The pass, still told to leave the app, does not
+    // take the one that slept.
+    await d.wake('serving, receipt behind');
+    await d.wake('earlier major');
+    expect(writtenBy(RECONCILE_ON_WAKE_ACTOR)).toEqual(['earlier major', 'serving, receipt behind']);
+    expect((await d.pass(undefined, wakeOnly)).provisionReconcile).toMatchObject({ behind: 1, reconciled: 0, leftToWake: 1 });
+    expect(await d.progress()).toMatchObject({ behind: { total: 1 }, complete: false });
+
+    // Restored: unset, the next pass reconciles it as it always did.
+    const restored = await d.pass(undefined, reconcileWakeOnlyOf(undefined, true));
+    expect(restored.provisionReconcile).toMatchObject({ behind: 1, reconciled: 1 });
+    expect(restored.provisionReconcile).not.toHaveProperty('leftToWake');
+    expect(writtenBy(SWEEP)).toEqual(['follow-up only', 'no receipt yet', 'pinned']);
     expect(await d.progress()).toMatchObject({ complete: true });
   });
 });

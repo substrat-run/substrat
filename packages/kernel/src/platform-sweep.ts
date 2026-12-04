@@ -397,6 +397,19 @@ export interface PlatformSweepOptions {
    */
   provisionReconcileBatch?: number;
   /**
+   * #3540 (K-69): ONE vertical whose installs this phase leaves to the on-wake reconcile, by slug.
+   * Unset (the default) leaves every vertical in the phase.
+   *
+   * Only installs behind on a receipt that names a version are left: a scope that runs a version
+   * its receipt does not name asks for it on its next wake (`reconcileOnWake`). Two classes the
+   * wake never asks for stay in the phase whatever this says: an install with no receipt yet
+   * (the wake records a first provision and asks nothing) and one behind on its follow-up only
+   * (the wake asks once per version). Every other vertical is untouched. The installs left are
+   * still counted `behind` and reported as `leftToWake`, so the progress count and the pass's tail
+   * line keep saying where they stand; unsetting it puts them back in the next pass's window.
+   */
+  provisionReconcileWakeOnly?: string;
+  /**
    * Where the #1172 window starts, as a number in [0, 1) — `Math.random` unless given.
    *
    * The behind scopes are ordered by id and the pass takes a contiguous window of
@@ -677,6 +690,11 @@ export interface ProvisionReconcileReport {
   unsupported: { count: number; scopeIds: string[] };
   /** Of those, the ones past this pass's `provisionReconcileBatch`. Next pass's work. */
   deferred: number;
+  /**
+   * #3540: of those, the ones `provisionReconcileWakeOnly` left to the on-wake reconcile. Not in
+   * `deferred`, since no later pass takes them while it names their vertical. Present only when set.
+   */
+  leftToWake?: number;
 }
 
 /** The #1172 phase's per-pass bound when `provisionReconcileBatch` is unset (#1653). */
@@ -2020,15 +2038,25 @@ async function runPlatformSweepPass(
     );
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
     const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
+    const wakeOnly = options.provisionReconcileWakeOnly;
+    let leftToWake = 0;
     for (const s of scopes) {
       // The one rule (`provisionReconcileTarget`), shared with the on-wake reconcile (K-69) and
       // the progress count: no running version ⇒ nothing to target; a null receipt is "unknown",
       // never "up to date"; and a receipt whose retirements (#2185) or bound shapes (#2184) were
       // not reported for the version it runs is behind too.
       const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null);
-      if (due) behind.push({ id: s.id, tenantId: s.tenantId, ...due });
+      if (!due) continue;
+      // #3540: an install of the one vertical left to the wake, behind on a receipt that names a
+      // version, is the wake's: counted here, never reconciled here.
+      if (wakeOnly !== undefined && s.vertical === wakeOnly && due.receiptBehind && s.provisionedVersionId !== null) {
+        leftToWake += 1;
+        continue;
+      }
+      behind.push({ id: s.id, tenantId: s.tenantId, ...due });
     }
-    provisionReconcile.behind = behind.length;
+    provisionReconcile.behind = behind.length + leftToWake;
+    if (wakeOnly !== undefined) provisionReconcile.leftToWake = leftToWake;
     const batch = options.provisionReconcileBatch ?? PROVISION_RECONCILE_BATCH;
     // #2185: two classes share the window, and neither may starve the other. Installs whose receipt
     // is behind what they run take most of it; installs behind on their retirements alone are owed a

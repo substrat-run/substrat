@@ -412,6 +412,18 @@ behind only on its follow-up, one with no receipt, a copy and one whose version 
 batched phase and the handler reach the same installs against the same versions and leave the same
 receipts, and the count reads the same after either.
 
+**One app left to the wake (#3540).** `PROVISION_RECONCILE_WAKE_ONLY=<slug>` on the control plane names
+one app whose installs the batched phase leaves to their own asks (`runPlatformSweep`'s
+`provisionReconcileWakeOnly`). It is unset by default, and every other app stays in the phase. It
+leaves only an install behind on a receipt that names a version, since only that install asks on its
+next wake. Two kinds stay in the phase: an install with no receipt yet, which asks nothing at its first
+provision, and one behind only on its follow-up, since the wake asks once per version. In production
+every fresh install so far has had its first receipt written by the pass. An install left this way is
+still counted in `reconcile-progress` and in the pass's `behind`, and the tail line reports it as
+`provisionReconcile.leftToWake`. The setting is ignored while `PROVISION_RECONCILE_ON_WAKE` is off,
+because a switched-off handler would leave the app to nobody. Unsetting it is the restore: the next
+pass takes back whatever is still behind. One slug only, not a list.
+
 The split this leaves is clean: a CP-less deployment owns its **scope-local** recurring work
 (retries, schedules); the **directory-owned** phases — connector sweeps, snapshot GC, reaps,
 migration reconciliation — stay with the platform, which has the directory and the
