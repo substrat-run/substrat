@@ -202,16 +202,26 @@ export async function handOffJournal(
     const pending: IssuerHandoffState = { marks, ...(stored?.retries ? { retries: stored.retries } : {}), due };
     await storage.putState(pending);
     await storage.armBy(pending.due!);
-    let startPending = mode.startPending === true;
     for (let round = 0; round < ISSUER_HANDOFF_ROUNDS; round++) {
+      // The pending read can renegotiate while an acknowledgement is in flight. A batch
+      // selected after that read has to use the new fence, or a shadow batch can skip live mail.
+      const current = await storage.getMode();
+      if (!current) {
+        await storage.putState({ marks });
+        return 'off';
+      }
+      // This call holds the original environment's broker. The armed retry will get the new one.
+      if (current.environment !== mode.environment) return 'more';
+      if ((current.start.intent ?? '') > (marks.intent ?? '')) marks = { ...marks, intent: current.start.intent! };
+      const startPending = current.startPending === true;
       const batch = handoffBatch(sql, ids, marks);
       // Do not turn mail already owed to the drain into a live delivery at the cutover.
-      const after = mode.liveAfter;
+      const after = current.liveAfter;
       const live = after !== undefined && (marks.intent ?? '') >= after;
       const sent = after !== undefined && !live ? batch.filter((message) => message.id <= after) : batch;
       const options: HandOffOptions = {
         mode: live ? 'live' : 'shadow',
-        ...(startPending ? { start: { tenantId: ids.tenantId, scopeId: ids.scopeId, after: mode.start } } : {}),
+        ...(startPending ? { start: { tenantId: ids.tenantId, scopeId: ids.scopeId, after: current.start } } : {}),
       };
       // The older rows may have been cleared. Advance to the fence without hiding the new ones.
       if (sent.length === 0 && batch.length > 0 && after !== undefined) {
@@ -223,10 +233,7 @@ export async function handOffJournal(
         return 'drained';
       }
       const answer = await broker.handOff(sent, options);
-      if (startPending) {
-        await startAcknowledged(storage, mode);
-        startPending = false;
-      }
+      if (startPending) await startAcknowledged(storage, current);
       if (sent.length === 0) {
         await storage.putState({ marks });
         return 'drained';
