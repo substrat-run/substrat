@@ -143,12 +143,14 @@ describe('who a scope’s purge alarm asks, and what a no means (#3540)', () => 
     // A pass on its cadence, from a sweeper that runs the purge itself.
     await w.overdueBox();
     expect((await host.runDueSchedules(MODULE, tenant, w.scope)).fired).toBe(1);
+    // And the sweeper's own pass, which leaves the next due purge to the alarm and arms it.
+    await w.overdueBox();
+    await holdAlarm(tenant, w.scope);
+    expect('error' in (await sweeper().sweepNow())).toBe(false);
     const byPass = scheduled();
     expect(byPass).toContain('purge/cadence');
     expect(byPass.every((p) => p.endsWith('/cadence'))).toBe(true);
-    // The scope's own alarm, for a row due by event.
-    await w.overdueBox();
-    await holdAlarm(tenant, w.scope);
+    // The scope's own alarm, for the row due by event.
     expect(await fire(w.scope)).toBe(true);
     const byAlarm = scheduled().slice(byPass.length);
     expect(byAlarm).toContain('purge/due');
