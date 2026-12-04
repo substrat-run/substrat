@@ -106,6 +106,8 @@ export function deliveryBrokerSwitchesOf(
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
   /** Whether live depends solely on the new tenant opt-in and needs a serving capability check. */
   liveFromAdditionalTenant(tenantId: string, app?: string | null): boolean;
+  /** A tenant/app pair named explicitly in the live switch. Broad entries do not count. */
+  hasLiveApp(tenantId: string, app: string | null): boolean;
   /**
    * A6: whether the lake is the broker's for this tenant and app, in `environment` (production's when
    * omitted). Only ever true where `modeFor` is `live`; a named environment needs
@@ -148,6 +150,7 @@ export function deliveryBrokerSwitchesOf(
   return {
     modeFor,
     liveFromAdditionalTenant: (tenantId, app) => holds(additionalLive, tenantId) && !listed(live, tenantId, app),
+    hasLiveApp: (tenantId, app) => app !== null && live.apps.has(`${tenantId}:${app}`),
     lakeFor: (tenantId, app, environment) =>
       environment === undefined || environment === PRODUCTION_ENVIRONMENT
         ? modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app)

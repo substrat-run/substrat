@@ -1,4 +1,6 @@
 import {
+  ISSUER_MAIL_BROKER_AFTER_HEADER,
+  ISSUER_MAIL_BROKER_START,
   BROKER_DEAD_LETTERS_PATH,
   BROKER_QUEUE_PATH,
   BROKER_RECEIVER_RESUME_PATH,
@@ -17,6 +19,7 @@ import {
   personErasure,
   type PersonErasure,
   type PersonErasureRequest,
+  platformRequestId,
 } from '@substrat-run/contracts';
 import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
@@ -1139,14 +1142,21 @@ export class VerticalClient {
     tenantId: TenantId,
     scopeId: ScopeId,
     broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    issuerMailBrokerAfter?: (after: string | undefined) => void,
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams({
       tenantId,
       scopeId,
       ...(broker ? { broker: broker.mode } : {}),
       ...(broker?.environment ? { brokerEnvironment: broker.environment } : {}),
+      ...(issuerMailBrokerAfter ? { issuerMailBroker: 'true' } : {}),
     });
-    return this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests?${q}`);
+    const path = `/internal/platform-requests?${q}`;
+    if (!issuerMailBrokerAfter) return this.getInternal<PlatformRequestEntry[]>(path);
+    const response = await this.getInternalResponse(path);
+    const after = response.headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER);
+    issuerMailBrokerAfter(after === ISSUER_MAIL_BROKER_START ? '' : platformRequestId.safeParse(after).data);
+    return this.parseInternal<PlatformRequestEntry[]>('introspection', path, response);
   }
 
   /**

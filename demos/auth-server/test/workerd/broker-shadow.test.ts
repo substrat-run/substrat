@@ -11,8 +11,8 @@
  */
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COMPARISON_PATH, type PlatformRequest } from '@substrat-run/contracts';
-import { ulid, type DeliveryComparison, type HandoffMarks } from '@substrat-run/kernel';
+import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COMPARISON_PATH, ISSUER_MAIL_BROKER_AFTER_HEADER, type PlatformRequest } from '@substrat-run/contracts';
+import { LIVE_RECEIVER, ulid, type DeliveryComparison, type HandoffMarks } from '@substrat-run/kernel';
 
 const t = tenantId.parse(ulid());
 const RECIPIENT = 'controlled-recipient@acme.test';
@@ -118,4 +118,69 @@ describe("the issuer's mail journal beside the broker, in shadow (#3695)", () =>
     expect(door.status).toBe(200);
     expect(await door.json()).toMatchObject({ tenantId: t, filter: { scopeId: scope }, scopes: 1, unread: [] });
   });
+});
+
+it('retries live mail without another send after settlement and gives pending mail back to drain on cut-back', async () => {
+  const tenant = tenantId.parse(ulid());
+  const scope = scopeId.parse(ulid());
+  const sender = env.SUBSTRAT_ISSUER_MAIL_BROKER;
+  expect((await platform('/internal/provision', {
+    method: 'POST',
+    body: JSON.stringify({ tenantId: tenant, scopeId: scope, owner: ulid(), slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: RECIPIENT, ADMIN_PASSWORD: PASSWORD } }),
+  })).status).toBe(201);
+  await sender.configure(scope, 'live');
+  await sender.drain(tenant, scope, 'drain');
+  const bootstrap = (await sender.status(scope)).sent.length;
+  const pending = `/internal/platform-requests?tenantId=${tenant}&scopeId=${scope}`;
+  // An old platform's mode hint alone keeps the issuer in shadow.
+  expect((await platform(pending + '&broker=live')).headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER)).toBeNull();
+  expect((await platform(pending + '&broker=live&issuerMailBroker=true')).headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER)).not.toBeNull();
+
+  const broker = brokerFor(tenant);
+  const statusOf = async (id: string) => {
+    const response = await platform(`/internal/platform-requests/history?tenantId=${tenant}&scopeId=${scope}`);
+    const rows = (await response.json() as unknown[]).map((row) => platformRequestEntry.parse(row) as PlatformRequest);
+    return rows.find((row) => row.id === id);
+  };
+  const queueReset = async (): Promise<string> => {
+    const before = (await (broker as unknown as BrokerStub).marks(tenant, scope)).intent;
+    const response = await SELF.fetch('https://auth.acme.test/api/auth/request-password-reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-substrat-tenant': tenant, 'x-substrat-scope': scope, 'x-substrat-router': env.ROUTER_SECRET },
+      body: JSON.stringify({ email: RECIPIENT, redirectTo: '/reset-password' }),
+    });
+    expect(response.status).toBe(200);
+    const after = await until(() => (broker as unknown as BrokerStub).marks(tenant, scope), (m) => !!m.intent && m.intent !== before);
+    return after.intent!;
+  };
+  const brokerAttempt = async (id: string) => {
+    await runInDurableObject(broker, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE broker_deliveries SET next_at = 0 WHERE message_id = ? AND receiver = ? AND state = 'pending'", id, LIVE_RECEIVER);
+    });
+    await runDurableObjectAlarm(broker);
+  };
+  const liveDeliveryState = (id: string) => runInDurableObject(broker, async (_instance, state) =>
+    state.storage.sql.exec('SELECT state FROM broker_deliveries WHERE message_id = ? AND receiver = ?', id, LIVE_RECEIVER).toArray()[0]?.state,
+  );
+
+  const first = await queueReset();
+  await brokerAttempt(first);
+  expect(await liveDeliveryState(first)).toBe('pending');
+  expect(await statusOf(first)).toMatchObject({ status: 'pending' });
+  await brokerAttempt(first);
+  expect(await liveDeliveryState(first)).toBe('pending');
+  expect(await statusOf(first)).toMatchObject({ status: 'done', result: { deliveryPath: 'broker-kick' } });
+  await brokerAttempt(first);
+  expect(await liveDeliveryState(first)).toBe('delivered');
+  expect(await sender.status(scope)).toMatchObject({ kicks: 2 });
+  expect((await sender.status(scope)).sent.slice(bootstrap)).toEqual([first]);
+
+  const second = await queueReset();
+  await sender.configure(scope, 'off');
+  await brokerAttempt(second);
+  expect(await liveDeliveryState(second)).toBe('delivered');
+  expect(await statusOf(second)).toMatchObject({ status: 'pending' });
+  await sender.drain(tenant, scope, 'drain');
+  expect(await statusOf(second)).toMatchObject({ status: 'done', result: { deliveryPath: 'drain' } });
+  expect((await sender.status(scope)).sent.slice(bootstrap)).toEqual([first, second]);
 });
