@@ -47,6 +47,8 @@ type PlatformStoreCode = (typeof PLATFORM_STORE_CODE)[keyof typeof PLATFORM_STOR
 export interface StoreCallEnv {
   /** PKCS8 Ed25519 private key, base64url. Signs audience `caller`. The store holds only the public key. */
   readonly STORE_CALLER_KEY?: string;
+  /** One rebuilt store script that accepts the app actor on envelope v2 (K-67). */
+  readonly STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   readonly DISPATCH?: {
     get(scriptName: string): { fetch(request: Request): Promise<Response> };
   };
@@ -129,6 +131,7 @@ export async function handleStoreCall(
       name: objectName,
       op: request.operation,
       body,
+      ...(env.STORE_CALLER_ENVELOPE_V2_SCRIPT?.trim() === scriptName ? { v: 2, actor: 'app' } as const : {}),
     });
   } catch (error) {
     if (!(error instanceof ScopeStoreKeyError)) throw error;

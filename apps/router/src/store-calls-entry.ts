@@ -13,6 +13,7 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
     return handleStoreCall(
       {
         STORE_CALLER_KEY: this.env.STORE_CALLER_KEY,
+        STORE_CALLER_ENVELOPE_V2_SCRIPT: this.env.STORE_CALLER_ENVELOPE_V2_SCRIPT,
         DISPATCH: dispatch
           ? { get: (scriptName) => ({ fetch: (req) => dispatch.get(scriptName).fetch(req) }) }
           : undefined,

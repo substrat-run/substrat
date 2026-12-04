@@ -284,6 +284,7 @@ import {
   type PlatformRuntime,
   type DoNamespaceReader,
   platformScopeStoresFor,
+  type PlatformScopeStoreDispatch,
   scopeStoresOf,
   unrouteScope,
   unreachablePlatformScopeStores,
@@ -1424,6 +1425,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset ⇒ a reserved store call is refused.
    */
   STORE_PLATFORM_KEY?: string;
+  /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
+  STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
   /**
    * The control plane's `sign` flag (RFC wire-signing §5, step 2): `on` puts a `call` envelope
    * beside the legacy header on every call this worker makes to a deployment
@@ -1637,9 +1640,8 @@ function storeEnsurerOptionsOf(env: Env) {
 function storeReleasesFor(env: Env) {
   const bucket = env.STORE_RELEASES;
   const options = storeEnsurerOptionsOf(env);
-  const dispatch = env.DISPATCH;
-  const platformKey = env.STORE_PLATFORM_KEY;
-  if (!bucket || !options || !dispatch || !platformKey) return undefined;
+  const dispatch = platformStoreDispatchFor(env);
+  if (!bucket || !options || !dispatch) return undefined;
   return {
     bytes: {
       get: async (key: string) => {
@@ -1665,12 +1667,7 @@ function storeReleasesFor(env: Env) {
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
-      callPlatformScopeStoreAt(
-        { platformKey, fetch: (scriptName, request) => dispatch.get(scriptName).fetch(request) },
-        target,
-        operation,
-        input,
-      ),
+      callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
 }
 /** `STORE_REBUILD_SETTLE_MINUTES` as the rebuild's settle window, or nothing for the default. */
@@ -3042,18 +3039,26 @@ export function storeStorageReaderFor(
   };
 }
 
+type PlatformStoreEnv = Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY' | 'STORE_PLATFORM_ENVELOPE_V2_SCRIPT'>;
+
+function platformStoreDispatchFor(env: PlatformStoreEnv): PlatformScopeStoreDispatch | undefined {
+  const { DISPATCH: namespace, STORE_PLATFORM_KEY: platformKey } = env;
+  if (!namespace || !platformKey) return undefined;
+  return {
+    platformKey,
+    envelopeV2Script: env.STORE_PLATFORM_ENVELOPE_V2_SCRIPT?.trim() || undefined,
+    fetch: (scriptName, request) => namespace.get(scriptName).fetch(request),
+  };
+}
+
 /**
  * This control plane's caller for the store scripts (#2207). Without the route or the key it is
  * one that refuses every call (503), never an absent one: absent means a co-located host, and a
  * hosted control plane that skipped its stores would back up, wipe and erase without them.
  */
-export function platformStoresFor(env: Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY'>): PlatformScopeStores {
-  return env.DISPATCH && env.STORE_PLATFORM_KEY
-    ? platformScopeStoresFor({
-        platformKey: env.STORE_PLATFORM_KEY,
-        fetch: (scriptName, request) => env.DISPATCH!.get(scriptName).fetch(request),
-      })
-    : unreachablePlatformScopeStores();
+export function platformStoresFor(env: PlatformStoreEnv): PlatformScopeStores {
+  const dispatch = platformStoreDispatchFor(env);
+  return dispatch ? platformScopeStoresFor(dispatch) : unreachablePlatformScopeStores();
 }
 
 type StoreReadAdmin = Pick<HostAdmin, 'verticalServing' | 'versionManifest' | 'verticalScopeStores'>;
@@ -3556,7 +3561,7 @@ export async function reapRetainedScope(
 
 /** Each declared store's size, for the storage gauge (#2207). Refuses as the fence does. */
 export async function declaredStoreSizes(
-  env: Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY'>,
+  env: PlatformStoreEnv,
   admin: StoreReadAdmin,
   scope: Scope,
   drivers: readonly StoreDriverRegistration[] = STORE_DRIVERS,
