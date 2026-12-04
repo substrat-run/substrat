@@ -62,6 +62,8 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
   'BROKER_LAKE_BINDING',
+  // #3877: how many waiting deliveries a queue read returns when it names no limit.
+  'BROKER_QUEUE_DEFAULT_LIMIT',
   'BROKER_TELEMETRY_BINDING',
   // K-74 (A4): the platform's pause, slow-down and retention for every receiver, production's values.
   'BROKER_TIMING',

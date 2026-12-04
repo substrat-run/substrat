@@ -25222,12 +25222,7 @@
                             ]
                           },
                           "state": {
-                            "type": "string",
-                            "enum": [
-                              "open",
-                              "paused",
-                              "slowed"
-                            ]
+                            "type": "string"
                           },
                           "blockedUntil": {
                             "anyOf": [
