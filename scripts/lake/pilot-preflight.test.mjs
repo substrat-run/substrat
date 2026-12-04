@@ -1,7 +1,7 @@
 // #3472: the rules the broker-to-lake pilot's preflight judges a tenant and app by (`pilot-preflight.mjs`).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DELIVERY_LAKE_BINDING, bindingsOf, judgePreflight, pickScope, preflightExitCode, ulidTime } from './pilot-preflight.mjs';
+import { DELIVERY_LAKE_BINDING, bindingsOf, judgePreflight, parseBindings, pickScope, preflightExitCode, ulidTime } from './pilot-preflight.mjs';
 
 const WEEK = 7 * 86_400_000;
 const STREAM_SINCE = '2026-12-03T17:48:46.000Z';
@@ -111,4 +111,18 @@ test('a ULID gives its mint time, anything else none', () => {
   assert.equal(new Date(ulidTime(OLD_VERSION)).toISOString(), '2026-12-02T09:00:00.000Z');
   assert.equal(ulidTime('t-5'), undefined);
   assert.equal(bindingsOf({ errors: [] }), undefined);
+});
+
+test("precondition 5's jq output is read: one object per line when bound, an empty file when not", () => {
+  const judgeWith = (text) => itemOf(judgePreflight({ ...today(), bindings: parseBindings(text) }), 'delivery-binding').state;
+  const bound = `{"name":"${DELIVERY_LAKE_BINDING}","type":"pipelines"}\n`;
+  assert.deepEqual(parseBindings(bound), [{ name: DELIVERY_LAKE_BINDING, type: 'pipelines' }]);
+  assert.equal(judgeWith(bound), 'met');
+  assert.deepEqual(parseBindings(''), []);
+  assert.equal(judgeWith(''), 'owed');
+  // Two pipelines, one per line, are both read; the envelope is still read whole.
+  assert.equal(parseBindings(`${bound}{"name":"OTHER","type":"pipelines"}\n`).length, 2);
+  assert.equal(parseBindings(JSON.stringify({ result: [{ name: 'SCOPE', type: 'durable_object_namespace' }] })).length, 1);
+  assert.equal(parseBindings('not json'), undefined);
+  assert.equal(parseBindings('{"errors":[]}'), undefined);
 });

@@ -28,7 +28,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { bindingsOf, judgePreflight, preflightExitCode } from './lake/pilot-preflight.mjs';
+import { judgePreflight, parseBindings, preflightExitCode } from './lake/pilot-preflight.mjs';
 
 /**
  * The first production control-plane deploy that carried `BROKER_DELIVERY_LAKE_STREAM` and
@@ -63,12 +63,14 @@ const windowMs = windowDays * 86_400_000;
 let bindings;
 const bindingsPath = flag('bindings');
 if (bindingsPath) {
+  let text;
   try {
-    bindings = bindingsOf(JSON.parse(readFileSync(bindingsPath, 'utf8')));
+    text = readFileSync(bindingsPath, 'utf8');
   } catch (err) {
-    usage(`--bindings ${bindingsPath} is not readable JSON: ${err.message}`);
+    usage(`--bindings ${bindingsPath} is not readable: ${err.message}`);
   }
-  if (!bindings) usage(`--bindings ${bindingsPath} holds no bindings list (Cloudflare's envelope or its result)`);
+  bindings = parseBindings(text);
+  if (!bindings) usage(`--bindings ${bindingsPath} holds no bindings: expected precondition 5's jq output (one {name, type} per line, or empty), Cloudflare's envelope, or an array`);
 }
 
 let cli = {};

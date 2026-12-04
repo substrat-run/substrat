@@ -50,11 +50,48 @@ export function ulidTime(id) {
   return ms;
 }
 
-/** The bindings file as the runbook's `curl … /bindings` writes it: Cloudflare's envelope, or its `result`. */
+/** A parsed bindings value: Cloudflare's envelope, its `result` array, or one `{name, type}` object. */
 export function bindingsOf(raw) {
-  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.result) ? raw.result : undefined;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw?.result)
+      ? raw.result
+      : raw && typeof raw === 'object' && typeof raw.name === 'string' && typeof raw.type === 'string'
+        ? [raw]
+        : undefined;
   if (!list) return undefined;
   return list.filter((b) => b && typeof b.name === 'string' && typeof b.type === 'string').map((b) => ({ name: b.name, type: b.type }));
+}
+
+/**
+ * The bindings file's text. Precondition 5's read pipes the response through
+ * `jq -c '.result[] | select(.type == "pipelines") | {name, type}'`, which writes one object per line,
+ * or nothing when the script binds no pipeline: so an empty file is no binding (`[]`), and
+ * newline-delimited objects are read line by line. The unfiltered `curl` response (the envelope), a
+ * bare array and a single object are read too. Undefined for anything else.
+ */
+export function parseBindings(text) {
+  const trimmed = String(text).trim();
+  if (trimmed === '') return [];
+  try {
+    return bindingsOf(JSON.parse(trimmed));
+  } catch {
+    /* not one JSON value: try one per line */
+  }
+  const out = [];
+  for (const line of trimmed.split('\n')) {
+    if (!line.trim()) continue;
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    const list = bindingsOf(value);
+    if (!list) return undefined;
+    out.push(...list);
+  }
+  return out;
 }
 
 function quietOf(comparison, windowMs) {
