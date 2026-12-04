@@ -191,6 +191,27 @@ export function grantEntityShapeOnceIn(db: SwitchSql, principal: PrincipalId, en
 }
 
 /**
+ * The shape's grant on a record NOBODY holds it on yet (#3378): {@link grantEntityShapeIn}, unless
+ * any subject has a row on this entity for the shape's marker or for one of its keys, live or
+ * tombstoned. What a door's open sign-up runs on the record the vertical's own operation made for
+ * the newcomer: should that operation answer someone else's record, the newcomer is given nothing
+ * there. A tombstone counts, so a record somebody once held is not handed to a stranger either.
+ * Answers whether it granted. Run it in ONE transaction, so the read and the grant are one unit.
+ */
+export function grantEntityShapeUnheldIn(db: SwitchSql, principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): boolean {
+  const object = entityObjectRef(entity, 'grantEntityShapeUnheld');
+  const relations = [ENTITY_SHAPE_MARKER_RELATION, ...keysOf(permissions).map((p) => `granted:${p}`)];
+  const held = db.all(
+    `SELECT 1 FROM _substrat_tuples WHERE object = ? AND relation IN (${relations.map(() => '?').join(', ')}) LIMIT 1`,
+    object,
+    ...relations,
+  );
+  if (held.length > 0) return false;
+  grantEntityShapeIn(db, principal, entity, permissions);
+  return true;
+}
+
+/**
  * Where a pass stopped, so the next pass of the same reconcile starts there instead of at the
  * first marker (#2083): the shape (its index in `shapes`), the step of it, and for a marker walk
  * the last marker it read. Without it every pass re-read the holders earlier passes had already

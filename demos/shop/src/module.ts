@@ -35,7 +35,8 @@ type ShopConflictReason =
   | 'out_of_stock'
   | 'code_expired'
   | 'code_exhausted'
-  | 'below_minimum';
+  | 'below_minimum'
+  | 'already_a_customer';
 const conflict = (reason: ShopConflictReason, message: string) =>
   substratError('conflict', message, { reason });
 import { shopEntities } from './entities.js';
@@ -541,6 +542,32 @@ const createCustomerOp: OperationHandler<
     [id, input.number, input.name, input.orgRef ?? null, ctx.now()],
   );
   return { id, number: input.number, name: input.name };
+};
+
+/**
+ * Open sign-up's record (#3378): the customer a newcomer the door let in buys as, made by them.
+ * The door runs it once, as the newcomer, before anyone is bound to them, and gives them the
+ * declared `customer` shape on the answer only if nobody holds it there yet.
+ *
+ * Keyed by the caller's own principal, so a repeat answers the record it already made rather than
+ * a second one. Someone who already buys for a customer (a shopper staff linked to one) is refused:
+ * a second record of their own would be one nobody can reach. Named after the address the issuer
+ * verified, which the door insists on, the way the node server named a self-service shopper.
+ */
+const signUpOp: OperationHandler<undefined, { entityType: 'customer'; entityId: string }> = async (ctx) => {
+  assertAllowed(await ctx.check(SHOP_PERM.checkout));
+  const id = ctx.principal;
+  const mine = ctx.sql.query<{ id: string }>('SELECT id FROM shop_customers WHERE id = ?', [id])[0];
+  if (mine) return { entityType: 'customer', entityId: mine.id };
+  if (await myCustomerOp(ctx, undefined)) {
+    throw conflict('already_a_customer', 'you already buy for a customer here; ask the shop to change it');
+  }
+  if (ctx.verifiedEmail === null) throw substratError('forbidden', 'sign-up needs an address your sign-in verified');
+  ctx.sql.exec(
+    'INSERT INTO shop_customers (id, number, name, org_ref, created_at) VALUES (?, ?, ?, ?, ?)',
+    [id, `W-${id}`, ctx.verifiedEmail, null, ctx.now()],
+  );
+  return { entityType: 'customer', entityId: id };
 };
 
 const createDiscountOp: OperationHandler<
@@ -1167,6 +1194,7 @@ const OPERATIONS = {
   'shop/order': orderOp,
   'shop/portal-orders': portalOrdersOp,
   'shop/my-customer': myCustomerOp,
+  'shop/sign-up': signUpOp,
   'shop/fulfil-order': fulfilOrderOp,
   'shop/close-order': closeOrderOp,
 };

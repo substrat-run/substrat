@@ -97,7 +97,7 @@ describe('renderEntry', () => {
     expect(out).toContain("import { DOOR } from './door.js';");
     expect(out).toContain('export interface Env {');
     expect(out).toContain(
-      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens'>;",
+      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;",
     );
     // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
@@ -136,7 +136,7 @@ describe('renderEntry', () => {
       ].join('\n'),
     );
     // A dependent owns no people, so its door module can name no invite or member verb: a compile error.
-    expect(out).toContain("| 'people' | 'refreshTokens' | 'invites' | 'inviteLinks' | 'members'>;");
+    expect(out).toContain("| 'people' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
     // No ttl declared is the door's ceiling, not a number written here.
     expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
   });
@@ -145,6 +145,14 @@ describe('renderEntry', () => {
     const out = renderEntry({ ...BASE, refreshTokens: true });
     expect(out).toContain('  refreshTokens: true,\n});');
     expect(out).not.toContain('people:');
+  });
+
+  it('opens sign-up only where declared, with the role and the record operation it names (#3378)', () => {
+    expect(renderEntry(BASE)).not.toContain('signUp:');
+    expect(renderEntry({ ...BASE, signUp: { role: 'member', record: 'todo/sign-up' } })).toContain(
+      "  signUp: { role: 'member', record: (scope) => scope.invoke('todo/sign-up') },\n});",
+    );
+    expect(renderEntry({ ...BASE, signUp: { role: 'member' } })).toContain("  signUp: { role: 'member' },\n});");
   });
 
   it('serves the scopes through the supervisor when declared, and changes nothing else (#3466)', () => {
@@ -164,6 +172,9 @@ describe('renderEntry', () => {
 
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
+    ["a sign-up giving the owner seat's role", { signUp: { role: 'admin' } }, /owner seat's role/],
+    ['a sign-up beside people', { signUp: { role: 'member' }, people: { master: 'todo', resolve: 'todo/resolve-person' } }, /opens no sign-up/],
+    ['a sign-up record that is not an operation', { signUp: { role: 'member', record: 'sign-up' } }, /signUp: "sign-up" is not an operation name/],
     ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
     ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],
     ['a ttl above the K-63 ceiling', { people: { master: 'todo', resolve: 'todo/resolve-person', ttlSeconds: 301 } }, /ttlSeconds 301 .* 0 to 300/],

@@ -15,7 +15,11 @@
       "world": "src/world.ts",
       "routes": "src/entry-routes.ts",
       "door": "src/door.ts",
-      "services": "shop:services"
+      "services": "shop:services",
+      "signUp": {
+        "role": "shopper",
+        "record": "shop/sign-up"
+      }
     },
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",
@@ -73,8 +77,8 @@
   "description": "E-commerce demo vertical (Kallkälla Kaffe) — see spec/concept.md",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
-    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json && tsc -p tsconfig.workerd-test.json --noEmit",
+    "test": "vitest run && vitest run -c vitest.workers.config.ts",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5296}",
     "server": "substrat serve --port ${PORT:-8873}",
     "issuer": "tsx ../../packages/dev-issuer/src/cli.ts --personas src/personas.ts",
@@ -95,6 +99,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",

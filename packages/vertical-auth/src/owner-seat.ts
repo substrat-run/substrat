@@ -489,6 +489,17 @@ export function bindPersona(sql: RegistrySql, scopeId: string, sub: string, prin
 }
 
 /**
+ * Bind a newcomer an open sign-up admitted (#3378), unless `sub` is already bound here: the first
+ * write wins, so two first requests racing each other bind one principal and the loser's is bound
+ * to nobody. Answers the principal `sub` is bound to now. Like `bindPersona`, it leaves the owner
+ * seat alone.
+ */
+export function bindNewcomer(sql: RegistrySql, scopeId: string, sub: string, principal: string): string {
+  sql.exec('INSERT OR IGNORE INTO identity (scope_id, sub, principal) VALUES (?, ?, ?)', scopeId, sub, principal);
+  return boundPrincipal(sql, scopeId, sub) ?? principal;
+}
+
+/**
  * Unbind a subject from a scope (#1670) — the removal every "remove this member" path shares,
  * and the one write that takes a binding away. True when there was one to take.
  *

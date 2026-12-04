@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { principalId, type PrincipalId } from '@substrat-run/contracts';
 import { errorCodeOf } from '@substrat-run/contracts';
 import { SHAPE_MARKER_READS_PER_ROW, SHAPE_RETIRE_CONFIRMS_MAX } from '../src/entity-grant-shape.js';
-import { SHAPE_MARKER_INDEX_DDL, grantEntityShapeIn, grantEntityShapeOnceIn, shapeTopUpBatch, topUpEntityGrantShapes, ulid, writeExplicitTupleIn, type ShapeCursor, type SwitchSql } from '../src/index.js';
+import { SHAPE_MARKER_INDEX_DDL, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes, ulid, writeExplicitTupleIn, type ShapeCursor, type SwitchSql } from '../src/index.js';
 
 /**
  * The declared shape's reconcile (#2071), over a bare `_substrat_tuples`. The edges the
@@ -196,6 +196,32 @@ describe('a declared entity-grant shape, topped up (#2071)', () => {
       t.tuple(anna, relation, 'e1', NOW);
       expect(once(t, anna)).toBe(false);
       expect(t.keysOf(anna, 'e1')).toEqual(left);
+    });
+  });
+
+  describe('given only on a record nobody holds it on, as an open sign-up does (#3378)', () => {
+    const unheld = (t: ReturnType<typeof fresh>, who: PrincipalId) =>
+      grantEntityShapeUnheldIn(t.sql, who, { entityType: 'employee', entityId: 'e1' }, OLD);
+
+    it('grants a fresh record whole, and refuses it to a second person', () => {
+      const t = fresh();
+      const anna = who();
+      const bo = who();
+      expect(unheld(t, anna)).toBe(true);
+      expect(t.keysOf(anna, 'e1')).toEqual(OLD);
+      expect(unheld(t, bo)).toBe(false);
+      expect(t.keysOf(bo, 'e1')).toEqual([]);
+    });
+
+    it.each([
+      ['a live key someone holds', 'granted:emp:report', null],
+      ['a tombstoned marker', 'bootstrap', NOW],
+    ])('refuses a record with %s', (_label, relation, revokedAt) => {
+      const t = fresh();
+      const bo = who();
+      t.tuple(who(), relation, 'e1', revokedAt);
+      expect(unheld(t, bo)).toBe(false);
+      expect(t.keysOf(bo, 'e1')).toEqual([]);
     });
   });
 

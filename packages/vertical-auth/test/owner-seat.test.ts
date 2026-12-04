@@ -24,6 +24,7 @@ import {
   unbindSubject,
   boundPrincipal,
   bindPersona,
+  bindNewcomer,
 } from '../src/owner-seat.js';
 import type { RegistrySql } from '../src/site-registry.js';
 import { resolveSignedIn } from '../src/signed-in.js';
@@ -563,5 +564,16 @@ describe('persona bindings (#3108)', () => {
     expect(boundPrincipal(sql, SCOPE, 'dev|anna')).toBe('01PRINCIPALANNA');
     expect(ownerSeat(sql, SCOPE, T0 + MIN)).toMatchObject({ state: 'unclaimed' });
     expect(resolvePrincipal(sql, SCOPE, 'dev|anna', T0 + MIN)).toBe('01PRINCIPALANNA');
+  });
+});
+
+// An open sign-up's binding (#3378): two first requests racing each other bind one principal.
+describe('newcomer bindings (#3378)', () => {
+  it('binds the first principal, keeps it against a second, and leaves the owner seat alone', () => {
+    const sql = freshSql();
+    recordOwnerSeat(sql, SCOPE, OWNER, T0);
+    expect(bindNewcomer(sql, SCOPE, 'dev|nykund', '01PRINCIPALFIRST')).toBe('01PRINCIPALFIRST');
+    expect(bindNewcomer(sql, SCOPE, 'dev|nykund', '01PRINCIPALLATER')).toBe('01PRINCIPALFIRST');
+    expect(ownerSeat(sql, SCOPE, T0 + MIN)).toMatchObject({ state: 'unclaimed' });
   });
 });

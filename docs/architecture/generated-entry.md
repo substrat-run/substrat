@@ -29,8 +29,9 @@ three demos that ran a node server with no worker entry at all follow (#3378). `
 declares its repair timeline and protocol list (`src/entry-routes.ts`). `demos/tock` declares
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
 store instead of on disk. `demos/shop` declares its whole route table, acting as a `public`
-service account (`services`) for a visitor who has not signed in, and a `/api/me` of its own
-(`src/door.ts`). `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
+service account (`services`) for a visitor who has not signed in, a `/api/me` of its own
+(`src/door.ts`), and open sign-up (`signUp`): a stranger who signs in becomes a shopper with a
+customer record of their own. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
 the signed-in person (below). The scaffold template runs on one too (below), and so does
 `examples/external-vertical`, the app built from published packages alone (below). No vertical in
@@ -149,6 +150,19 @@ platform's version. The generated entry is the vertical's, at the version it pin
   own can call another app as the signed-in person with `door.peerAs(c, vertical, operation,
   input)`. What that app lets the person do there is its own door's to decide: its declared
   `delegations` for this app on the `peer` channel, capped again by the token's scope.
+- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>" }`, open sign-up (#3378).
+  Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
+  address) and whose issuer verified their address is let in as a newcomer: the door mints a
+  principal, seats the role through the person door (so a role holding a key reserved to a system
+  principal is refused), runs the record operation as them with no input, and gives them the
+  declared bootstrap shapes on the record it returns, but only if nobody holds any of them on that
+  record yet, a revoked holder included. Then it binds them, first write wins; a person who loses
+  that race, or whose record is held, has the role revoked and is not let in. Sign-up runs last,
+  so an invite still decides its own role. The role must be one the provision module defines,
+  never the owner's or a service account's, and the record operation one the model declares, with
+  no input. Off unless declared: a tenant cannot open it, and cannot close it on an install yet.
+  A dependent (`people`) owns no people, so it opens no sign-up. On a fresh install the owner
+  seat's first sign-in window is still open, and the first stranger takes the seat, not a role.
 - `scopes` (optional, `"supervised"`): serve the scopes through the platform's supervisor (#3466,
   Track B). `ScopeDO` is then `defineScopeSupervisorDO`, and the kernel and the provision module's
   `MODULES` run as its facet, with no network and an empty env, loaded through the `SCOPE_LOADER`
@@ -168,7 +182,9 @@ defines, none of them the owner's; with `people` it must export `rolesFromMaster
 master's role keys to this vertical's own (a key it does not name maps to nothing). The tool loads it and the model, and refuses a declaration
 that does not match them: an owner role no role defines, a join operation that is not declared or
 whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function, a
-`services` record with no `SERVICE_ROLES` or naming a role no role defines, `people` without a
+`services` record with no `SERVICE_ROLES` or naming a role no role defines, a `signUp` role no role
+defines or that is the owner's or a service account's, a `signUp` record operation that is not
+declared or takes input, `signUp` beside `people`, `people` without a
 `substrat.people` to take the master from, a master `substrat.calls` does not name, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, and `refreshTokens`
 in an app whose `substrat.calls` names nothing to call.
@@ -287,8 +303,8 @@ A routes module reaches what the door holds through the door itself, never the h
   withdraws bounded by the caller it names, for a vertical whose invite flow is its own (ticket0's,
   over `harness/invites.ts`).
 
-`EntryDoor` is `WorkerDoorDeps` without the options the entry writes (`services`, `people` and
-`refreshTokens` among them), so the compiler refuses a module that names one of those. With `people`
+`EntryDoor` is `WorkerDoorDeps` without the options the entry writes (`services`, `people`,
+`refreshTokens` and `signUp` among them), so the compiler refuses a module that names one of those. With `people`
 it also drops `invites`, `inviteLinks` and `members`, so a dependent's module that names one fails to
 compile rather than the door refusing it as the worker starts. Like a routes module, it imports a type from the entry, so it
 compiles with the entry and not in the node program.
@@ -416,14 +432,11 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the vertical's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
 | The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo, locally; none hosted | yes, with `people` (master and ttl from `substrat.people`, roles from `rolesFromMaster`, delegations from the modules) and `refreshTokens`, whose routes call with `door.peerAs`. Notes declares `people` and Todo `refreshTokens`, both run with `substrat serve --peer` (#3378) |
+| Open sign-up: any verified sign-in becomes a shopper with a customer record of their own | the shop's node server, until #3670 | yes, with `signUp` (#3378): the role and the record operation, the record's bootstrap shapes given only where nobody holds them |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |
 
 ## What the generated entry does not do yet
 
-- Open sign-up: the door admits someone who signs in only by the owner seat, an invite or a
-  verified address. The shop's node server made any new sign-in a shopper with a customer record of
-  their own; on its generated entry nobody is admitted that way, and its cast lost the persona that
-  showed it (#3378).
 - A local run is one scope per app, behind no router assertion and no platform entry, sending
   nothing but mail and peer calls between the apps it serves (above). Its settings are only the sign-in, and a connector it declares has no connection,
   so Meridian's contract is not issued locally.

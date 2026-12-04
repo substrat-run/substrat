@@ -90,7 +90,7 @@ export interface EntryRoutes {
 }
 
 /** What this vertical's door module adds (#3524): the door's options this entry does not write itself. */
-export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens'>;
+export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
 const DEV_NODE: Node = {
@@ -139,6 +139,9 @@ const door = workerDoor<Env>({
   envSpec: [],
   world: WORLD,
   services: { roles: SERVICE_ROLES, record: 'shop:services' },
+  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in
+  // holding this role, and given the declared shapes on the record this operation makes for them.
+  signUp: { role: 'shopper', record: (scope) => scope.invoke('shop/sign-up') },
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */

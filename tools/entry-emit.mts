@@ -71,6 +71,8 @@ interface EntryDeclaration {
   services?: string;
   people?: { resolve?: string };
   refreshTokens?: boolean;
+  /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
+  signUp?: { role?: string; record?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
@@ -310,6 +312,27 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     }
   }
 
+  // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
+  // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
+  let signUp: { role: string; record?: string } | undefined;
+  if (decl.signUp !== undefined) {
+    const { role, record } = decl.signUp ?? {};
+    if (typeof role !== 'string' || !role) cannot(`${rel}: substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
+    if (!roles.includes(role)) cannot(`${rel}: substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
+    if (role === decl.ownerRole) cannot(`${rel}: substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
+    if (Array.isArray(provision.SERVICE_ROLES) && (provision.SERVICE_ROLES as unknown[]).includes(role)) {
+      cannot(`${rel}: substrat.entry.signUp gives '${role}', a service account's role; a person signing up never holds one`);
+    }
+    if (decl.people !== undefined) cannot(`${rel}: substrat.entry.signUp: a vertical that takes its people from another app owns none, so it opens no sign-up`);
+    if (record !== undefined) {
+      const op = operations[record];
+      if (!op) cannot(`${rel}: substrat.entry.signUp.record names '${record}', which ${list(decl.operations).join(' + ')} does not declare`);
+      const keys = Object.keys(op.input?.shape ?? {});
+      if (keys.length > 0) cannot(`${rel}: '${record}' takes { ${keys.join(', ')} }; the door runs a sign-up's record operation with no input`);
+    }
+    signUp = { role, ...(record !== undefined ? { record } : {}) };
+  }
+
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
   // app's slug, so a supervised entry needs the slug the push deploys under.
   let supervisor: { app: string } | undefined;
@@ -338,6 +361,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+      ...(signUp !== undefined ? { signUp } : {}),
       ...(supervisor !== undefined ? { supervisor } : {}),
     });
   } catch (err) {

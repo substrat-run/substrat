@@ -131,6 +131,7 @@ import {
   writeExplicitTupleIn,
   grantEntityShapeIn,
   grantEntityShapeOnceIn,
+  grantEntityShapeUnheldIn,
   topUpEntityGrantShapes,
   applyScopeRoleChange,
   changeScopeRole,
@@ -3613,6 +3614,13 @@ function scopeClass(
     async grantEntityShapeOnce(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<boolean> {
       return this.queue.enqueue(() =>
         this.revision.transactionSync(() => grantEntityShapeOnceIn(this.switchSql(), principal, entity, permissions)),
+      );
+    }
+
+    /** The same grant on a record nobody holds it on yet (`grantEntityShapeUnheldIn`, #3378): whether it granted. */
+    async grantEntityShapeUnheld(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<boolean> {
+      return this.queue.enqueue(() =>
+        this.revision.transactionSync(() => grantEntityShapeUnheldIn(this.switchSql(), principal, entity, permissions)),
       );
     }
 

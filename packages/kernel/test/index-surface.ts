@@ -726,6 +726,8 @@ export const INDEX_VALUE_EXPORTS = [
   'globalFetch',
   'grantEntityShapeIn',
   'grantEntityShapeOnceIn',
+  // #3378: an open sign-up's shape, only on a record nobody holds it on.
+  'grantEntityShapeUnheldIn',
   'grantedEntitiesForContext',
   'guardSecrets',
   'guardSpine',

@@ -2147,6 +2147,8 @@ interface ScopeStubRpc {
   grantEntityShapeAndAuditIntent(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<void>;
   /** The same grant, unless a marker for it was ever written there: whether it granted. */
   grantEntityShapeOnce(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<boolean>;
+  /** The same grant, unless anyone holds the shape's marker or a key of it there (#3378): whether it granted. */
+  grantEntityShapeUnheld(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<boolean>;
   /**
    * One bounded pass of the shape reconcile with its events (#2071, retirements #2082), resuming
    * at `after` (#2083). A DO from before the cursor ignores `after`, answers `done` and no `next`.
@@ -14746,6 +14748,30 @@ export class CloudflareScopeHost implements ScopeHost {
       if (await this.scopeStub(scopeId).grantEntityShapeOnce(principal, entity, shape.permissions)) granted.push(entity);
     }
     return granted;
+  }
+
+  /**
+   * What an open sign-up gives a newcomer on the record the vertical's own operation made for them
+   * (#3378): every shape this host's `permissions` declares `bootstrap` on the record's type, except
+   * a `'self'` one (whose record is the principal itself, which `grantSelfShapesLocal` gives), each
+   * only if NOBODY holds its marker or a key of it on that record, live or tombstoned. So an
+   * operation that answers someone else's record gives the newcomer nothing there. True when every
+   * such shape was given; false when one was held, the shapes before it standing (the door then
+   * refuses the newcomer, whose principal nobody is bound to). `forbidden` when no such shape is
+   * declared for the type, as `grantDeclaredShape` refuses.
+   */
+  async grantSignUpShapesLocal(scopeId: ScopeId, principal: PrincipalId, entity: EntityRef): Promise<boolean> {
+    const shapes = (this.permissions?.entityGrants ?? []).filter(
+      (s) => s.bootstrap && s.holder !== 'self' && s.entityType === entity.entityType,
+    );
+    if (shapes.length === 0) {
+      throw substratError('forbidden', `no bootstrap shape is declared for '${entity.entityType}', so a sign-up gives nothing on it`);
+    }
+    for (const shape of shapes) {
+      await this.refuseReservedGrant(shape.permissions, scopeId); // #2430
+      if (!(await this.scopeStub(scopeId).grantEntityShapeUnheld(principal, entity, shape.permissions))) return false;
+    }
+    return true;
   }
 
   /**
