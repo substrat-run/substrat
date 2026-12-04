@@ -5,8 +5,8 @@
  * was left.
  *
  * One switch, `CONNECTOR_SWEEP_OWNER`: `connection` hands every connection's sweep to its own object;
- * unset (the default) or `pass` keeps today's phase, run last in the pass (#3324). It reverts by
- * unsetting it: each object clears on its next wake without sweeping, and the pass sweeps again.
+ * `connection:<id>` selects one. Unset (the default) or `pass` keeps the phase, run last (#3324).
+ * Unsetting it returns the sweep to the pass. Each object clears on its next wake without sweeping.
  *
  * With the switch on, a connection's object runs the pass's own `runConnectorSweep` for that one
  * connection, so its attempt rows, crash back-off, per-connection budget, landings and the operator's
@@ -23,25 +23,31 @@
  * The pass's walk over connections stays in this phase: replacing it with the safety net's query
  * over a due index is the follow-up, once `started` has been watched at zero.
  */
-import { tenantId as tenantIdSchema, type Connection, type PlatformActorId } from '@substrat-run/contracts';
+import { connectionId, tenantId as tenantIdSchema, type Connection, type ConnectionId, type PlatformActorId } from '@substrat-run/contracts';
 import { runConnectorSweep, type ConnectorSweepOptions, type ConnectorSweepReport, type ScopeHost } from '@substrat-run/kernel';
 import { connectionSweepName, type ConnectionSweepCheck, type ConnectionSweepDo, type ConnectionSweepRef, type ConnectionSweepRun } from '@substrat-run/adapter-cloudflare';
 
-/** Who sweeps the connections: the pass's phase, or each connection's own object. */
-export type ConnectorSweepOwner = 'pass' | 'connection';
+/** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
+export type ConnectorSweepOwner = 'pass' | 'connection' | { connectionId: ConnectionId };
 
 /**
- * `CONNECTOR_SWEEP_OWNER` → who sweeps. `connection` only where the object's namespace is bound; a
- * word it does not know is warned about and leaves the sweep with the pass, the safe side.
+ * `CONNECTOR_SWEEP_OWNER` → who sweeps. An alarm needs the objects' namespace. An invalid setting
+ * leaves the sweep with the pass.
  */
 export function connectorSweepOwnerOf(raw: string | undefined, bound: boolean): ConnectorSweepOwner {
   const word = (raw ?? '').trim();
   if (word === '' || word === 'pass') return 'pass';
-  if (word !== 'connection') {
-    console.warn(`CONNECTOR_SWEEP_OWNER: '${word}' is not pass or connection; ignored, the pass sweeps`);
-    return 'pass';
+  if (word === 'connection') return bound ? 'connection' : 'pass';
+  if (word.startsWith('connection:')) {
+    const selected = connectionId.safeParse(word.slice('connection:'.length));
+    if (selected.success) return bound ? { connectionId: selected.data } : 'pass';
   }
-  return bound ? 'connection' : 'pass';
+  console.warn('CONNECTOR_SWEEP_OWNER: expected pass, connection or connection:<id>; the pass sweeps');
+  return 'pass';
+}
+
+export function ownsConnectionSweep(owner: ConnectorSweepOwner, id: string): boolean {
+  return owner === 'connection' || (typeof owner === 'object' && owner.connectionId === id);
 }
 
 /** What the pass's check found across one pass: the `connector-wake-check` log line. */
@@ -59,20 +65,25 @@ export const connectionSweepRefOf = (c: Connection): ConnectionSweepRef => ({ id
 const CHECK_CONCURRENCY = 8;
 
 /**
- * The pass's check: make sure each live connection's object is armed. Answers the tally, and the
- * connections whose object could not be reached, for the pass to sweep itself.
+ * Make sure each selected live connection's object is armed. The pass sweeps live connections
+ * outside the selection and ones whose object could not be reached.
  */
 export async function checkConnectionSweeps(
   ns: DurableObjectNamespace,
   connections: readonly Connection[],
-): Promise<{ check: ConnectorWakeCheck; fallback: Connection[] }> {
+  owner: Exclude<ConnectorSweepOwner, 'pass'> = 'connection',
+): Promise<{ check: ConnectorWakeCheck; sweepInPass: Connection[] }> {
   const check: ConnectorWakeCheck = { held: 0, started: 0, overdue: 0, fallback: 0 };
-  const fallback: Connection[] = [];
-  const live = connections.filter((c) => c.revokedAt === null);
+  const sweepInPass: Connection[] = [];
+  const selected: Connection[] = [];
+  for (const connection of connections) {
+    if (connection.revokedAt !== null) continue;
+    (ownsConnectionSweep(owner, connection.id) ? selected : sweepInPass).push(connection);
+  }
   let next = 0;
   const worker = async () => {
-    while (next < live.length) {
-      const c = live[next++]!;
+    while (next < selected.length) {
+      const c = selected[next++]!;
       let found: ConnectionSweepCheck;
       try {
         const stub = ns.get(ns.idFromName(connectionSweepName(c.id))) as unknown as ConnectionSweepDo;
@@ -80,14 +91,14 @@ export async function checkConnectionSweeps(
       } catch (err) {
         console.warn('connector wake check: the connection object could not be reached; the pass sweeps it', { connectionId: c.id, err });
         check.fallback += 1;
-        fallback.push(c);
+        sweepInPass.push(c);
         continue;
       }
       check[found] += 1;
     }
   };
-  await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, live.length) }, worker));
-  return { check, fallback };
+  await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, selected.length) }, worker));
+  return { check, sweepInPass };
 }
 
 export interface OwnConnectionSweepDeps {

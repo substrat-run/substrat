@@ -176,16 +176,21 @@ on its own. It is not done here; the PR for #3324 sets out its cost.
 
 ### 3.2.2 Each connection's own alarm (K-69, step 4.2; #3376)
 
-Behind a switch, the connector sweep stops being a phase of the pass. `CONNECTOR_SWEEP_OWNER` on
+Behind a switch, connector sweeps run from their own alarms. `CONNECTOR_SWEEP_OWNER` on
 the control plane says who sweeps: unset (the default) or `pass` is §3.2.1 as written;
 `connection` hands each connection to its own Durable Object (`ConnectionSweepDO`, one per
 connection, `apps/control-plane/src/connection-sweep.ts`).
+`connection:<id>` selects one live connection. The others stay with the pass. When the selected
+connection's alarm is unavailable, the pass still takes it. After its run is recorded, the
+`connector-sweep-pilot` log names the connection ID, `alarm` or `pass`, and the outcome. To return
+the pilot to the pass, remove the selection. Its object checks the current selection on the next
+alarm and clears itself without polling the provider.
 
 - **The object decides only when.** Its alarm runs the pass's own `runConnectorSweep` for its one
   connection, with the pass's options. The attempt rows, the crash back-off, the per-connection
   budget, the landings and `CONNECTOR_SWEEP_PAUSED` all hold unchanged.
 - **One connection's sweep is its own invocation.** A slow or failing one holds no other behind it,
-  and the pass no longer carries any provider's download.
+  and the pass no longer carries that provider's download while the alarm is reachable.
 - **It re-arms by its own clock.** The next run is the provider's interval (`sweepEveryMinutes`,
   else 15 minutes) after this one ends, or the time the sweep itself said is worth another try: a
   crash back-off's end, or a poll interval's. A waited-out connection does not wake to be waited
@@ -193,7 +198,7 @@ connection, `apps/control-plane/src/connection-sweep.ts`).
 - **Nothing at rest (D-79).** A revoked or missing connection clears its object and arms nothing.
   So does every object when the switch is turned off: each clears on its next wake without
   sweeping, and the pass sweeps again. That is the revert.
-- **The pass checks.** It calls each live connection's object once (`ensure`), which arms the alarm
+- **The pass checks.** It calls each selected live connection's object once (`ensure`), which arms the alarm
   if nothing is armed and never sweeps. The `connector-wake-check` log line, on every checked pass,
   counts `held` (armed, on time), `started` (nothing was armed, so the check armed it), `overdue`
   (armed for more than an hour ago, so armed for now) and `fallback` (the object could not be
