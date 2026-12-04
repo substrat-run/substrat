@@ -2,8 +2,8 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
-import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
+import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
@@ -43,6 +43,37 @@ describe('shared control-plane worker', () => {
     const response = await SELF.fetch(url, { headers: authed });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+  });
+
+  it('lets only staff read the SecretBox canary preflight, which reports and writes nothing (#3464)', async () => {
+    const url = 'https://cp.test/api/secret-box/canary/preflight';
+    expect((await SELF.fetch(url)).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { 'x-service-token': 'test-service-token' } })).status).toBe(403);
+    // A secret sealed under the suite's own key, as the worker's box seals it: the oldest one then opens.
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: webCryptoSecretBox('sb1', new Uint8Array(32).fill(7)) });
+    const tenant = tenantId.parse(ulid());
+    await host.admin.createTenant(platformActorId.parse(ACTOR), { id: tenant, slug: `canary-${tenant.slice(-6).toLowerCase()}`, name: 'Canary' });
+    await host.admin.createConnection(platformActorId.parse(ACTOR), {
+      id: connectionId.parse(ulid()),
+      tenantId: tenant,
+      vertical: 'canary-vertical',
+      provider: 'canary',
+      label: 'canary',
+      scopes: ['read'],
+      secret: { accessToken: 'preflight' },
+    });
+    const expected = {
+      mode: 'off',
+      keyConfigured: true,
+      canary: 'absent',
+      oldestSealedSecret: 'opens',
+      wouldSeal: { 'fresh-only': expect.stringMatching(/fresh-only/), 'adopt-oldest': true },
+    };
+    const first = await SELF.fetch(url, { headers: authed });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual(expected);
+    // Read twice: the first seeded nothing.
+    expect(await (await SELF.fetch(url, { headers: authed })).json()).toEqual(expected);
   });
 
   it('serves the tenant registry before this suite creates anything', async () => {
