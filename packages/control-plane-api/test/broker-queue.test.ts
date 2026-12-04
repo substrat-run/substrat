@@ -63,8 +63,13 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/queue (#3877)', () => {
     deliveries: [delivery],
   };
   const asked: boolean[] = [];
+  const moves: string[] = [];
   let broker = true;
   const deployment = {
+    moveBrokerQueue: async (_t: string, move: { verb: string; target: Record<string, string> }) => {
+      moves.push(`${move.verb} ${Object.values(move.target).join(' ')}`);
+      return broker ? { moved: move.verb === 'resume' ? 1 : 0 } : null;
+    },
     brokerQueue: async (_t: string, _q: unknown, content: boolean) => {
       asked.push(content);
       return broker ? queue : null;
@@ -123,10 +128,27 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/queue (#3877)', () => {
     expect((await app.request(`/tenants/${A}/scopes/${s}/broker/queue?limit=0`, { headers: asTenant })).status).toBe(400);
   });
 
+  it('resumes a receiver and sends a message now, recording each on the admin log with its actor whether or not anything moved', async () => {
+    const move = (verb: string, headers: Record<string, string>, body: unknown, tenant = A) =>
+      app.request(`/tenants/${tenant}/scopes/${s}/broker/queue/${verb}`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    moves.length = 0;
+    expect(await (await move('resume', asTenant, { receiver: 'default' })).json()).toEqual({ moved: 1 });
+    expect(await (await move('send-now', asStaff, { messageId: delivery.messageId })).json()).toEqual({ moved: 0 });
+    expect((await move('resume', asOtherTenant, { receiver: 'default' }, A)).status).toBe(403);
+    expect((await move('send-now', asTenant, { receiver: 'default' })).status).toBe(400);
+    expect(moves).toEqual(['resume default', `send-now ${delivery.messageId}`]);
+
+    const resumed = await host.admin.auditLog(staff, { tenantId: A, scopeId: s, action: 'resumeBrokerReceiver' });
+    const sent = await host.admin.auditLog(staff, { tenantId: A, scopeId: s, action: 'sendBrokerMessageNow' });
+    expect(resumed.map((r) => [r.actor, r.after])).toEqual([[serviceActor, { receiver: 'default', moved: 1 }]]);
+    expect(sent.map((r) => [r.actor, r.after])).toEqual([[staff, { messageId: delivery.messageId, moved: 0 }]]);
+  });
+
   it('answers 404 when the app runs no broker', async () => {
     broker = false;
     try {
       expect((await read(asTenant)).status).toBe(404);
+      expect((await app.request(`/tenants/${A}/scopes/${s}/broker/queue/resume`, { method: 'POST', headers: { ...asTenant, 'content-type': 'application/json' }, body: '{"receiver":"default"}' })).status).toBe(404);
     } finally {
       broker = true;
     }

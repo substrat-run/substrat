@@ -35,6 +35,9 @@ import type {
   InvocationEvents,
   DeadLetter,
   BrokerDeadLetterActionAnswer,
+  BrokerQueueMoveAnswer,
+  BrokerResumeTarget,
+  BrokerSendNowTarget,
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
   BrokerDeadLettersQuery,
@@ -2728,6 +2731,17 @@ export class TenantNarrowedControlPlane {
     return verb === 'resend'
       ? this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/dead-letters/resend`, target)
       : this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/dead-letters/discard`, target);
+  }
+
+  /** #3877: end a receiver's pause now, or make a waiting message due now. The plane writes the admin-log row. */
+  moveBrokerQueue(
+    scopeId: ScopeId,
+    move: { verb: 'resume'; target: BrokerResumeTarget } | { verb: 'send-now'; target: BrokerSendNowTarget },
+  ): Promise<BrokerQueueMoveAnswer> {
+    // Each path spelled out, so the credential's path pin can be read off this file (credential-reach.test.ts).
+    return move.verb === 'resume'
+      ? this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/queue/resume`, move.target)
+      : this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/queue/send-now`, move.target);
   }
 
   /**

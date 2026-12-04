@@ -113,6 +113,10 @@ describe('the app dead-letter routes (#3474)', () => {
           const path = u.pathname.replace(/^\/api/, '');
           if (path === '/tenant-tokens') return Response.json({ token: 'tenant-token' });
           if (path === '/scopes') return Response.json({ entries: [], nextCursor: null });
+          if (path.endsWith('/broker/queue/resume') || path.endsWith('/broker/queue/send-now')) {
+            asks.push(`POST ${path} ${String(init?.body)}`);
+            return Response.json({ moved: 1 });
+          }
           if (path.endsWith('/broker/queue')) {
             asks.push(`GET ${path}`);
             if (!broker) return Response.json({ type: 'about:blank', title: 'Not Found', status: 404 }, { status: 404 });
@@ -197,5 +201,23 @@ describe('the app dead-letter routes (#3474)', () => {
       content: false,
     });
     expect(asks).toEqual([`GET /tenants/${tenant}/scopes/${appScope}/broker/queue`, `GET /tenants/${tenant}/scopes/${appScope}/broker/queue`]);
+  });
+
+  it('the queue\'s moves (#3877): resume and send-now reach the plane for the named receiver or message, and a member is refused first', async () => {
+    const move = (role: keyof typeof subs, verb: string, body: unknown) =>
+      app.request(
+        `/api/teams/${tenant}/apps/${appScope}/broker-queue/${verb}`,
+        { method: 'POST', headers: { cookie: `sb_session=${subs[role]}`, 'content-type': 'application/json' }, body: JSON.stringify(body) },
+        env,
+      );
+    const messageId = queue.deliveries[0]!.messageId;
+    expect((await move('member', 'resume', { receiver: 'default' })).status).toBe(403);
+    expect((await move('viewer', 'send-now', { messageId })).status).toBe(403);
+    expect(await (await move('owner', 'resume', { receiver: 'default' })).json()).toEqual({ moved: 1 });
+    expect(await (await move('admin', 'send-now', { messageId })).json()).toEqual({ moved: 1 });
+    expect(asks).toEqual([
+      `POST /tenants/${tenant}/scopes/${appScope}/broker/queue/resume {"receiver":"default"}`,
+      `POST /tenants/${tenant}/scopes/${appScope}/broker/queue/send-now {"messageId":"${messageId}"}`,
+    ]);
   });
 });

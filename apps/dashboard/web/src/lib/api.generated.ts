@@ -1501,6 +1501,13 @@ export interface DashboardClient {
   resumeApp(input: { scopeId: string }): Promise<AppRow>;
 
   /**
+   * End one receiver's pause now: its next send is the one probe, and a failure pauses it again
+   *
+   * `POST /apps/{scopeId}/broker-queue/resume` — `dashboard/resume-app-broker-receiver`
+   */
+  resumeAppBrokerReceiver(input: { scopeId: string; receiver: string }): Promise<{ moved: number }>;
+
+  /**
    * Retire the chosen installs: release their names, archive and reap them. Wipes storage; `confirm` must be the count typed
    *
    * `POST /deployments/{slug}/scopes/retire` — `dashboard/retire-scopes`
@@ -1548,6 +1555,13 @@ export interface DashboardClient {
    * `POST /apps/{scopeId}/rewind` — `dashboard/rewind-app`
    */
   rewindApp(input: { scopeId: string; bookmark: string }): Promise<{ rewindingTo: string }>;
+
+  /**
+   * Make one waiting message due now instead of at its next retry; it never jumps a message ahead of it on its key
+   *
+   * `POST /apps/{scopeId}/broker-queue/send-now` — `dashboard/send-app-broker-message-now`
+   */
+  sendAppBrokerMessageNow(input: { scopeId: string; messageId: string; receiver?: string }): Promise<{ moved: number }>;
 
   /**
    * Send a test message from one of a mail connection's sender addresses to the signed-in person
@@ -2038,6 +2052,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/restore`, "POST", omit(input, ["scopeId"]), undefined),
     resumeApp: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/resume`, "POST", omit(input, ["scopeId"]), undefined),
+    resumeAppBrokerReceiver: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-queue/resume`, "POST", omit(input, ["scopeId"]), undefined),
     retireScopes: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/scopes/retire`, "POST", omit(input, ["slug"]), undefined),
     retryApp: (input: Args) =>
@@ -2052,6 +2068,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/members/invites/${encodeURIComponent(String(input.invitationId))}`, "DELETE", undefined, omit(input, ["invitationId"])),
     rewindApp: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/rewind`, "POST", omit(input, ["scopeId"]), undefined),
+    sendAppBrokerMessageNow: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-queue/send-now`, "POST", omit(input, ["scopeId"]), undefined),
     sendTestAppConnection: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/send-test`, "POST", omit(input, ["scopeId","provider","connectionId"]), undefined),
     setAppAuth: (input: Args) =>

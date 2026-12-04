@@ -907,6 +907,52 @@ export class BrokerStore {
     );
   }
 
+  /**
+   * #3877: end a receiver's pause or slow-down now, so the next pass sends to it. A paused receiver
+   * stays paused in all but time: its breaker is still open, so the first send is the one probe and a
+   * failed probe pauses it again, for longer, before anything else goes. Returns whether there was a
+   * pause or slow-down to end; one already over, or a receiver never paused, changes nothing.
+   */
+  resumeReceiver(receiver: string, now: number): boolean {
+    return this.sql.transaction(() => {
+      const r = this.sql.all<{ blocked_until: number | null }>('SELECT blocked_until FROM broker_receivers WHERE receiver = ?', receiver)[0];
+      if (r?.blocked_until == null || r.blocked_until <= now) return false;
+      this.sql.run('UPDATE broker_receivers SET blocked_until = ? WHERE receiver = ?', now, receiver);
+      return true;
+    });
+  }
+
+  /**
+   * #3877: make a waiting delivery due now: one pending on its backoff or not yet tried, at `receiver`,
+   * or wherever it waits when none is named. Its attempts are kept. It does not jump its lane: only a
+   * lane's head moves, so an `ordering` wait stays one. A paused receiver stays paused (that is
+   * `resumeReceiver`), and a message past its sender's time to live is left to go to dead letter.
+   * Returns how many deliveries moved; a repeat, or one already due, moves none.
+   */
+  sendNow(id: string, receiver: string | undefined, now: number): number {
+    return this.sql.transaction(() => {
+      const moving = this.sql.all<{ receiver: string }>(
+        `SELECT d.receiver FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+          WHERE d.message_id = ? AND d.state = 'pending' AND d.next_at > ? AND (? IS NULL OR d.receiver = ?)
+            AND (m.expires_at IS NULL OR m.expires_at > ?) AND ${LANE_HEAD}`,
+        id,
+        now,
+        receiver ?? null,
+        receiver ?? null,
+        now,
+      );
+      for (const m of moving) {
+        this.sql.run(
+          "UPDATE broker_deliveries SET next_at = ? WHERE message_id = ? AND receiver = ? AND state = 'pending'",
+          now,
+          id,
+          m.receiver,
+        );
+      }
+      return moving.length;
+    });
+  }
+
   /** Discard a dead letter: it settles, and its lane moves on. Idempotent as `resend` is. */
   discard(id: string, receiver: string | undefined, now: number): number {
     return this.settleDead('discarded', `UPDATE broker_deliveries SET state = 'discarded', settled_at = ?`, id, receiver, now);

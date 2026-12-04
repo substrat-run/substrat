@@ -211,3 +211,49 @@ export function queueOnTheWire(
       })),
   };
 }
+
+// #3877, part 2: two moves on the queue, both audited. A receiver's pause ended now (its breaker stays
+// open, so its first send is still the one probe), and a waiting delivery made due now (its attempts
+// kept, its lane never jumped). Neither touches a dead letter: that is resend and discard.
+
+/** The doors on an app's deployment that end a receiver's pause now, and make a waiting delivery due now. */
+export const BROKER_RECEIVER_RESUME_PATH = '/internal/broker/queue/resume';
+export const BROKER_SEND_NOW_PATH = '/internal/broker/queue/send-now';
+
+const messageId = z.string().min(1).max(64);
+
+/** The receiver whose pause or slow-down ends now. */
+export const brokerResumeTarget = z.object({ receiver }).strict();
+export type BrokerResumeTarget = z.infer<typeof brokerResumeTarget>;
+
+/** The delivery made due now: one message, at one receiver or wherever it waits. */
+export const brokerSendNowTarget = z.object({ messageId, receiver: receiver.optional() }).strict();
+export type BrokerSendNowTarget = z.infer<typeof brokerSendNowTarget>;
+
+/** What the deployment's doors are asked. */
+export const brokerResumeRequest = brokerResumeTarget.extend({ tenantId, environment: environmentName.optional() }).strict();
+export type BrokerResumeRequest = z.infer<typeof brokerResumeRequest>;
+export const brokerSendNowRequest = brokerSendNowTarget.extend({ tenantId, environment: environmentName.optional() }).strict();
+export type BrokerSendNowRequest = z.infer<typeof brokerSendNowRequest>;
+
+/** How much moved: for a resume 1 or 0 (there was no pause to end), for a send-now the deliveries made due. */
+export const brokerQueueMoveAnswer = z.object({ moved: z.number().int().nonnegative() }).strict();
+export type BrokerQueueMoveAnswer = z.infer<typeof brokerQueueMoveAnswer>;
+
+/**
+ * One move, as the admin log keeps it: the app instance it was asked through, what was named, and how
+ * much moved. No content: the row is the platform's.
+ */
+export const brokerQueueMoveAudit = z
+  .object({
+    action: z.enum(['resume', 'send-now']),
+    tenantId,
+    scopeId,
+    /** The named environment whose broker it was; absent for production's. */
+    environment: environmentName.optional(),
+    messageId: messageId.optional(),
+    receiver: receiver.optional(),
+    moved: z.number().int().nonnegative(),
+  })
+  .strict();
+export type BrokerQueueMoveAudit = z.infer<typeof brokerQueueMoveAudit>;

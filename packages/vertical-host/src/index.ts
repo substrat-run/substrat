@@ -240,6 +240,10 @@ import {
   BROKER_DEAD_LETTER_RESEND_PATH,
   BROKER_DEAD_LETTER_DISCARD_PATH,
   BROKER_QUEUE_PATH,
+  BROKER_RECEIVER_RESUME_PATH,
+  BROKER_SEND_NOW_PATH,
+  brokerResumeRequest,
+  brokerSendNowRequest,
   brokerDeadLetterActionRequest,
   brokerDeadLettersRequest,
   brokerQueueRequest,
@@ -1430,6 +1434,10 @@ export interface DeploymentBroker {
   discard?(messageId: string, receiver?: string): Promise<number>;
   /** #3877: what the broker still owes each receiver. A broker built before it has none, and the door answers 501. */
   deliveryQueue?(opts: { receiver?: string; limit?: number; content?: boolean }): Promise<Parameters<typeof queueOnTheWire>[0]>;
+  /** #3877: end a receiver's pause now (its first send is still the probe). True when there was one. */
+  resumeReceiver?(receiver: string): Promise<boolean>;
+  /** #3877: a waiting delivery due now, its lane not jumped. Returns the deliveries moved. */
+  sendNow?(messageId: string, receiver?: string): Promise<number>;
 }
 
 export interface PlatformSurfaceDeps<Env> {
@@ -2875,6 +2883,23 @@ export function mountPlatformSurface<Env extends object>(
       content: body.content,
     });
     return externalJson(c, queueView(queueOnTheWire(read, body.tenantId, body.content), body.content));
+  });
+
+  // #3877: the queue's two moves, behind the platform secret as every door here. The control plane
+  // writes the admin-log row around them. 404 with no broker; 501 for one built before them.
+  app.post(BROKER_RECEIVER_RESUME_PATH, async (c) => {
+    const body = brokerResumeRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId, body.environment);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    if (!broker.resumeReceiver) return refuseStatus(c, 501, "this deployment's broker cannot resume a receiver (#3877) — redeploy it. Nothing was moved.");
+    return externalJson(c, { moved: (await broker.resumeReceiver(body.receiver)) ? 1 : 0 });
+  });
+  app.post(BROKER_SEND_NOW_PATH, async (c) => {
+    const body = brokerSendNowRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId, body.environment);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    if (!broker.sendNow) return refuseStatus(c, 501, "this deployment's broker cannot send a message now (#3877) — redeploy it. Nothing was moved.");
+    return externalJson(c, { moved: await broker.sendNow(body.messageId, body.receiver) });
   });
 
   app.post(BROKER_DEAD_LETTER_RESEND_PATH, async (c) => brokerDeadLetterMove(c, 'resend'));

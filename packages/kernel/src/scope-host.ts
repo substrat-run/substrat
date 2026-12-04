@@ -55,6 +55,7 @@ import type {
   OrphanSweepAudit,
   DeliveryRedriveAudit,
   BrokerDeadLetterAudit,
+  BrokerQueueMoveAudit,
   BindHostnameInput,
   AdminLogEntry,
   OpsFailureEntry,
@@ -5244,6 +5245,12 @@ export interface HostAdmin {
    * Throws when the row cannot be written.
    */
   recordBrokerDeadLetter(actor: PlatformActorId, entry: BrokerDeadLetterAudit): Promise<void>;
+  /**
+   * #3877: one move on an app's delivery-broker queue (a receiver's pause ended now, a waiting
+   * message made due now), written after the broker's own move, whether or not anything moved, as
+   * `recordBrokerDeadLetter`. Throws when the row cannot be written.
+   */
+  recordBrokerQueueMove(actor: PlatformActorId, entry: BrokerQueueMoveAudit): Promise<void>;
 
   /**
    * Record one phase of a dashboard member change (#1150) — an invite, a role move or a removal

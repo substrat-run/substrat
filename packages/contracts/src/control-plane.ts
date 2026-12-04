@@ -297,6 +297,10 @@ export const adminAction = z.enum([
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
   'resendBrokerDeadLetter',
   'discardBrokerDeadLetter',
+  // #3877 — a person ended a receiver's pause now, or made a waiting message due now, on the app's
+  // delivery broker queue. Names the app instance, the receiver or message, and how much moved. No content.
+  'resumeBrokerReceiver',
+  'sendBrokerMessageNow',
   // RFC wire-signing §7 (Q8) — the capability record of one upload: what the uploader gave the
   // script it went to (the state, the audience, the key ids of each list, or why it gave none).
   // Names the vertical, the script and the version; never a key.

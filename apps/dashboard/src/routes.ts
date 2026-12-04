@@ -35,6 +35,7 @@ import {
   BROKER_DEAD_LETTERS_MAX,
   brokerQueuePage,
   brokerQueuedDelivery,
+  brokerQueueMoveAnswer,
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
   defineRoutes,
@@ -1266,6 +1267,18 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), messageId: z.string().min(1).max(64), receiver: z.string().min(1).max(200).optional() }),
     output: brokerDeadLetterActionAnswer,
     http: { method: 'POST', path: '/apps/{scopeId}/broker-dead-letters/discard' },
+  },
+  'dashboard/resume-app-broker-receiver': {
+    summary: "End one receiver's pause now: its next send is the one probe, and a failure pauses it again",
+    input: z.object({ scopeId: z.string().min(1), receiver: z.string().min(1).max(200) }),
+    output: brokerQueueMoveAnswer,
+    http: { method: 'POST', path: '/apps/{scopeId}/broker-queue/resume' },
+  },
+  'dashboard/send-app-broker-message-now': {
+    summary: "Make one waiting message due now instead of at its next retry; it never jumps a message ahead of it on its key",
+    input: z.object({ scopeId: z.string().min(1), messageId: z.string().min(1).max(64), receiver: z.string().min(1).max(200).optional() }),
+    output: brokerQueueMoveAnswer,
+    http: { method: 'POST', path: '/apps/{scopeId}/broker-queue/send-now' },
   },
   'dashboard/query-app-scope': {
     summary: "Run one read-only SQL statement against this app scope",

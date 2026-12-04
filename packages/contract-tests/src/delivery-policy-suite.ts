@@ -55,6 +55,8 @@ export interface PolicyBroker {
   deadLetters(opts?: { receiver?: string; content?: boolean }): Promise<DeadLetter[]>;
   /** #3877: the queue still owed, read at the fixture's clock. */
   deliveryQueue(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<BrokerQueue>;
+  resumeReceiver(receiver: string): Promise<boolean>;
+  sendNow(messageId: string, receiver?: string): Promise<number>;
   resend(messageId: string, receiver?: string): Promise<number>;
   discard(messageId: string, receiver?: string): Promise<number>;
 }
@@ -169,6 +171,52 @@ export function deliveryPolicyContractSuite(
         { receiver: 'ordered', pending: 1, retrying: 0, dead: 1, oldestAt: t0, state: 'open', blockedUntil: null, failures: 2 },
       ]);
       expect(after.deliveries.map((d) => [d.messageId, d.wait])).toEqual([[k17b.id, 'ordering']]);
+    });
+
+    it('send now moves a delivery off its backoff but never past its lane, and resume ends a pause with one probe, which a receiver still down fails into a longer pause (#3877)', async () => {
+      const { broker, message, answers, delivered, attempts } = await fresh();
+      const [k17a, k17b, m1, m2] = [message('17'), message('17'), message(), message()];
+      let down = true;
+      let poisoned = true;
+      answers((receiver, m) => {
+        if (receiver === 'plain' && down) throw new DeliveryFailure('receiver down', { status: 503 });
+        if (receiver === 'ordered' && m.id === k17a.id && poisoned) throw new DeliveryFailure('boom', { status: 500 });
+      });
+      await broker.handOff([k17a, k17b, m1, m2]);
+      await broker.deliverDue();
+      const t0 = fixture.now();
+
+      // k17b waits on its head, so it does not move; k17a leaves its backoff at `ordered` only.
+      expect(await broker.sendNow(k17b.id, 'ordered')).toBe(0);
+      expect(await broker.sendNow(k17a.id, 'ordered')).toBe(1);
+      expect(await broker.sendNow(k17a.id, 'ordered')).toBe(0);
+      poisoned = false;
+      await broker.deliverDue();
+      // Delivered with no wait on the clock, and k17b right behind it, in order; its attempts were kept.
+      expect(delivered('ordered')).toEqual([m1.id, m2.id, k17a.id, k17b.id]);
+      expect(attempts('ordered', k17a.id)).toBe(2);
+
+      // `plain` failed four in a row and is paused for 10 s. Past the messages' own backoff, still paused.
+      fixture.advance(1_000);
+      expect((await broker.deliverDue()).delivered).toBe(0);
+      expect(attempts('plain')).toBe(4);
+      expect(await broker.resumeReceiver('ordered')).toBe(false);
+
+      // Resumed while still down: exactly one probe goes, it fails, and the pause doubles.
+      expect(await broker.resumeReceiver('plain')).toBe(true);
+      await broker.deliverDue();
+      expect(attempts('plain')).toBe(5);
+      const [plain] = (await broker.deliveryQueue({ receiver: 'plain' })).receivers;
+      expect(plain).toMatchObject({ state: 'paused', blockedUntil: t0 + 1_000 + 20_000, pending: 4 });
+
+      // Resumed once it is up: everything it is owed goes, the probed message once its own 2 s backoff is over.
+      down = false;
+      expect(await broker.resumeReceiver('plain')).toBe(true);
+      expect(await broker.resumeReceiver('plain')).toBe(false);
+      fixture.advance(2_000);
+      await broker.deliverDue();
+      expect([...delivered('plain')].sort()).toEqual([k17a.id, k17b.id, m1.id, m2.id].sort());
+      expect((await broker.deliveryQueue()).stats).toMatchObject({ depth: 0, pausedReceivers: 0, deadLetters: 0 });
     });
 
     it('a poisoned message stops only its own lane: it dead-letters, its key waits, and a resend delivers it, then the rest in order, once', async () => {

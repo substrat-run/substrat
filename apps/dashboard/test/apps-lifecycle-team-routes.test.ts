@@ -370,6 +370,9 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'POST /apps/{scopeId}/bind dashboard/bind-installed-app',
       'POST /apps/{scopeId}/broker-dead-letters/discard dashboard/discard-app-broker-dead-letter',
       'POST /apps/{scopeId}/broker-dead-letters/resend dashboard/resend-app-broker-dead-letter',
+      // #3877: the queue's two moves; their gate and the plane's audit are held in broker-dead-letters-route.test.ts.
+      'POST /apps/{scopeId}/broker-queue/resume dashboard/resume-app-broker-receiver',
+      'POST /apps/{scopeId}/broker-queue/send-now dashboard/send-app-broker-message-now',
       'POST /apps/{scopeId}/edges/move dashboard/move-app-edge',
       'POST /apps/{scopeId}/email-sender dashboard/set-app-email-sender',
       'POST /apps/{scopeId}/integrations/{provider} dashboard/connect-app-integration',

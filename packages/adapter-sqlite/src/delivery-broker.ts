@@ -304,6 +304,16 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     return this.store.queue(opts, this.now());
   }
 
+  /** #3877: end a receiver's pause now; its first send is still the one probe. True when there was one to end. */
+  resumeReceiver(receiver: string): boolean {
+    return this.store.resumeReceiver(receiver, this.now());
+  }
+
+  /** #3877: a waiting delivery due now (at `receiver`, or wherever it waits), its attempts kept, its lane not jumped. */
+  sendNow(messageId: string, receiver?: string): number {
+    return this.store.sendNow(messageId, receiver, this.now());
+  }
+
   /** Resend a dead letter (at `receiver`, or wherever it is dead). Idempotent; returns the deliveries moved. */
   resend(messageId: string, receiver?: string): number {
     const moved = this.store.resend(messageId, receiver, this.now());

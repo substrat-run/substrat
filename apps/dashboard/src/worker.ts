@@ -6336,6 +6336,17 @@ const routeHandlers = {
     const { cp, scope } = await browsableDataIn(ctx, asked);
     return cp.moveBrokerDeadLetter(scope, 'discard', { messageId, ...(receiver ? { receiver } : {}) });
   },
+  // #3877: the queue's two moves, under the dead letter's gate; the plane writes the admin-log row.
+  'dashboard/resume-app-broker-receiver': async (ctx, { scopeId: asked, receiver }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
+    const { cp, scope } = await browsableDataIn(ctx, asked);
+    return cp.moveBrokerQueue(scope, { verb: 'resume', target: { receiver } });
+  },
+  'dashboard/send-app-broker-message-now': async (ctx, { scopeId: asked, messageId, receiver }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
+    const { cp, scope } = await browsableDataIn(ctx, asked);
+    return cp.moveBrokerQueue(scope, { verb: 'send-now', target: { messageId, ...(receiver ? { receiver } : {}) } });
+  },
   'dashboard/query-app-scope': async (ctx, { scopeId: asked, sql }) => {
     const { cp, scope } = await browsableDataIn(ctx, asked);
     // The kernel's single-statement gate and the adapter's read-only backstop remain
