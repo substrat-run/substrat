@@ -111,8 +111,8 @@ export type AuthServerStub = {
   listPlatformRequests(
     tenantId: string,
     scopeId: string,
-    broker?: { mode: import('./broker-handoff.js').ToldDeliveryMode; environment?: string },
-  ): Promise<unknown[] | null>;
+    broker?: { mode: import('./broker-handoff.js').ToldDeliveryMode; environment?: string; issuerMail?: true },
+  ): Promise<unknown[] | { rows: unknown[]; liveAfter: string } | null>;
   listPlatformRequestHistory(
     tenantId: string,
     scopeId: string,

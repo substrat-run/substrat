@@ -53,6 +53,8 @@ import {
   substratError,
   TOKEN_EXCHANGE_GRANT_TYPE,
   DELIVERY_COMPARISON_PATH,
+  ISSUER_MAIL_BROKER_AFTER_HEADER,
+  ISSUER_MAIL_BROKER_START,
   environmentName,
 } from '@substrat-run/contracts';
 import { brokerName, comparisonSince } from '@substrat-run/kernel';
@@ -688,9 +690,16 @@ app.get('/internal/platform-requests', async (c) => {
   // ignored, never refused: the read is the drain's, and the mode is told again on the next one.
   const told = c.req.query('broker');
   const named = environmentName.safeParse(c.req.query('brokerEnvironment'));
-  const broker = isToldDeliveryMode(told) ? { mode: told, ...(named.success ? { environment: named.data } : {}) } : undefined;
-  const rows = await stubFor(c.env, q.scopeId).listPlatformRequests(q.tenantId, q.scopeId, broker);
-  return rows === null ? notThisIssuer(c, q.scopeId) : c.json(rows);
+  const broker = isToldDeliveryMode(told) ? {
+    mode: told,
+    ...(named.success ? { environment: named.data } : {}),
+    ...(c.req.query('issuerMailBroker') === 'true' ? { issuerMail: true as const } : {}),
+  } : undefined;
+  const list = await stubFor(c.env, q.scopeId).listPlatformRequests(q.tenantId, q.scopeId, broker);
+  if (list === null) return notThisIssuer(c, q.scopeId);
+  if (Array.isArray(list)) return c.json(list);
+  c.header(ISSUER_MAIL_BROKER_AFTER_HEADER, list.liveAfter || ISSUER_MAIL_BROKER_START);
+  return c.json(list.rows);
 });
 
 app.get('/internal/platform-requests/history', async (c) => {

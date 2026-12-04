@@ -17,6 +17,7 @@ import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSa
  * Deploy: `pnpm --filter @substrat-run/control-plane deploy` (builds the console,
  * then `wrangler deploy`; needs Workers Paid for DO SQLite + a D1 for the roster).
  */
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
@@ -49,6 +50,8 @@ import {
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
   SEND_EMAIL_KIND,
+  verticalSlug,
+  type IssuerMailBrokerCallsBinding,
   CONNECT_PROVIDER_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
@@ -848,6 +851,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * pairs; live implies shadow. Unset or `off` (the default): none.
    */
   DELIVERY_BROKER_LIVE?: string;
+  /** One exact registered issuer app. Its scheduled fallback uses the same serialized drain. */
+  AUTH_SERVER_MAIL_BROKER_APP?: string;
+  /** This environment's control-plane Worker service name. Unset keeps issuer mail on drain. */
+  AUTH_SERVER_MAIL_BROKER_SERVICE?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
@@ -1539,6 +1546,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
 
@@ -3800,6 +3808,8 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
+    | 'AUTH_SERVER_MAIL_BROKER_APP'
+    | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
     | 'PLATFORM_DRAIN_KICK'
     | 'SUBSTRAT_OUTBOX_STREAM'
     | 'DISPATCH'
@@ -3807,7 +3817,7 @@ export function deliveryOfScope(
   >,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; issuerMail?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
@@ -3815,10 +3825,46 @@ export function deliveryOfScope(
   const mode = switches.modeFor(rec.tenantId, rec.vertical);
   if (mode === 'off') return { mode };
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
+  if (isIssuerMailBrokerApp(env, rec.vertical)) {
+    return mode === 'live' && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
+      ? { mode, issuerMail: true }
+      : { mode: 'shadow', ...named };
+  }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
   return switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { mode, ...named, lake: true } : { mode, ...named };
+}
+
+type IssuerMailBrokerEnv = Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP' | 'AUTH_SERVER_MAIL_BROKER_SERVICE' | 'PLATFORM_DRAIN_KICK'>;
+
+function isIssuerMailBrokerApp(env: Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP'>, app: string | null): boolean {
+  return app !== null && (app === env.AUTH_SERVER_MAIL_BROKER_APP?.trim() || app.split('/').at(-1) === 'auth-server');
+}
+
+function issuerMailBrokerFor(env: IssuerMailBrokerEnv): { app: string; service: string } | undefined {
+  const app = verticalSlug.safeParse(env.AUTH_SERVER_MAIL_BROKER_APP?.trim());
+  const service = env.AUTH_SERVER_MAIL_BROKER_SERVICE?.trim();
+  if (!app.success || !service || !/^[a-z0-9][a-z0-9-]*$/.test(service) || !env.PLATFORM_DRAIN_KICK) return undefined;
+  return { app: app.data, service };
+}
+
+/** Only the uploader gives a selected app this service, with its app pinned in binding props. */
+export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements IssuerMailBrokerCallsBinding {
+  async kick(rawTenantId: string, rawScopeId: string): Promise<'driven' | 'not-live'> {
+    const app = issuerMailBrokerFor(this.env)?.app;
+    if (!app || (this.ctx.props as { app?: unknown } | undefined)?.app !== app) return 'not-live';
+    const t = tenantId.safeParse(rawTenantId);
+    const s = scopeId.safeParse(rawScopeId);
+    if (!t.success || !s.success) return 'not-live';
+    const rec = await hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
+    if (rec?.tenantId !== t.data || rec.id !== s.data || rec.vertical !== app || !deliveryOfScope(this.env, rec).issuerMail) {
+      return 'not-live';
+    }
+    const kicked = await kickPlatformDrain(this.env, { tenantId: t.data, scopeId: s.data }, ['intents', BROKER_KICK]);
+    if (kicked === 'lost' || kicked === 'unwired') throw new Error('the issuer mail drain could not take the broker kick');
+    return 'driven';
+  }
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
@@ -4064,13 +4110,23 @@ async function drainOneScope(
     byBroker?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
+    /** A scheduled reserve pass delegates the selected issuer to the same runner as the kicks. */
+    issuerMailReserve?: true;
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
 ): Promise<ScopeDrainReport & { attempted: string[] }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
-  const target = await drainTarget(opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s)), resolveVerticalForScope);
+  const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // Keep the reserve and broker on one per-scope runner. The app setting stays in place
+  // when cutting back, so an outstanding live kick cannot race an inline reserve send.
+  if (opts?.issuerMailReserve && env.PLATFORM_DRAIN_KICK && env.AUTH_SERVER_MAIL_BROKER_APP &&
+      record?.vertical === env.AUTH_SERVER_MAIL_BROKER_APP.trim() && isPrimaryScope(record)) {
+    const kicked = await kickPlatformDrain(env, { tenantId: t, scopeId: s });
+    return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], ...(kicked === 'lost' ? { unreachable: true } : {}) };
+  }
+  const target = await drainTarget(record, resolveVerticalForScope);
   if ('report' in target) return { ...target.report, attempted: [] };
   const { rec, vertical, client } = target;
   // #3530 step 6: read only for a scope that is not an install, so an install's drain reads what it did.
@@ -4209,6 +4265,7 @@ async function drainOneScope(
       ...(opts?.holdFrom !== undefined ? { holdFrom: opts.holdFrom } : {}),
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
+      ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       attempted,
     },
   );
@@ -4487,7 +4544,7 @@ export default {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
-        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS });
+        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
         intentCheck?.add(r);
         return r;
       });
@@ -5246,7 +5303,7 @@ export default {
         ...(delivery.lake ? { brokerLake: true as const } : {}),
       };
       // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
-      if (kick.broker && broker !== 'live') return c.json({ ...report, wake, broker: 'declined' });
+      if (kick.broker && (broker !== 'live' || delivery.issuerMail)) return c.json({ ...report, wake, broker: 'declined' });
       // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
       // lake is the broker's here; otherwise the event is the drain's again (`declined`), as it is for a
       // control plane from before A6, which never says `shipping`. A drain object out of reach is a 503

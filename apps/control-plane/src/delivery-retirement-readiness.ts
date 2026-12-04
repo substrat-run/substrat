@@ -21,10 +21,9 @@
  *
  * Two parts of the fleet are never ready, and are answered as such rather than left out:
  *
- * - **The Auth Server's issuer mail** is `unsupported`. Its broker records in shadow whatever the
- *   switch says, because the live receiver asks a kernel scope for its intent and the issuer runs
- *   none (`demos/auth-server/src/broker-handoff.ts`), so the drain stays the one path that sends its
- *   mail. Retiring the drain needs a design for it first.
+ * - **The Auth Server's issuer mail** is reported as `unsupported` by this configuration-only read.
+ *   A selected issuer can negotiate a live receiver on its pending read. This inventory does not
+ *   inspect that acknowledgement or the service binding of the running deployment.
  * - **The older fleet.** A version pushed before the broker decision (`platformBroker` absent) has no
  *   broker, so its scopes hand off nothing: the drain is its only path. A version recorded `false` has
  *   none from the platform either, for an older kernel or a broker of its own, and the record does not

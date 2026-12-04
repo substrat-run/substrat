@@ -703,6 +703,20 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
+
+  it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', () => {
+    const t = ulid();
+    const app = 'acme/auth-server';
+    const issuer = { tenantId: t, vertical: app, status: 'active', kind: 'app', forkedFrom: null, slug: 'auth-server' } as unknown as Scope;
+    const preview = { ...issuer, kind: 'preview', slug: 'auth-server--staging', forkedFrom: ulid() } as unknown as Scope;
+    const selected = { DELIVERY_BROKER_LIVE: `${t}:${app}`, AUTH_SERVER_MAIL_BROKER_APP: app, PLATFORM_DRAIN_KICK: {} as DurableObjectNamespace };
+    const wired = { ...selected, AUTH_SERVER_MAIL_BROKER_SERVICE: 'control-plane-test' };
+    expect(deliveryOfScope(selected, issuer)).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope(wired, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    expect(deliveryOfScope(wired, preview, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'off' }, issuer)).toEqual({ mode: 'off' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, { ...issuer, vertical: 'other/auth-server' })).toEqual({ mode: 'shadow' });
+  });
 });
 
 /** An unconfigured platform secret refuses every internal relay, even with a supplied header. */

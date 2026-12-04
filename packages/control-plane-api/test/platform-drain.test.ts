@@ -19,6 +19,7 @@ import {
   ARCHIVE_SCOPE_KIND,
   connectorDispatchKind,
   MODEL_USAGE_KIND,
+  SEND_EMAIL_KIND,
   PEER_INVOKE_KIND,
   PROVISION_SIBLING_KIND,
   PROVISION_TENANT_KIND,
@@ -279,6 +280,30 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
       });
       expect(settled.map((row) => row.id)).toEqual([older.id]);
       expect(report).toEqual({ drained: 1, done: 1, failed: 0, pending: 1, leftToBroker: 1, unwoken: 1 });
+    });
+
+    it('holds only mail after the issuer acknowledges its live fence, otherwise drains it', async () => {
+      const before = intent(SEND_EMAIL_KIND, { requestedAt: at(20) });
+      const after = intent(SEND_EMAIL_KIND, { requestedAt: at(21) });
+      const other = intent('provision-sibling', { requestedAt: at(22) });
+      const { client, settled } = fakeTransport([before, after, other]);
+      const options = { issuerMailBroker: true, brokerHoldFrom: hold };
+      const handlers = { [SEND_EMAIL_KIND]: done, 'provision-sibling': done };
+      // Old issuer scripts never acknowledge the fence.
+      expect((await drainScopePlatformRequests(client, ctx, handlers, options)).done).toBe(3);
+      settled.length = 0;
+      const acknowledged = {
+        ...client,
+        listPlatformRequests: async (
+          _tenant: TenantId, _scope: ScopeId, _broker: unknown, ready?: (after: string) => void,
+        ) => {
+          ready?.(before.id);
+          return [before, after, other];
+        },
+      };
+      const report = await drainScopePlatformRequests(acknowledged, ctx, handlers, options);
+      expect(settled.map((row) => row.id)).toEqual([before.id, other.id]);
+      expect(report).toMatchObject({ done: 2, leftToBroker: 1 });
     });
 
     it('keeps the scope-wake hold for an intent older than the broker window', async () => {

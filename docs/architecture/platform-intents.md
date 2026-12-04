@@ -571,3 +571,13 @@ Durable pull keeps the vertical purely inbound (the invariant intact); the route
 seconds-scale latency; the sweep guarantees delivery. It is **general** — one primitive for every
 privileged action a vertical needs — and it reuses the machinery the platform already runs
 (spine queue + coordinator-side execution + the kickable sweeper). Site creation is intent #1.
+
+## Auth Server mail
+
+The Auth Server keeps its own mail journal. Its broker hands off the intent id, kind and time and reads back only the status. The control plane's existing per-scope drain still sends the mail and settles the same journal row.
+
+The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. Then add the intended tenant and app to `DELIVERY_BROKER_LIVE`. Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
+
+The broker kick, the router kick and the reserve pass for the selected app use the same per-scope drain object. A retry rereads the intent before asking for a kick. A mail that settled before a broker acknowledgement was lost does not send again. As with ordinary drain, this is not a provider deduplication guarantee if a provider accepted a send and the platform never learned the outcome.
+
+To cut back without replacing the app, remove its live selection or unset `AUTH_SERVER_MAIL_BROKER_SERVICE` and keep `AUTH_SERVER_MAIL_BROKER_APP` in place. The service declines subsequent live kicks and the same drain object accepts the work by its ordinary path.
