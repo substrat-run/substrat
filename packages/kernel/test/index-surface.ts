@@ -701,6 +701,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exclusiveLandingsOf',
   'executableSqlStatements',
   'executorOutcomeOf',
+  'expiredScopeCopiesQuery',
   'exportBreakRefusal',
   'exportBreaksOf',
   // K-74 (#3469): a broker relays an event only through the producer's own export read.

@@ -33,8 +33,7 @@
  * make the answer `incomplete`, and the reason says which. An app that is a team issuer (it provides
  * `oidc-issuer`, or the legacy `auth-server` slug) retains the `unsupported` configuration verdict:
  * the mail receipt reports past delivery and does not verify the receiver binding. Scopes on versions
- * that disagree about the platform's broker
- * are `unknown` (`mixed`), as is anything the classifier cannot tell.
+ * that disagree about the platform's broker are `unknown` (`mixed`), as is anything the classifier cannot tell.
  */
 import {
   ARCHIVE_SCOPE_KIND,

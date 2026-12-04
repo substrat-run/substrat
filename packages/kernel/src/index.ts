@@ -227,6 +227,7 @@ export {
   type SubjectErasureFence,
   COPY_EXPIRED_SQL,
   COPY_EXPIRED_FOR_TENANT_SQL,
+  expiredScopeCopiesQuery,
   COPY_MOVE_RENEW_SQL,
   copyMoveRenewParams,
   PENDING_COPY_KEEP_ALIVE_SQL,

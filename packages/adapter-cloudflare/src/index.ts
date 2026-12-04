@@ -127,6 +127,7 @@ export {
   defineTenantDueWorkDO,
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
+  scopeCopyProbeOf,
   tenantDueWorkName,
   type ScopeCopyOwnerEnv,
   type TenantDueCheck,

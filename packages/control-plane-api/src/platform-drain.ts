@@ -35,6 +35,7 @@ import {
   MAX_PENDING_PLATFORM_REQUESTS,
   modelUsageLine,
   MODEL_USAGE_KIND,
+  SEND_EMAIL_KIND,
   SWEEP_RUNS_KIND,
   isUndecodablePlatformRequest,
   platformRequestId,
@@ -333,6 +334,8 @@ export interface PlatformDrainOptions {
   holdFrom?: string;
   /** A non-broker drain leaves live intents at or after this instant for the broker. */
   brokerHoldFrom?: string;
+  /** Issuer mail needs an acknowledged live fence from the serving journal, even while configured. */
+  issuerMailBroker?: boolean;
   /**
    * #3461: when this scope's own wake last asked the control plane to drain its intents (an ISO
    * instant), or null when it never has. With `holdFrom`, an intent is held only if it was
@@ -514,6 +517,7 @@ export async function drainScopePlatformRequests(
   let woke: Promise<string | null> | undefined;
   const scopeWokeAt = opts?.scopeWokeAt;
   const wokeAt = scopeWokeAt ? () => (woke ??= scopeWokeAt().catch(() => null)) : undefined;
+  let issuerMailAfter: string | undefined;
   // The work for one intent: dispatch it, and settle what its handler decided.
   const drainOne = async (request: PlatformRequestEntry, report: PlatformDrainReport): Promise<void> => {
     // A row whose identity did not decode has no kind to dispatch on; its id parses (above).
@@ -553,7 +557,10 @@ export async function drainScopePlatformRequests(
       outcome = { status: 'failed', error: `no handler for platform-request kind '${kind}'` };
     } else {
       try {
-        outcome = await handler(handlerCtx, request);
+        // A broker kick shares the issuer's runner with ordinary drain. Older or unacknowledged
+        // rows can be sent in that pass too, but are never credited to the broker.
+        const ordinaryIssuerMail = opts?.issuerMailBroker && handlerCtx.deliveryPath === 'broker-kick' && !issuerMailOwned(request, issuerMailAfter);
+        outcome = await handler(ordinaryIssuerMail ? { ...handlerCtx, deliveryPath: 'drain' } : handlerCtx, request);
       } catch (e) {
         // A thrown handler is a transient failure — keep the intent drainable for the next pass.
         // Attributed anyway: a pending row is what an operator watching a stuck delivery reads,
@@ -645,7 +652,10 @@ export async function drainScopePlatformRequests(
     report[status]++;
   };
   for (let round = 0; round < rounds; round++) {
-    const listed = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
+    issuerMailAfter = undefined;
+    const listed = opts?.issuerMailBroker
+      ? await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ctx.broker, (after) => { issuerMailAfter = after; })
+      : await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
     // #1637: a row whose identity did not decode can be refused only if its stored id is still an
     // id — the settle route parses it as a ULID. Decided on the id ITSELF, never on a settle's
     // caught error, which would also swallow a transient outage. The rest are reported, not run.
@@ -670,8 +680,9 @@ export async function drainScopePlatformRequests(
       delete report.unsettleable;
       Object.assign(report, reported);
     }
-    const hold = opts?.holdFrom !== undefined || opts?.brokerHoldFrom !== undefined
-      ? await holdOf(listed, untried, opts.holdFrom, opts.brokerHoldFrom, wokeAt)
+    const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
+    const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
+      ? await holdOf(listed, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter)
       : null;
     const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
     if (first && hold) {
@@ -721,17 +732,21 @@ async function holdOf(
   holdFrom: string | undefined,
   brokerHoldFrom: string | undefined,
   scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
+  issuerMailAfter?: string,
 ) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
   const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, unwoken: 0, overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
   // A reader that fails counts as "never asked" for K-69 only.
-  const needsScopeWake = holdFrom !== undefined && decoded.some((e) => brokerHoldFrom === undefined || e.requestedAt < brokerHoldFrom);
+  const heldByBroker = (e: PlatformRequest) =>
+    brokerHoldFrom !== undefined && e.requestedAt >= brokerHoldFrom &&
+    (issuerMailAfter === undefined || issuerMailOwned(e, issuerMailAfter));
+  const needsScopeWake = holdFrom !== undefined && decoded.some((e) => !heldByBroker(e));
   const wokeAt = scopeWokeAt && needsScopeWake ? await scopeWokeAt().catch(() => null) : undefined;
   // Every pending row counts toward the cap, whatever this drain has tried or will.
   const crowded = listed.length >= PLATFORM_REQUEST_HOLD_CEILING;
   for (const e of decoded) {
-    if (brokerHoldFrom !== undefined && e.requestedAt >= brokerHoldFrom) {
+    if (heldByBroker(e)) {
       if (crowded) out.crowded++;
       else {
         out.held.add(e);
@@ -750,6 +765,10 @@ async function holdOf(
   // Without a reader nothing says the scope wakes itself, so an old intent is just old.
   if (wokeAt === undefined) out.overdue = 0;
   return out;
+}
+
+function issuerMailOwned(intent: PlatformRequest, after: string | undefined): boolean {
+  return after !== undefined && intent.kind === SEND_EMAIL_KIND && intent.id > after;
 }
 
 /**

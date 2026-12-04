@@ -34,6 +34,17 @@ const authed = {
 };
 
 describe('shared control-plane worker', () => {
+  it('lets only staff read the preflight for one valid directory cut-over tenant', async () => {
+    const tenant = ulid();
+    const url = `https://cp.test/api/directory-split/cutover/${tenant}/preflight`;
+    expect((await SELF.fetch(url)).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { 'x-service-token': 'test-service-token' } })).status).toBe(403);
+    expect((await SELF.fetch('https://cp.test/api/directory-split/cutover/not-a-tenant/preflight', { headers: authed })).status).toBe(400);
+    const response = await SELF.fetch(url, { headers: authed });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+  });
+
   it('serves the tenant registry before this suite creates anything', async () => {
     const res = await SELF.fetch('https://cp.test/api/tenants', { headers: authed });
     expect(res.status).toBe(200);
@@ -702,6 +713,26 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+  });
+
+  it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', () => {
+    const t = ulid();
+    const app = 'acme/auth-server';
+    const issuer = { tenantId: t, vertical: app, status: 'active', kind: 'app', forkedFrom: null, slug: 'auth-server' } as unknown as Scope;
+    const preview = { ...issuer, kind: 'preview', slug: 'auth-server--staging', forkedFrom: ulid() } as unknown as Scope;
+    const selected = { DELIVERY_BROKER_LIVE: `${t}:${app}`, AUTH_SERVER_MAIL_BROKER_APP: app, PLATFORM_DRAIN_KICK: {} as DurableObjectNamespace };
+    const wired = { ...selected, AUTH_SERVER_MAIL_BROKER_SERVICE: 'control-plane-test' };
+    expect(deliveryOfScope(selected, issuer)).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope(wired, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    expect(deliveryOfScope(wired, preview, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'off' }, issuer)).toEqual({ mode: 'off' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, issuer)).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t }, issuer)).toEqual({ mode: 'shadow' });
+    const otherTenant = tenantId.parse(ulid());
+    const withBroaderTenant = { ...wired, DELIVERY_BROKER_LIVE: `${t}:${app},${otherTenant}` };
+    expect(deliveryOfScope(withBroaderTenant, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    expect(deliveryOfScope(withBroaderTenant, { ...issuer, tenantId: otherTenant })).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, { ...issuer, vertical: 'other/auth-server' })).toEqual({ mode: 'shadow' });
   });
 });
 

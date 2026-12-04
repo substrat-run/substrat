@@ -3049,10 +3049,11 @@ export interface HostAdmin {
    * live is never returned, so a move still in flight keeps it; and a move whose lease ran out
    * can no longer confirm (`confirmMove`), so the claimant cannot lose a race to it.
    * K-69 (#3650): `tenantId` claims only that tenant's entries, for the tenant's own alarm.
+   * `scopeId` requires `tenantId` and confines the claim to that scope of the tenant.
    */
   claimExpiredScopeScriptCopies(
     actor: PlatformActorId,
-    input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: TenantId },
+    input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: TenantId; scopeId?: ScopeId },
   ): Promise<ScopeScriptCopy[]>;
   /** Reserve a scope for script cleanup only when no copy move is in flight. The claim is a
    * column on the directory row, not a ledger entry: it refuses new moves and the conditional

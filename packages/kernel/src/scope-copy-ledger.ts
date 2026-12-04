@@ -102,6 +102,25 @@ export const COPY_EXPIRED_FOR_TENANT_SQL = `
   WHERE state = 'pending' AND (lease_until IS NULL OR lease_until <= ?) AND tenant_id = ?
   ORDER BY lease_until, tenant_id, scope_id, script_ref, move_id LIMIT ?`;
 
+/** Use the same lease selection in both adapters. A scope filter always carries its tenant. */
+export function expiredScopeCopiesQuery(
+  { now, tenantId, scopeId }: { now: string; tenantId?: string; scopeId?: string },
+  limit: number,
+): { sql: string; params: (string | number)[] } {
+  if (scopeId !== undefined) {
+    if (tenantId === undefined) throw new TypeError('a scope copy claim requires the tenant');
+    return {
+      sql: `SELECT tenant_id, scope_id, script_ref, move_id FROM scope_script_copies
+        WHERE state = 'pending' AND (lease_until IS NULL OR lease_until <= ?) AND tenant_id = ? AND scope_id = ?
+        ORDER BY lease_until, tenant_id, scope_id, script_ref, move_id LIMIT ?`,
+      params: [now, tenantId, scopeId, limit],
+    };
+  }
+  return tenantId === undefined
+    ? { sql: COPY_EXPIRED_SQL, params: [now, limit] }
+    : { sql: COPY_EXPIRED_FOR_TENANT_SQL, params: [now, tenantId, limit] };
+}
+
 /** Claim one expired entry, re-checked in the write. Params: owner, leaseUntil, the key, now. */
 export const COPY_CLAIM_SQL = `
   UPDATE scope_script_copies SET lease_owner = ?, lease_until = ?

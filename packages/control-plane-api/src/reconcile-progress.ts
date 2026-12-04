@@ -55,6 +55,11 @@ export const PARITY_RECEIPT_PAGES = 10;
 type Path = 'onWake' | 'pass' | 'other';
 const pathOf = (actor: string): Path => (actor === RECONCILE_ON_WAKE_ACTOR ? 'onWake' : actor === PLATFORM_SWEEP_ACTOR ? 'pass' : 'other');
 
+interface ReceiptPaths {
+  latest: Path;
+  observed: Set<Path>;
+}
+
 /**
  * K-69 (rfc/tenant-scale.md §7.5, #3540): the parity of the on-wake reconcile with the batched pass,
  * per version, from what is already kept and with nothing woken to read it. The installs and what
@@ -87,13 +92,14 @@ export async function readReconcileParity(
   const progress = reconcileProgressOf(vertical, servingVersionId, scopes, serving, asOf);
   const installs = new Map<string, Scope>(scopes.filter((s) => s.vertical === vertical && s.status === 'active' && isPrimaryScope(s)).map((s) => [s.id, s]));
 
-  // The latest receipt each install has for each version in the window: the first one met, newest first.
+  // Keep the latest receipt (first met, newest first) and all paths seen for each install and version.
+  // The wake can write its receipt after the reserve did, so the latest path alone can hide a race.
   // Read per tenant (`auditLog`'s `tenantId`, served by its own index) while that is a bounded number
   // of calls, since a receipt's row names its tenant and scope but not its vertical: a read over the
   // whole log spends the budget on every other vertical's receipts in the same window. Past that, the
   // whole log (`undefined`), so a widely installed vertical's reading is still at most a few calls.
   // The row budget is one total either way.
-  const latest = new Map<string, Map<string, Path>>();
+  const receiptsByVersion = new Map<string, Map<string, ReceiptPaths>>();
   const installing = [...new Set([...installs.values()].map((s) => s.tenantId))].sort();
   const sources: (TenantId | undefined)[] = installing.length <= pages ? installing : [undefined];
   let budget = pageSize * pages;
@@ -124,9 +130,12 @@ export async function readReconcileParity(
       for (const e of entries) {
         const versionId = (e.after as { versionId?: unknown } | null)?.versionId;
         if (e.scopeId === null || !installs.has(e.scopeId) || typeof versionId !== 'string') continue;
-        const byVersion = latest.get(versionId) ?? new Map<string, Path>();
-        if (!byVersion.has(e.scopeId)) byVersion.set(e.scopeId, pathOf(e.actor));
-        latest.set(versionId, byVersion);
+        const byScope = receiptsByVersion.get(versionId) ?? new Map<string, ReceiptPaths>();
+        const path = pathOf(e.actor);
+        const prior = byScope.get(e.scopeId);
+        if (prior) prior.observed.add(path);
+        else byScope.set(e.scopeId, { latest: path, observed: new Set([path]) });
+        receiptsByVersion.set(versionId, byScope);
       }
       if (entries.length < limit) break;
       cursor = entries.at(-1)!.id;
@@ -135,11 +144,14 @@ export async function readReconcileParity(
   }
 
   const zero = () => ({ onWake: 0, pass: 0, other: 0 });
-  const rows = new Map<string, ReconcileParityReading['versions'][number]>();
+  const rows = new Map<string, ReconcileParityReading['versions'][number] & { observedReceiptPaths: ReturnType<typeof zero> }>();
   const rowOf = (versionId: string) => {
     let r = rows.get(versionId);
     if (!r) {
-      r = { versionId, installs: 0, settled: 0, pending: { total: 0, receipt: 0, followUp: 0 }, receipts: zero(), settledBy: { ...zero(), before: 0 } };
+      r = {
+        versionId, installs: 0, settled: 0, pending: { total: 0, receipt: 0, followUp: 0 },
+        receipts: zero(), observedReceiptPaths: zero(), settledBy: { ...zero(), before: 0 },
+      };
       rows.set(versionId, r);
     }
     return r;
@@ -152,15 +164,18 @@ export async function readReconcileParity(
     const behind = provisionReconcileTarget(s, serving);
     if (behind === null) {
       r.settled += 1;
-      r.settledBy[latest.get(running)?.get(s.id) ?? 'before'] += 1;
+      r.settledBy[receiptsByVersion.get(running)?.get(s.id)?.latest ?? 'before'] += 1;
     } else {
       r.pending.total += 1;
       r.pending[behind.receiptBehind ? 'receipt' : 'followUp'] += 1;
     }
   }
-  for (const [versionId, byScope] of latest) {
+  for (const [versionId, byScope] of receiptsByVersion) {
     const r = rowOf(versionId);
-    for (const path of byScope.values()) r.receipts[path] += 1;
+    for (const receipt of byScope.values()) {
+      r.receipts[receipt.latest] += 1;
+      for (const path of receipt.observed) r.observedReceiptPaths[path] += 1;
+    }
   }
   const versions = [...rows.values()]
     .filter((r) => query.version === undefined || r.versionId === query.version)
