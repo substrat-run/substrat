@@ -5,7 +5,8 @@
  * session cookie signed with the tenant's own secret):
  *
  *   - a stranger whose issuer verified their address is let in as a shopper, with a customer record
- *     of their own that they can check out on and read the orders of;
+ *     of their own (`shop/sign-up`, run by the door as them) that they can check out on and read the
+ *     orders of;
  *   - a second newcomer gets a record of their own, and cannot bill or read the first one's;
  *   - a stranger with no verified address is let in as nobody: `/api/me` is 401, and the
  *     storefront serves them as its anonymous visitor.
