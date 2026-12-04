@@ -1,5 +1,20 @@
 # @substrat-run/model-emit
 
+## 0.18.0
+
+### Minor Changes
+
+- e52d388: Open sign-up for a generated entry (`substrat.entry.signUp`): a stranger whose sign-in verified their address is let in with the role it names, and given the declared bootstrap shapes on the record its operation makes, only where nobody holds them yet (`grantEntityShapeUnheldIn`, `grantSignUpShapesLocal`, `bindNewcomer`, `workerDoor`'s `signUp`).
+
+### Patch Changes
+
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [eb876b3]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/contracts@0.231.0
+
 ## 0.17.3
 
 ### Patch Changes

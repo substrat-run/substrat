@@ -1,5 +1,33 @@
 # @substrat-run/control-plane-api
 
+## 0.237.0
+
+### Minor Changes
+
+- 33fcd4c: The delivery broker's queue has two moves, each recorded in Audit: resume a paused receiver now (its next send is still the one test message, and a failure pauses it again for twice as long), and send a message waiting on its retry now (its attempts kept, never ahead of an earlier message with its ordering key). The dashboard offers both on an app's Data › Delivery page to the team's owner or admin.
+- 26f8b71: A probe for the tenant copy alarm (#3540): `SCOPE_COPY_OWNER_TENANTS` names the tenants whose copy cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset, and the scheduled pass keeps sweeping every tenant as their fallback. For those tenants, each copy handoff their object acknowledges and each copy the alarm or the pass looks at leaves a receipt, kept as evidence where `TENANT_DUE_INDEX` is bound; a run that looks at no copy leaves none, and a receipt that fails to record never fails the work, so a missing receipt does not prove the work did not run. adapter-cloudflare: `scopeCopyOwnedByTenant` and `scopeCopyOwnerTenants`; `defineTenantDueWorkDO`'s `owned` is also given the tenant, and it takes an optional `onEnsured` receipt hook. control-plane-api: `sweepScopeScriptCopies` takes an optional `onCopy` observer. Unset, nothing changes.
+- 5df48d4: Give a selected Auth Server deployment a live mail broker behind an off-by-default control-plane setting. The broker reads mail intent status and kicks the existing sender through a service binding. Addresses and sign-in material stay in the issuer's journal.
+- c6dc32b: The platform sweep's provision-reconcile phase can leave one app's installs to their own on-wake asks (`provisionReconcileWakeOnly`, reported as `leftToWake`). It is off by default. Installs with no receipt yet and installs behind only on their follow-up stay in the phase. `reconcileWakeOnlyOf` reads the control plane's `PROVISION_RECONCILE_WAKE_ONLY`, and ignores it while the wake handler is switched off.
+
+### Patch Changes
+
+- 394123b: Compare a requested scope on its own serving deployment. A broker comparison with a single message identifies that message so the operator can verify the exact event behind its latency.
+- 3250e8a: Let the control plane and router send store envelope v2 with their signed `platform` and `app` actors for an exact rebuilt store script. `STORE_PLATFORM_ENVELOPE_V2_SCRIPT` and `STORE_CALLER_ENVELOPE_V2_SCRIPT` are independent opt-ins. All scripts use v1 by default.
+- eb876b3: Report all provisioning reconcile receipt paths observed per version. A later wake receipt no longer hides evidence that the reserve pass also wrote a receipt during the pilot window.
+- c08b4b2: Allow a tenant-alarm copy cleanup probe for one explicit `tenantId:scopeId` pair. Both expired claims and eligible retries stay in that scope. The reserve pass continues to cover all scopes and can finish the selected copy after rollback.
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/contracts@0.231.0
+
 ## 0.236.0
 
 ### Minor Changes

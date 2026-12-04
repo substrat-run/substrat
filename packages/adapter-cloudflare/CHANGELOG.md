@@ -1,5 +1,37 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.237.0
+
+### Minor Changes
+
+- 33fcd4c: The delivery broker's queue has two moves, each recorded in Audit: resume a paused receiver now (its next send is still the one test message, and a failure pauses it again for twice as long), and send a message waiting on its retry now (its attempts kept, never ahead of an earlier message with its ordering key). The dashboard offers both on an app's Data › Delivery page to the team's owner or admin.
+- 26f8b71: A probe for the tenant copy alarm (#3540): `SCOPE_COPY_OWNER_TENANTS` names the tenants whose copy cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset, and the scheduled pass keeps sweeping every tenant as their fallback. For those tenants, each copy handoff their object acknowledges and each copy the alarm or the pass looks at leaves a receipt, kept as evidence where `TENANT_DUE_INDEX` is bound; a run that looks at no copy leaves none, and a receipt that fails to record never fails the work, so a missing receipt does not prove the work did not run. adapter-cloudflare: `scopeCopyOwnedByTenant` and `scopeCopyOwnerTenants`; `defineTenantDueWorkDO`'s `owned` is also given the tenant, and it takes an optional `onEnsured` receipt hook. control-plane-api: `sweepScopeScriptCopies` takes an optional `onCopy` observer. Unset, nothing changes.
+- e52d388: Open sign-up for a generated entry (`substrat.entry.signUp`): a stranger whose sign-in verified their address is let in with the role it names, and given the declared bootstrap shapes on the record its operation makes, only where nobody holds them yet (`grantEntityShapeUnheldIn`, `grantSignUpShapesLocal`, `bindNewcomer`, `workerDoor`'s `signUp`).
+- b5f5616: `PEER_READ_MODEL=compare` reports every peer comparison with the path the read model answered from and its time, and `peerReadEvidence` judges a window of them for parity with the directory.
+- f51992b: Track B (#3466): a scope's supervisor can check a relayed message's signed identity itself, behind `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`, off by default.
+
+### Patch Changes
+
+- ec6d857: Add `DELIVERY_BROKER_LIVE_TENANTS` for production installs whose running version has the platform broker, without replacing existing live selectors. It defaults to off and accepts only explicit tenant IDs. Team issuers and apps without verifiable broker support keep their previous delivery mode.
+- a58ad25: A supervised delivery broker serves its queue read (`deliveryQueue`) without arming its alarm first, as it serves its other reads.
+- 9419c6f: A supervised delivery broker refuses a relayed envelope (`acceptRelayed`) naming another tenant than its own, before it reaches the facet.
+- d2c5371: Allow one connector connection to use its own sweep alarm with `CONNECTOR_SWEEP_OWNER=connection:<id>`. The pass still takes other connections and covers an unavailable pilot alarm. The pilot log identifies which path recorded its result.
+- 4b8adfc: Expose a staff-only read of the per-tenant directory cut-over gate. It reports whether a flip on is ready, blocked, already on, or draining without changing directory ownership. A skipped or truncated route comparison now blocks a flip on.
+- c08b4b2: Allow a tenant-alarm copy cleanup probe for one explicit `tenantId:scopeId` pair. Both expired claims and eligible retries stay in that scope. The reserve pass continues to cover all scopes and can finish the selected copy after rollback.
+- e8470fd: Allow one tenant to try the tenant due index's note-before-arm order with `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` and index notes enabled. New pilot arms require a fresh acknowledgement. Removing the selection restores arm-first and keeps the stamp ordered across the change. The reserve pass stays available.
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/contracts@0.231.0
+
 ## 0.236.0
 
 ### Minor Changes

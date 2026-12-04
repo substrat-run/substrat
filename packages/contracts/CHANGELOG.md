@@ -1,5 +1,18 @@
 # @substrat-run/contracts
 
+## 0.231.0
+
+### Minor Changes
+
+- 33fcd4c: The delivery broker's queue has two moves, each recorded in Audit: resume a paused receiver now (its next send is still the one test message, and a failure pauses it again for twice as long), and send a message waiting on its retry now (its attempts kept, never ahead of an earlier message with its ordering key). The dashboard offers both on an app's Data › Delivery page to the team's owner or admin.
+- 5df48d4: Give a selected Auth Server deployment a live mail broker behind an off-by-default control-plane setting. The broker reads mail intent status and kicks the existing sender through a service binding. Addresses and sign-in material stay in the issuer's journal.
+- fedc0b9: The broker relay's supervisor transport contract (#3491): the service binding a pushed script will be given to reach the router (`SUPERVISOR_RELAY_BINDING`, `SUPERVISOR_RELAY_ENTRYPOINT`), the props the uploader writes into it (`supervisorRelayProps`), and the sender the supervisor names, which the router holds to its directory (`supervisorRelaySender`).
+- f51992b: Track B (#3466): a scope's supervisor can check a relayed message's signed identity itself, behind `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`, off by default.
+
+### Patch Changes
+
+- eb876b3: Report all provisioning reconcile receipt paths observed per version. A later wake receipt no longer hides evidence that the reserve pass also wrote a receipt during the pilot window.
+
 ## 0.230.0
 
 ### Minor Changes

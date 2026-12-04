@@ -1,5 +1,29 @@
 # @substrat-run/vertical-host
 
+## 0.237.0
+
+### Minor Changes
+
+- 33fcd4c: The delivery broker's queue has two moves, each recorded in Audit: resume a paused receiver now (its next send is still the one test message, and a failure pauses it again for twice as long), and send a message waiting on its retry now (its attempts kept, never ahead of an earlier message with its ordering key). The dashboard offers both on an app's Data › Delivery page to the team's owner or admin.
+- e52d388: Open sign-up for a generated entry (`substrat.entry.signUp`): a stranger whose sign-in verified their address is let in with the role it names, and given the declared bootstrap shapes on the record its operation makes, only where nobody holds them yet (`grantEntityShapeUnheldIn`, `grantSignUpShapesLocal`, `bindNewcomer`, `workerDoor`'s `signUp`).
+- f51992b: Track B (#3466): a scope's supervisor can check a relayed message's signed identity itself, behind `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`, off by default.
+
+### Patch Changes
+
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/contracts@0.231.0
+  - @substrat-run/vertical-auth@0.42.0
+
 ## 0.236.0
 
 ### Minor Changes

@@ -1,5 +1,28 @@
 # @substrat-run/router
 
+## 0.9.7
+
+### Patch Changes
+
+- 3250e8a: Let the control plane and router send store envelope v2 with their signed `platform` and `app` actors for an exact rebuilt store script. `STORE_PLATFORM_ENVELOPE_V2_SCRIPT` and `STORE_CALLER_ENVELOPE_V2_SCRIPT` are independent opt-ins. All scripts use v1 by default.
+- Updated dependencies [ec6d857]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [a58ad25]
+- Updated dependencies [9419c6f]
+- Updated dependencies [d2c5371]
+- Updated dependencies [26f8b71]
+- Updated dependencies [4b8adfc]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [b5f5616]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+- Updated dependencies [e8470fd]
+  - @substrat-run/adapter-cloudflare@0.237.0
+  - @substrat-run/contracts@0.231.0
+
 ## 0.9.6
 
 ### Patch Changes

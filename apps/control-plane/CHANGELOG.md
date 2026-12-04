@@ -1,5 +1,45 @@
 # @substrat-run/control-plane
 
+## 0.19.40
+
+### Patch Changes
+
+- ec6d857: Add `DELIVERY_BROKER_LIVE_TENANTS` for production installs whose running version has the platform broker, without replacing existing live selectors. It defaults to off and accepts only explicit tenant IDs. Team issuers and apps without verifiable broker support keep their previous delivery mode.
+- ac552d3: Keep young lake events with their broker while the reserve drain ships older events from the same batch. A broker kick lifts the hold only for its own phase when intent and lake requests coalesce.
+- d2c5371: Allow one connector connection to use its own sweep alarm with `CONNECTOR_SWEEP_OWNER=connection:<id>`. The pass still takes other connections and covers an unavailable pilot alarm. The pilot log identifies which path recorded its result.
+- 26f8b71: A probe for the tenant copy alarm (#3540): `SCOPE_COPY_OWNER_TENANTS` names the tenants whose copy cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset, and the scheduled pass keeps sweeping every tenant as their fallback. For those tenants, each copy handoff their object acknowledges and each copy the alarm or the pass looks at leaves a receipt, kept as evidence where `TENANT_DUE_INDEX` is bound; a run that looks at no copy leaves none, and a receipt that fails to record never fails the work, so a missing receipt does not prove the work did not run. adapter-cloudflare: `scopeCopyOwnedByTenant` and `scopeCopyOwnerTenants`; `defineTenantDueWorkDO`'s `owned` is also given the tenant, and it takes an optional `onEnsured` receipt hook. control-plane-api: `sweepScopeScriptCopies` takes an optional `onCopy` observer. Unset, nothing changes.
+- 4b8adfc: Expose a staff-only read of the per-tenant directory cut-over gate. It reports whether a flip on is ready, blocked, already on, or draining without changing directory ownership. A skipped or truncated route comparison now blocks a flip on.
+- 5df48d4: Give a selected Auth Server deployment a live mail broker behind an off-by-default control-plane setting. The broker reads mail intent status and kicks the existing sender through a service binding. Addresses and sign-in material stay in the issuer's journal.
+- 2b04d95: Show settled issuer mail delivery paths in the staff broker readiness report. It reads a bounded `send-email` journal window for each primary issuer scope and returns aggregate counts from the receipts.
+- 3250e8a: Let the control plane and router send store envelope v2 with their signed `platform` and `app` actors for an exact rebuilt store script. `STORE_PLATFORM_ENVELOPE_V2_SCRIPT` and `STORE_CALLER_ENVELOPE_V2_SCRIPT` are independent opt-ins. All scripts use v1 by default.
+- eb876b3: Report all provisioning reconcile receipt paths observed per version. A later wake receipt no longer hides evidence that the reserve pass also wrote a receipt during the pilot window.
+- c08b4b2: Allow a tenant-alarm copy cleanup probe for one explicit `tenantId:scopeId` pair. Both expired claims and eligible retries stay in that scope. The reserve pass continues to cover all scopes and can finish the selected copy after rollback.
+- e8470fd: Allow one tenant to try the tenant due index's note-before-arm order with `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` and index notes enabled. New pilot arms require a fresh acknowledgement. Removing the selection restores arm-first and keeps the stamp ordered across the change. The reserve pass stays available.
+- Updated dependencies [ec6d857]
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [a58ad25]
+- Updated dependencies [9419c6f]
+- Updated dependencies [d2c5371]
+- Updated dependencies [26f8b71]
+- Updated dependencies [4b8adfc]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [b5f5616]
+- Updated dependencies [3250e8a]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+- Updated dependencies [e8470fd]
+  - @substrat-run/adapter-cloudflare@0.237.0
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/control-plane-api@0.237.0
+  - @substrat-run/contracts@0.231.0
+  - @substrat-run/vertical-host@0.237.0
+
 ## 0.19.39
 
 ### Patch Changes

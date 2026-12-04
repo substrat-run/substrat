@@ -1,5 +1,22 @@
 # @substrat-run/social-relay
 
+## 0.2.83
+
+### Patch Changes
+
+- Updated dependencies [ac552d3]
+- Updated dependencies [394123b]
+- Updated dependencies [33fcd4c]
+- Updated dependencies [5df48d4]
+- Updated dependencies [e52d388]
+- Updated dependencies [eb876b3]
+- Updated dependencies [c6dc32b]
+- Updated dependencies [c08b4b2]
+- Updated dependencies [fedc0b9]
+- Updated dependencies [f51992b]
+  - @substrat-run/kernel@0.237.0
+  - @substrat-run/contracts@0.231.0
+
 ## 0.2.82
 
 ### Patch Changes
