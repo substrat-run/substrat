@@ -322,6 +322,9 @@ export type { SealingKeyPair, SealingPublicKey } from './sealed-box.js';
 export { createSubjectKeys } from './subject-keys.js';
 export {
   guardSecretBox,
+  secretBoxCanaryPreflight,
+  type CanaryRead,
+  type SecretBoxCanaryInspection,
   OLDEST_WRAPPED_SECRET_SQL,
   SECRET_BOX_CANARY_DDL,
   SECRET_BOX_CANARY_ID,

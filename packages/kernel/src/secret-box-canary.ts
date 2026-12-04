@@ -87,6 +87,65 @@ export interface SecretBoxCanaryRecords {
 /** What the canary is sealed from. Not a secret: it proves which key sealed it, nothing else. */
 const CANARY_PLAINTEXT = 'substrat:secret-box-canary:v1';
 
+/** What a box finds in the directory: the canary, and (only when there is none) the oldest sealed secret. */
+export type CanaryRead = 'absent' | 'opens' | 'does-not-open';
+export interface SecretBoxCanaryInspection {
+  canary: CanaryRead;
+  /** Read only when the directory has no canary: a seeded directory is judged by its canary alone. */
+  oldestSealedSecret: CanaryRead | 'not-read';
+}
+
+/** The reads `guardSecretBox` decides from, and nothing it writes. */
+type CanaryReads = Pick<SecretBoxCanaryRecords, 'read' | 'oldestWrapped'>;
+
+async function opensTo(box: SecretBox, sealed: SealedSecret, expected?: string): Promise<boolean> {
+  try {
+    const plain = await box.open(sealed);
+    return expected === undefined || plain === expected;
+  } catch {
+    return false;
+  }
+}
+
+/** Read the canary, and the oldest sealed secret when there is no canary, and try `box` on each. Writes nothing. */
+export async function inspectSecretBoxCanary(box: SecretBox, records: CanaryReads): Promise<SecretBoxCanaryInspection> {
+  const stored = await records.read();
+  if (stored) {
+    return { canary: (await opensTo(box, stored, CANARY_PLAINTEXT)) ? 'opens' : 'does-not-open', oldestSealedSecret: 'not-read' };
+  }
+  const oldest = await records.oldestWrapped();
+  return { canary: 'absent', oldestSealedSecret: !oldest ? 'absent' : (await opensTo(box, oldest)) ? 'opens' : 'does-not-open' };
+}
+
+/**
+ * Whether a mode admits a seal on what an inspection found: `true`, or why not. The one decision the
+ * guard acts on and the preflight reports, so the two cannot disagree. `true` on an absent canary
+ * means the seal seeds it.
+ */
+export function canaryAdmits(inspection: SecretBoxCanaryInspection, mode: Exclude<SecretBoxCanaryMode, 'off'>): true | string {
+  if (inspection.canary === 'opens') return true;
+  if (inspection.canary === 'does-not-open') return 'the canary does not open under it';
+  if (inspection.oldestSealedSecret === 'absent') return true;
+  if (mode === 'fresh-only') return 'the directory holds sealed secrets and no canary, and fresh-only seeds only an empty directory';
+  return inspection.oldestSealedSecret === 'opens' ? true : 'the oldest sealed secret in the directory does not open under it';
+}
+
+/**
+ * #3464: what each mode would do with `box` on this directory, read without writing: the inspection,
+ * and per mode `true` (a seal would go ahead, seeding the canary if there is none) or the reason it
+ * would be refused. For a person deciding the mode before setting it.
+ */
+export async function secretBoxCanaryPreflight(
+  box: SecretBox,
+  records: CanaryReads,
+): Promise<SecretBoxCanaryInspection & { wouldSeal: Record<'fresh-only' | 'adopt-oldest', true | string> }> {
+  const inspection = await inspectSecretBoxCanary(box, records);
+  return {
+    ...inspection,
+    wouldSeal: { 'fresh-only': canaryAdmits(inspection, 'fresh-only'), 'adopt-oldest': canaryAdmits(inspection, 'adopt-oldest') },
+  };
+}
+
 /**
  * `box`, guarded: every `seal` first proves the box holds the directory's key, and refuses as an
  * unconfigured box does when it does not. `open` is the box's own. `off` returns `box` itself, so a
@@ -100,28 +159,17 @@ export function guardSecretBox(box: SecretBox, records: SecretBoxCanaryRecords, 
 
   const refuse = (why: string) =>
     new SecretBoxUnconfiguredError(`this host's SecretBox does not hold the directory's key: ${why}. Nothing was sealed`);
-  const opensTo = async (sealed: SealedSecret, expected?: string): Promise<boolean> => {
-    try {
-      const plain = await box.open(sealed);
-      return expected === undefined || plain === expected;
-    } catch {
-      return false;
-    }
-  };
 
   const judge = async (): Promise<true | SecretBoxUnconfiguredError> => {
-    const stored = await records.read();
-    if (stored) return (await opensTo(stored, CANARY_PLAINTEXT)) ? true : refuse('the canary does not open under it');
-    const oldest = await records.oldestWrapped();
-    if (oldest && mode === 'fresh-only') {
-      return refuse('the directory holds sealed secrets and no canary, and fresh-only seeds only an empty directory');
-    }
-    if (oldest && !(await opensTo(oldest))) return refuse('the oldest sealed secret in the directory does not open under it');
+    const inspection = await inspectSecretBoxCanary(box, records);
+    const admitted = canaryAdmits(inspection, mode);
+    if (admitted !== true) return refuse(admitted);
+    if (inspection.canary === 'opens') return true;
     const sealed = await box.seal(CANARY_PLAINTEXT);
     await records.insert({ ...sealed, createdAt: new Date().toISOString() });
     // Read back: two hosts can seed at once, and only the stored canary decides.
     const winner = await records.read();
-    return winner && (await opensTo(winner, CANARY_PLAINTEXT)) ? true : refuse('another key seeded the canary first');
+    return winner && (await opensTo(box, winner, CANARY_PLAINTEXT)) ? true : refuse('another key seeded the canary first');
   };
 
   const ensure = async (): Promise<void> => {
