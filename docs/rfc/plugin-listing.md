@@ -68,8 +68,9 @@ direction on 2026-12-04 (owner decision Q1).
 - **The link is a fact, not a new channel.** The plugin still reaches its host through the door:
   peer calls, delegations, events it imports and the person contract (K-63). The binding says which
   install those reach, in place of a name each side writes about the other.
-- **A plugin does not use another plugin's contracts** (D-84: a plugin does not depend on another
-  plugin).
+- **One host, and not a plugin.** An app declares that it is a plugin, every use of a plugin binds
+  to an install of the same app, and that app is not a plugin (D-84). An install that would bind a
+  plugin to two apps, or to a plugin, is refused ([app-contracts.md](app-contracts.md) §4 and §6).
 
 > **Target architecture — the target replaces the separate declarations.** The contracts are the
 > contract half of the one dependency of [target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
@@ -174,7 +175,7 @@ the export is the admin's to make. The plugin's data is deleted with its scope, 
 
 | | Question | Recommendation |
 |---|---|---|
-| Q1 | How a plugin names its host | **Direction given, 2026-12-04:** through contracts, not a host app. The host offers contracts named `@owner/name@major`, the plugin uses them, a use matches an offer by shape, only a declared offer can match, and the admin confirms the match at install. [app-contracts.md](app-contracts.md) designs it, with its own owner questions C1 to C7. This replaces the earlier recommendation, `substrat.plugin: { host, major }`. |
+| Q1 | How a plugin names its host | **Direction given, 2026-12-04:** through contracts, not a host app. The host offers contracts named `@owner/name@major`, the plugin uses them, a use matches an offer by shape, only a declared offer can match, and the admin confirms the match at install. [app-contracts.md](app-contracts.md) designs it, with its own owner questions C1 to C8. This replaces the earlier recommendation, `substrat.plugin: { host, major }`. |
 | Q2 | Who may list a plugin before the host declares what can be extended (step 3) | With contracts ([app-contracts.md](app-contracts.md) §6), any plugin that uses only what a listed host offers. Until hosts offer contracts: only a plugin that uses what the host's current major opens to it by name. Step 2 then covers the host's own publisher and the publishers it names. A third party listing against a host that does not name it waits for step 3. |
 | Q3 | Admission on the bytes for plugins only, or for every listed release | Every listed release. A plugin is a listed app on this placement, and one admission rule is cheaper to hold than two. |
 | Q4 | The install review for plugins only, or for every install of an app the tenant does not own | Every install of somebody else's listed app. Nothing in it is plugin-specific except the host-contract row. Plugins first, if the order matters. |
@@ -190,7 +191,7 @@ waits for facets or scope types.
 
 1. **The host link** (§3, #3611), built as [app-contracts.md](app-contracts.md) §11 steps 1 to 3: the
    declarations, the comparison, the install refused without an offering install, and the retire
-   refused while a plugin is bound. Needs its owner questions C1 to C7, and Q2.
+   refused while a plugin is bound. Needs its owner questions C1 to C8, and Q2.
 2. **Admission on the bytes** (§4, #3612): `bundleDigest` taken at publish, recorded by `admitVersion`,
    re-hashed before every upload. `[CHECKPOINT]`. Needs Q3. Independent of the others.
 3. **The install review** (§5, #3613): the read, its digest, the install's refusal when it is stale, the
