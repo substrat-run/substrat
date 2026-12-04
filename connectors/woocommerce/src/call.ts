@@ -1,4 +1,12 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest, type ScopeId } from '@substrat-run/contracts';
+import {
+  connectorScriptCallRequest,
+  errorCodeOf,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+  type ErrorCode,
+  type PlatformRequestFailureOrigin,
+  type ScopeId,
+} from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import {
   WOOCOMMERCE_PROVIDER,
@@ -31,6 +39,11 @@ import {
  * platform after the call, and the walk decides whether to wait at a record or move past it from that
  * record's own landing (#3241), which an answer-then-land round cannot report back.
  *
+ * A call that failed answers `ok: false` with what the drain decides from (#3377): the HTTP status,
+ * who refused (#841) and the taxonomy code of a refusal that was the platform's
+ * ({@link woocommerceFailureOf}). It is never thrown, so the control plane calls it in process the
+ * way a hop would, and rebuilds a failed answer as the error the drain reads.
+ *
  * Every provider call goes through `fetch`, which the platform records as a use of the connection as
  * it is made, so the answer reports none again. Candidate preparation (the key pinned to its store),
  * the credential summary, the activity and the binding health are plain functions of what the
@@ -52,16 +65,35 @@ export interface WooCommerceCallDeps {
   scope?: WooCommerceScopeDoor;
   /** The connection's state for the scope a `sweep` is for. Absent, a sweep is refused. */
   state?: ConnectionContext['state'];
-  /**
-   * Throw what the connector threw instead of answering `ok: false`. The answer carries only
-   * `refused` and a message, and the drain decides a dispatch's terminality and who refused (#841)
-   * from the thrown error's status and code, so an in-process caller asks for the throw.
-   */
-  rethrow?: boolean;
 }
 
 const ERROR_MAX = 600;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/**
+ * What a failed call says beside its message (#3377): the status, who refused (#841), and the
+ * taxonomy code of a refusal that was the platform's. The drain decides a dispatch's terminality
+ * and attribution from exactly these, so a call answers them rather than throwing.
+ *
+ * Read by the rules the drain reads a throw by (control-plane-api's `attributeFailure`), so the
+ * answer settles as the throw would have: a `ControlPlaneError` or a taxonomy code is the
+ * platform's (a landing the scope refused), a bare status is the provider's (`WooCommerceApiError`,
+ * whose own `code` is the store's and no taxonomy code), anything else is `unknown`. Only an HTTP
+ * status is carried.
+ *
+ * Declared here rather than read off the contract's type, because the oldest contracts this
+ * connector compiles against (`lint:peer-floor`) predates the fields; Bolagsverket's is the same rule.
+ */
+export function woocommerceFailureOf(e: unknown): { status?: number; origin: PlatformRequestFailureOrigin; code?: ErrorCode } {
+  const raw = (e as { status?: unknown } | null)?.status;
+  const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+  const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
+  const code = errorCodeOf(e);
+  if (code !== undefined) return { ...http, origin: 'platform', code };
+  if ((e as { name?: unknown } | null)?.name === 'ControlPlaneError') return { ...http, origin: 'platform' };
+  if (status !== undefined) return { ...http, origin: 'provider' };
+  return { origin: 'unknown' };
+}
 
 /**
  * The options a call's configuration names. WooCommerce has none: the store is the credential's,
@@ -77,7 +109,7 @@ export function woocommerceCallOptionsOf(config: Record<string, string> | undefi
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve here) throws, and the caller reports it as its own failure. A call that ran
  * answers the contract's response: a probe's verdict and a sweep's outcome are its `result`, and a
- * dispatch that failed is `ok: false` (or, with `rethrow`, the thrown error).
+ * call that failed is `ok: false`, carrying its status and who refused.
  */
 export async function runWooCommerceCall(body: unknown, deps: WooCommerceCallDeps): Promise<ConnectorCallResponse> {
   const parsed = connectorScriptCallRequest.safeParse(body);
@@ -97,8 +129,7 @@ export async function runWooCommerceCall(body: unknown, deps: WooCommerceCallDep
     // State is written through the door the platform handed in, as the call runs: none in the answer.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...woocommerceFailureOf(e) };
   }
 }
 
