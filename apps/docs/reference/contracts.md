@@ -268,6 +268,13 @@ operation's `emits` payload the way `exportedEventSchemasOf` converts an exporte
 its payload in `ModuleRegistration.emittedPayloads` (a Zod schema per type and version, converted by
 `eventPayloadJsonSchemaOf`, the same conversion), and a message neither states says so in
 `x-substrat-payload`.
+An `events.consumes` entry with `from` may carry the receiver's `delivery` (`receiverDelivery`,
+K-74): `attempts` (1 to 50), `backoff: { initialMs, multiplier, maxMs }` (waits from 1 s to a day),
+`jitter` (0 to 1) and `ordered`. Whatever it leaves out is the platform's default.
+`moduleManifest.parse` refuses it on an in-scope consume, which no broker delivers. A host refuses
+two modules importing one (source, type) under different resolved policies. `asyncapi.json` states
+each relayed receive with the policy resolved and `declared` true or false. The broker does not yet
+apply a declared policy: relayed imports still run under the platform's.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here

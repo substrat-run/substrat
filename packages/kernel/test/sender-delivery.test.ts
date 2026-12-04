@@ -183,7 +183,7 @@ describe('the generated event contract (#3488)', () => {
     expect(doc.operations['test.engine.receive.shop.viewed']!['x-substrat-dispatch']).toEqual({ inScope: true });
     expect(doc.operations['test.shop.receive.acme.crm.crm.customer-created']!['x-substrat-dispatch']).toEqual({
       relayedFrom: 'acme/crm',
-      policy: DEFAULT_DELIVERY_POLICY,
+      policy: { ...DEFAULT_DELIVERY_POLICY, declared: false },
     });
     expect(doc['x-substrat-platform']).toMatchObject({ receiver: DEFAULT_DELIVERY_POLICY, timing: BROKER_TIMING });
   });

@@ -42,6 +42,7 @@ import {
   type WantedEvent,
   type WithheldEvent,
 } from '@substrat-run/contracts';
+import { resolvePolicy } from './delivery-policy.js';
 import { domainEventOf, type OutboxEnvelopeRow } from './outbox-event.js';
 import type { ImportHandler } from './scope-host.js';
 import { ulidCeiling } from './ulid.js';
@@ -646,10 +647,18 @@ export interface RegisteredImport {
  * - **Two modules importing one (source, type) at different versions**, or **exporting one
  *   type under different versions or keys**. The edge asks for one version and gates on one
  *   key, and which module won would depend on registration order.
+ * - **Two modules importing one (source, type) under different delivery policies** (K-74). The
+ *   edge is one subscription, delivered once to the scope's import door, so it is retried under
+ *   one policy. An undeclared policy is the platform's, compared as resolved, so a module that
+ *   declares none beside one that does is refused too: it would otherwise run under a policy its
+ *   own manifest never stated.
  */
+/** A subscription's policy as resolved over the platform's, in one comparable text. */
+const importPolicyKey = (decl: ConsumedEventRef): string => JSON.stringify(resolvePolicy(decl.delivery));
+
 export class CrossVerticalRegistry {
   private readonly exportsByType = new Map<string, EventExport & { declaredBy: string }>();
-  private readonly importVersion = new Map<string, { schemaVersion: number; declaredBy: string }>();
+  private readonly importVersion = new Map<string, { schemaVersion: number; policy: string; declaredBy: string }>();
   private readonly registered: RegisteredImport[] = [];
   /** `exportTypes()`, kept current by `register`: an invoke reads it, and must not rebuild a map to. */
   private exportTypeList: string[] = [];
@@ -687,6 +696,12 @@ export class CrossVerticalRegistry {
             `and ${decl.schemaVersion} by ${manifest.id} — one edge asks for one version`,
         );
       }
+      if (prior && prior.policy !== importPolicyKey(decl)) {
+        throw new Error(
+          `'${decl.type}' from '${decl.from}' is imported by ${prior.declaredBy} and ${manifest.id} under different ` +
+            'delivery policies — one edge is one subscription, so declare the same `delivery` on both (or on neither)',
+        );
+      }
     }
     for (const e of manifest.events.exports ?? []) {
       const prior = this.exportsByType.get(e.type);
@@ -703,7 +718,9 @@ export class CrossVerticalRegistry {
     }
     this.exportTypeList = [...this.exportsByType.keys()];
     for (const [key, decl] of declared) {
-      if (!this.importVersion.has(key)) this.importVersion.set(key, { schemaVersion: decl.schemaVersion, declaredBy: manifest.id });
+      if (!this.importVersion.has(key)) {
+        this.importVersion.set(key, { schemaVersion: decl.schemaVersion, policy: importPolicyKey(decl), declaredBy: manifest.id });
+      }
     }
     this.registered.push(...imports);
   }

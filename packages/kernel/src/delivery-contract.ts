@@ -11,7 +11,7 @@
  * | a channel per event type, its message per `schemaVersion` | `events.emits`, `events.consumes` |
  * | a message's `payload` (#3651) | the `emits` of the operation declarations that send it, as `eventPayloadSchemasOf` converts them, and a module's `emittedPayloads` for what it emits from code (#3367) |
  * | `send` operations, with `x-substrat-delivery` | the sender's half (`events.emits[].delivery`): key, time to live, repeat-safe |
- * | `receive` operations | `events.consumes`; one from another vertical (`from`) is relayed by the broker under the receiver's policy |
+ * | `receive` operations | `events.consumes`; one from another vertical (`from`) is relayed by the broker under the receiver's policy, `events.consumes[].delivery` over the platform's |
  * | `x-substrat-export` on a channel | `events.exports`: who outside the vertical may receive it, under which key |
  * | `x-substrat-platform` | what the platform decides undeclared: `DEFAULT_DELIVERY_POLICY` and `BROKER_TIMING` |
  *
@@ -31,9 +31,15 @@
  *
  * Deterministic: every map is built in sorted order and nothing here reads a clock or an id.
  */
-import { eventPayloadJsonSchemaOf, eventPayloadSchemasOf, type ModuleManifest, type SenderDelivery } from '@substrat-run/contracts';
+import {
+  eventPayloadJsonSchemaOf,
+  eventPayloadSchemasOf,
+  type ModuleManifest,
+  type ReceiverDelivery,
+  type SenderDelivery,
+} from '@substrat-run/contracts';
 import type { EmittedPayload } from './scope-host.js';
-import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY } from './delivery-policy.js';
+import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY, resolvePolicy, type DeliveryPolicy } from './delivery-policy.js';
 import { operationDeclarationOf } from './module-operations.js';
 
 /** The parts of a manifest the contract reads. */
@@ -48,6 +54,16 @@ function senderTerms(d: SenderDelivery | undefined): Record<string, unknown> {
     ttlMinutes: d?.ttl?.minutes ?? null,
     repeatSafe: d?.repeatSafe ?? true,
   };
+}
+
+/**
+ * A subscription's policy as the contract states it (K-74): the receiver's declaration
+ * (`events.consumes[].delivery`) over the platform's defaults, every field present, and whether the
+ * subscription declared one, so a reader can tell a chosen policy from the platform's.
+ */
+function receiverTerms(d: ReceiverDelivery | undefined): DeliveryPolicy & { declared: boolean } {
+  const p = resolvePolicy(d);
+  return { ...p, backoff: { ...p.backoff }, declared: d !== undefined };
 }
 
 /** The payloads a vertical's operation declarations state, one entry per (type, schemaVersion). */
@@ -163,7 +179,7 @@ export function deliveryContractOf(input: {
           // In-scope consumers run in the commit's own tail; another vertical's events are relayed
           // by the brokers (K-74) under the receiver's subscription policy.
           'x-substrat-dispatch':
-            c.from === undefined ? { inScope: true } : { relayedFrom: c.from, policy: { ...DEFAULT_DELIVERY_POLICY } },
+            c.from === undefined ? { inScope: true } : { relayedFrom: c.from, policy: receiverTerms(c.delivery) },
         },
       ]);
     }
