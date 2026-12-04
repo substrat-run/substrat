@@ -51,6 +51,7 @@ export { deliveryBrokerContractSuite, type DeliveryBrokerFixture } from './deliv
 export { brokerShadowContractSuite, type BrokerShadowFixture, type DriveHandler } from './broker-shadow-suite.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export { brokerLakeContractSuite, type BrokerLakeFixture, type LakeShipAsk, type LakeShipHandler } from './broker-lake-suite.js';
+export { lakeSealContractSuite, type LakeSealFixture } from './lake-seal-suite.js';
 export {
   deliveryPolicyContractSuite,
   POLICY_SUITE_SUBSCRIPTIONS,
