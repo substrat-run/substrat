@@ -263,6 +263,33 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     expect(await kinds({ lookups: 0 })).toEqual({ first: 0, followUp: 0, behind: 0, unjudged: 6 });
   });
 
+  it('spends its lookups on the version asked for, whichever version the walk meets first (#3540)', async () => {
+    const V = tenantId.parse(ulid());
+    const app = 'one-version';
+    await host.admin.createTenant(staff, { id: V, slug: 'one-version-co', name: 'One Version Co' });
+    await host.admin.registerVertical(staff, { slug: app, name: 'One version', source: 'cli', ownerTenant: V });
+    const p1 = await publish('1.0.0', app);
+    const p2 = await publish('2.0.0', app);
+    const at: ScopeId[] = [];
+    for (const version of [p2, p2, p1]) {
+      const id = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: V, scopeId: id, vertical: app });
+      await host.admin.activateScope(staff, V, id);
+      await host.admin.bindScopeVersion(staff, V, id, version);
+      at.push(id);
+    }
+    const opened = Date.now();
+    while (Date.now() <= opened);
+    const from = new Date().toISOString();
+    // The newest receipt is the earlier version's, so the walk, newest first, meets that version first.
+    for (const [i, version] of [p2, p2, p1].entries()) await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, V, at[i]!, version, DONE);
+
+    const reading = await readReconcileParity(host.admin, staff, app, { since: from, version: p2 }, { lookups: 2 });
+    expect(reading.versions.map((r) => [r.versionId, r.passReceiptKinds])).toEqual([
+      [p2, { first: 2, followUp: 0, behind: 0, unjudged: 0 }],
+    ]);
+  });
+
   it('is staff-only, and refuses a reading with no window or one that ends before it starts', async () => {
     const url = `/verticals/${SLUG}/reconcile-parity?since=${encodeURIComponent(since)}`;
     expect((await app.request(url, { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
