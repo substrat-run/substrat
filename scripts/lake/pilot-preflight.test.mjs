@@ -5,8 +5,8 @@ import { DELIVERY_LAKE_BINDING, bindingsOf, judgePreflight, pickScope, preflight
 
 const WEEK = 7 * 86_400_000;
 const STREAM_SINCE = '2026-12-03T17:48:46.000Z';
-// Minted 2026-12-03T11:01:06.185Z, before STREAM_SINCE.
-const OLD_VERSION = '01M8XS1AG90000000000000000';
+// Minted 2026-12-02T09:00:00.000Z, before STREAM_SINCE.
+const OLD_VERSION = '01M8TZPVM00000000000000000';
 const INSTALL = 'scope-install';
 const ARCHIVE = 'scope-archive';
 
@@ -47,7 +47,7 @@ test("today's pair: the lake switch and a serve are owed, the archive is not con
   assert.equal(preflightExitCode(v.outcome), 1);
   assert.deepEqual(
     { scopeId: v.facts.scopeId, considered: v.facts.considered, skipped: v.facts.skipped, servingRef: v.facts.servingRef, uploaded: v.facts.versionUploadedAt },
-    { scopeId: INSTALL, considered: 1, skipped: 1, servingRef: 'acme-app', uploaded: '2026-12-03T11:01:06.185Z' },
+    { scopeId: INSTALL, considered: 1, skipped: 1, servingRef: 'acme-app', uploaded: '2026-12-02T09:00:00.000Z' },
   );
   assert.deepEqual(v.steps.map((s) => [s.id, s.state, s.forEvent]), [
     ['lake', 'owed', true],
@@ -108,7 +108,7 @@ test('an event type the serving version does not declare is owed; no primary sco
 });
 
 test('a ULID gives its mint time, anything else none', () => {
-  assert.equal(new Date(ulidTime(OLD_VERSION)).toISOString(), '2026-12-03T11:01:06.185Z');
+  assert.equal(new Date(ulidTime(OLD_VERSION)).toISOString(), '2026-12-02T09:00:00.000Z');
   assert.equal(ulidTime('t-5'), undefined);
   assert.equal(bindingsOf({ errors: [] }), undefined);
 });
