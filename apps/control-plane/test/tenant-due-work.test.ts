@@ -73,6 +73,8 @@ describe('K-69 tenant due work', () => {
 
   it('hands a confirmed copy to the tenant alarm before returning from the directory move', async () => {
     const { h, t, s } = await provision(false);
+    const other = await provision(false);
+    const hostname = `app-${other.t.toLowerCase()}.example.com`;
     const moveId = ulid();
     await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-source', moveId, { role: 'source' });
     await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-destination', moveId, { role: 'destination' });
@@ -99,9 +101,15 @@ describe('K-69 tenant due work', () => {
       let finish!: () => void;
       const handoffStarted = new Promise<void>((resolve) => { received = resolve; });
       const acknowledgment = new Promise<void>((resolve) => { finish = resolve; });
+      const routes = new Map<string, string>();
       const plane = new ControlPlaneDO(state, {
         ...env,
         ...bindings,
+        ROUTES: {
+          get: async (key: string) => routes.get(key) ?? null,
+          put: async (key: string, value: string) => { routes.set(key, value); },
+          delete: async (key: string) => { routes.delete(key); },
+        },
         TENANT_DUE_WORK: {
           idFromName: (name: string) => name,
           get: (name: string) => ({
@@ -115,6 +123,7 @@ describe('K-69 tenant due work', () => {
           }),
         },
       });
+      await plane.settleRouteReadModel();
       let answered = false;
       const moved = Promise.resolve(plane.setScopeServingRef(s, 'copy-destination', 0, {
         moveId, source: 'eligible', sourceMarker: { loadStamp: 'initial', revision: '1' },
@@ -126,6 +135,16 @@ describe('K-69 tenant due work', () => {
       await handoffStarted;
       await Promise.resolve();
       try {
+        expect(answered).toBe(false);
+        plane.upsertHostname({
+          hostname, tenantId: other.t, scopeId: other.s, verticalSlug: null,
+          surface: 'app', region: null, canonical: true, createdAt: new Date().toISOString(),
+        });
+        expect(plane.setHostnameStatus(hostname, 'active', null)).toBe(true);
+        await plane.settleRouteReadModel();
+        expect(JSON.parse(routes.get(`route/v1/h/${hostname}`) ?? 'null')).toMatchObject({
+          tenant_id: other.t, scope_id: other.s,
+        });
         expect(answered).toBe(false);
       } finally {
         finish();

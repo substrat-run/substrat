@@ -2258,10 +2258,10 @@ export class ControlPlaneDO extends DurableObject {
   private routeFlushing: Promise<void> | null = null;
   private routeFlushAgain = false;
   /**
-   * How many of this object's methods are running (`kickRouteReadModelAfterEveryCall`). A flush
-   * computes entries synchronously from the directory, so it only starts, and only reads a group
-   * of keys, while this is 0: a method still running may hold a transaction that has not committed,
-   * and a snapshot read inside it could be published and then rolled back.
+   * How many calls are still in their directory work (see `ROUTE_KICK_EXEMPT`). A flush computes
+   * entries synchronously from the directory, so it only starts, and only reads a group of keys,
+   * while this is 0. Otherwise it could read a transaction before it commits and publish a snapshot
+   * of a write that later rolls back.
    */
   routeCallDepth = 0;
 
@@ -6016,14 +6016,14 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'> {
     if (!scriptRef || !moveId) return 'invalid';
     const dueAt = Date.now() + leaseMs;
-    const written = this.sql.exec(
+    const written = this.writeAndAudit(() => this.sql.exec(
       `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
        SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
        WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
        ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
       scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
-    );
-    if (written.rowsWritten > 0) {
+    ).rowsWritten > 0);
+    if (written) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
       return 'recorded';
     }
@@ -6139,7 +6139,7 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
     loadStamp: string | null, revision: string | null, claimedBy?: string,
   ): Promise<boolean> {
-    const written = this.ctx.storage.transactionSync(() => {
+    const written = this.writeAndAudit(() => {
       const settled = this.sql.exec(
         `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
            last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -8938,7 +8938,7 @@ export class ControlPlaneDO extends DurableObject {
 }
 
 /**
- * #3395: when the last running method of the directory returns, publish what its writes queued.
+ * #3395: when the last counted directory call returns, publish what its writes queued.
  *
  * The capture is the triggers (route-read-model-publisher.ts), which miss no write path; this is
  * the matching half for the publish, so it cannot be forgotten either: a method added later is
@@ -8950,6 +8950,10 @@ export class ControlPlaneDO extends DurableObject {
 const ROUTE_KICK_EXEMPT = new Set([
   'constructor', 'readRoute', 'kickRouteReadModel', 'settleRouteReadModel', 'publishRouteReadModel',
   'reconcileRouteReadModel', 'routeReadModelStatus', 'ownRouteFlush', 'routeQuiet',
+  // The copy RPCs wait for the owner after their writes commit. Only writeAndAudit participates
+  // in the publish guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
+  'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',
+  'recordScopeScriptCopy', 'settleScopeScriptCopy', 'handOverTenantDueWork',
   // The retry path: its own return must not start a flush, or a failure is retried at once rather than
   // after `ROUTE_PUBLISH_RETRY_MS`; the alarm starts it (`retryRouteReadModel`).
   'armRouteReadModelRetry', 'retryRouteReadModel',
