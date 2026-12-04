@@ -308,8 +308,8 @@ export function defineDeliveryBrokerSupervisorDO(
     }
 
     /**
-     * What a call names, checked before it reaches the facet: every tenant a scope's call names is
-     * this broker's, and each scope a handoff names is recorded as one this broker may reach.
+     * What a call names, checked before it reaches the facet: every tenant a scope's call or a
+     * relayed envelope names is this broker's, and each scope a handoff names is recorded as one this broker may reach.
      */
     #admit(pins: BrokerPins, method: string, args: unknown[]): void {
       const refuse = (what: string) => {
@@ -329,7 +329,8 @@ export function defineDeliveryBrokerSupervisorDO(
         }
       } else if (method === 'marks') {
         if (args[0] !== pins.tenantId) refuse('another tenant');
-      } else if (method === 'eraseSubject') {
+      } else if (method === 'eraseSubject' || method === 'acceptRelayed') {
+        // A subject's erasure, or a relayed envelope (#3469): its `tenantId` is the tenant it is for.
         if ((args[0] as { tenantId?: unknown } | undefined)?.tenantId !== pins.tenantId) refuse('another tenant');
       }
     }

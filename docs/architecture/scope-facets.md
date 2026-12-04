@@ -266,7 +266,7 @@ is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.co
   call is inside the facet, since a receiver may use the newest call's handle while its own call runs.
 - **The pins** come from the object's name, never from the facet. An object with no name, or named for
   another app than the script's, refuses every call. A call naming another tenant than the name's
-  (`handOff`, `marks`, `eraseSubject`) is refused before it reaches the facet. The isolate id is
+  (`handOff`, `marks`, `eraseSubject`, and a relayed envelope's `acceptRelayed`) is refused before it reaches the facet. The isolate id is
   `<release>:broker:<name>`, so the name is compiled into the facet's entry as its one constant
   (`SUBSTRAT_BROKER_NAME`): no two objects of one isolate differ in it.
 - **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope's intent
