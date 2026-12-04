@@ -425,7 +425,11 @@ the sweep's. So after a promote, with nothing woken to read it:
   the settled installs by that same path, `before` for one with no receipt for the version found in
   the window read (settled before `since`, after `until`, or past a `truncated` read's cap). A
   receipt is filed under the version it names, never the one its scope runs now, so a version's row
-  holds only work done for it. `until` bounds the receipts and not the scope rows, which are always
+  holds only work done for it. `observedReceiptPaths` counts installs with any receipt from each
+  path in the window. One install can count under several paths; repeated receipts on one path
+  count once. For a wake-only pilot, use `observedReceiptPaths.pass` to see reserve work even if
+  a later wake wrote the latest receipt. A truncated read or a response without this field cannot
+  establish that the pass did no work. `until` bounds the receipts and not the scope rows, which are always
   read as they stand; `version` returns one row. A window that ends before it starts is refused. The
   receipts are read from the directory, which keeps the admin log whole, newest first and at most
   10 000 rows; past that it says `truncated`. A vertical installed in at most 10 tenants is read one
