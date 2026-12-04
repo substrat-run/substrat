@@ -99,6 +99,24 @@ describe('directory cut-over (K-68 step 3e)', () => {
     expect(await registry.tenantCutover(world.t)).toBeNull();
   });
 
+  it.each([
+    ['inFlight', 'had changes in flight'],
+    ['truncated', 'read only part of its routing entries'],
+  ] as const)('blocks a flip when the route comparison is marked %s', async (field, reason) => {
+    const { directory, world } = await verified();
+    // The row comparison finished and the queues are now clear. The recorded route comparison
+    // still did not cover the whole tenant. A zero-difference result is insufficient on its own.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(
+        `UPDATE directory_mirror_verify SET result = json_set(result, ?, json('true')) WHERE owner = ?`,
+        `$.entries.${field}`, `tenant:${world.t}`,
+      ),
+    );
+    expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, entries: { [field]: true } });
+    expect(await directory.directoryCutoverPreflight(world.t)).toMatchObject({ status: 'blocked', reason: expect.stringContaining(reason) });
+    expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({ refused: expect.stringContaining(reason) });
+  });
+
   it('a verified tenant reads from and writes first to its own object, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified();
     expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, inFlight: 0 });

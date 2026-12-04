@@ -53,8 +53,8 @@
  *
  * **The gate, in code** (`refusal`, in the same transaction as the flag's write): the switch is on;
  * 3b's dual-write is on for every table a tenant object holds; 3d's comparison is on and its last
- * finished comparison of this tenant verified, with nothing in flight, nothing truncated, after the
- * last table was switched on, within `verifyMaxAgeMs`, and its receipt (`DirectoryVerify.receiptOf`)
+ * finished comparison of this tenant verified, with nothing in flight and neither rows nor routing
+ * entries truncated, after the last table was switched on, within `verifyMaxAgeMs`, and its receipt (`DirectoryVerify.receiptOf`)
  * shows every table the flip freezes in (`CUTOVER_TABLES`) compared; 3c's backfill filled it if it ran; the
  * tenant is `active`; nothing for it is queued in the dual-write's outbox or its claim work; and the
  * object holds nothing parked (asked just before).
@@ -496,6 +496,7 @@ export interface CutoverDataCoverage {
 
 /** Why a receipt with changes in flight is not evidence: the gate's refusal (`refusal`) and this read's reason. */
 const CHANGES_IN_FLIGHT = 'the last comparison of this tenant had changes in flight';
+const ROUTES_TRUNCATED = 'the last comparison of this tenant read only part of its routing entries (truncated)';
 
 /** The flag's frozen tables judged against the tenant's comparison receipt (`DirectoryVerify.receiptOf`). */
 export function cutoverCoverageOf(frozen: readonly string[], receipt: ComparisonReceipt | null): CutoverDataCoverage {
@@ -513,6 +514,7 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
   }
   if (result.error !== null) return { standing: 'incomplete', ...at, reason: `the last comparison of this tenant stopped on an error: ${result.error}` };
   if (result.truncated > 0) return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant read a range only in part (truncated)' };
+  if (result.entries?.truncated) return { standing: 'incomplete', ...at, reason: ROUTES_TRUNCATED };
   if (!result.verified) return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant did not verify' };
   if (receipt.tables === null) {
     return { standing: 'incomplete', ...at, reason: 'the last comparison of this tenant finished in an earlier run, and no row keeps the tables it compared' };
@@ -780,7 +782,8 @@ export class DirectoryCutover {
     const result = report?.result;
     if (!report || !result || report.checkedAt === null) return 'the comparison has not finished for this tenant';
     if (!result.verified) return 'the last comparison of this tenant found differences';
-    if (result.inFlight > 0) return `${CHANGES_IN_FLIGHT}; compare again`;
+    if (result.inFlight > 0 || result.entries?.inFlight) return `${CHANGES_IN_FLIGHT}; compare again`;
+    if (result.entries?.truncated) return ROUTES_TRUNCATED;
     if (result.filled === false) return 'the backfill had not filled this tenant when it was compared';
     const lastSince = [...since.values()].sort().at(-1) ?? '';
     if (report.checkedAt < lastSince) return 'the last comparison is older than a table the dual-write copies';
