@@ -339,6 +339,29 @@ scope's copy changes. The alarm claims expired moves and retries eligible copies
 pair. Look for its `scopeId` and `moveId` in the copy receipt logs to distinguish the test from
 any earlier tenant-level receipts. Clear the setting to return the work to the reserve pass.
 
+**The direct path is proven for one scope (2026-12-04 UTC), and nothing more.** On the production control
+plane, with the probe naming one new scope, a fresh adopt moved it away from its first script. The
+directory handed the move's copy changes to the tenant's object, which acknowledged them
+(`copy-handoff` `held` ×3). The tenant's alarm wiped the eligible source about seven seconds after
+the move, before the next `*/15` pass (`copy-alarm` `done` ×1), and the pass left no receipt. This
+proves the directory's handoff and the alarm's run for one scope. It proves no tenant-wide or
+fleet-wide ownership, so the reserve pass stays as the safety net and `SCOPE_COPY_OWNER` stays unset.
+An earlier trial whose move came a few seconds after the selector reached 100% left no receipt at
+all. A Durable Object instance still running the previous version is one explanation; it is not
+shown, because on that path no object writes a line that would show its version. The recipe below
+waits for that reason:
+
+1. Deploy the selector (`SCOPE_COPY_OWNER_PROBE=<tenantId>:<scopeId>`, uppercase ULIDs, one colon)
+   and confirm the version carrying it serves 100%.
+2. Wait at least 60 seconds at 100% before moving the scope. Move it well away from a `*/15`
+   boundary, so the alarm, not the pass, is the first runner, and with no other deploy or setting
+   change in the window.
+3. Adopt or rebind the scope, so the copy-ledger write happens while the selector is live: the
+   directory hands over only on such a write, never for a copy that was already due.
+4. Read `GET /tenant-due/evidence` for the UTC day. A pass is `copy-handoff` for the tenant, then
+   `copy-alarm` `done`, and no `copy-pass` for it.
+5. Remove the selector and confirm the serving version no longer carries it.
+
 So "which path delivered" is a read of the completion verdicts: `copy-alarm` `done` is the alarm's
 wipe, and `copy-pass` `done` is the pass's. A runner that looked and left the copy (`skipped`, say
 while its source was still live) or threw (`failed`) delivered nothing, whichever came first; one that
