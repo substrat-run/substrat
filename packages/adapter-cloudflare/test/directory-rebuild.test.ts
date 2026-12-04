@@ -282,7 +282,7 @@ describe('#1722 directory additions on an existing Durable Object', () => {
   it('runs a conditional bind and an erasure finalization over a pre-migration NULL epoch', async () => {
     await warmControlPlane(env.CONTROL_PLANE);
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`null-epoch-${ulid()}`));
-    const result = await runInDurableObject(stub, (_instance, state) => {
+    const result = await runInDurableObject(stub, async (_instance, state) => {
       state.storage.sql.exec('DROP TABLE scope_script_copies');
       state.storage.sql.exec('ALTER TABLE scopes DROP COLUMN erasure_epoch');
       state.storage.sql.exec('ALTER TABLE scopes DROP COLUMN reap_claimed_at');
@@ -293,14 +293,14 @@ describe('#1722 directory additions on an existing Durable Object', () => {
         .toArray()[0]!.erasure_epoch;
       const migrated = epoch();
       const read = cp.scopeErasureEpoch('old-tenant', 'old-scope');
-      const staleBind = cp.bindScopeVersion('old-scope', 'v2', 'old-vertical', 'v1', 1);
-      const bind = cp.bindScopeVersion('old-scope', 'v2', 'old-vertical', 'v1', 0);
-      const pin = cp.setScopeServingRef('old-scope', null, 0);
+      const staleBind = await cp.bindScopeVersion('old-scope', 'v2', 'old-vertical', 'v1', 1);
+      const bind = await cp.bindScopeVersion('old-scope', 'v2', 'old-vertical', 'v1', 0);
+      const pin = await cp.setScopeServingRef('old-scope', null, 0);
       const afterBind = epoch();
       const erased = cp.claimSubjectErasure('old-tenant', 'old-scope', { versionId: 'v2', servingRef: null, epoch: 0, copyCount: 0 });
       const afterErasure = epoch();
-      const fencedBind = cp.bindScopeVersion('old-scope', 'v1', 'old-vertical', 'v2', 0);
-      const fencedPin = cp.setScopeServingRef('old-scope', 'elsewhere', 0);
+      const fencedBind = await cp.bindScopeVersion('old-scope', 'v1', 'old-vertical', 'v2', 0);
+      const fencedPin = await cp.setScopeServingRef('old-scope', 'elsewhere', 0);
       return { migrated, read, staleBind, bind, pin, afterBind, erased, afterErasure, fencedBind, fencedPin };
     });
     expect(result).toEqual({

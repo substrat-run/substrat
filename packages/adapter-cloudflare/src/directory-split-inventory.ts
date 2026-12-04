@@ -83,7 +83,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('deleteScopeDirectory', TENANT, 'tenant'),
   row('backfillScopeScriptCopy', TENANT, 'tenant'),
   row('claimExpiredScopeScriptCopies', TENANT, 'tenant', 'none', 'Stops being a fleet-wide claim: each tenant object claims its own (K-69).'),
-  row('settleScopeScriptCopy', TENANT, 'tenant'),
+  row('settleScopeScriptCopyRow', TENANT, 'tenant'),
   row('applyMembership', TENANT, 'tenant'),
   row('revokeAndFence', TENANT, 'tenant'),
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),

@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CloudflareScopeHost,
+  ControlPlaneDO,
   TENANT_DUE_INDEX_NAME,
   tenantDueWorkName,
   type TenantDueCoverageReport,
@@ -69,6 +70,94 @@ async function provision(preview: boolean, expiresAt?: string) {
 
 describe('K-69 tenant due work', () => {
   beforeAll(async () => { await warmControlPlane(env.CONTROL_PLANE); });
+
+  it('hands a confirmed copy to the tenant alarm before returning from the directory move', async () => {
+    const { h, t, s } = await provision(false);
+    const other = await provision(false);
+    const hostname = `app-${other.t.toLowerCase()}.example.com`;
+    const moveId = ulid();
+    await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-source', moveId, { role: 'source' });
+    await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-destination', moveId, { role: 'destination' });
+
+    const wipes: unknown[] = [];
+    const bindings = {
+      SCOPE_COPY_OWNER: 'tenant',
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: (ref: string) => ({
+          fetch: async (url: string, init: RequestInit) => {
+            expect(ref).toBe('copy-source');
+            expect(new URL(url).pathname).toBe('/internal/wipe-carried');
+            wipes.push(JSON.parse(String(init.body)));
+            return Response.json({ wiped: true });
+          },
+        }),
+      },
+    };
+    const items: TenantDueItem[] = [];
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, async (_instance, state) => {
+      let received!: () => void;
+      let finish!: () => void;
+      const handoffStarted = new Promise<void>((resolve) => { received = resolve; });
+      const acknowledgment = new Promise<void>((resolve) => { finish = resolve; });
+      const routes = new Map<string, string>();
+      const plane = new ControlPlaneDO(state, {
+        ...env,
+        ...bindings,
+        ROUTES: {
+          get: async (key: string) => routes.get(key) ?? null,
+          put: async (key: string, value: string) => { routes.set(key, value); },
+          delete: async (key: string) => { routes.delete(key); },
+        },
+        TENANT_DUE_WORK: {
+          idFromName: (name: string) => name,
+          get: (name: string) => ({
+            ensure: async (tenant: string, due: TenantDueItem[]) => {
+              received();
+              await acknowledgment;
+              expect(name).toBe(tenantDueWorkName(t));
+              expect(tenant).toBe(t);
+              items.push(...due);
+            },
+          }),
+        },
+      });
+      await plane.settleRouteReadModel();
+      let answered = false;
+      const moved = Promise.resolve(plane.setScopeServingRef(s, 'copy-destination', 0, {
+        moveId, source: 'eligible', sourceMarker: { loadStamp: 'initial', revision: '1' },
+      })).then((result) => {
+        answered = true;
+        return result;
+      });
+
+      await handoffStarted;
+      await Promise.resolve();
+      try {
+        expect(answered).toBe(false);
+        plane.upsertHostname({
+          hostname, tenantId: other.t, scopeId: other.s, verticalSlug: null,
+          surface: 'app', region: null, canonical: true, createdAt: new Date().toISOString(),
+        });
+        expect(plane.setHostnameStatus(hostname, 'active', null)).toBe(true);
+        await plane.settleRouteReadModel();
+        expect(JSON.parse(routes.get(`route/v1/h/${hostname}`) ?? 'null')).toMatchObject({
+          tenant_id: other.t, scope_id: other.s,
+        });
+        expect(answered).toBe(false);
+      } finally {
+        finish();
+        expect(await moved).toBe(true);
+      }
+    });
+
+    const copies = () => h.admin.listScopeScriptCopies(actor, { tenantId: t, scopeId: s });
+    expect(await copies()).toContainEqual(expect.objectContaining({ scriptRef: 'copy-source', state: 'eligible' }));
+    await fire(t, items, bindings);
+    expect(await copies()).toContainEqual(expect.objectContaining({ scriptRef: 'copy-source', state: 'done' }));
+    expect(wipes).toEqual([expect.objectContaining({ scopeId: s, expectLoadStamp: 'initial', expectRevision: '1' })]);
+  });
 
   it('leaves a due snapshot and expired copy lease to their respective owner alarms', async () => {
     const preview = await provision(true);

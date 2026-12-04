@@ -2018,8 +2018,8 @@ export class ControlPlaneDO extends DurableObject {
   /** Settles once the constructor's #1764 backfill check has run (awaited by the tests). */
   readonly backfillArmed: Promise<void>;
 
-  /** The pass recovers a handoff interrupted after the directory commit. */
-  private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
+  /** After the directory commits, the pass can recover a failed handoff. */
+  private async handOverTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): Promise<void> {
     const env = this.env as {
       TENANT_DUE_WORK?: DurableObjectNamespace;
       REAP_OWNER?: string;
@@ -2032,10 +2032,16 @@ export class ControlPlaneDO extends DurableObject {
     if (items[0]!.kind === 'copies') {
       if (env.SCOPE_COPY_OWNER !== 'tenant' || !env.DISPATCH || !env.PLATFORM_SECRET) return;
     } else if (env.REAP_OWNER !== 'tenant') return;
-    const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
-    this.ctx.waitUntil(owner.ensure(tenantId, items).catch((err) => {
+    try {
+      const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
+      await owner.ensure(tenantId, items);
+    } catch (err) {
       console.error('directory could not arm tenant due work', { tenantId, err });
-    }));
+    }
+  }
+
+  private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
+    this.ctx.waitUntil(this.handOverTenantDueWork(tenantId, items));
   }
 
   private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
@@ -2252,10 +2258,10 @@ export class ControlPlaneDO extends DurableObject {
   private routeFlushing: Promise<void> | null = null;
   private routeFlushAgain = false;
   /**
-   * How many of this object's methods are running (`kickRouteReadModelAfterEveryCall`). A flush
-   * computes entries synchronously from the directory, so it only starts, and only reads a group
-   * of keys, while this is 0: a method still running may hold a transaction that has not committed,
-   * and a snapshot read inside it could be published and then rolled back.
+   * How many calls are still in their directory work (see `ROUTE_KICK_EXEMPT`). A flush computes
+   * entries synchronously from the directory, so it only starts, and only reads a group of keys,
+   * while this is 0. Otherwise it could read a transaction before it commits and publish a snapshot
+   * of a write that later rolls back.
    */
   routeCallDepth = 0;
 
@@ -5693,7 +5699,7 @@ export class ControlPlaneDO extends DurableObject {
    *  conditional move lost its compare-and-set: the host throws, since a refusal thrown here
    *  would cross the RPC boundary without its code. */
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number,
-    confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntryInput): boolean {
+    confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntryInput): Promise<boolean> {
     return this.moveScopeRow('serving_ref = ?', [servingRef], scopeId, { expectedErasureEpoch, confirmMove }, audit);
   }
 
@@ -5798,7 +5804,7 @@ export class ControlPlaneDO extends DurableObject {
    * `servingRef` moves the route in the same write, and `expectedServing` holds it to what the
    * target lineage's serving script runs, read in this same synchronous transaction.
    */
-  bindScopeVersionJudged(...args: Parameters<ControlPlaneDO['bindScopeVersion']>): boolean {
+  bindScopeVersionJudged(...args: Parameters<ControlPlaneDO['bindScopeVersion']>): Promise<boolean> {
     return this.bindScopeVersion(...args);
   }
 
@@ -5810,7 +5816,7 @@ export class ControlPlaneDO extends DurableObject {
     expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string,
     expectedServing?: ExpectedServing, audit?: AdminEntryInput,
     /** #3638: what this bind acknowledges if the scope is a named environment's preview. */
-    environmentAcknowledge?: EnvironmentServeAcknowledgement): boolean {
+    environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean> {
     // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
@@ -5837,7 +5843,7 @@ export class ControlPlaneDO extends DurableObject {
    * claimed, and on its copy move still owning a live lease. The move's confirmation commits in
    * the same transaction as the row. False when any condition failed and nothing was written.
    */
-  private moveScopeRow(
+  private async moveScopeRow(
     set: string, setArgs: (string | null)[], scopeId: string,
     cond: {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
@@ -5845,7 +5851,7 @@ export class ControlPlaneDO extends DurableObject {
     }, audit?: AdminEntryInput,
     /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
     judge?: () => void,
-  ): boolean {
+  ): Promise<boolean> {
     const now = new Date().toISOString();
     let confirmedTenant: string | undefined;
     const written = this.writeAndAudit(() => {
@@ -5872,7 +5878,9 @@ export class ControlPlaneDO extends DurableObject {
       return true;
     }, audit);
     if (confirmedTenant !== undefined) {
-      this.armTenantDueWork(confirmedTenant, [{ kind: 'copies', unit: confirmedTenant, dueAt: Date.parse(now) }]);
+      // Keep the copy handoff in this RPC. A detached handoff can be lost once the caller's
+      // RPC ends, leaving the copy in the directory until the next reserve pass.
+      await this.handOverTenantDueWork(confirmedTenant, [{ kind: 'copies', unit: confirmedTenant, dueAt: Date.parse(now) }]);
     }
     return written;
   }
@@ -6003,20 +6011,13 @@ export class ControlPlaneDO extends DurableObject {
     return this.sql.exec(SUBJECT_ERASURE_CLAIM_SQL, ...subjectErasureClaimParams(tenantId, scopeId, fence)).rowsWritten > 0;
   }
 
-  recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string,
+  async recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string,
     role: ScopeCopyRole | null = null, loadStamp: string | null = null, leaseMs: number = SCOPE_COPY_LEASE_MS,
-  ): 'recorded' | 'reaping' | 'missing' | 'invalid' {
+  ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'> {
     if (!scriptRef || !moveId) return 'invalid';
     const dueAt = Date.now() + leaseMs;
-    const written = this.sql.exec(
-      `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
-       SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
-       WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
-       ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
-      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
-    );
-    if (written.rowsWritten > 0) {
-      this.armTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
+    if (this.insertPendingScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, role, loadStamp, dueAt)) {
+      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
       return 'recorded';
     }
     const scope = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
@@ -6024,6 +6025,19 @@ export class ControlPlaneDO extends DurableObject {
     if (!scope) return 'missing';
     if (scope.reap_claimed_at !== null) return 'reaping';
     return 'recorded'; // idempotent retry of this move
+  }
+
+  private insertPendingScopeScriptCopy(
+    tenantId: string, scopeId: string, scriptRef: string, moveId: string,
+    role: ScopeCopyRole | null, loadStamp: string | null, dueAt: number,
+  ): boolean {
+    return this.sql.exec(
+      `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
+       SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
+       WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
+       ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
+      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
+    ).rowsWritten > 0;
   }
 
   /**
@@ -6127,11 +6141,22 @@ export class ControlPlaneDO extends DurableObject {
     return 'pending';
   }
 
-  settleScopeScriptCopy(
+  async settleScopeScriptCopy(
+    tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
+    loadStamp: string | null, revision: string | null, claimedBy?: string,
+  ): Promise<boolean> {
+    const written = this.settleScopeScriptCopyRow(tenantId, scopeId, scriptRef, moveId, state, loadStamp, revision, claimedBy);
+    if (written && state === 'eligible') {
+      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt: Date.now() }]);
+    }
+    return written;
+  }
+
+  private settleScopeScriptCopyRow(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
     loadStamp: string | null, revision: string | null, claimedBy?: string,
   ): boolean {
-    const written = this.ctx.storage.transactionSync(() => {
+    return this.ctx.storage.transactionSync(() => {
       const settled = this.sql.exec(
         `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
            last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -6144,10 +6169,6 @@ export class ControlPlaneDO extends DurableObject {
       if (settled && state === 'done') this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, scopeId);
       return settled;
     });
-    if (written && state === 'eligible') {
-      this.armTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt: Date.now() }]);
-    }
-    return written;
   }
 
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void {
@@ -8930,7 +8951,7 @@ export class ControlPlaneDO extends DurableObject {
 }
 
 /**
- * #3395: when the last running method of the directory returns, publish what its writes queued.
+ * #3395: when the last counted directory call returns, publish what its writes queued.
  *
  * The capture is the triggers (route-read-model-publisher.ts), which miss no write path; this is
  * the matching half for the publish, so it cannot be forgotten either: a method added later is
@@ -8942,6 +8963,10 @@ export class ControlPlaneDO extends DurableObject {
 const ROUTE_KICK_EXEMPT = new Set([
   'constructor', 'readRoute', 'kickRouteReadModel', 'settleRouteReadModel', 'publishRouteReadModel',
   'reconcileRouteReadModel', 'routeReadModelStatus', 'ownRouteFlush', 'routeQuiet',
+  // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
+  // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
+  'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',
+  'recordScopeScriptCopy', 'settleScopeScriptCopy', 'handOverTenantDueWork',
   // The retry path: its own return must not start a flush, or a failure is retried at once rather than
   // after `ROUTE_PUBLISH_RETRY_MS`; the alarm starts it (`retryRouteReadModel`).
   'armRouteReadModelRetry', 'retryRouteReadModel',
