@@ -1,0 +1,217 @@
+---
+status: proposed
+layer: plan
+description: "Contracts between apps: anyone may define one, it is named by its owner as @owner/name@major, an app offers and uses contracts, and a use is matched to an offer by shape, not by name alone. Two guards: only a declared offer can match, and the tenant's admin confirms the match at install. Replaces a plugin naming its host app (owner question Q1 of plugin-listing.md), and is the contract half of the one dependency between apps. Records the maintainer's direction of 2026-12-04; seven owner questions are open. Design only."
+---
+
+# RFC: contracts between apps, named by their owner and matched by shape
+
+> **Target architecture — this RFC proposes the contract half of a part that is not decided.** It
+> would be a source of [target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency),
+> the row for one dependency in the manifest, and of the plugin row of
+> [target §1](../target-architecture.md#1-the-model-and-its-words). How much of either is built is
+> in [target-architecture.md](../target-architecture.md) and only there.
+
+**Status:** proposed. **Direction:** the maintainer's, given on 2026-12-04 while owner question Q1
+of [plugin-listing.md](plugin-listing.md) was being settled (#3611): anyone may define a contract,
+it is named `@owner/name`, it is matched by shape, and the two guards in §5 hold. **Builds on:**
+[D-84](../decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md)
+(a plugin depends on its host's contracts), [one-model-for-shipped-code.md](one-model-for-shipped-code.md)
+§5.4 (one dependency), §5.7 (entity contracts) and §5.13 (plugins). **Tracking:** #3535, #3611.
+
+## 1. The question
+
+D-84 says a plugin "declares a dependency on its host's contracts", and that this replaces D-75's
+"a plugin is an app with a dependency on its host". [plugin-listing.md](plugin-listing.md) §3 still
+recommended that a plugin name its host app, `substrat.plugin: { host, major }`, because no host
+declares what it offers yet. That ties a plugin to one app's name and to the whole app's major. A
+major of the host that changes nothing the plugin uses strands it anyway, and no other app can
+host it.
+
+This RFC proposes what a contract is, who defines it, how an app says it offers or uses one, and how
+the platform decides that an offer satisfies a use. It covers a plugin and its host and, equally,
+any two apps of one tenant.
+
+It does not design the wire (K-58, K-66), the properties a dependency sets per contract (as the app
+or as the person, with or without personal data, one-model §5.4), the behaviour an entity contract
+promises (one-model §5.7), places in the interface (one-model §7.9), or marketplace terms.
+
+## 2. What exists today
+
+Every declaration between two apps today names an app, or a string nobody owns.
+
+| Declaration | What it names | Where it is defined | What checks it |
+|---|---|---|---|
+| `identity.person@1` (K-63) | A question and its answer | The platform, as a constant and two Zod schemas in `@substrat-run/contracts` (`people.ts`) | The schemas, at each end. No app declares that it offers it |
+| `peers` | The apps allowed to call each operation | The serving app's manifest. Todo admits Notes by name (`demos/todo/src/manifest.ts`) | The scope host, per call |
+| `calls` | The apps this one calls | The calling app's `package.json` | The router and the drain |
+| `events.exports` and `consumes` with `from` (#1705) | An event type and its `schemaVersion`; `from` names the producing app | The producer's model; the payload's JSON Schema is in its `model.json` | `lint:export-schemas` refuses a breaking change at an unchanged `schemaVersion` |
+| `provides` / `requires` | A capability string, such as `oidc-issuer` | Nowhere: a string both sides agree on | The dashboard, at install |
+
+So the host knows its plugins by name, which one-model §5.13 names as a cost the reference pair still
+pays, and only exported events have a shape the platform compares.
+
+## 3. A contract, and who defines it
+
+**Anyone may define a contract**: an app, a plugin, or the platform. A contract is a named set of
+members, each with a shape:
+
+- an **operation** the offering app serves, with the JSON Schema of its input and of its output;
+- an **event** the offering app emits, with the JSON Schema of its payload.
+
+Entity contracts (one-model §5.7) and places in the interface (§7.9) are later members, not part
+of this proposal.
+
+**A contract is named by its owner**: `@<owner>/<name>@<major>`.
+
+- `<owner>` is the registry slug of the app or plugin that defines it, as written, workspace
+  prefix included. `@todo/lists@1`, `@notes/attachments@1`, `@t-abc/crm/customers@2`. The
+  contract's name is the last segment, so the owner of `@t-abc/crm/customers@2` is `t-abc/crm`.
+- `@substrat/…` is the platform's own. `identity.person@1` is the same contract as
+  `@substrat/identity.person@1`, and both spellings are accepted (D-84: no contract a plugin and its
+  host speak today changes shape).
+- `<major>` names a line of the definition. A breaking change to a definition is a new major,
+  served beside the old one, as K-65 says for an app.
+
+**It is defined where the owner's model is**: in `spec/model.ts`, emitted into `model.json` beside
+`exports`, and held to the declaration by `lint:model --check`, as exports are. A definition is
+versioned with the code that defines it.
+
+The name is a reference to a definition, the way an import names a package. It is not, on its own,
+what decides a match (§4).
+
+## 4. Offer, use, and a match by shape
+
+An app declares two lists. The field names are owner question C1.
+
+- **Offers**: the contracts it serves, each with its own shape for every member. An app may offer
+  its own contract or somebody else's by name. A second CRM may offer `@t-abc/crm/customers@2`.
+- **Uses**: the contracts it needs, each with the shape of what it actually relies on. A use is
+  usually a subset of the definition, copied from it when the code is written (a pull command can
+  generate types from it, as `api.generated.ts` is generated from a model).
+
+**A use is satisfied by an offer of the same contract name whose shape fits the use.** That is the
+duck typing: the defining owner need not be involved, and the offer need not equal the definition.
+It only has to carry everything the use relies on.
+
+- **An operation.** The offer's input accepts every input the use may send: each field the offer
+  requires, the use always sends, with a type the offer accepts. The offer's output carries every
+  field the use reads, with the same type, and required wherever the use requires it.
+- **An event.** The offer's payload carries every field the use reads, with the same type, and
+  required wherever the use requires it.
+
+The comparison runs on a subset of JSON Schema that can be decided: objects, arrays, strings,
+numbers, integers, booleans, enums, null, and required or optional fields, with local `$ref`s
+resolved first, as `tools/export-schema-diff.mts` already does for exported events. A contract whose
+schema leaves that subset is refused at push, with the keyword named.
+
+Matching by shape changes what a version means between two apps. A host's push that keeps every
+installed user's shape breaks nobody, whatever it does to the rest of the contract. A push that
+breaks one is refused against the installs bound to it (§6), which is target §3's "`substrat push`
+checks it against installed consumers".
+
+## 5. The two guards
+
+**Guard 1: only a declared offer can match.** Shape alone is not evidence of meaning: `{ id, name }`
+fits a customer and a project alike. So an operation or an event that happens to have a fitting
+shape is never a match. It matches only through an offer that names the contract. Whether an offer
+under one name may satisfy a use under another is owner question C2, and the recommendation is no.
+
+**Guard 2: the tenant's admin confirms the match at install.** The install review of
+[plugin-listing.md](plugin-listing.md) §5 (#3613) already shows the admin the host contracts a
+plugin uses. It gains one row per use: the contract, the install that offers it, and that the shapes
+fit. When more than one live install offers it, the admin picks one. A shape cannot prove meaning,
+so a person does.
+
+## 6. The binding, and what the platform holds
+
+**An install binds each use to one offering install.** The binding is recorded per tenant. It is
+what admits a call or an import between the two, in place of a name each side writes about the
+other:
+
+- the offering app's operations in an offer carry their own permission keys, and the bound install
+  is admitted to them, so a host stops listing its plugins in `peers` (one-model §5.13). The keys an
+  offer opens are rendered in the host's `PERMISSIONS.md`, as `peers` are today, so the permission
+  diff still shows a widened offer in the pull request that widens it;
+- `calls` and `consumes.from` take the app from the binding.
+
+Both kinds of declaration keep working until every app has moved. Nothing in this proposal removes
+one.
+
+**What the platform refuses:**
+
+| When | Refused |
+|---|---|
+| Push | A use naming a contract whose definition the pushing workspace cannot see, or whose use does not fit the definition it names |
+| Push | An offer of a contract whose definition it does not fit (C4) |
+| Push | A schema outside the comparable subset |
+| Push of a new version | An offer that no longer fits a use bound to it in some tenant, naming the tenant's install and the field |
+| Install | An app with a use that no live install in the tenant offers with a fitting shape, naming the contract |
+| Retire | An install while a live install is bound to one of its offers, naming that install. It is the answer `adopt-major` gives about the apps a move would break |
+
+**Visibility** follows the app that defines a contract. A listed app's definitions can be used by
+anyone. A private app's can be used only within its owner's workspace, and anyone else asking is
+told it is unknown, never that it is private.
+
+This also gives owner question Q2 of [plugin-listing.md](plugin-listing.md) a concrete answer: a
+third party can write a plugin against exactly what a listed host offers, and nothing else.
+
+## 7. What a shape cannot carry
+
+- **Meaning.** The name and the admin's confirmation carry it (§5).
+- **Behaviour**: ordering, lifecycle, gaps, merge and erasure. The entity contracts of one-model §5.7
+  promise those, and a consumer that does not handle merge and erasure is not installed. Not part
+  of this proposal.
+- **A synchronous hook.** There is none (D-84): a plugin stops a write of its host only through a
+  step the host declares.
+- **Places in the interface** (one-model §7.9).
+
+## 8. Where this sits in the one dependency
+
+One-model §5.4 replaces `calls`, `peers`, exported and consumed events, `provides` and `requires`,
+and `delegations` with one dependency per pair of apps, with properties set per contract. This RFC
+proposes the contract half of it: what a contract is, its name, and the match. The other half is the
+properties a use sets (as the app or as the person, with or without personal data), which stays in
+§5.4. Uses are the dependency's "to" side, so plugin-listing.md's `substrat.plugin: { host, major }`
+is not needed and is not built.
+
+## 9. What gets worse
+
+- **Authors copy a shape.** A use carries the shape it relies on, and an author has to keep it in
+  step with their code. A generated type from the definition takes most of that away.
+- **The schema subset.** A contract cannot use what the comparison cannot decide, such as a pattern
+  or a union of objects.
+- **The comparison must be right.** A false "fits" is a production break the platform promised to
+  prevent. It needs its own tests, mutation-tested, before anything refuses on it.
+- **The platform keeps a graph.** Bindings per tenant are state the platform keeps consistent, which
+  it does not do today (one-model §5.4's cost).
+- **Duck typing can still admit the wrong host.** Guard 1 narrows it to apps that claim the
+  contract, and guard 2 puts a person in front of it. Neither is a proof.
+
+## 10. Owner questions
+
+| | Question | Recommendation |
+|---|---|---|
+| C1 | Where offers and uses are declared, and what the fields are called | In the model (`spec/model.ts`), emitted into `model.json` and carried by the manifest, as `offers` and `uses`. The model is where operations and events are declared, so a contract's members are already in reach there |
+| C2 | Whether an offer under one name may satisfy a use under another, by shape alone | No. A match needs the same contract name (guard 1). An app that fits another's contract says so by offering it |
+| C3 | How the owner is spelled for a workspace-prefixed slug | The registry slug as written (`@t-abc/crm/customers@2`), the contract's name being the last segment |
+| C4 | Whether an offer of somebody else's contract has to fit that contract's definition | Yes, when the definition is visible to the offering workspace. Otherwise the claim to offer it says nothing a user can rely on |
+| C5 | What the major means once matching is by shape | It names a line of the definition, and a breaking change to a definition is a new major. Two installs still match on shape within it |
+| C6 | How the platform's own contracts are spelled | `@substrat/…`, with `identity.person@1` accepted as `@substrat/identity.person@1` |
+| C7 | Who may use a private app's contract | Its owner's workspace only. Anyone else is told it is unknown |
+
+## 11. Build steps
+
+Each is filed as its own issue and labelled `dibs`. None waits for facets or scope types.
+
+1. **The declarations**: a contract's definition, offers and uses in the model, emitted into
+   `model.json` and carried by the manifest, refused at push when malformed or outside the subset.
+   Needs C1, C3 and C6.
+2. **The comparison**: one function, shared by push and install, mutation-tested, reusing what
+   `tools/export-schema-diff.mts` does with `$ref`s. Needs C2 and C4.
+3. **The install refusal, the binding and the retire guard** (#3611, rewritten onto contracts). The
+   first pair is Todo offering `@substrat/identity.person@1` and Notes using it.
+4. **The push check against bound installs.** After 2 and 3.
+5. **Admission by binding**: an offer's operations admit the bound install, and a host stops naming
+   its plugins in `peers`. After 3.
+6. **The install review row** (#3613). After 3.
