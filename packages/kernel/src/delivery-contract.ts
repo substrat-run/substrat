@@ -15,8 +15,8 @@
  * | `x-substrat-export` on a channel | `events.exports`: who outside the vertical may receive it, under which key |
  * | `x-substrat-platform` | what the platform decides undeclared: `DEFAULT_DELIVERY_POLICY` and `BROKER_TIMING` |
  *
- * Broker hosts can set policies for their registered receivers. The manifest's relayed imports
- * do not declare a receiver policy yet, so those operations show the platform default.
+ * Broker hosts can set policies for their registered receivers. Relayed imports run with the
+ * platform default until their receiver policies are wired into the relay.
  *
  * A payload is the JSON Schema `eventPayloadSchemasOf` (contracts) makes of an operation's `emits`:
  * the same conversion that puts an exported payload in `model.json`, so the two documents state one
