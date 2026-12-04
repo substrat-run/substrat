@@ -134,6 +134,7 @@ export const BROKER_READ_METHODS: ReadonlySet<string> = new Set([
   'state',
   'counts',
   'deadLetters',
+  'deliveryQueue',
   'deliveryComparison',
   'waitOf',
   'relayHops',
