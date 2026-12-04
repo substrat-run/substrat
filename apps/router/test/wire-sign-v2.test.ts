@@ -17,6 +17,7 @@ import {
 import { readRoutedNode } from '@substrat-run/vertical-host';
 import worker, { handleBrokerRelay, handleConnectorCall, handlePeerCall, type Env } from '../src/worker.js';
 import { routerWireVersionOf } from '../src/wire-version.js';
+import { handleSupervisorRelay } from '../src/supervisor-relay.js';
 
 /**
  * The router signing `substrat-wire/2` (K-66, #3372): opt-in by `WIRE_SIGN_VERSION`, off by default.
@@ -205,6 +206,17 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
     const d = deployment(PEER_REF);
     captured();
     expect(await relay(envOf(d, V2()))).toEqual({ ok: true, answer: { outcome: 'accepted', duplicate: false } });
+    expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
+  });
+
+  it('a supervisor relay (#3491) names the app from its binding and the scope the directory held to it', async () => {
+    const d = deployment(PEER_REF);
+    captured();
+    const message = { id: '01JZ00000000000000000MSG01', kind: 'event', scopeId: CALLER_SCOPE, type: 'order.placed', body: {}, committedAt: '2026-11-28T10:00:00.000Z' };
+    expect(await handleSupervisorRelay(envOf(d, V2()), { app: 'acme/board-room', calls: [] }, { tenantId: T, scopeId: CALLER_SCOPE }, { to: 'acme/crm', message }, 'open')).toEqual({
+      ok: true,
+      answer: { outcome: 'accepted', duplicate: false },
+    });
     expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
   });
 

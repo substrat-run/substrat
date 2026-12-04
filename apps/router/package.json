@@ -5,8 +5,8 @@
   "description": "The environment-wide router — hostname to (tenant, scope, surface), then dispatch (K-26)",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.workerd-test.json --noEmit",
+    "test": "vitest run && vitest run -c vitest.supervisor-relay.config.ts",
     "dev": "wrangler dev",
     "cf:deploy": "node ../../tools/wrangler-config.mjs --app router && wrangler deploy -c wrangler.generated.jsonc --x-provision=false",
     "cf:deploy:test": "node ../../tools/wrangler-config.mjs --app router && wrangler deploy -c wrangler.generated.jsonc --env test --x-provision=false",
@@ -17,8 +17,10 @@
     "@substrat-run/contracts": "workspace:^"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/vertical-host": "workspace:^",
+    "esbuild": "^0.28.2",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
