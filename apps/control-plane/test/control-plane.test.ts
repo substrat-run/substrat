@@ -715,6 +715,12 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(wired, issuer)).toEqual({ mode: 'live', issuerMail: true });
     expect(deliveryOfScope(wired, preview, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'off' }, issuer)).toEqual({ mode: 'off' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, issuer)).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t }, issuer)).toEqual({ mode: 'shadow' });
+    const otherTenant = tenantId.parse(ulid());
+    const withBroaderTenant = { ...wired, DELIVERY_BROKER_LIVE: `${t}:${app},${otherTenant}` };
+    expect(deliveryOfScope(withBroaderTenant, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    expect(deliveryOfScope(withBroaderTenant, { ...issuer, tenantId: otherTenant })).toEqual({ mode: 'shadow' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, { ...issuer, vertical: 'other/auth-server' })).toEqual({ mode: 'shadow' });
   });
 });

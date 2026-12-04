@@ -3826,7 +3826,7 @@ export function deliveryOfScope(
   if (mode === 'off') return { mode };
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
   if (isIssuerMailBrokerApp(env, rec.vertical)) {
-    return mode === 'live' && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
+    return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
       ? { mode, issuerMail: true }
       : { mode: 'shadow', ...named };
   }
