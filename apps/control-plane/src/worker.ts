@@ -374,7 +374,7 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
-import { BROKER_KICK, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GATEWAY_PROVIDERS,
@@ -429,14 +429,14 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
-        byBroker: wants !== null && wants.has(BROKER_KICK),
+        byBroker: brokerAskedFor(wants, 'intents'),
       });
       if (report.more === true) more.push('intents');
     }
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
-      const shipped = await drainScopeLake(env, t, s, { byBroker: wants !== null && wants.has(BROKER_KICK) }).catch((err) => {
+      const shipped = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events') }).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return 0;
       });
@@ -536,7 +536,7 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
-    ...(holdFrom ? { holdFrom } : {}),
+    ...(holdFrom ? { brokerHoldFrom: holdFrom } : {}),
   });
   return shipped;
 }
@@ -561,8 +561,8 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise
 export async function kickPlatformDrain(
   env: Pick<Env, 'PLATFORM_DRAIN_KICK'>,
   scope: { tenantId: TenantId; scopeId: ScopeId },
-  // A5 (#3471): `broker` marks the kick a delivery broker's, which a live tenant's hold does not apply to.
-  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[] = ['intents'],
+  // K-74: each marker lifts only the broker hold of the phase it names.
+  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof BROKER_LAKE_KICK | typeof SCOPE_WAKE_KICK)[] = ['intents'],
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
@@ -5360,7 +5360,7 @@ export default {
       // the broker retries: the pass hands this scope to the same object, so nothing else ships it.
       if (kick.lake) {
         if (!delivery.lake || !modeRec?.vertical || modeRec.status !== 'active') return c.json({ ...report, wake, brokerLake: 'declined' });
-        const queued = await kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_KICK]);
+        const queued = await kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_LAKE_KICK]);
         if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
         return c.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
       }

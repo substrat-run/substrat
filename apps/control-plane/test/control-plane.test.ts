@@ -500,7 +500,7 @@ describe('router kick — /internal/drain-scope', () => {
       // Switched on and wired: the scope is told, and the ask queues the events for the broker, unheld.
       const shipping = await ask(on);
       expect(shipping).toMatchObject({ status: 200, body: { brokerLake: 'shipping', wake: { broker: 'live', brokerLake: true } } });
-      expect(asks).toEqual([{ name: kickCoalescerName(t, producers[0] as never), wants: ['events', 'broker'] }]);
+      expect(asks).toEqual([{ name: kickCoalescerName(t, producers[0] as never), wants: ['events', 'broker-lake'] }]);
       asks.length = 0;
       // Every other answer leaves the event to the drain, and kicks nothing: live without the lake, the
       // lake without live, a deployment that does not ship from the drain object, a fork.
@@ -584,7 +584,7 @@ describe('router kick — /internal/drain-scope', () => {
       expect(await ask(envsOn)).toMatchObject({ brokerLake: 'shipping', wake: { broker: 'live', brokerEnvironment: 'staging', brokerLake: true } });
       expect(await delegateLakeToDrainObject({ ...passEnv, ...envsOn } as never, rec)).toBe(true);
       expect(asks).toEqual([
-        { name: kickCoalescerName(t, staging), wants: ['events', 'broker'] },
+        { name: kickCoalescerName(t, staging), wants: ['events', 'broker-lake'] },
         { name: kickCoalescerName(t, staging), wants: ['events'] },
       ]);
       asks.length = 0;

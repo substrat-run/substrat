@@ -5,7 +5,7 @@
  * controls: the interleavings, one directory read per batch, and a seal that fails.
  */
 import { describe, expect, it } from 'vitest';
-import { lakeSealedPayload, type DrainedEvent } from '@substrat-run/contracts';
+import { instant, lakeSealedPayload, type DrainedEvent } from '@substrat-run/contracts';
 import { createSubjectKeys, type SubjectKeyRecords, type SubjectKeyRow } from '../src/subject-keys.js';
 import { webCryptoSecretBox } from '../src/secret-box.js';
 import { drainScopeEvents, type EventSink } from '../src/platform-sweep.js';
@@ -125,9 +125,28 @@ describe('drainScopeEvents with sealEventPayloads (#3464)', () => {
       },
     } as unknown as ScopeHost;
     const sink: EventSink = { ship: async (_scope, batch) => (shipped.push(batch), { ref: 'r' }) };
-    const drain = () => drainScopeEvents(host, { actor: ulid() as never, sealEventPayloads: true }, sink, { tenantId, scopeId, budget: 200 });
+    const drain = (brokerHoldFrom?: string) =>
+      drainScopeEvents(host, { actor: ulid() as never, sealEventPayloads: true }, sink, { tenantId, scopeId, budget: 200, brokerHoldFrom });
     return { shipped, marked, sealCalls, drain };
   }
+
+  it('ships and stamps only old events when the broker owns the young ones in the same batch', async () => {
+    const cutoff = instant.parse('2026-11-27T10:00:00.000Z');
+    const young = event({ occurredAt: cutoff });
+    const old = event({ occurredAt: instant.parse('2026-11-27T09:59:59.999Z') });
+    const events = [young, old];
+    const { shipped, marked, drain } = fixture(events, async () => []);
+
+    expect(await drain(cutoff)).toMatchObject({ shipped: 1, held: 1 });
+    expect(shipped).toEqual([[old]]);
+    expect(marked).toEqual([[old.id]]);
+
+    // The broker's own kick ships the remaining event without the backstop's hold.
+    events.pop();
+    expect((await drain()).shipped).toBe(1);
+    expect(shipped).toEqual([[old], [young]]);
+    expect(marked).toEqual([[old.id], [young.id]]);
+  });
 
   it('seals classified payloads in one call, ships a refused one as null, and leaves the rest', async () => {
     const kept = ulid();

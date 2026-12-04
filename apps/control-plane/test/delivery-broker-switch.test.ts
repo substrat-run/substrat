@@ -4,10 +4,18 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { BROKER_LIVE_HOLD_MS, brokerHoldFrom, deliveryBrokerSwitchesOf, parseTenantSwitch } from '../src/delivery-broker-switch.js';
+import { BROKER_LIVE_HOLD_MS, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, parseTenantSwitch } from '../src/delivery-broker-switch.js';
 
 describe('delivery broker switches (A5)', () => {
   const [a, b] = [ulid(), ulid()];
+
+  it('lifts only the requested phase’s hold when a broker kick coalesces with a regular kick', () => {
+    const forIntents = new Set(['intents', 'events', 'broker']);
+    const forLake = new Set(['intents', 'events', 'broker-lake']);
+    expect([brokerAskedFor(forIntents, 'intents'), brokerAskedFor(forIntents, 'events')]).toEqual([true, false]);
+    expect([brokerAskedFor(forLake, 'intents'), brokerAskedFor(forLake, 'events')]).toEqual([false, true]);
+    expect(brokerAskedFor(null, 'events')).toBe(false);
+  });
 
   it('is off unless a tenant is named or `all`; live implies shadow; a value it cannot read is off', () => {
     expect(deliveryBrokerSwitchesOf({}).modeFor(a)).toBe('off');

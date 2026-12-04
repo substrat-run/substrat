@@ -58,8 +58,9 @@ read is missing.
 1. **The release.** `0.234.0` (`@substrat-run/kernel` and `@substrat-run/control-plane-api`,
    3 December 2026, Version PR #3839), the first to carry #3830's pilot configuration
    (`.changeset/delivery-lake-single-app.md`), or any later one. Its deploy puts that configuration
-   on the production control plane. Confirm the production control-plane deploy from that release
-   run finished green.
+   on the production control plane. For `drain-idle`, verify the deployed control plane also
+   separates broker intent and lake kicks and holds young events individually in mixed batches.
+   Confirm the production control-plane deploy from that release run finished green.
 2. **The pilot pair.** One tenant and app: the app is the one `BROKER_DELIVERY_LAKE_APPS` names,
    and the tenant is one that has an active production install of it. Pick **one scope** of that
    install that is quiet (no other traffic expected for the trial's half hour). Write the three ids
@@ -162,8 +163,9 @@ the event's lake row is in, it is the only commit time the checker has, and with
 - `drain-idle`: the ship came less than **10 minutes** after commit. For a scope whose lake the
   broker owns, the `*/15` pass hands the scope to its drain object and ships nothing, and every
   drain that is not the broker's own ask leaves events younger than `BROKER_LIVE_HOLD_MS` (10 min)
-  alone. Ownership plus a younger ship is therefore the broker's ask. No record names the driver
-  of a lake ship, so this is the strongest evidence available without new code.
+  alone, even when it ships an older event from the same batch. A broker's intent kick does not
+  lift the lake hold when kicks are coalesced. Ownership plus a younger ship is therefore the
+  broker's ask. The event's lake row carries no driver field.
 - `delivery-events`: no row for the message (a clean delivery writes none), or retries with no
   dead letter.
 
