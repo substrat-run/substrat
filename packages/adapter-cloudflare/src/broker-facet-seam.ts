@@ -1,0 +1,141 @@
+/**
+ * Track B (broker RFC §6.2, #3466): what the delivery broker's supervisor and the broker class in
+ * facet mode share, and the two fences between a broker as it runs today and a broker as a facet.
+ *
+ * Imports nothing from `delivery-broker-do.ts`, so the broker class can call the rollback fence
+ * without a cycle, and the supervisor can read the same names. The scope's half of the same seam is
+ * `scope-facets.ts`; the marker table is the one the scope supervisor writes, since a broker object
+ * and a scope object never share storage.
+ *
+ * **Nothing here moves data.** A facet's SQLite is separate from the storage a broker object holds
+ * today, so an existing broker's rows stay where they are, and the fences make that safe both ways:
+ *
+ * - **Forward fence.** A broker supervisor woken on an object whose own storage holds a broker's rows
+ *   (it ran as a broker before facets) refuses every call. Serving it from an empty facet would lose
+ *   every message it holds, and its marks would send each scope's backlog again.
+ * - **Rollback fence.** A broker supervisor writes `SUPERVISOR_MARKER_TABLE` into its object's own
+ *   storage before its first call into the facet, and the broker class as an object refuses to
+ *   construct on storage carrying it. Rolling back would otherwise start an empty broker beside the
+ *   facet's rows, and the scopes would hand off their whole outbox to it again.
+ */
+import type { DeliveryWitness, DriveAnswer, EventLakeState, HandoffMarks, IntentState, LakeShipAnswer } from '@substrat-run/kernel';
+import { servedBySupervisor } from './scope-facets.js';
+import { SubstratDeliveryBrokerDO } from './supplied-delivery-broker.js';
+
+/** What the forward fence answers with. A class, so a caller can tell it from the broker's own errors. */
+export class BrokerFacetFenced extends Error {
+  override readonly name = 'BrokerFacetFenced';
+}
+
+/** What the rollback fence throws from the broker class's constructor. */
+export class BrokerSupervisedFenced extends Error {
+  override readonly name = 'BrokerSupervisedFenced';
+}
+
+/** The narrow storage read both fences need: synchronous SQL over the object's own database. */
+interface FenceStorage {
+  readonly sql: { exec(query: string, ...params: unknown[]): { toArray(): unknown[] } };
+}
+
+/**
+ * Does this object's own storage hold a broker's rows (the forward fence's question)? Any row in a
+ * `broker_*` table but `broker_schema`, which a broker writes when it wakes whether or not it was
+ * ever handed anything.
+ */
+export function holdsBrokerData(storage: FenceStorage): boolean {
+  const tables = storage.sql
+    .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'broker\\_%' ESCAPE '\\' AND name <> 'broker_schema'`)
+    .toArray() as { name: string }[];
+  return tables.some(({ name }) => storage.sql.exec(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).toArray().length > 0);
+}
+
+/**
+ * The rollback fence, run by the broker class as an object before it creates any table of its own.
+ * Read-only: one `sqlite_master` lookup per wake, and on an object no supervisor ever served it
+ * finds nothing and changes nothing.
+ */
+export function assertBrokerNotSupervised(storage: FenceStorage): void {
+  if (servedBySupervisor(storage)) {
+    throw new BrokerSupervisedFenced(
+      'this delivery broker runs as a facet: its rows are in the facet, not in this object. The broker ' +
+        'class will not serve it as an object, which would start empty and take every scope\'s backlog ' +
+        'again. Serve it through the broker supervisor again; moving a broker out of its facet is not built',
+    );
+  }
+}
+
+/**
+ * The answer to an ask that can fail as a delivery fails: plain values, since an error crossing RPC
+ * keeps its message and loses the `DeliveryFailure` detail (status, retry-after, permanent) the
+ * broker's policy reads. The facet throws it again as a `DeliveryFailure`.
+ */
+export type BrokerAsk<T> =
+  | { readonly ok: true; readonly value: T }
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly status?: number;
+      readonly retryAfterMs?: number;
+      readonly permanent?: boolean;
+    };
+
+/** The scope reads a broker's receivers make, and nothing else of the scope's surface. */
+export const BROKER_SCOPE_READS = ['intentDeliveryState', 'eventLakeState'] as const;
+export type BrokerScopeRead = (typeof BROKER_SCOPE_READS)[number];
+
+/**
+ * What a broker facet may ask its supervisor for, during a call (broker RFC §6.2: "only references
+ * the supervisor passes with the call"). Every method is pinned by the supervisor to the broker it
+ * serves: the tenant its object is named for, and a scope only once a handoff from that scope has
+ * passed through the supervisor. The control plane's origin, the platform secret and the `SCOPE`
+ * namespace stay in the supervisor; the facet gets answers.
+ */
+export interface BrokerPlatformHandle {
+  /** A5, A6: one primary-key read of a scope's intent or event state, for a receiver. */
+  scopeState(scopeId: string, read: BrokerScopeRead, id: string): Promise<IntentState | EventLakeState>;
+  /** A5: a scope's own witness of what its drain did, for the staff comparison. */
+  witness(scopeId: string, after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]>;
+  /** A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). */
+  drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>>;
+  /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */
+  ship(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<LakeShipAnswer>>;
+}
+
+/** What one supervised call returns besides its value: the broker's next wake, read from its store. */
+export interface BrokerSupervisedReply<T = unknown> {
+  readonly value: T;
+  /** The instant (epoch ms) the broker next needs its alarm, or null when it holds nothing to wake for. */
+  readonly wakeAt: number | null;
+}
+
+/**
+ * The env a broker facet's receivers are built over. Not bindings: the broker's name, compiled into
+ * the facet's entry as a constant (the isolate id carries the whole name, so it never differs between
+ * objects of one isolate), and `platform()`, the handle of the call inside, which throws when none is.
+ */
+export interface BrokerFacetEnv {
+  readonly SUBSTRAT_BROKER_NAME?: string;
+  platform(): BrokerPlatformHandle;
+}
+
+/** The facet's name inside a broker supervisor's object. One facet: the broker. */
+export const BROKER_FACET = 'broker';
+
+/** The export a broker facet bundle's entry module names the class by. */
+export const BROKER_FACET_CLASS = 'BrokerFacet';
+
+/** The broker class's methods a supervisor answers itself, or that only it calls by name. */
+export const BROKER_SUPERVISOR_OWNED: ReadonlySet<string> = new Set(['constructor', 'fetch', 'alarm', 'supervisedCall']);
+
+/**
+ * The broker's RPC surface, which a supervisor forwards and a facet answers: exactly what the class
+ * the platform supplies to a pushed vertical forwards (`SubstratDeliveryBrokerDO`), so a method added
+ * there is reachable on a supervised broker too, and nothing a broker keeps internal ever is. Read
+ * from the platform's own class, never from a bundle.
+ */
+export function brokerRpcMethods(): string[] {
+  const prototype = SubstratDeliveryBrokerDO.prototype as object;
+  return Object.getOwnPropertyNames(prototype).filter(
+    (name) => !BROKER_SUPERVISOR_OWNED.has(name) && typeof Object.getOwnPropertyDescriptor(prototype, name)?.value === 'function',
+  );
+}

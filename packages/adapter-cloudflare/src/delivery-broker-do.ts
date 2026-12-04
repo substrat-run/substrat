@@ -92,6 +92,14 @@ import {
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
 import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
+import {
+  assertBrokerNotSupervised,
+  BROKER_SUPERVISOR_OWNED,
+  brokerRpcMethods,
+  type BrokerFacetEnv,
+  type BrokerPlatformHandle,
+  type BrokerSupervisedReply,
+} from './broker-facet-seam.js';
 
 /** One receiver of the broker, made from the script's env. */
 export interface DeliveryBrokerSubscription<Env> {
@@ -196,12 +204,34 @@ export type DeliveryBrokerDOClass<Env> = new (
 ) => DurableObject<Env> & DeliveryBrokerRpc & DeliveryBrokerDeadLetterRpc & DeliveryBrokerRelayRpc & { alarm(): Promise<void> };
 
 export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOptions<Env> = {}): DeliveryBrokerDOClass<Env> {
+  return brokerClass(options, 'object');
+}
+
+/**
+ * Where the broker class runs (Track B, #3466): as its own Durable Object (today, and every
+ * deployment), or as a broker supervisor's facet (`defineDeliveryBrokerFacet`). Three differences in
+ * a facet, each because a facet cannot do what the object does:
+ *
+ * - **The alarm is the supervisor's.** A facet cannot set one, so `armFor` sets nothing, and every
+ *   `supervisedCall` answers with the broker's next wake read from its store, for the supervisor to arm.
+ * - **The env is empty.** Its name comes from a constant the supervisor compiles into the facet's
+ *   entry (`SUBSTRAT_BROKER_NAME`), and its receivers are built over `BrokerFacetEnv`, whose
+ *   `platform()` is the handle the call inside carries. No binding reaches it.
+ * - **The rollback fence is the object's.** A facet's storage is its own; only the object can meet
+ *   storage a supervisor served.
+ *
+ * Internal: `defineDeliveryBrokerDO` and `defineDeliveryBrokerFacet` are the two doors.
+ */
+export type BrokerRuntime = 'object' | 'facet';
+
+export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, runtime: BrokerRuntime): DeliveryBrokerDOClass<Env> {
   const subscriptions: DeliveryBrokerSubscription<Env>[] = [
     ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
     ...(options.subscriptions ?? []),
   ];
   const now = options.now ?? Date.now;
-  return class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc, DeliveryBrokerRelayRpc {
+  const rpc = new Set(brokerRpcMethods());
+  const DeliveryBrokerDO = class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc, DeliveryBrokerRelayRpc {
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
     private readonly telemetry: BrokerTelemetry | null;
@@ -220,9 +250,19 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
     private readonly deliveryLake: BrokerDeliveryEventSink | null;
     /** #3472: as `shipBlockedUntil`, for the delivery events. */
     private deliveryShipBlockedUntil = 0;
+    /** The object's name, `brokerName(tenant, app, environment)`; in a facet, the constant its entry carries. */
+    private readonly brokerName: string | undefined;
+    /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
+    readonly #platformCalls: BrokerPlatformHandle[] = [];
 
-    constructor(ctx: DurableObjectState, env: Env) {
-      super(ctx, env);
+    constructor(ctx: DurableObjectState, objectEnv: Env) {
+      super(ctx, objectEnv);
+      // Track B: the rollback fence, before any table of the broker's own is made.
+      if (runtime === 'object') assertBrokerNotSupervised(ctx.storage);
+      // In a facet, what its receivers are built over: its constants, and the call's handle.
+      const env: Env =
+        runtime === 'facet' ? ({ ...(objectEnv as object), platform: () => this.facetPlatform() } as Env) : objectEnv;
+      this.brokerName = runtime === 'facet' ? (objectEnv as Partial<BrokerFacetEnv> | undefined)?.SUBSTRAT_BROKER_NAME : ctx.id.name;
       const sql = ctx.storage.sql;
       const brokerSql = {
         run: (q: string, ...params: unknown[]) => void sql.exec(q, ...params),
@@ -267,8 +307,8 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
       );
       // #3474: points and state reports, only when the script binds the dataset.
       const dataset = brokerTelemetryDataset(env);
-      this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(ctx.id.name)) : null;
-      const named = brokerIdsOf(ctx.id.name);
+      this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(this.brokerName)) : null;
+      const named = brokerIdsOf(this.brokerName);
       this.app = named.app;
       // #3639: a named environment's broker says so in what it ships; production's ships as before.
       this.environment = named.environment;
@@ -326,7 +366,7 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
 
     async deliveryComparison(opts: DeliveryComparisonOptions = {}): Promise<DeliveryComparison | null> {
       if (!this.recorder || !this.witness) return null;
-      return compareDeliveries(this.recorder, this.witness, brokerIdsOf(this.ctx.id.name), {
+      return compareDeliveries(this.recorder, this.witness, brokerIdsOf(this.brokerName), {
         now: now(),
         ...(opts.cursor ? { cursor: opts.cursor } : {}),
         ...(opts.graceMs !== undefined ? { graceMs: Math.max(0, opts.graceMs) } : {}),
@@ -427,6 +467,16 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
      * the broker holds nothing.
      */
     private async armFor(): Promise<void> {
+      // Track B: a facet cannot set an alarm. Its supervisor arms from `supervisedCall`'s answer.
+      if (runtime === 'facet') return;
+      const at = this.nextWakeAt();
+      if (at === null) return;
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    }
+
+    /** The instant the broker next needs waking for, from its own rows, or null when nothing is held. */
+    private nextWakeAt(): number | null {
       // #3474: a due ship of the counts wakes the broker too, but only with a lake to ship to.
       const ship = this.lake ? this.store.nextCountShipAt() : null;
       // #3472: unshipped delivery events (a resend or discard records one outside a pass) wake it too.
@@ -438,10 +488,52 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
         ship === null ? null : Math.max(ship, this.shipBlockedUntil),
         deliveryShip === null ? null : Math.max(deliveryShip, this.deliveryShipBlockedUntil),
       ].filter((t): t is number => t !== null);
-      const at = times.length ? Math.min(...times) : null;
-      if (at === null) return;
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      return times.length ? Math.min(...times) : null;
+    }
+
+    // -- Track B: the facet's door for its supervisor (`defineDeliveryBrokerFacet`) ------------
+
+    /** The handle of the call inside, for the receivers. Throws when no supervised call is inside. */
+    private facetPlatform(): BrokerPlatformHandle {
+      const handle = this.#platformCalls.at(-1);
+      if (!handle) throw new Error('delivery broker facet: no supervised call is inside, so nothing reaches the platform');
+      return handle;
+    }
+
+    /**
+     * Track B: one call from the supervisor, by name, with the broker's next wake beside its value,
+     * for the supervisor to arm. Callable: the alarm, the broker's RPC surface (`brokerRpcMethods`),
+     * and a method a subclass of the facet adds (a fixture's probe), which the supervisor forwards
+     * only when told to. `handle` is what the call may reach the platform through, held while it is
+     * inside. A call that throws carries no wake: the supervisor keeps the alarm it armed first.
+     */
+    async supervisedCall(method: string, args: unknown[], handle?: BrokerPlatformHandle): Promise<BrokerSupervisedReply> {
+      if (runtime !== 'facet') {
+        throw new Error("delivery broker: 'supervisedCall' is a facet's door for its supervisor, and this broker runs as an object");
+      }
+      const name = typeof method === 'string' ? method : '';
+      const callable = name === 'alarm' || (rpc.has(name) && !BROKER_SUPERVISOR_OWNED.has(name)) || addedBelow(this, name);
+      const fn = callable ? (this as unknown as Record<string, unknown>)[name] : undefined;
+      if (typeof fn !== 'function') throw new Error(`delivery broker facet: no forwarded method '${String(method)}'`);
+      if (handle) this.#platformCalls.push(handle);
+      let value: unknown;
+      try {
+        value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+      } finally {
+        if (handle) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(handle), 1);
+      }
+      return { value, wakeAt: this.nextWakeAt() };
     }
   };
+
+  /** A method a subclass of the broker class defines (a fixture's), never one of the broker's own. */
+  function addedBelow(instance: object, name: string): boolean {
+    if (name === '' || name === 'constructor' || BROKER_SUPERVISOR_OWNED.has(name)) return false;
+    for (let p = Object.getPrototypeOf(instance) as object | null; p !== null && p !== DeliveryBrokerDO.prototype; p = Object.getPrototypeOf(p) as object | null) {
+      if (Object.prototype.hasOwnProperty.call(p, name)) return typeof Object.getOwnPropertyDescriptor(p, name)?.value === 'function';
+    }
+    return false;
+  }
+
+  return DeliveryBrokerDO;
 }
