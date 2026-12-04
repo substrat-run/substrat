@@ -114,6 +114,38 @@ export function tenantDueWorkName(tenantId: string): string {
   return `tenant-due:${tenantId}`;
 }
 
+/** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
+export interface ScopeCopyOwnerEnv {
+  TENANT_DUE_WORK?: unknown;
+  /** `'tenant'`: every tenant's copy cleanup runs from its own alarm, and the pass only hands it over. */
+  SCOPE_COPY_OWNER?: string;
+  /**
+   * #3540's probe: the tenant ids, separated by commas or whitespace, whose copy cleanup runs from
+   * their own alarm while `SCOPE_COPY_OWNER` is unset. Exact ids, no pattern. Unset or empty, nothing
+   * changes. The pass's own copy sweep keeps running over every tenant, these included: it is their
+   * fallback, and the receipts say which of the two settled each copy.
+   */
+  SCOPE_COPY_OWNER_TENANTS?: string;
+  DISPATCH?: unknown;
+  PLATFORM_SECRET?: string;
+}
+
+/** The tenant ids `SCOPE_COPY_OWNER_TENANTS` names (empty when unset). */
+export function scopeCopyOwnerTenants(raw: string | undefined): ReadonlySet<string> {
+  return new Set((raw ?? '').split(/[\s,]+/).filter((id) => id.length > 0));
+}
+
+/**
+ * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant
+ * under `SCOPE_COPY_OWNER=tenant`, or for a tenant `SCOPE_COPY_OWNER_TENANTS` names. Either way it
+ * needs the due-work objects and a way to reach a script (`DISPATCH`, `PLATFORM_SECRET`). The one
+ * rule the directory's handoff, the pass and the tenant's object all read, so they cannot disagree.
+ */
+export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, tenantId: string): boolean {
+  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return false;
+  return env.SCOPE_COPY_OWNER === 'tenant' || scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
+}
+
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */
 export const TENANT_DUE_OVERDUE_MS = 60 * 60_000;
 
@@ -132,8 +164,10 @@ export interface TenantDueWorkConfig<Env> {
   /**
    * Whether this deployment runs a kind from the tenants' objects. Read on every alarm, so handing a
    * kind back to the pass needs no call to each object: its rows are dropped, unrun, on the next wake.
+   * `tenantId` is the object's tenant, for a deployment that hands a kind to some tenants only (a
+   * probe's allowlist, #3540); a deployment that owns a kind for every tenant ignores it.
    */
-  owned(env: Env, kind: TenantDueKind): boolean;
+  owned(env: Env, kind: TenantDueKind, tenantId: string): boolean;
   /** One run of one row. CODE-TIME: the authority is the deployment's; this object decides only when. */
   run(env: Env, tenantId: string, row: TenantDueRow): Promise<TenantDueRun>;
   /** Default {@link TENANT_DUE_OVERDUE_MS}. */
@@ -143,6 +177,13 @@ export interface TenantDueWorkConfig<Env> {
   /** Default {@link tenantDueBackoffMs}. */
   backoffMs?(attempts: number): number;
   onError?(err: unknown, env: Env, row: TenantDueRow): void;
+  /**
+   * A handoff's receipt (#3540): called once `ensure` has kept the items and armed (or noted) for
+   * them, before it answers, with what the check found. Awaited, so a caller that awaits `ensure`
+   * knows the receipt was written; a hook that throws is logged and never fails the handoff, whose
+   * rows and alarm already stand. Absent, `ensure` answers as before.
+   */
+  onEnsured?(env: Env, tenantId: string, items: readonly TenantDueItem[], check: TenantDueCheck): Promise<void> | void;
   /**
    * K-69's safety net (#3540, `tenant-due-index-do.ts`): where this object notes its earliest due row
    * at every arm (after it by default, before it under `indexOrder: 'note-first'`), and `null` after it
@@ -276,6 +317,13 @@ export function defineTenantDueWorkDO<Env>(
       });
       if (noteFirst && syncReset !== undefined) await this.#sync(tenantId, noteFirst, syncReset);
       else if (armed) await this.#note(tenantId, armed);
+      if (config.onEnsured && items.length > 0) {
+        try {
+          await config.onEnsured(this.env, tenantId, items, check);
+        } catch (err) {
+          console.error('tenant due work: the handoff receipt failed; the rows and the alarm stand', { tenantId, err });
+        }
+      }
       return check;
     }
 
@@ -304,7 +352,7 @@ export function defineTenantDueWorkDO<Env>(
           let dropped = 0;
           let overdue = false;
           for (const row of await this.#rows()) {
-            if (!config.owned(this.env, row.kind)) {
+            if (!config.owned(this.env, row.kind, tenantId)) {
               await this.ctx.storage.delete(rowKey(row.kind, row.unit));
               dropped += 1;
             } else if (row.nextAt < now - overdueAfterMs) {
@@ -326,7 +374,7 @@ export function defineTenantDueWorkDO<Env>(
         let dropped = 0;
         let overdue = false;
         for (const row of await this.#rows()) {
-          if (!config.owned(this.env, row.kind)) {
+          if (!config.owned(this.env, row.kind, tenantId)) {
             await this.ctx.storage.delete(rowKey(row.kind, row.unit));
             dropped += 1;
           } else if (row.nextAt < now - overdueAfterMs) {
@@ -356,7 +404,7 @@ export function defineTenantDueWorkDO<Env>(
       if (due.length) await this.#armRecovery(now);
       for (const row of due.slice(0, rowsPerAlarm)) {
         const key = rowKey(row.kind, row.unit);
-        if (!config.owned(this.env, row.kind)) {
+        if (!config.owned(this.env, row.kind, tenantId)) {
           // Handed back to the pass: dropped unrun, so the work has one runner.
           await this.ctx.storage.delete(key);
           continue;

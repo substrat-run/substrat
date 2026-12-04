@@ -1,4 +1,4 @@
-import { tenantDueWorkName, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { scopeCopyOwnedByTenant, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -2020,17 +2020,12 @@ export class ControlPlaneDO extends DurableObject {
 
   /** After the directory commits, the pass can recover a failed handoff. */
   private async handOverTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): Promise<void> {
-    const env = this.env as {
-      TENANT_DUE_WORK?: DurableObjectNamespace;
-      REAP_OWNER?: string;
-      SCOPE_COPY_OWNER?: string;
-      DISPATCH?: unknown;
-      PLATFORM_SECRET?: string;
-    };
+    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
     if (items[0]!.kind === 'copies') {
-      if (env.SCOPE_COPY_OWNER !== 'tenant' || !env.DISPATCH || !env.PLATFORM_SECRET) return;
+      // Every tenant under SCOPE_COPY_OWNER=tenant, or one SCOPE_COPY_OWNER_TENANTS names (#3540).
+      if (!scopeCopyOwnedByTenant(env, tenantId)) return;
     } else if (env.REAP_OWNER !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;

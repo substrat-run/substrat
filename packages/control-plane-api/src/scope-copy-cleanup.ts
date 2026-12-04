@@ -9,6 +9,28 @@ export interface ScopeCopyCleanup {
   resolveRef: (scriptRef: string) => Promise<VerticalClient | undefined>;
 }
 
+/**
+ * What one sweep did with one copy (#3540), for a caller that keeps receipts of which runner settled
+ * it: `done`, `kept` and `retained` are the states it settled the entry in by its own wipe or
+ * judgement; `foundWiped`, an eligible copy whose wipe this runner was refused because the store
+ * already holds the tombstone of an earlier wipe (another runner's, or an earlier attempt whose ledger
+ * write failed), so it only settled the ledger `done`; `skipped`, an entry it looked at and left (still
+ * live or unrouted, or claimed by another runner); `failed`, one it threw on and left for the next run.
+ */
+export type ScopeCopyOutcome = 'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped' | 'failed';
+
+/** Called once per copy a sweep looked at. Awaited; a throw is logged and never fails the sweep. */
+export type ScopeCopyObserver = (copy: ScopeScriptCopy, outcome: ScopeCopyOutcome) => void | Promise<void>;
+
+async function observe(onCopy: ScopeCopyObserver | undefined, copy: ScopeScriptCopy, outcome: ScopeCopyOutcome): Promise<void> {
+  if (!onCopy) return;
+  try {
+    await onCopy(copy, outcome);
+  } catch (err) {
+    console.error('scope-copy cleanup: a copy observer failed; the sweep goes on', { scopeId: copy.scopeId, err });
+  }
+}
+
 /** Do not discard the directory's last pointer to a copy when dispatch is unavailable. */
 export async function assertNoUnreachableScopeCopies(
   admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
@@ -63,6 +85,14 @@ export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: S
 
 /** One eligible source. A changed store is kept, never discarded to satisfy the ledger; a pre-fence one is retained. */
 export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'kept' | 'retained' | 'skipped'> {
+  const outcome = await retryEligibleCopy(input, copy);
+  return outcome === 'foundWiped' ? 'done' : outcome;
+}
+
+/** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
+async function retryEligibleCopy(
+  input: ScopeCopyCleanup, copy: ScopeScriptCopy,
+): Promise<'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped'> {
   if (copy.state !== 'eligible') return 'skipped';
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'skipped'; // a reap must drain before it removes the row
@@ -93,7 +123,7 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
     const alreadyWiped = await hasCarriedAwayTombstone(holder, copy.scopeId);
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
       alreadyWiped ? 'done' : 'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
-    return alreadyWiped ? 'done' : 'kept';
+    return alreadyWiped ? 'foundWiped' : 'kept';
   }
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });
@@ -105,22 +135,25 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
  * `tenantId` retries only that tenant's, for the tenant's own alarm.
  */
 export async function retryScopeScriptCopies(
-  input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId,
+  input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId, onCopy?: ScopeCopyObserver,
 ): Promise<{ tried: number; done: number; failed: number }> {
   const copies = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, ...(tenantId ? { tenantId } : {}) });
   let done = 0;
   let failed = 0;
   for (const copy of copies) {
+    let outcome: ScopeCopyOutcome;
     try {
-      const result = await retryScopeScriptCopy(input, copy);
-      if (result === 'done') done++;
-      if (tenantId && result === 'skipped') {
+      outcome = await retryEligibleCopy(input, copy);
+      if (outcome === 'done' || outcome === 'foundWiped') done++;
+      if (tenantId && outcome === 'skipped') {
         await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
       }
     } catch {
       failed++;
+      outcome = 'failed';
       await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
     }
+    await observe(onCopy, copy, outcome);
   }
   return { tried: copies.length, done, failed };
 }
@@ -146,7 +179,7 @@ export async function retryScopeScriptCopies(
  * again. Until then erasure and reap answer retry-later, as they do for any pending move.
  */
 export async function settleExpiredScopeScriptCopies(
-  input: ScopeCopyCleanup, opts: { now?: Date; limit?: number; tenantId?: TenantId } = {},
+  input: ScopeCopyCleanup, opts: { now?: Date; limit?: number; tenantId?: TenantId; onCopy?: ScopeCopyObserver } = {},
 ): Promise<{ claimed: number; settled: number; failed: number }> {
   const now = opts.now ?? new Date();
   const owner = `sweep:${ulid()}`;
@@ -161,13 +194,21 @@ export async function settleExpiredScopeScriptCopies(
   let settled = 0;
   let failed = 0;
   for (const copy of claimed) {
+    let outcome: ScopeCopyOutcome;
     try {
       const state = await settledStateOf(input, copy);
       if (await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
-        state, undefined, { claimedBy: owner })) settled++;
+        state, undefined, { claimedBy: owner })) {
+        settled++;
+        outcome = state;
+      } else {
+        outcome = 'skipped';
+      }
     } catch {
       failed++;
+      outcome = 'failed';
     }
+    await observe(opts.onCopy, copy, outcome);
   }
   return { claimed: claimed.length, settled, failed };
 }
@@ -193,12 +234,15 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): P
   return result !== 'unfenced' && result.wiped ? 'done' : 'retained';
 }
 
-/** The copy ledger's crashed moves first, then eligible source wipes. An owner runs only its tenant. */
+/**
+ * The copy ledger's crashed moves first, then eligible source wipes. An owner runs only its tenant.
+ * `onCopy` hears what became of each copy looked at (#3540's receipts).
+ */
 export async function sweepScopeScriptCopies(
-  input: ScopeCopyCleanup, opts: { tenantId?: TenantId } = {},
+  input: ScopeCopyCleanup, opts: { tenantId?: TenantId; onCopy?: ScopeCopyObserver } = {},
 ): Promise<{ expired: number; retried: number; failed: number }> {
   const expired = await settleExpiredScopeScriptCopies(input, opts);
-  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId);
+  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy);
   return { expired: expired.claimed, retried: retried.tried, failed: expired.failed + retried.failed };
 }
 

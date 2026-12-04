@@ -567,6 +567,139 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  describe('the copy probe: SCOPE_COPY_OWNER_TENANTS (#3540)', () => {
+    const DAY_MS = 86_400_000;
+    const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
+    const index = () => {
+      const ns = Reflect.get(env, 'TENANT_DUE_INDEX') as DurableObjectNamespace;
+      return ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+    };
+    /** The probe's receipts for `tenants`, as staff read them back at `GET /tenant-due/evidence`. */
+    async function receipts(tenants: readonly string[]) {
+      const now = Date.now();
+      const read = await index().evidence({ since: dayOf(now - DAY_MS), until: dayOf(now) });
+      return read.named
+        .filter((n) => tenants.includes(n.tenantId) && n.source.startsWith('copy-'))
+        .map(({ source, tenantId, verdict, firstAt, lastAt, times }) => ({ source, tenantId, verdict, firstAt, lastAt, times }));
+    }
+    /** A wipe for any script, recorded: the pass sweeps the whole ledger, other cases' copies included. */
+    function wipeRecorder() {
+      const wipes: { ref: string; scopeId: string }[] = [];
+      const DISPATCH = {
+        get: (ref: string) => ({
+          fetch: async (url: string, init: RequestInit) => {
+            if (new URL(url).pathname !== '/internal/wipe-carried') return new Response(null, { status: 404 });
+            wipes.push({ ref, scopeId: (JSON.parse(String(init.body)) as { scopeId: string }).scopeId });
+            return Response.json({ wiped: true });
+          },
+        }),
+      };
+      return { wipes, DISPATCH };
+    }
+    /**
+     * Each scope's source copy made eligible by a confirmed move in the directory, under `bindings`,
+     * with what the directory handed to the tenants' objects captured instead of delivered.
+     */
+    async function moveAway(bindings: object, scopes: readonly { h: CloudflareScopeHost; t: string; s: string }[]) {
+      const moves = new Map<string, string>();
+      for (const { h, t, s } of scopes) {
+        const moveId = ulid();
+        moves.set(s, moveId);
+        await h.admin.recordScopeScriptCopy(actor, tenantId.parse(t), scopeId.parse(s), 'copy-source', moveId, { role: 'source' });
+        await h.admin.recordScopeScriptCopy(actor, tenantId.parse(t), scopeId.parse(s), 'copy-destination', moveId, { role: 'destination' });
+      }
+      const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+      await runInDurableObject(directory, async (_instance, state) => {
+        const routes = new Map<string, string>();
+        const plane = new ControlPlaneDO(state, {
+          ...env,
+          ...bindings,
+          ROUTES: {
+            get: async (key: string) => routes.get(key) ?? null,
+            put: async (key: string, value: string) => { routes.set(key, value); },
+            delete: async (key: string) => { routes.delete(key); },
+          },
+          TENANT_DUE_WORK,
+        });
+        for (const { s } of scopes) {
+          expect(await plane.setScopeServingRef(s, 'copy-destination', 0, {
+            moveId: moves.get(s)!, source: 'eligible', sourceMarker: { loadStamp: 'initial', revision: '1' },
+          })).toBe(true);
+        }
+      });
+      return handoffs;
+    }
+    const sourceState = async ({ h, t, s }: { h: CloudflareScopeHost; t: string; s: string }) =>
+      (await h.admin.listScopeScriptCopies(actor, { tenantId: tenantId.parse(t), scopeId: scopeId.parse(s) }))
+        .find((c) => c.scriptRef === 'copy-source')?.state;
+
+    it("runs a named tenant's copy from its alarm before the pass, and leaves every other tenant's to the pass", async () => {
+      const named = await provision(false);
+      const other = await provision(false);
+      const { wipes, DISPATCH } = wipeRecorder();
+      const bindings = { SCOPE_COPY_OWNER_TENANTS: ` ${named.t}, `, PLATFORM_SECRET: 'test-secret', DISPATCH };
+
+      const handoffs = await moveAway(bindings, [named, other]);
+      // The directory hands over the named tenant's copy only.
+      expect(handoffs.get(named.t)).toEqual([expect.objectContaining({ kind: 'copies', unit: named.t })]);
+      expect(handoffs.has(other.t)).toBe(false);
+
+      // A copies row for a tenant nobody named is dropped unrun by its object, as under the switch unset.
+      await fire(other.t, [{ kind: 'copies', unit: other.t, dueAt: Date.now() }], bindings);
+      expect(await sourceState(other)).toBe('eligible');
+
+      // The named tenant's object acknowledges the handoff, and its alarm clears the copy.
+      await fire(named.t, handoffs.get(named.t)!, bindings);
+      expect(await sourceState(named)).toBe('done');
+      expect(wipes.filter((w) => w.scopeId === named.s)).toEqual([{ ref: 'copy-source', scopeId: named.s }]);
+      await runInDurableObject(ownerOf(named.t), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+
+      // The 15-minute pass, kept: it settles the tenant nobody named, and has nothing left of the named one's.
+      const passAt = Date.now();
+      await pass(bindings);
+      expect(await sourceState(other)).toBe('done');
+      expect(wipes.filter((w) => w.scopeId === named.s)).toHaveLength(1);
+      expect(wipes.filter((w) => w.scopeId === other.s)).toEqual([{ ref: 'copy-source', scopeId: other.s }]);
+
+      // Readable afterwards: the handoff and the alarm delivered the named tenant's copy, before the
+      // pass, and the pass delivered none of it. A tenant nobody named leaves no receipt.
+      const kept = await receipts([named.t, other.t]);
+      expect(kept).toEqual(expect.arrayContaining([
+        expect.objectContaining({ source: 'copy-handoff', tenantId: named.t, verdict: 'started' }),
+        expect.objectContaining({ source: 'copy-alarm', tenantId: named.t, verdict: 'done', times: 1 }),
+      ]));
+      expect(kept).toHaveLength(2);
+      expect(kept.find((r) => r.source === 'copy-alarm')!.lastAt).toBeLessThan(passAt);
+    });
+
+    it("lets the pass settle a named tenant's copy its alarm could not, and says which path did", async () => {
+      const named = await provision(false);
+      const { wipes, DISPATCH } = wipeRecorder();
+      const bindings = { SCOPE_COPY_OWNER_TENANTS: named.t, PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const handoffs = await moveAway(bindings, [named]);
+
+      // The alarm cannot reach the script: the copy stays eligible, and the object keeps a retry.
+      await fire(named.t, handoffs.get(named.t)!, { ...bindings, DISPATCH: {} });
+      expect(await sourceState(named)).toBe('eligible');
+      await runInDurableObject(ownerOf(named.t), async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
+      });
+
+      // The pass is the fallback: it settles the copy, and its receipt says so.
+      await pass(bindings);
+      expect(await sourceState(named)).toBe('done');
+      expect(wipes.filter((w) => w.scopeId === named.s)).toEqual([{ ref: 'copy-source', scopeId: named.s }]);
+      expect(await receipts([named.t])).toEqual(expect.arrayContaining([
+        expect.objectContaining({ source: 'copy-handoff', verdict: 'started' }),
+        expect.objectContaining({ source: 'copy-alarm', verdict: 'failed' }),
+        expect.objectContaining({ source: 'copy-pass', verdict: 'done' }),
+      ]));
+    });
+  });
+
   it('runs both phases from the pass with their switches unset', async () => {
     const preview = await provision(true);
     const copy = await provision(false);

@@ -470,6 +470,22 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     return { prod, snap: snap.id };
   };
 
+  it('a copy whose wipe landed and whose ledger write did not is settled done, and its observer hears foundWiped (#3540)', async () => {
+    await servingOnce();
+    const sid = await install();
+    const from = refOf.get(versions.v1)!;
+    expect((await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })).status).toBe(200);
+    // An earlier runner's wipe landed in the old script; its settle never reached the ledger.
+    storesOf(from).set(sid, { tables: carriedAwayDump({ to: SERVING, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
+    const heard: [string, string][] = [];
+    await sweepScopeScriptCopies(cleanup(), {
+      onCopy: (copy, outcome) => { if (copy.scopeId === sid) heard.push([copy.scriptRef, outcome]); },
+    });
+    expect(await ledgerByRef(sid)).toEqual({ [from]: 'done', [SERVING]: 'done' });
+    // This runner wiped nothing, so its receipt does not say `done`.
+    expect(heard).toEqual([[from, 'foundWiped']]);
+  });
+
   it('a preview fork whose bind failed is still reaped from the script it was restored into', async () => {
     const { preview } = await forkedPreview('fork-reap');
     expect((await reap('fork-reap')).status).toBe(200);
