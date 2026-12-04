@@ -124,6 +124,21 @@ export const BROKER_FACET = 'broker';
 /** The export a broker facet bundle's entry module names the class by. */
 export const BROKER_FACET_CLASS = 'BrokerFacet';
 
+/**
+ * The broker's reads: calls that never accept, move or settle a message, so a supervisor runs them
+ * with no pre-arm and no `storage.sync()`, which would otherwise be a durable write per staff read.
+ * A method not listed here is pre-armed, whatever it does: the safe default for one added later.
+ */
+export const BROKER_READ_METHODS: ReadonlySet<string> = new Set([
+  'marks',
+  'state',
+  'counts',
+  'deadLetters',
+  'deliveryComparison',
+  'waitOf',
+  'relayHops',
+]);
+
 /** The broker class's methods a supervisor answers itself, or that only it calls by name. */
 export const BROKER_SUPERVISOR_OWNED: ReadonlySet<string> = new Set(['constructor', 'fetch', 'alarm', 'supervisedCall']);
 

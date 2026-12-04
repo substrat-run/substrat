@@ -260,8 +260,10 @@ is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.co
   alarm, and answers `supervisedCall(method, args, handle)` with the value and the broker's next wake,
   read from its store after the call.
 - **The supervisor** forwards the broker's RPC surface, read off the class the platform supplies, so a
-  method added there reaches a supervised broker too. It arms its alarm before every call and moves it
-  to the facet's wake afterwards, as §3 does for a scope, and arms again before it forwards an alarm.
+  method added there reaches a supervised broker too. It arms its alarm before every call but a read
+  (`BROKER_READ_METHODS`, which accept and move nothing) and moves it to the facet's wake afterwards, as
+  §3 does for a scope, and arms again before it forwards an alarm. A handle is held (`dup`) until no
+  call is inside the facet, since a receiver may use the newest call's handle while its own call runs.
 - **The pins** come from the object's name, never from the facet. An object with no name, or named for
   another app than the script's, refuses every call. A call naming another tenant than the name's
   (`handOff`, `marks`, `eraseSubject`) is refused before it reaches the facet. The isolate id is

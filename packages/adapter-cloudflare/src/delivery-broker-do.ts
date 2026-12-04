@@ -254,6 +254,9 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private readonly brokerName: string | undefined;
     /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
     readonly #platformCalls: BrokerPlatformHandle[] = [];
+    /** Track B: how many supervised calls are inside, and the handles of those that returned meanwhile. */
+    #callsInside = 0;
+    #retired: BrokerPlatformHandle[] = [];
 
     constructor(ctx: DurableObjectState, objectEnv: Env) {
       super(ctx, objectEnv);
@@ -515,16 +518,41 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       const callable = name === 'alarm' || (rpc.has(name) && !BROKER_SUPERVISOR_OWNED.has(name)) || addedBelow(this, name);
       const fn = callable ? (this as unknown as Record<string, unknown>)[name] : undefined;
       if (typeof fn !== 'function') throw new Error(`delivery broker facet: no forwarded method '${String(method)}'`);
-      if (handle) this.#platformCalls.push(handle);
+      // A receiver takes the newest handle, which may be another call's (an alarm pass and a staff
+      // read overlapping). The runtime releases a handle when its own call returns, so each is held
+      // (`dup`) until no call is inside: a request still in flight through it then finishes.
+      const held = handle ? holdHandle(handle) : null;
+      if (held) this.#platformCalls.push(held);
+      this.#callsInside += 1;
       let value: unknown;
       try {
         value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
       } finally {
-        if (handle) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(handle), 1);
+        this.#callsInside -= 1;
+        if (held) {
+          this.#platformCalls.splice(this.#platformCalls.lastIndexOf(held), 1);
+          this.#retired.push(held);
+        }
+        if (this.#callsInside === 0) {
+          for (const h of this.#retired.splice(0)) releaseHandle(h);
+        }
       }
       return { value, wakeAt: this.nextWakeAt() };
     }
   };
+
+  /** Keep a handle past the call that passed it: an RPC stub's `dup`, or the handle itself in-isolate. */
+  function holdHandle(handle: BrokerPlatformHandle): BrokerPlatformHandle {
+    const dup = (handle as { dup?: () => BrokerPlatformHandle }).dup;
+    return typeof dup === 'function' ? dup.call(handle) : handle;
+  }
+
+  function releaseHandle(handle: BrokerPlatformHandle): void {
+    // `Symbol.dispose` by lookup: the workspace's ES2023 lib does not declare it; workerd defines it.
+    const key = (Symbol as unknown as { dispose?: symbol }).dispose;
+    const dispose = key === undefined ? undefined : (handle as unknown as Record<symbol, unknown>)[key];
+    if (typeof dispose === 'function') (dispose as () => void).call(handle);
+  }
 
   /** A method a subclass of the broker class defines (a fixture's), never one of the broker's own. */
   function addedBelow(instance: object, name: string): boolean {

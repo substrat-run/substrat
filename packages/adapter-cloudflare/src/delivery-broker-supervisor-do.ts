@@ -21,7 +21,7 @@
  * release, so two tenants, two apps or two environments never share an isolate, and the name can be
  * compiled into the facet's entry as a constant: the loader caches an isolate's code under its id.
  *
- * **The alarm** is armed before every call into the facet and `sync()`ed, as the scope supervisor's
+ * **The alarm** is armed before every call into the facet but a read (`BROKER_READ_METHODS`) and `sync()`ed, as the scope supervisor's
  * is (`spikes/scope-facet-wakeups`): a message the facet accepts lives in the facet's database and
  * the alarm in this object's, so no single commit holds both, and the pre-arm is what keeps an
  * accepted message from ever being left without a wake. After the call, the facet's answer carries
@@ -50,6 +50,7 @@ import {
 import {
   BROKER_FACET,
   BROKER_FACET_CLASS,
+  BROKER_READ_METHODS,
   BROKER_SCOPE_READS,
   BrokerFacetFenced,
   brokerRpcMethods,
@@ -403,6 +404,8 @@ export function defineDeliveryBrokerSupervisorDO(
       const pins = this.#refuseIfFenced();
       if (!forwarded.has(method)) throw new Error(`broker supervisor: '${method}' is not forwarded`);
       this.#admit(pins, method, args);
+      // A read accepts and moves nothing, so it needs no wake of its own: no pre-arm, no settle.
+      if (BROKER_READ_METHODS.has(method)) return (await this.#facet(pins).supervisedCall(method, args, this.#handle(pins))).value;
       this.#inflight += 1;
       let reply: BrokerSupervisedReply | undefined;
       try {

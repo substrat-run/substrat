@@ -207,6 +207,8 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
   it('refuses to run the broker class as an object on storage a supervisor served', async () => {
     const t = ulid();
     await brokerOf(t).marks(t, ulid());
+    // A read is served without the pre-arm: it leaves no alarm behind.
+    expect(await alarmAt(t)).toBeNull();
     const Legacy = defineDeliveryBrokerDO();
     await runInDurableObject(brokerOf(t), (_instance, state) => {
       expect(() => new Legacy(state, {})).toThrow(BrokerSupervisedFenced);
