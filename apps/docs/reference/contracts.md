@@ -261,7 +261,10 @@ read as permanently stale). Each `events.emits` entry may carry the sender's `de
 payload field) names the ordering lane a receiver that asks for order is held to, `ttl: { minutes }`
 is how long the message is worth delivering after its commit (past it, a delivery goes to dead letter
 and is not resent), and `repeatSafe: false` says a second delivery is not harmless outside the
-platform. Each vertical's `asyncapi.json` states them, re-emitted by `pnpm lint:asyncapi --check`,
+platform. The broker sends such a message to dead letter when it cannot tell whether the
+receiver applied it. The next send then requires an explicit resend. A `429` confirms the receiver
+declined the attempt, so the broker can still send after the requested wait. Each vertical's
+`asyncapi.json` states the policy, re-emitted by `pnpm lint:asyncapi --check`,
 with each message's payload as JSON Schema: `eventPayloadSchemasOf(operations)` converts every
 operation's `emits` payload the way `exportedEventSchemasOf` converts an exported one for
 `model.json`. An event a module emits from code rather than through an operation's `emits` states

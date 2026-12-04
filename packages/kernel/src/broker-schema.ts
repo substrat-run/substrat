@@ -301,6 +301,13 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
        )`,
     ],
   },
+  {
+    by: 'K-74: keep an unsafe attempt through a broker restart',
+    statements: [
+      'ALTER TABLE broker_deliveries ADD COLUMN attempt_started INTEGER NOT NULL DEFAULT 0',
+      'CREATE INDEX broker_deliveries_started ON broker_deliveries (message_id, receiver) WHERE attempt_started = 1',
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

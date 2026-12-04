@@ -98,8 +98,8 @@ export interface BrokerMessage {
   expiresAt?: number;
   /**
    * #3488: `false` when the sender declared that a second delivery is not harmless outside the
-   * platform. Absent: a repeat is safe. Carried for the receiver and the dead-letter view; inside the
-   * platform a repeat is dropped by id either way.
+   * platform. Absent: a repeat is safe. After an uncertain attempt the broker holds an unsafe
+   * delivery in dead letter for an explicit resend or discard.
    */
   repeatSafe?: boolean;
   /**
@@ -532,6 +532,8 @@ const LANE_HEAD = `(d.lane IS NULL OR NOT EXISTS (
     SELECT 1 FROM broker_deliveries e
      WHERE e.receiver = d.receiver AND e.lane = d.lane AND e.state IN ${OPEN} AND e.message_id < d.message_id))`;
 
+const UNKNOWN_DELIVERY_OUTCOME = 'delivery outcome unknown and repeat is unsafe';
+
 /** How many settled messages one prune deletes; the rest go in the next. */
 const PRUNE_BATCH = 500;
 
@@ -591,6 +593,8 @@ export class BrokerStore {
   private readonly receivers: string;
   private readonly timing: BrokerTiming;
   private readonly random: () => number;
+  /** An attempt started by this store that is still awaiting its receiver or recording its answer. */
+  private readonly activeUnsafeAttempts = new Set<string>();
   /** #3472: whether delivery events are recorded for the lake. */
   private readonly events: boolean;
 
@@ -707,7 +711,7 @@ export class BrokerStore {
            FROM broker_deliveries d
            JOIN broker_messages m ON m.id = d.message_id
            LEFT JOIN broker_receivers r ON r.receiver = d.receiver
-          WHERE d.state = 'pending' AND d.next_at <= ?
+          WHERE d.state = 'pending' AND d.attempt_started = 0 AND d.next_at <= ?
             AND d.receiver IN (SELECT value FROM json_each(?))
             AND (r.blocked_until IS NULL OR r.blocked_until <= ?)
             AND (m.expires_at IS NULL OR m.expires_at > ?)
@@ -739,11 +743,45 @@ export class BrokerStore {
     if (this.blocked(receiver, now)) return false;
     return (
       this.sql.all(
-        `SELECT 1 FROM broker_deliveries d WHERE d.message_id = ? AND d.receiver = ? AND d.state = 'pending' AND ${LANE_HEAD}`,
+        `SELECT 1 FROM broker_deliveries d
+          WHERE d.message_id = ? AND d.receiver = ? AND d.state = 'pending' AND d.attempt_started = 0 AND ${LANE_HEAD}`,
         id,
         receiver,
       ).length > 0
     );
+  }
+
+  /** Record an unsafe attempt before giving the message to its receiver. */
+  beginUnsafeAttempt(id: string, receiver: string): boolean {
+    const marked = this.sql.all(
+      `UPDATE broker_deliveries SET attempt_started = 1
+        WHERE message_id = ? AND receiver = ? AND state = 'pending' AND attempt_started = 0 RETURNING message_id`,
+      id,
+      receiver,
+    );
+    if (!marked.length) return false;
+    this.activeUnsafeAttempts.add(deliveryKey({ message: { id }, receiver }));
+    return true;
+  }
+
+  endUnsafeAttempt(id: string, receiver: string): void {
+    this.activeUnsafeAttempts.delete(deliveryKey({ message: { id }, receiver }));
+  }
+
+  /** A stored start without a live sender has an unknown outcome, even if the broker never got an answer. */
+  recoverUnsafeAttempts(now: number): number {
+    const started = this.sql.all<{ message_id: string; receiver: string; attempts: number }>(
+      "SELECT message_id, receiver, attempts FROM broker_deliveries WHERE attempt_started = 1 AND state = 'pending'",
+    ).filter((row) => !this.activeUnsafeAttempts.has(deliveryKey({ message: { id: row.message_id }, receiver: row.receiver })));
+    if (started.length) {
+      this.sql.transaction(() => {
+        for (const row of started) {
+          this.deadLetter(row.message_id, row.receiver, row.attempts + 1, null,
+            `${UNKNOWN_DELIVERY_OUTCOME}: the broker stopped before recording the answer`, now);
+        }
+      });
+    }
+    return started.length;
   }
 
   /** A delivery landed: it settles, and the receiver's pause, if any, is over. */
@@ -753,7 +791,7 @@ export class BrokerStore {
       // #3472: a landed delivery closes the receiver's pause, if it was open.
       if (this.events && this.paused(receiver)) this.note(id, receiver, 'pause-end', 'resumed', now);
       this.sql.run(
-        `UPDATE broker_deliveries SET state = 'delivered', next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
+        `UPDATE broker_deliveries SET state = 'delivered', attempt_started = 0, next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
           WHERE message_id = ? AND receiver = ? AND state = 'pending'`,
         now,
         id,
@@ -766,8 +804,8 @@ export class BrokerStore {
   /** A delivery failed, as `classifyFailure` read it. Says what follows for that delivery. */
   failed(id: string, receiver: string, failure: FailureClass, now: number): FailureOutcome {
     return this.sql.transaction(() => {
-      const row = this.sql.all<{ attempts: number }>(
-        "SELECT attempts FROM broker_deliveries WHERE message_id = ? AND receiver = ? AND state = 'pending'",
+      const row = this.sql.all<{ attempts: number; attempt_started: number }>(
+        "SELECT attempts, attempt_started FROM broker_deliveries WHERE message_id = ? AND receiver = ? AND state = 'pending'",
         id,
         receiver,
       )[0];
@@ -776,21 +814,25 @@ export class BrokerStore {
         receiver,
       )[0] ?? { failures: 0, open: 0, pause_ms: null, blocked_until: null };
       const status = failure.status ?? null;
+      // A 429 explicitly declined the attempt. A Retry-After on another response still controls
+      // the receiver's pace, but does not prove that the receiver never applied the message.
+      const uncertain = row?.attempt_started === 1 && (failure.kind === 'retry' || (failure.kind === 'slow' && status !== 429));
       if (failure.kind === 'slow') {
         // Not a failure: nothing spent, the run toward a pause unchanged; the receiver waits.
         const wait = Math.min(failure.afterMs ?? this.timing.slowDownMs, this.timing.maxSlowDownMs);
         const until = Math.max(r.blocked_until ?? 0, now + wait);
         this.saveReceiver(receiver, { ...r, blocked_until: until });
-        if (row) {
-          this.note(id, receiver, 'retry', 'slowed', now, { attempts: row.attempts, status, waitMs: wait });
-          this.sql.run(
-            'UPDATE broker_deliveries SET next_at = ?, last_error = ?, last_status = ? WHERE message_id = ? AND receiver = ?',
-            now + wait, failure.error, status, id, receiver,
-          );
+        if (!uncertain) {
+          if (row) {
+            this.note(id, receiver, 'retry', 'slowed', now, { attempts: row.attempts, status, waitMs: wait });
+            this.sql.run(
+              'UPDATE broker_deliveries SET attempt_started = 0, next_at = ?, last_error = ?, last_status = ? WHERE message_id = ? AND receiver = ?',
+              now + wait, failure.error, status, id, receiver,
+            );
+          }
+          return 'slow';
         }
-        return 'slow';
-      }
-      if (failure.kind === 'fail') {
+      } else if (failure.kind === 'fail') {
         // The receiver answered: it is up, and this message will never land there.
         if (r.open) this.note(id, receiver, 'pause-end', 'resumed', now, { status });
         this.sql.run('DELETE FROM broker_receivers WHERE receiver = ?', receiver);
@@ -807,14 +849,9 @@ export class BrokerStore {
       if (!row) return 'retry';
       const attempts = row.attempts + 1;
       const policy = this.policies.get(receiver) ?? DEFAULT_DELIVERY_POLICY;
-      if (failure.kind === 'fail' || attempts >= policy.attempts) {
-        this.count(id, receiver, 'dead', "d.state = 'pending'", now);
-        this.note(id, receiver, 'dead-letter', 'dead', now, { attempts, status });
-        this.sql.run(
-          `UPDATE broker_deliveries SET state = 'dead', attempts = ?, next_at = NULL, dead_at = ?, last_error = ?, last_status = ?
-            WHERE message_id = ? AND receiver = ?`,
-          attempts, now, failure.error, status, id, receiver,
-        );
+      if (uncertain || failure.kind === 'fail' || attempts >= policy.attempts) {
+        const error = uncertain ? `${UNKNOWN_DELIVERY_OUTCOME}: ${failure.error}`.slice(0, 500) : failure.error;
+        this.deadLetter(id, receiver, attempts, status, error, now);
         return 'dead';
       }
       this.count(id, receiver, 'retried', "d.state = 'pending'", now);
@@ -826,6 +863,16 @@ export class BrokerStore {
       );
       return 'retry';
     });
+  }
+
+  private deadLetter(id: string, receiver: string, attempts: number, status: number | null, error: string, now: number): void {
+    this.count(id, receiver, 'dead', "d.state = 'pending'", now);
+    this.note(id, receiver, 'dead-letter', 'dead', now, { attempts, status });
+    this.sql.run(
+      `UPDATE broker_deliveries SET state = 'dead', attempt_started = 0, attempts = ?, next_at = NULL, dead_at = ?, last_error = ?, last_status = ?
+        WHERE message_id = ? AND receiver = ?`,
+      attempts, now, error, status, id, receiver,
+    );
   }
 
   private saveReceiver(
@@ -900,7 +947,7 @@ export class BrokerStore {
     if (expired.length) return 0;
     return this.settleDead(
       'resent',
-      `UPDATE broker_deliveries SET state = 'pending', attempts = 0, next_at = ?, dead_at = NULL, resends = resends + 1`,
+      `UPDATE broker_deliveries SET state = 'pending', attempt_started = 0, attempts = 0, next_at = ?, dead_at = NULL, resends = resends + 1`,
       id,
       receiver,
       now,
@@ -1143,7 +1190,7 @@ export class BrokerStore {
     const expiring = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; receiver: string; n: number }>(
       `SELECT m.tenant_id, m.scope_id, m.kind, d.receiver, COUNT(*) AS n
          FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-        WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND m.expires_at <= ?
+        WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?
         GROUP BY m.tenant_id, m.scope_id, m.kind, d.receiver`,
       now,
     );
@@ -1158,13 +1205,13 @@ export class BrokerStore {
         this.sql,
         { step: 'dead-letter', outcome: 'dead', receiver: { column: 'd.receiver' }, attempts: { column: 'd.attempts' }, now },
         `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-          WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND m.expires_at <= ?`,
+          WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?`,
         now,
       );
     }
     this.sql.run(
       `UPDATE broker_deliveries SET state = 'dead', next_at = NULL, dead_at = ?, last_error = ?, last_status = NULL
-        WHERE state = 'pending'
+        WHERE state = 'pending' AND attempt_started = 0
           AND message_id IN (SELECT id FROM broker_messages WHERE expires_at IS NOT NULL AND expires_at <= ?)`,
       now,
       TTL_PASSED,
@@ -1373,7 +1420,7 @@ export async function runDeliveryPass(
 ): Promise<DeliveryPass> {
   let delivered = 0;
   let failed = 0;
-  let deadLettered = 0;
+  let deadLettered = store.recoverUnsafeAttempts(now());
   // Attempted this pass. One `due` returned but no longer sendable is not in it: it may go later in
   // the pass, once the head that overtook it has landed.
   const tried: string[] = [];
@@ -1393,20 +1440,27 @@ export async function runDeliveryPass(
       // meanwhile; the rest of a batch read before it must go as the store now holds it.
       const message = store.current(d.message.id);
       if (!message) continue;
+      const unsafe = message.repeatSafe === false;
+      if (unsafe && !store.beginUnsafeAttempt(message.id, d.receiver)) continue;
       const startedAt = now();
       try {
-        await receiver.deliver(message);
-      } catch (err) {
-        const outcome = store.failed(d.message.id, d.receiver, classifyFailure(err), now());
-        if (outcome === 'dead') deadLettered++;
-        else failed++;
-        observer?.attempted(d, outcome, startedAt, now());
-        continue;
+        try {
+          await receiver.deliver(message);
+        } catch (err) {
+          const outcome = store.failed(d.message.id, d.receiver, classifyFailure(err), now());
+          if (outcome === 'dead') deadLettered++;
+          else failed++;
+          observer?.attempted(d, outcome, startedAt, now());
+          continue;
+        }
+        // A storage error is the broker's, never the receiver's failure. An unsafe attempt remains
+        // marked in storage and the next pass recovers it as uncertain.
+        store.delivered(d.message.id, d.receiver, now());
+        delivered++;
+        observer?.attempted(d, 'delivered', startedAt, now());
+      } finally {
+        if (unsafe) store.endUnsafeAttempt(message.id, d.receiver);
       }
-      // Outside the receiver's `try`: a storage error here is the broker's, never the receiver's failure.
-      store.delivered(d.message.id, d.receiver, now());
-      delivered++;
-      observer?.attempted(d, 'delivered', startedAt, now());
     }
   }
   return { delivered, failed, deadLettered, nextAt: store.nextWakeAt() };

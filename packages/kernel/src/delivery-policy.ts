@@ -20,6 +20,8 @@
  *   toward a pause resets.
  * - a `5xx`, a `408`, a timeout, or a throw that says nothing (a network error), is **retried**: one
  *   attempt spent, the next after the policy's backoff, and one more toward the receiver's pause.
+ *   `BrokerStore` dead-letters a message with `repeatSafe: false` after an unknown outcome. A 429
+ *   is an explicit refusal, so its slow-down still applies to an unsafe message.
  *
  * **Pause per receiver** (circuit breaker). After `pauseAfterFailures` retried failures in a row to
  * one receiver, the broker sends it nothing for `pauseMs`. The first delivery after that is the one
