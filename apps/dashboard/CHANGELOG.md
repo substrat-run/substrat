@@ -1,5 +1,35 @@
 # @substrat-run/dashboard
 
+## 0.49.54
+
+### Patch Changes
+
+- 3c6fc24: A connector whose every field is optional can now be connected with them all left empty, instead of
+  being refused as an empty secret. The Connect form no longer shows "(optional)" twice when a field's
+  label already says it.
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [450c0c7]
+- Updated dependencies [82f1d4c]
+- Updated dependencies [8b9ef34]
+- Updated dependencies [521a201]
+- Updated dependencies [9398f79]
+- Updated dependencies [cfa16a2]
+- Updated dependencies [12c73be]
+- Updated dependencies [a43a42e]
+- Updated dependencies [150380b]
+- Updated dependencies [f57b9ba]
+- Updated dependencies [560f4b5]
+- Updated dependencies [9daa2a1]
+- Updated dependencies [4277fa5]
+- Updated dependencies [b1c3a12]
+- Updated dependencies [3a2e290]
+  - @substrat-run/contracts@0.229.0
+  - @substrat-run/control-plane-api@0.235.0
+  - @substrat-run/kernel@0.235.0
+  - @substrat-run/adapter-cloudflare@0.235.0
+  - @substrat-run/vertical-host@0.235.0
+
 ## 0.49.53
 
 ### Patch Changes

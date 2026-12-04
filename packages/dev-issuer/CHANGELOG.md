@@ -1,5 +1,14 @@
 # @substrat-run/dev-issuer
 
+## 0.10.10
+
+### Patch Changes
+
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [560f4b5]
+  - @substrat-run/contracts@0.229.0
+
 ## 0.10.9
 
 ### Patch Changes

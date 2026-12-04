@@ -1,5 +1,19 @@
 # @substrat-run/contract-tests
 
+## 0.235.0
+
+### Patch Changes
+
+- 9398f79: A mail-in address request's allowlist is cleared once the request settles (#3374). Every settle (applied, refused, given up, settled inert on a preview, or settled "not carried" by a copy) replaces `allowlist` with the `_substratCleared` marker in the transaction that records the outcome, and keeps `action`. A broker handoff passes it on already cleared. A request with no allowlist is left as written. The list itself stays on the platform's address record. Kernel: `clearSettledIntentIn`, `clearedIntentPayload` and `clearedMailInPayload`, beside the email ones; `clearSettledEmailIn` is unchanged.
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [8b9ef34]
+- Updated dependencies [521a201]
+- Updated dependencies [9398f79]
+- Updated dependencies [560f4b5]
+  - @substrat-run/contracts@0.229.0
+  - @substrat-run/kernel@0.235.0
+
 ## 0.234.0
 
 ### Patch Changes

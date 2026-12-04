@@ -1,5 +1,31 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.235.0
+
+### Minor Changes
+
+- f57b9ba: A supervised scope's facet now gets the platform's switches with each call and reaches the platform through its supervisor: the drain kick, its delivery broker and the sweeper's purge run, each pinned to the scope's own tenant and object. The platform secret stays in the supervisor. Scope work and the control plane's reads stay off in a facet.
+- 560f4b5: A vertical that serves its scopes through the supervisor (`substrat.entry.scopes: "supervised"`) can
+  now be pushed to a control plane that says it ships the scope facet: `substrat push` carries the
+  facet as a Text module, and the upload binds the Worker Loader that loads it. No control plane says
+  so yet, so such a push is still refused everywhere, as before.
+- 4277fa5: Say whether the tenant due index covers what the scheduled pass's handoff check rescues (K-69's safety net). A tenant's due-work object's `ensure` now reports what it held before the check (`heldEarliestAt`, `unarmed`) and the earliest of those rows once the check lowered any (`heldDueAt`), which a rescue is judged by, the index answers a read of given tenants' rows (`rows`), and `tenantDueCoverage` / `readTenantDueIndexRows` judge each rescued tenant `covered`, `late`, `missed` or `unread`. The control plane binds the index, and with `TENANT_DUE_INDEX_NOTES=on` (off by default) its objects note into it and each handoff site logs that reading; it moves no work.
+- b1c3a12: Keep the evidence the reserve's retirement waits on (K-69's safety net, #3540). The tenant due index object now keeps 90 days of what the scheduled pass's coverage readings and the nudge reported (`record`, `evidence`; `coverageEvidence` and `nudgeEvidence` turn a report into a record): a tally per UTC day and source, and the tenants each named, up to 100 a day per source. With `TENANT_DUE_INDEX_NOTES=on` (off by default) the control plane records each reading beside its log line, and staff read the range at `GET /tenant-due/evidence?since=&until=` (the staff client's `readTenantDueEvidence`), which answers 501 where no index is bound. It records and reads only; the reserve pass is unchanged.
+
+### Patch Changes
+
+- 450c0c7: The directory cut-over gate (K-68 step 3e) refuses a flip unless the tenant's last finished comparison read every table the flip freezes in (#3842). A comparison run fixes its tables when it starts, so a table the dual-write switched on while the run walked was never compared for a tenant the run reached afterwards, yet that tenant passed the gate's "finished after every table" check. `DirectoryCutover.refusal` now reads the comparison's receipt (`DirectoryVerify.receiptOf`) and refuses, naming the tables, when any `CUTOVER_TABLES` entry is missing from it, and refuses "compare again" when no row keeps the tables it compared (it finished in an earlier run). No switch or flag changes, and no tenant is flipped.
+- 9398f79: A mail-in address request's allowlist is cleared once the request settles (#3374). Every settle (applied, refused, given up, settled inert on a preview, or settled "not carried" by a copy) replaces `allowlist` with the `_substratCleared` marker in the transaction that records the outcome, and keeps `action`. A broker handoff passes it on already cleared. A request with no allowlist is left as written. The list itself stays on the platform's address record. Kernel: `clearSettledIntentIn`, `clearedIntentPayload` and `clearedMailInPayload`, beside the email ones; `clearSettledEmailIn` is unchanged.
+- 3a2e290: Run K-69's tenant due nudge from the control plane's scheduled pass behind `TENANT_DUE_INDEX_NOTES=on` (off by default): at the head of each pass, before the handoff checks, the tenants the index selects as overdue past the hour (at most 500 a pass) are asked to re-check themselves, and one line logs the index's lag and what the nudge did. The handoff checks stay as the reserve and rescue whatever the nudge did not reach. The nudge's own description now says where it runs.
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [8b9ef34]
+- Updated dependencies [521a201]
+- Updated dependencies [9398f79]
+- Updated dependencies [560f4b5]
+  - @substrat-run/contracts@0.229.0
+  - @substrat-run/kernel@0.235.0
+
 ## 0.234.0
 
 ### Minor Changes

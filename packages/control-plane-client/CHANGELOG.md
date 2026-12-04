@@ -1,5 +1,14 @@
 # @substrat-run/control-plane-client
 
+## 0.13.6
+
+### Patch Changes
+
+- Updated dependencies [3c6fc24]
+- Updated dependencies [ac408ee]
+- Updated dependencies [560f4b5]
+  - @substrat-run/contracts@0.229.0
+
 ## 0.13.5
 
 ### Patch Changes
