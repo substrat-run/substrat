@@ -29,6 +29,7 @@ const e = env as unknown as FixtureEnv;
 interface BrokerStub {
   handOff(messages: BrokerMessage[], options?: { mode?: 'shadow' | 'live' }): Promise<unknown>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
+  acceptRelayed(envelope: unknown): Promise<unknown>;
   counts(): Promise<BrokerCountDay[]>;
   deadLetters(): Promise<unknown[]>;
   probe(): Promise<{ envKeys: string[]; ambientEnvKeys: string[]; fetchError: string | null; instance: string }>;
@@ -168,6 +169,11 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     await expect(() => broker.handOff([foreign], { mode: 'live' })).rejects.toThrow(/another tenant/);
     await expect(() => broker.marks(other, s)).rejects.toThrow(/another tenant/);
     expect((await broker.marks(t, s)).intent).toBeUndefined();
+    // A relayed envelope (#3469) for another tenant is refused before the facet; this tenant's reaches
+    // it, and a supervised broker, given no relay, answers as a broker without one does.
+    const envelope = (tenantId: string) => ({ tenantId, caller: {}, target: { app: FIXTURE_APP, scopeId: s }, message: {} });
+    await expect(() => broker.acceptRelayed(envelope(other))).rejects.toThrow(/another tenant/);
+    expect(await broker.acceptRelayed(envelope(t))).toEqual({ outcome: 'no-broker' });
 
     await broker.handOff([await intent(t, s)], { mode: 'shadow' });
     const readsBefore = await scopeOf(other).reads();
