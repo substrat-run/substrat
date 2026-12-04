@@ -1,5 +1,7 @@
 import {
   assetHash,
+  ISSUER_MAIL_BROKER_BINDING,
+  ISSUER_MAIL_BROKER_ENTRYPOINT,
   PLATFORM_DOMAINS_VAR,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASSES_BINDING,
@@ -125,6 +127,8 @@ export interface WfpUploaderOptions {
   brokerDeliveryLakeStream?: string;
   /** Exact registry app IDs eligible for the delivery stream. Omitted keeps the fleet-wide setting. */
   brokerDeliveryLakeApps?: ReadonlySet<string>;
+  /** An exact app and this environment's control-plane service, selected by the platform. */
+  issuerMailBroker?: { app: string; service: string };
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -311,6 +315,9 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const bindBrokerDeliveryLake =
       opts.brokerDeliveryLakeApps === undefined ||
       (app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' && opts.brokerDeliveryLakeApps.has(app.text));
+    const issuerMailBroker = opts.issuerMailBroker;
+    const bindIssuerMailBroker = issuerMailBroker && bundle.supplyBroker &&
+      app?.type === 'plain_text' && 'text' in app && app.text === issuerMailBroker.app;
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -339,6 +346,15 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       // in-place serve, so the next serve removes it when the app leaves the selection.
       ...(opts.brokerDeliveryLakeStream && bindBrokerDeliveryLake
         ? [{ type: 'pipelines', name: BROKER_DELIVERY_LAKE_BINDING, stream: opts.brokerDeliveryLakeStream }]
+        : []),
+      ...(bindIssuerMailBroker
+        ? [{
+            type: 'service',
+            name: ISSUER_MAIL_BROKER_BINDING,
+            service: issuerMailBroker.service,
+            entrypoint: ISSUER_MAIL_BROKER_ENTRYPOINT,
+            props: { app: issuerMailBroker.app },
+          }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
     ];

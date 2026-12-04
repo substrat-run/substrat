@@ -92,6 +92,30 @@ function memoryStorage(mode: IssuerDeliveryMode | null) {
 }
 
 describe('the issuer journal beside the broker, in shadow (#3695)', () => {
+  it.each(['live', 'off'] as const)('uses the %s mode negotiated while a handoff acknowledgement is in flight', async (told) => {
+    const { broker, calls } = fakeBroker();
+    const mode = deliveryModeAfter(null, 'shadow', undefined, () => journalMarks(sql));
+    const { storage, box } = memoryStorage(mode);
+    const first = await mail();
+    let later: string | undefined;
+    const switching: IssuerBroker = {
+      ...broker,
+      async handOff(messages, options) {
+        const answer = await broker.handOff(messages, options);
+        if (calls.length === 1) {
+          await storage.putMode(deliveryModeAfter(box.mode, told, undefined, () => journalMarks(sql), true));
+          later = await mail();
+        }
+        return answer;
+      },
+    };
+
+    expect(await handOffJournal(sql, IDS, switching, storage, () => clock)).toBe(told === 'live' ? 'drained' : 'off');
+    expect(calls.map(({ messages, options }) => [messages.map((message) => message.id), options?.mode]))
+      .toEqual(told === 'live' ? [[[first], 'shadow'], [[later], 'live']] : [[[first], 'shadow']]);
+    expect(box.state).toEqual({ marks: { intent: told === 'live' ? later : first } });
+  });
+
   it('hands off only what was written after the mode went on, carrying ids, kind and time and nothing of the mail', async () => {
     const before = await mail();
     const mode = deliveryModeAfter(null, 'shadow', undefined, () => journalMarks(sql));

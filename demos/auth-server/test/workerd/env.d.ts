@@ -5,6 +5,11 @@ declare namespace Cloudflare {
     AUTH: DurableObjectNamespace;
     /** The delivery broker the uploader supplies (#3695), bound by `tools/workerd-as-uploaded.mjs`. */
     SUBSTRAT_DELIVERY_BROKER: DurableObjectNamespace;
+    SUBSTRAT_ISSUER_MAIL_BROKER: {
+      configure(scope: string, mode: 'off' | 'live'): Promise<void>;
+      status(scope: string): Promise<{ kicks: number; sent: string[] }>;
+      drain(tenant: string, scope: string, path: 'drain'): Promise<void>;
+    };
     PLATFORM_SECRET: string;
     ROUTER_SECRET: string;
   }

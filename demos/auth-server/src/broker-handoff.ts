@@ -22,10 +22,8 @@ import type { SqlExec } from './introspect.js';
  *    all the comparison reads (`ShadowRecorder` copies no body either). The handoff's read never
  *    selects `payload`, so the address, the subject and the link or code a mail carries stay in
  *    the journal, for the drain that sends it. A kernel scope's message carries the whole row.
- *  - **Shadow, always.** The broker only records: a message handed off from here is owed to the
- *    recorder alone, and the drain stays the one path that sends. A tenant the platform has made
- *    `live` is handed off in shadow too: the live receiver asks a kernel scope for its intent's
- *    state, and the issuer is not one.
+ *  - **Shadow unless negotiated.** Live needs the platform's issuer-mail binding and an explicit
+ *    pending-read opt-in. The live receiver asks the issuer for status and the platform to drain.
  *  - **The mode is told on the drain's pending read** (`?broker=`), since there is no wake to tell it
  *    on. A read that names none (a control plane from before) leaves the mode as it was.
  *
@@ -45,7 +43,7 @@ export const DELIVERY_HANDOFF_KEY = 'delivery-handoff';
 export type ToldDeliveryMode = 'off' | 'shadow' | 'live';
 export const isToldDeliveryMode = (v: unknown): v is ToldDeliveryMode => v === 'off' || v === 'shadow' || v === 'live';
 
-/** The issuer's mode while it is on: present means shadow. Absent: off, and nothing is handed off. */
+/** The issuer's mode while it is on. Absent means off. */
 export interface IssuerDeliveryMode {
   /** The journal's newest id when the mode went on: the comparison window starts after it. */
   start: HandoffMarks;
@@ -53,6 +51,8 @@ export interface IssuerDeliveryMode {
   startPending?: true;
   /** The named environment whose broker it hands off to. Absent: production's. */
   environment?: string;
+  /** Only mail newer than this journal id is owed to the live receiver. Empty means no older mail. */
+  liveAfter?: string;
 }
 
 /**
@@ -64,15 +64,18 @@ export function deliveryModeAfter(
   told: ToldDeliveryMode,
   environment: string | undefined,
   seed: () => HandoffMarks,
+  issuerMailLive = false,
 ): IssuerDeliveryMode | null {
   if (told === 'off') return null;
   const env = environment ? { environment } : {};
+  const live = told === 'live' && issuerMailLive && environment === undefined;
   if (prior) {
-    if (prior.environment === environment) return prior;
-    const { environment: _was, ...rest } = prior;
-    return { ...rest, ...env };
+    if (prior.environment === environment && (prior.liveAfter !== undefined) === live) return prior;
+    const { environment: _was, liveAfter: _after, ...rest } = prior;
+    return { ...rest, ...env, ...(live ? { liveAfter: seed().intent ?? '' } : {}) };
   }
-  return { start: seed(), startPending: true, ...env };
+  const start = seed();
+  return { start, startPending: true, ...env, ...(live ? { liveAfter: start.intent ?? '' } : {}) };
 }
 
 /** The journal's newest row, as a handoff mark: where a window that starts now begins. */
@@ -199,22 +202,38 @@ export async function handOffJournal(
     const pending: IssuerHandoffState = { marks, ...(stored?.retries ? { retries: stored.retries } : {}), due };
     await storage.putState(pending);
     await storage.armBy(pending.due!);
-    let startPending = mode.startPending === true;
     for (let round = 0; round < ISSUER_HANDOFF_ROUNDS; round++) {
+      // The pending read can renegotiate while an acknowledgement is in flight. A batch
+      // selected after that read has to use the new fence, or a shadow batch can skip live mail.
+      const current = await storage.getMode();
+      if (!current) {
+        await storage.putState({ marks });
+        return 'off';
+      }
+      // This call holds the original environment's broker. The armed retry will get the new one.
+      if (current.environment !== mode.environment) return 'more';
+      if ((current.start.intent ?? '') > (marks.intent ?? '')) marks = { ...marks, intent: current.start.intent! };
+      const startPending = current.startPending === true;
+      const batch = handoffBatch(sql, ids, marks);
+      // Do not turn mail already owed to the drain into a live delivery at the cutover.
+      const after = current.liveAfter;
+      const live = after !== undefined && (marks.intent ?? '') >= after;
+      const sent = after !== undefined && !live ? batch.filter((message) => message.id <= after) : batch;
       const options: HandOffOptions = {
-        mode: 'shadow',
-        ...(startPending ? { start: { tenantId: ids.tenantId, scopeId: ids.scopeId, after: mode.start } } : {}),
+        mode: live ? 'live' : 'shadow',
+        ...(startPending ? { start: { tenantId: ids.tenantId, scopeId: ids.scopeId, after: current.start } } : {}),
       };
-      const sent = handoffBatch(sql, ids, marks);
+      // The older rows may have been cleared. Advance to the fence without hiding the new ones.
+      if (sent.length === 0 && batch.length > 0 && after !== undefined) {
+        marks = { ...marks, intent: after };
+        continue;
+      }
       if (sent.length === 0 && !startPending) {
         await storage.putState({ marks });
         return 'drained';
       }
       const answer = await broker.handOff(sent, options);
-      if (startPending) {
-        await startAcknowledged(storage, mode);
-        startPending = false;
-      }
+      if (startPending) await startAcknowledged(storage, current);
       if (sent.length === 0) {
         await storage.putState({ marks });
         return 'drained';

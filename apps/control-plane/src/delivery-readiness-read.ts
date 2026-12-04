@@ -31,9 +31,9 @@
  *
  * Coverage is reported, not assumed: a scope limit, an evidence limit and a read that failed each
  * make the answer `incomplete`, and the reason says which. An app that is a team issuer (it provides
- * `oidc-issuer`, or the legacy `auth-server` slug) is `unsupported`: the Auth Server's broker records
- * in shadow whatever the switch says. Scopes on versions that disagree about the platform's broker
- * are `unknown` (`mixed`), as is anything the classifier cannot tell.
+ * `oidc-issuer`, or the legacy `auth-server` slug) is reported as `unsupported`: this read does not
+ * verify the issuer's live negotiation or service binding. Scopes on versions that disagree about
+ * the platform's broker are `unknown` (`mixed`), as is anything the classifier cannot tell.
  */
 import {
   ARCHIVE_SCOPE_KIND,
