@@ -35,7 +35,8 @@
 //
 // Optional (#3395 follow-up): how peer-call answers are read, on the same three values and off
 // unless set. Its own secret, so turning routes on never moves peer calls:
-//   wrangler secret put PEER_READ_MODEL         # `compare` (logs `router: 'peer-read-model'`), then `on`
+//   wrangler secret put PEER_READ_MODEL         # `compare` (logs `router: 'peer-read-model'` per call), then `on`
+// A `compare` window is judged by scripts/peer-read-evidence.mjs (control-plane.md §4.7).
 // No backfill: an answer is published the first time a router asks for it, in either mode.
 //
 // Then bind hostnames with `HostAdmin.bindHostname` (console, or the control-plane

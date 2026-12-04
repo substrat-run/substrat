@@ -1223,6 +1223,26 @@ both as `''`. The `compare` mode's own
 disagreement lines (`router: 'route-read-model'`) are written only for a disagreement, so their
 absence says nothing about the mode.
 
+**Peer-call answers have their own check.** Under `PEER_READ_MODEL=compare` the router writes one
+line (`router: 'peer-read-model'`) for **every** peer call it compares, agreements included, with
+the outcome (`agree`, `miss`, `mismatch`, `error`), the path the read model answered from (`memory`
+for a warm isolate, `kv` for a cold one) and the time. `peerReadEvidence`
+(`packages/adapter-cloudflare/src/peer-read-evidence.ts`) judges a window of them. It reports
+parity only when something was compared, the read model answered warm and cold at least once each,
+nothing failed to read, the read model never refused a call the directory dispatched, and no key
+stayed wrong more than five minutes (D-77) after the directory's answer for it changed. The same
+judge reads the workerd parity check (`packages/adapter-cloudflare/test/peer-read-model.test.ts`,
+`K-72 peer parity`), which stages what a live window cannot be told to contain: a warm and a cold
+cache, a promote, a moved binding, a suspended caller and a suspended tenant. In production the
+lines exist only while the router runs `compare`, and they are collected read-only:
+
+```sh
+wrangler tail substrat-router --format json --search peer-read-model > peer.ndjson   # Ctrl-C to end the window
+node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
+```
+
+A window under `off` holds no line, and the report says `no-comparisons` rather than passing.
+
 ### 4.8 Tenant delete lifecycle ([#36](https://github.com/substrat-run/substrat/issues/36))
 
 The tenant analogue of the §4.4 scope reap. Before this, `deleting` was a dead status —

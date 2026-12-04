@@ -2,7 +2,14 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import type { PeerCaller } from '@substrat-run/contracts';
-import { createPeerCallResolver, type PeerCallDecision, type PeerCallTargetRowLike } from '../src/route-resolver.js';
+import {
+  createPeerCallResolver,
+  peerReadEvidence,
+  renderPeerReadEvidence,
+  type PeerCallDecision,
+  type PeerCallTargetRowLike,
+  type PeerReadModelComparison,
+} from '../src/route-resolver.js';
 import { peerCallKvKey, readModelPeerCallReader, RouteMemoryCache, type PeerCallKey } from '../src/route-read-model.js';
 import { RouteReadModelPublisher, type RouteKvWriter } from '../src/route-read-model-publisher.js';
 import { warmDurableObject } from './do-warmup.js';
@@ -236,5 +243,125 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
     }
     await runInDurableObject(stub(), async (instance) => (instance as unknown as Directory).settleRouteReadModel());
     expect(await env.TEST_ROUTES.get(peerCallKvKey(w.key), 'json')).toMatchObject({ peer: true, target: { scope_id: w.target } });
+  });
+});
+
+/**
+ * K-72's peer row, judged: `PEER_READ_MODEL=compare` run through the router's own resolver against
+ * the real directory and KV, on one timeline with a manual clock. Every call names the outcome and
+ * the path the read model answered from, and `peerReadEvidence` — the judge the owner runs over
+ * production's lines — reads the whole run. To read its report:
+ *
+ *   pnpm --filter @substrat-run/adapter-cloudflare exec vitest run test/peer-read-model.test.ts \
+ *     -t 'K-72 peer parity' --silent=false --disableConsoleIntercept
+ */
+describe('K-72 peer parity: PEER_READ_MODEL=compare against the directory', () => {
+  it('warm and cold caches, a policy and a route change, and revoked access agree, stale only within the bound', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      // The router's resolver over this directory: the real method, on the real instance.
+      const directory = {
+        idFromName: () => 'id',
+        get: () => ({ peerCallTarget: async (...a: Parameters<Directory['peerCallTarget']>) => dir.peerCallTarget(...a) }),
+      } as unknown as DurableObjectNamespace;
+      const reports: PeerReadModelComparison[] = [];
+      const start = Date.parse(AT);
+      let t = start;
+      const warm = new RouteMemoryCache();
+      const resolve = (cache: RouteMemoryCache) =>
+        createPeerCallResolver(directory, { kv: env.TEST_ROUTES, cache, mode: 'compare', report: (c) => reports.push(c), now: () => t });
+      const second = ulid();
+
+      type Step =
+        | { at: number; change: string; run: () => void }
+        | { at: number; cache: 'warm' | 'cold'; expect: [PeerReadModelComparison['outcome'], PeerReadModelComparison['path']] };
+      // Seconds from the start. Memory keeps an entry 180 s from the read that filled it.
+      const steps: Step[] = [
+        { at: 0, cache: 'warm', expect: ['miss', 'kv'] }, // the first ask publishes
+        { at: 1, cache: 'warm', expect: ['agree', 'kv'] }, // memory filled at 1 s, until 181 s
+        { at: 2, cache: 'warm', expect: ['agree', 'memory'] },
+        { at: 3, cache: 'cold', expect: ['agree', 'kv'] },
+        {
+          at: 10,
+          change: 'policy: the target vertical is promoted (its serving policy moves)',
+          run: () => sql.exec(`UPDATE verticals SET serving_version_id = ? WHERE slug = ?`, `${w.to}-v2`, w.to),
+        },
+        { at: 11, cache: 'warm', expect: ['mismatch', 'memory'] },
+        { at: 12, cache: 'cold', expect: ['agree', 'kv'] },
+        { at: 100, cache: 'warm', expect: ['mismatch', 'memory'] },
+        { at: 182, cache: 'warm', expect: ['agree', 'kv'] }, // memory filled at 182 s, until 362 s
+        { at: 183, cache: 'warm', expect: ['agree', 'memory'] },
+        {
+          at: 200,
+          change: 'route: a second instance installed, and the caller bound to it',
+          run: () => {
+            sql.exec(
+              `INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, vertical_version_id, serving_ref, created_at)
+               VALUES (?, ?, ?, 'install', 'S', ?, ?, ?, ?)`,
+              second, w.tenant, `s-${second.toLowerCase()}`, w.to, `${w.to}-v1`, `${w.to}-serving`, AT,
+            );
+            sql.exec(
+              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id) VALUES (?, ?, ?, ?)`,
+              w.tenant, w.caller, w.to, second,
+            );
+          },
+        },
+        { at: 201, cache: 'warm', expect: ['mismatch', 'memory'] },
+        { at: 202, cache: 'cold', expect: ['agree', 'kv'] },
+        { at: 363, cache: 'warm', expect: ['agree', 'kv'] }, // memory filled at 363 s, until 543 s
+        {
+          at: 400,
+          change: 'revoked: the caller suspended',
+          run: () => sql.exec(`UPDATE scopes SET status = 'suspended' WHERE scope_id = ?`, w.caller),
+        },
+        { at: 401, cache: 'warm', expect: ['mismatch', 'memory'] },
+        { at: 402, cache: 'cold', expect: ['agree', 'kv'] }, // the entry is gone and the directory refuses
+        { at: 544, cache: 'warm', expect: ['agree', 'kv'] },
+        {
+          at: 600,
+          change: 'granted again: the caller live (no refusal is published, so nothing holds it up)',
+          run: () => sql.exec(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`, w.caller),
+        },
+        { at: 601, cache: 'warm', expect: ['miss', 'kv'] },
+        { at: 602, cache: 'warm', expect: ['agree', 'kv'] }, // memory filled at 602 s, until 782 s
+        {
+          at: 700,
+          change: 'revoked: the tenant suspended',
+          run: () => sql.exec(`UPDATE tenants SET status = 'suspended' WHERE tenant_id = ?`, w.tenant),
+        },
+        { at: 701, cache: 'warm', expect: ['mismatch', 'memory'] },
+        { at: 702, cache: 'cold', expect: ['agree', 'kv'] },
+        { at: 783, cache: 'warm', expect: ['agree', 'kv'] },
+      ];
+
+      for (const step of steps) {
+        t = start + step.at * 1000;
+        if ('change' in step) {
+          step.run();
+        } else {
+          const before = reports.length;
+          await resolve(step.cache === 'warm' ? warm : new RouteMemoryCache())(w.peer, w.to);
+          expect(reports.length, `${step.at} s`).toBe(before + 1);
+          const r = reports[before]!;
+          expect([r.outcome, r.path], `${step.at} s, ${step.cache}`).toEqual(step.expect);
+          expect(r.at).toBe(new Date(t).toISOString());
+        }
+        await dir.settleRouteReadModel();
+      }
+
+      const evidence = peerReadEvidence({ comparisons: reports });
+      const report = renderPeerReadEvidence(evidence, new Map([[`${w.tenant}/${w.caller}/${w.from}/${w.to}`, 'caller → target']]));
+      console.log(report);
+      expect(evidence.parity, report).toBe(true);
+      expect(evidence.seen).toEqual({ revocations: 2, changes: 2, grants: 1 });
+      expect(evidence.runs.map((r) => [r.kind, r.spanMs / 1000, r.converged])).toEqual([
+        ['change', 89, true],
+        ['change', 0, true],
+        ['revocation', 0, true],
+        ['revocation', 0, true],
+      ]);
+    });
   });
 });
