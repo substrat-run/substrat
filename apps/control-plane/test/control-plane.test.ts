@@ -6,7 +6,7 @@ import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type 
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
-import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { brokerHoldFrom } from '../src/delivery-broker-switch.js';
 
@@ -715,7 +715,7 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 
-  it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', () => {
+  it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {
     const t = ulid();
     const app = 'acme/auth-server';
     const issuer = { tenantId: t, vertical: app, status: 'active', kind: 'app', forkedFrom: null, slug: 'auth-server' } as unknown as Scope;
@@ -733,6 +733,72 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(withBroaderTenant, issuer)).toEqual({ mode: 'live', issuerMail: true });
     expect(deliveryOfScope(withBroaderTenant, { ...issuer, tenantId: otherTenant })).toEqual({ mode: 'shadow' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, { ...issuer, vertical: 'other/auth-server' })).toEqual({ mode: 'shadow' });
+    const tenantWide = { ...wired, DELIVERY_BROKER_LIVE: 'off', DELIVERY_BROKER_LIVE_TENANTS: t, DELIVERY_BROKER_SHADOW: t };
+    expect(await effectiveDeliveryOfScope({ ...tenantWide, DELIVERY_BROKER_SHADOW: undefined } as never, issuer)).toEqual({ mode: 'off' });
+    expect(await effectiveDeliveryOfScope(tenantWide as never, issuer)).toEqual({ mode: 'shadow' });
+    expect(await effectiveDeliveryOfScope({ ...tenantWide, DELIVERY_BROKER_LIVE: wired.DELIVERY_BROKER_LIVE } as never, issuer)).toEqual({ mode: 'live', issuerMail: true });
+  });
+
+  it('lets the additional tenant switch use only a proven running production version', async () => {
+    const tenant = tenantId.parse(ulid());
+    const actor = platformActorId.parse(ACTOR);
+    const slug = `broker-wave-${tenant.toLowerCase()}`;
+    const vertical = `acme/${slug}`;
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    await host.admin.createTenant(actor, { id: tenant, slug, name: 'Broker wave' });
+    await host.admin.registerVertical(actor, { slug: vertical, name: 'Broker wave', source: 'cli', ownerTenant: tenant });
+    const publish = async (version: string, platformBroker?: boolean) => {
+      const id = ulid();
+      await host.admin.publishVersion(actor, {
+        id, verticalSlug: vertical, version, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker }),
+      });
+      return id;
+    };
+    const [old, supported] = [await publish('1.0.0'), await publish('1.0.1', true)];
+    const install = { tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug, verticalVersionId: old } as Scope;
+    const switched = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant } as never;
+
+    expect(await effectiveDeliveryOfScope(switched, install)).toEqual({ mode: 'shadow' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, verticalVersionId: supported })).toEqual({ mode: 'live' });
+    const servingRef = slug;
+    await host.admin.setVerticalServing(actor, vertical, { versionId: supported, ref: servingRef, doClasses: [], migrationTag: 'v1' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, servingRef })).toEqual({ mode: 'live' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, servingRef: 'unrecorded', verticalVersionId: supported })).toEqual({ mode: 'shadow' });
+    expect(await effectiveDeliveryOfScope(switched, { ...install, kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
+
+    // The fallback stays eligible for the regular drain immediately, while an existing exact
+    // pilot still uses its previous selection and never depends on the new manifest check.
+    const unsupported = await effectiveDeliveryOfScope(switched, install);
+    expect(brokerHoldFrom(unsupported.mode, false, Date.now())).toBeUndefined();
+    const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
+    expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
+  });
+
+  it.each([
+    { appName: 'team-issuer', provides: ['oidc-issuer'] },
+    { appName: 'auth-server', provides: undefined },
+  ])('does not select issuer mail through the tenant switch for $appName', async ({ appName, provides }) => {
+    const tenant = tenantId.parse(ulid());
+    const actor = platformActorId.parse(ACTOR);
+    const tag = `broker-wave-${tenant.toLowerCase()}`;
+    const vertical = `${tag}/${appName}`;
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    await host.admin.createTenant(actor, { id: tenant, slug: tag, name: 'Broker wave issuer' });
+    await host.admin.registerVertical(actor, { slug: vertical, name: 'Issuer', source: 'cli', ownerTenant: tenant, provides });
+    const id = ulid();
+    await host.admin.publishVersion(actor, {
+      id, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker: true }),
+    });
+    await host.admin.setVerticalServing(actor, vertical, { versionId: id, ref: tag, doClasses: [], migrationTag: 'v1' });
+    const install = {
+      tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug: appName, servingRef: tag, verticalVersionId: id,
+    } as Scope;
+    const selected = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant };
+    const result = await effectiveDeliveryOfScope(selected as never, install);
+    expect(result).toEqual({ mode: 'shadow' });
+    expect(brokerHoldFrom(result.mode, false, Date.now())).toBeUndefined();
   });
 });
 

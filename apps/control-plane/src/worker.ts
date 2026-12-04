@@ -849,6 +849,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
    */
   DELIVERY_BROKER_SHADOW?: string;
+  /** Additional tenant IDs for production installs whose running version has the platform broker. */
+  DELIVERY_BROKER_LIVE_TENANTS?: string;
   /**
    * A5: intents use the broker for listed tenants or exact `<tenant id>:<registry app slug>`
    * pairs; live implies shadow. Unset or `off` (the default): none.
@@ -3809,7 +3811,7 @@ export function drainKickOf(body: {
  * which therefore never hands off (#2005). `deliveryOfScope` is the same rule with a named
  * environment's scope in it.
  */
-export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE'>, rec: Scope | null | undefined): DeliveryBrokerMode {
+export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LIVE_TENANTS'>, rec: Scope | null | undefined): DeliveryBrokerMode {
   return deliveryOfScope(env, rec).mode;
 }
 
@@ -3826,6 +3828,7 @@ export function deliveryOfScope(
   env: Pick<
     Env,
     | 'DELIVERY_BROKER_SHADOW'
+    | 'DELIVERY_BROKER_LIVE_TENANTS'
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
@@ -3838,11 +3841,11 @@ export function deliveryOfScope(
   >,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
+  switches = deliveryBrokerSwitchesOf(env),
 ): { mode: DeliveryBrokerMode; environment?: string; lake?: true; issuerMail?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
-  const switches = deliveryBrokerSwitchesOf(env);
   const mode = switches.modeFor(rec.tenantId, rec.vertical);
   if (mode === 'off') return { mode };
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
@@ -3879,13 +3882,31 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
     const s = scopeId.safeParse(rawScopeId);
     if (!t.success || !s.success) return 'not-live';
     const rec = await hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
-    if (rec?.tenantId !== t.data || rec.id !== s.data || rec.vertical !== app || !deliveryOfScope(this.env, rec).issuerMail) {
+    if (rec?.tenantId !== t.data || rec.id !== s.data || rec.vertical !== app || !(await effectiveDeliveryOfScope(this.env, rec)).issuerMail) {
       return 'not-live';
     }
     const kicked = await kickPlatformDrain(this.env, { tenantId: t.data, scopeId: s.data }, ['intents', BROKER_KICK]);
     if (kicked === 'lost' || kicked === 'unwired') throw new Error('the issuer mail drain could not take the broker kick');
     return 'driven';
   }
+}
+
+/** Use the same capability decision before telling a scope live, holding intents or handing off its lake. */
+export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
+  const switches = deliveryBrokerSwitchesOf(env);
+  const selected = deliveryOfScope(env, rec, reach, switches);
+  if (!rec || selected.mode === 'off' || !switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical)) return selected;
+
+  // Only regular production installs qualify. Keep the prior selection for an issuer, named
+  // environment or an unknown or failed capability read. An issuer can also arrive here already
+  // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
+  if (
+    selected.mode === 'live' && isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET &&
+    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false)
+  ) {
+    return selected;
+  }
+  return deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false));
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
@@ -3917,7 +3938,7 @@ async function brokerOwnsLakeOf(env: Env, rec: Scope): Promise<boolean> {
     !isPrimaryScope(rec) && lakeShipsFromDrainObject(env) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsFor(rec.tenantId, rec.vertical)
       ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, rec.tenantId, rec.id).catch(() => 'none' as const)
       : undefined;
-  return deliveryOfScope(env, rec, reach).lake === true;
+  return (await effectiveDeliveryOfScope(env, rec, reach)).lake === true;
 }
 
 /**
@@ -4158,7 +4179,7 @@ async function drainOneScope(
   // every kick but that broker's own is held. A scope on an adapter from before #3639 is never told
   // `live`, so its intents wait out the hold (`BROKER_LIVE_HOLD_MS`) and then any kick runs them, as a
   // production scope from before A5 in a live tenant does.
-  const delivery = deliveryOfScope(env, rec, reach);
+  const delivery = await effectiveDeliveryOfScope(env, rec, reach);
   const deliveryPath = delivery.mode === 'live' ? (opts?.byBroker ? 'broker-kick' : 'drain') : undefined;
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
   const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
@@ -5319,7 +5340,7 @@ export default {
       const reach = modeRec && kick.brokerEnvironments && !isPrimaryScope(modeRec)
         ? await hostFor(c.env).admin.connectionReach(SWEEP_ACTOR, ids.data, sids.data).catch(() => 'none' as const)
         : undefined;
-      const delivery = deliveryOfScope(c.env, modeRec, reach);
+      const delivery = await effectiveDeliveryOfScope(c.env, modeRec, reach);
       const broker = delivery.mode;
       // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
       // what its broker has not asked for within the hold, which is the backstop.

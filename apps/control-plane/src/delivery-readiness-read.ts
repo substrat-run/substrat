@@ -397,7 +397,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   const { admin, actor } = deps;
   const registered = (await admin.listVerticals(actor)).find((v) => v.slug === q.app);
   if (!registered) throw new ReadinessNotFound(`no app ${q.app}`);
-  const issuer = q.app === LEGACY_ISSUER_SLUG || (registered.provides?.includes(OIDC_ISSUER) ?? false);
+  const issuer = q.app.split('/').at(-1) === LEGACY_ISSUER_SLUG || (registered.provides?.includes(OIDC_ISSUER) ?? false);
   const configuredGaps: string[] = [];
   const evidenceGaps: string[] = [];
   const kindOmissions: string[] = [...KIND_WINDOW_OMISSIONS];
@@ -440,6 +440,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   }
   const brokerOf = new Map<string, { platformBroker: boolean | null } | { error: string }>();
   const switches = deliveryBrokerSwitchesOf(deps.switches);
+  const priorSwitches = deliveryBrokerSwitchesOf(deps.switches, false);
 
   const rows: ScopeReadiness[] = [];
   for (const scope of scopes) {
@@ -476,9 +477,12 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       const entry: FleetEntry = issuer
         ? { issuer: { tenantId: q.tenantId, app: q.app } }
         : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}) };
-      const paths = configuredPathsOf(switches, entry, deps.shipsLakeFromDrainObject);
+      const knownServing = !scope.servingRef || serving?.ref === scope.servingRef || serving?.earlier?.some((major) => major.ref === scope.servingRef);
+      const tenantEligible = !issuer && isPrimaryScope(scope) && platformBroker === true && knownServing;
+      const selected = tenantEligible ? switches : priorSwitches;
+      const paths = configuredPathsOf(selected, entry, deps.shipsLakeFromDrainObject);
       configured = { environment: paths.environment, intents: paths.intents, lake: paths.lake };
-      mode = issuer || paths.environment !== null ? switches.modeFor(q.tenantId, q.app) : 'off';
+      mode = issuer || paths.environment !== null ? selected.modeFor(q.tenantId, q.app) : 'off';
     }
 
     // Eligibility is the directory's rule, the one the reconcile handler and the drain apply, read
