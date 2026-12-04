@@ -1,7 +1,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry } from '../src/lib/api';
+import { api, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type Deployment, type DeploymentVersion } from '../src/lib/api';
+import { requestFailed, requestOk } from '@substrat-run/ui/wa';
+import { waitingText, waitingVersions } from '../src/lib/waiting-versions';
 import { fleetRows } from '../src/lib/fleet-rows';
 import { actionWords, attentionRows, errorWords, filterApps, integrationRows, statusSentence } from '../src/lib/overview-status';
 import { Overview } from '../src/views/Overview';
@@ -172,6 +174,52 @@ describe('the smaller derivations', () => {
   });
 });
 
+const v = (id: string, admission: string, schemaChange = false): DeploymentVersion => ({ id, version: `1.0.${id}`, admission, admissionNote: null, deploymentRef: null, schemaChange, origin: null, createdAt: `2026-12-0${id}T10:00:00Z` });
+const deployment = (slug: string, versions: DeploymentVersion[], prod: string | null, extra: Partial<Deployment> = {}): Deployment => ({
+  slug,
+  displaySlug: slug,
+  name: `Vertical ${slug}`,
+  source: 'cli',
+  listed: false,
+  versions, // newest first, as the read returns them
+  channels: prod ? [{ channel: 'prod', versionId: prod }] : [],
+  ...extra,
+});
+
+describe('waitingVersions', () => {
+  it('lists each app with a version newer than prod, in its state, and leaves out the current ones', () => {
+    const rows = waitingVersions(
+      [
+        // Ready: two admitted past prod; the schema change on the older one is still crossed by the promote.
+        deployment('todo', [v('4', 'pending'), v('3', 'admitted'), v('2', 'admitted', true), v('1', 'admitted')], '1'),
+        // Review: only a pending push past prod.
+        deployment('crm', [v('2', 'pending'), v('1', 'admitted')], '1'),
+        // Stalled: prod names 2, the installs still run 1.
+        deployment('desk', [v('2', 'admitted'), v('1', 'admitted')], null, { channels: [{ channel: 'prod', versionId: '2', servingVersionId: '1' }] }),
+        // Current, and a rejected push that waits for nothing.
+        deployment('notes', [v('2', 'rejected'), v('1', 'admitted')], '1'),
+        // Never promoted, listed: ready, and the Substrat team moves it.
+        deployment('shop', [v('1', 'admitted')], null, { listed: true }),
+        // Prod names a version the list does not hold: not ordered, not guessed.
+        deployment('ghost', [v('2', 'admitted')], 'gone'),
+      ],
+      [app('a'), { ...app('b'), vertical_slug: 'crm' }, { ...app('c'), vertical_slug: 'crm' }],
+    );
+    expect(rows.map((r) => [r.slug, r.state, r.prodVersion, r.version, r.newer, r.schemaChange])).toEqual([
+      ['desk', 'stalled', '1.0.1', '1.0.2', 0, false],
+      ['todo', 'ready', '1.0.1', '1.0.3', 2, true],
+      ['shop', 'ready', null, '1.0.1', 1, false],
+      ['crm', 'review', '1.0.1', '1.0.2', 0, false],
+    ]);
+    // One install opens its Deployments tab; two, or none, open the app across its installs.
+    expect(rows.map((r) => r.href)).toEqual(['/verticals/desk', '/apps/a/deployments', '/verticals/shop', '/verticals/crm']);
+    const now = Date.parse('2026-12-04T10:00:00Z');
+    expect(waitingText(rows[1]!, now)).toBe('Production runs 1.0.1; 1.0.3, pushed yesterday, is ready to promote (2 newer versions).');
+    expect(waitingText(rows[2]!, now)).toBe('Not in production yet; 1.0.1, pushed 3d ago, is ready to promote. The Substrat team promotes a listed app.');
+    expect(waitingText(rows[3]!, now)).toBe('Production runs 1.0.1. 1.0.2, pushed 2d ago, is waiting for admission before it can be promoted.');
+  });
+});
+
 describe('Overview page', () => {
   let container: HTMLDivElement, root: Root;
   beforeEach(() => {
@@ -232,6 +280,25 @@ describe('Overview page', () => {
     const retry = buttons(container.querySelector('[role="status"]')!).find((b) => b.textContent === 'Retry')!;
     await act(async () => retry.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(onLoadMore).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists the apps waiting for production, and says so when their versions cannot be read', async () => {
+    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
+    vi.spyOn(api, 'integrations').mockResolvedValue({ providers: [] });
+    vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [], nextCursor: null });
+    const overview = (versions: Parameters<typeof Overview>[0]['versions']) =>
+      act(async () => root.render(<Overview teamId="team-a" apps={[app('a'), app('b')]} teamName="Acme" onCreate={() => {}} onOpen={() => {}} onRetry={() => {}} versions={versions} />));
+    await overview(requestOk([deployment('todo', [v('2', 'admitted', true), v('1', 'admitted')], '1'), deployment('crm', [v('1', 'admitted')], '1')]));
+    expect(section('Waiting for production')).toContain('1 app has a newer version than production serves.');
+    expect(section('Waiting for production')).toContain('Vertical todo');
+    expect(section('Waiting for production')).toContain('schema change');
+    expect(section('Waiting for production')).not.toContain('Vertical crm');
+    expect(container.querySelector('[aria-label="Waiting for production"] a')!.getAttribute('href')).toContain('/verticals/todo');
+    await overview(requestFailed(new Error('down')));
+    expect(section('Waiting for production')).toContain('could not be read');
+    // A team that pushes no app of its own has nothing to wait for: no card at all.
+    await overview(requestOk([]));
+    expect(container.querySelector('[aria-label="Waiting for production"]')).toBeNull();
   });
 
   it('filters the cards by status', async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
-import { Badge, Button, Input, Select } from '@substrat-run/ui/wa';
-import { api, isApiError, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type InstallStep } from '../lib/api';
+import { Badge, Button, Input, Select, type RequestState } from '@substrat-run/ui/wa';
+import { api, isApiError, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type Deployment, type InstallStep } from '../lib/api';
 import { DEV_MOCK, MOCK_FLEET_HEALTH } from '../lib/mock';
 import { MOCK_OVERVIEW_AUDIT, MOCK_OVERVIEW_INTEGRATIONS } from '../lib/mock-overview';
 import { VERDICTS, fleetRows, type FleetRow } from '../lib/fleet-rows';
@@ -8,6 +8,7 @@ import { activityRows, appHref, attentionRows, clock, filterApps, integrationRow
 import type { PersonName } from '../lib/audit-activity';
 import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
 import { Ic } from '../lib/icons';
+import { WAITING_BADGE, waitingText, waitingVersions, type WaitingRow } from '../lib/waiting-versions';
 import { AppCard } from '../components/AppCard';
 import { Page } from '../components/layout';
 import { Onboarding, toCard } from './Apps';
@@ -46,6 +47,7 @@ export function Overview({
   loadingMore,
   onLoadMore,
   personName,
+  versions,
 }: {
   teamId: string;
   apps: AppRow[];
@@ -62,6 +64,12 @@ export function Overview({
   onLoadMore?: () => Promise<void> | void;
   /** #977: a member's principal → their email, so Recent activity names who clicked. */
   personName?: PersonName;
+  /**
+   * The team's own apps with their versions and channels — the read the shell already holds
+   * for the app list. Absent, the Waiting for production card is not drawn; an `ok` with no
+   * apps of the team's own (it only installs listed ones) draws nothing either.
+   */
+  versions?: RequestState<Deployment[]>;
 }) {
   const [health, setHealth] = useState<Read<AppHealthRow[]>>(null);
   const [integrations, setIntegrations] = useState<Read<AccountIntegration[]>>(null);
@@ -181,6 +189,8 @@ export function Overview({
         {integrations === 'failed' && <div style={quiet}>Integrations could not be read, so connection problems are not listed here.</div>}
       </div>
 
+      {versions && (versions.state !== 'ok' || versions.value.length > 0) && <WaitingCard versions={versions} apps={apps} />}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Apps</span>
@@ -270,6 +280,54 @@ export function Overview({
       </div>
     </Page>
   );
+}
+
+/**
+ * Waiting for production: every app this team pushes whose newest version is not what
+ * production serves — ready to promote, still in admission review, or promoted with a
+ * serve that did not finish. A row opens the app's Deployments tab, where the promote is.
+ */
+function WaitingCard({ versions, apps }: { versions: RequestState<Deployment[]>; apps: AppRow[] }) {
+  const rows = versions.state === 'ok' ? waitingVersions(versions.value, apps) : null;
+  return (
+    <div style={cardStyle} aria-label="Waiting for production">
+      <div style={{ padding: '14px 16px 10px' }}>
+        <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Waiting for production</div>
+        {rows && rows.length > 0 && (
+          <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)', marginTop: 2 }}>
+            {rows.length} {rows.length === 1 ? 'app has' : 'apps have'} a newer version than production serves. Open a row to review and promote it.
+          </div>
+        )}
+      </div>
+      {versions.state === 'loading' ? (
+        <div style={quiet}>Reading…</div>
+      ) : versions.state === 'error' ? (
+        <div style={quiet}>Your apps’ versions could not be read, so none is listed as waiting.</div>
+      ) : rows!.length === 0 ? (
+        <div style={quiet}>Production serves the newest version of every app.</div>
+      ) : (
+        rows!.map((r) => (
+          <Go className="m-row" key={r.slug} href={r.href} style={{ display: 'grid', gridTemplateColumns: '96px 150px minmax(0,1fr) 130px', gap: '0 12px', alignItems: 'center', minHeight: 44, padding: '6px 16px', borderTop: '1px solid var(--border-subtle)' }}>
+            <span><Badge status={WAITING_BADGE[r.state].status}>{WAITING_BADGE[r.state].label}</Badge></span>
+            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+              <span style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</span>
+              <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {r.prodVersion ?? '—'} → {r.version}
+                {r.schemaChange && <span style={{ fontFamily: 'var(--font-sans)', color: 'var(--status-warning-fg)' }}> · schema change</span>}
+              </span>
+            </span>
+            <span style={{ fontSize: 13, lineHeight: '19px', color: 'var(--text-secondary)', textWrap: 'pretty' } as CSSProperties}>{waitingText(r)}</span>
+            <span style={{ fontSize: 12.5, color: 'var(--text-link)', textAlign: 'right' }}>{waitingAction(r)}</span>
+          </Go>
+        ))
+      )}
+    </div>
+  );
+}
+
+function waitingAction(r: WaitingRow): string {
+  if (r.listed || r.state === 'review') return 'Open app →';
+  return r.state === 'stalled' ? 'Promote again →' : 'Review & promote →';
 }
 
 /**
