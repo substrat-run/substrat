@@ -8,6 +8,8 @@
  *   implies shadow (the recorder keeps recording, so the comparison keeps running). Removing an entry
  *   restores the previous mode for the scopes it covered: the drain is the path again at once, and the broker hands back
  *   what it still owed (`declined`).
+ * - `DELIVERY_BROKER_LIVE_TENANTS`: additional explicit tenant IDs, off by default. It leaves the
+ *   existing live selectors in effect so a tenant can be added and removed independently.
  *
  * The mode reaches each scope on the answer to its wake (`wake.broker` on `/internal/drain-scope`),
  * only for an active, primary install of a vertical: a preview or a fork is always `off` (#2005),
@@ -93,6 +95,7 @@ function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; 
 export function deliveryBrokerSwitchesOf(env: {
   DELIVERY_BROKER_SHADOW?: string;
   DELIVERY_BROKER_LIVE?: string;
+  DELIVERY_BROKER_LIVE_TENANTS?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
 }): {
@@ -121,6 +124,11 @@ export function deliveryBrokerSwitchesOf(env: {
   const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
   const none = { tenants: OFF, apps: new Set<string>() };
   const live = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
+  const additionalLive = read(() => {
+    const parsed = parseTenantSwitch('DELIVERY_BROKER_LIVE_TENANTS', env.DELIVERY_BROKER_LIVE_TENANTS);
+    if (parsed.all) throw new Error('DELIVERY_BROKER_LIVE_TENANTS: expected explicit tenant IDs');
+    return parsed;
+  }, OFF);
   const lake = read(() => parseAppSwitch('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE), none);
   const lakeEnvironments = read(
     () => parseAppSwitch('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
@@ -128,7 +136,7 @@ export function deliveryBrokerSwitchesOf(env: {
   );
   const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
-    listed(live, tenantId, app) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
+    listed(live, tenantId, app) || holds(additionalLive, tenantId) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
   const lakeEnvironmentsFor = (tenantId: string, app?: string | null): boolean =>
     modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {

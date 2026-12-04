@@ -39,6 +39,7 @@ import { deliveryBrokerSwitchesOf } from './delivery-broker-switch.js';
 export interface RetirementSwitches {
   DELIVERY_BROKER_SHADOW?: string;
   DELIVERY_BROKER_LIVE?: string;
+  DELIVERY_BROKER_LIVE_TENANTS?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
 }

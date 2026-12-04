@@ -40,6 +40,20 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom(rolledBack.modeFor(a, drive), false, now)).toBeUndefined();
   });
 
+  it('can add and roll back a tenant independently of the existing live and shadow lists', () => {
+    const app = 'acme/todo';
+    const untouched = ulid();
+    const prior = { DELIVERY_BROKER_LIVE: `${a}:${app}`, DELIVERY_BROKER_SHADOW: b };
+    const withExtra = deliveryBrokerSwitchesOf({ ...prior, DELIVERY_BROKER_LIVE_TENANTS: b });
+    expect([withExtra.modeFor(a, app), withExtra.modeFor(a, 'acme/notes'), withExtra.modeFor(b, 'acme/notes'), withExtra.modeFor(untouched, app)])
+      .toEqual(['live', 'off', 'live', 'off']);
+    for (const extra of [undefined, 'off', 'all', `${b},not-a-tenant`, `${b}:${app}`]) {
+      const rolledBack = deliveryBrokerSwitchesOf({ ...prior, DELIVERY_BROKER_LIVE_TENANTS: extra });
+      expect([rolledBack.modeFor(a, app), rolledBack.modeFor(b, 'acme/notes'), rolledBack.modeFor(untouched, app)])
+        .toEqual(['live', 'shadow', 'off']);
+    }
+  });
+
   it.each(['invalid-tenant:drive', 'extra/path/name', 'drive:extra', ''])(
     'reads the entire live switch as off when a pair is malformed (%s)',
     (badApp) => {

@@ -843,6 +843,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
    */
   DELIVERY_BROKER_SHADOW?: string;
+  /** Additional explicit tenant IDs, independent of the existing app and tenant live list. */
+  DELIVERY_BROKER_LIVE_TENANTS?: string;
   /**
    * A5: intents use the broker for listed tenants or exact `<tenant id>:<registry app slug>`
    * pairs; live implies shadow. Unset or `off` (the default): none.
@@ -3780,7 +3782,7 @@ export function drainKickOf(body: {
  * which therefore never hands off (#2005). `deliveryOfScope` is the same rule with a named
  * environment's scope in it.
  */
-export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE'>, rec: Scope | null | undefined): DeliveryBrokerMode {
+export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LIVE_TENANTS'>, rec: Scope | null | undefined): DeliveryBrokerMode {
   return deliveryOfScope(env, rec).mode;
 }
 
@@ -3797,6 +3799,7 @@ export function deliveryOfScope(
   env: Pick<
     Env,
     | 'DELIVERY_BROKER_SHADOW'
+    | 'DELIVERY_BROKER_LIVE_TENANTS'
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
