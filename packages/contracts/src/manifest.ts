@@ -91,6 +91,56 @@ export const emittedEventRef = eventTypeRef.extend({
 });
 export type EmittedEventRef = z.infer<typeof emittedEventRef>;
 
+/** The most attempts a subscription may ask for, and the longest single wait between two (K-74). */
+export const MAX_RECEIVER_ATTEMPTS = 50;
+export const MAX_RECEIVER_BACKOFF_MS = 24 * 60 * 60_000;
+/** The shortest first wait a subscription may ask for: the platform's own default (`DEFAULT_DELIVERY_POLICY`). */
+export const MIN_RECEIVER_BACKOFF_MS = 1_000;
+/**
+ * The longest wait the platform's policy allows (`DEFAULT_DELIVERY_POLICY.backoff.maxMs` in the kernel,
+ * held equal to this by its tests). A declaration that leaves `maxMs` out is resolved over it, so a
+ * declared `initialMs` is judged against it.
+ */
+export const DEFAULT_RECEIVER_MAX_BACKOFF_MS = 10 * 60_000;
+
+/**
+ * The receiver's half of delivery policy for one subscription to another vertical's events (K-74,
+ * rfc/broker-and-tenant-isolation.md §4.5–§4.6). Every field optional, and the whole declaration
+ * too: what is left out is the platform's (`DEFAULT_DELIVERY_POLICY` in the kernel), which is what
+ * every subscription had before the declaration existed.
+ *
+ * - `attempts`: how many deliveries before the message goes to the receiver's dead letter.
+ * - `backoff`: the wait after the n-th failure is `initialMs * multiplier^(n-1)`, at most `maxMs`.
+ * - `jitter`: the part of each wait drawn at random, 0 to 1.
+ * - `ordered`: deliver one sender key at a time, in commit order. It orders only what the sender
+ *   keys (`events.emits[].delivery.key`); an unkeyed message stays unordered.
+ *
+ * Only a subscription with `from` may declare one: an in-scope consume runs in its commit's own
+ * tail and no broker delivers it, so a policy there would govern nothing. Bounded so a declaration
+ * cannot make a broker hammer a receiver or hold a message for longer than its dead letter is kept.
+ */
+export const receiverDelivery = z
+  .object({
+    attempts: z.number().int().min(1).max(MAX_RECEIVER_ATTEMPTS).optional(),
+    backoff: z
+      .object({
+        initialMs: z.number().int().min(MIN_RECEIVER_BACKOFF_MS).max(MAX_RECEIVER_BACKOFF_MS).optional(),
+        multiplier: z.number().min(1).max(10).optional(),
+        maxMs: z.number().int().min(MIN_RECEIVER_BACKOFF_MS).max(MAX_RECEIVER_BACKOFF_MS).optional(),
+      })
+      .strict()
+      // Judged as resolved: an undeclared `maxMs` is the platform's, which would otherwise clamp a
+      // longer declared first wait without saying so.
+      .refine((b) => (b.initialMs ?? MIN_RECEIVER_BACKOFF_MS) <= (b.maxMs ?? DEFAULT_RECEIVER_MAX_BACKOFF_MS), {
+        message: `a backoff’s initialMs is at most its maxMs (${DEFAULT_RECEIVER_MAX_BACKOFF_MS} ms when maxMs is left out)`,
+      })
+      .optional(),
+    jitter: z.number().min(0).max(1).optional(),
+    ordered: z.boolean().optional(),
+  })
+  .strict();
+export type ReceiverDelivery = z.infer<typeof receiverDelivery>;
+
 /**
  * An event type this module consumes (#1705). Without `from` it means what `consumes` always
  * meant: an event emitted IN THIS SCOPE, delivered by the in-scope dispatch.
@@ -107,9 +157,14 @@ export type EmittedEventRef = z.infer<typeof emittedEventRef>;
  * handler for an UNdeclared type, never a declaration without one. Keeping the handler out of
  * `consumers` is what keeps that true. Filed there, an old host would register it as a local
  * consumer of the same type name.
+ *
+ * `delivery` is the receiver's policy for the subscription (K-74, `receiverDelivery`), allowed only
+ * beside `from`. It is new, optional and additive in the same way: a host that predates it strips it
+ * and delivers under the platform's policy, which is what an undeclared subscription gets anyway.
  */
 export const consumedEventRef = eventTypeRef.extend({
   from: verticalSlug.optional(),
+  delivery: receiverDelivery.optional(),
 });
 export type ConsumedEventRef = z.infer<typeof consumedEventRef>;
 
@@ -845,6 +900,16 @@ export const moduleManifest = z.object({
       });
     }
     consumed.add(key);
+    // K-74: a receiver's policy governs a broker's deliveries, and only an import has one.
+    if (c.delivery !== undefined && c.from === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['events', 'consumes', i, 'delivery'],
+        message:
+          `module '${m.id}' declares a delivery policy for '${c.type}', which it consumes in its own scope — ` +
+          'only a subscription to another vertical (`from`) is delivered by a broker',
+      });
+    }
   }
   const exported = new Set<string>();
   for (const [i, e] of (m.events.exports ?? []).entries()) {
