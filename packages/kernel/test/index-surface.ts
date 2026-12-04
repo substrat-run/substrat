@@ -262,6 +262,7 @@ export const INDEX_VALUE_EXPORTS = [
   'NO_BINDING',
   'NotListable',
   'NotSearchable',
+  'OLDEST_WRAPPED_SECRET_SQL',
   // K-65 (#3539 part 2): whether a scope runs an earlier major.
   'ON_EARLIER_MAJOR_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
@@ -334,6 +335,11 @@ export const INDEX_VALUE_EXPORTS = [
   'SCRIPT_SERVING_VERSION_SQL',
   // #2447: the scope statuses whose seats a role definition is judged against, on both adapters.
   'SEAT_HOLDING_SCOPE_STATUSES',
+  // #3464: the SecretBox canary; both adapters' directories keep it and run its queries.
+  'SECRET_BOX_CANARY_DDL',
+  'SECRET_BOX_CANARY_ID',
+  // #3464: the canary's modes, read by the control plane's switch.
+  'SECRET_BOX_CANARY_MODES',
   'SECURE_DELETE_MIN_SQLITE',
   'SERVES_NOW_CONDITION',
   'SERVES_NOW_PREDICATE',
@@ -734,6 +740,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3378: an open sign-up's shape, only on a record nobody holds it on.
   'grantEntityShapeUnheldIn',
   'grantedEntitiesForContext',
+  // #3464: the guard both adapters' hosts put in front of their SecretBox.
+  'guardSecretBox',
   'guardSecrets',
   'guardSpine',
   'guardSqlLimits',

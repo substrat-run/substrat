@@ -374,6 +374,7 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
+import { boxCanaryOf } from './box-canary.js';
 import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
@@ -787,6 +788,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * the default, ships payloads as before. Read by the pass and by a scope's kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
+  /**
+   * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
+   * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
+   * writing what the right key cannot open (`box-canary.ts`). The value names how a directory with no
+   * canary is seeded. Unset or `off`: no canary, as before.
+   */
+  BOX_CANARY?: string;
   /**
    * K-70 (tenants × time data leaves the objects): the stream that feeds the lake's directory
    * table (`scripts/lake/directory-stream-schema.generated.json`). Not bound anywhere yet: binding
@@ -2839,6 +2847,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     // write-backs to the vertical deployment serving the scope — this worker's own
     // SCOPE namespace is the module-less placeholder and must never receive one.
     secretBox: secretBoxFor(env),
+    // #3464: every seal first proves the box holds the directory's key (`BOX_CANARY`, off unset).
+    secretBoxCanary: boxCanaryOf(env.BOX_CANARY),
     connectorDelegation: connectorDelegationFor(env),
     // The Tier-2 drain (#1334): read and stamp in the deployment serving the scope, for
     // the same reason as the line above.
