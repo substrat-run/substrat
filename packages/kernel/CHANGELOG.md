@@ -1,5 +1,18 @@
 # @substrat-run/kernel
 
+## 0.238.0
+
+### Minor Changes
+
+- 354b35d: A fixed cadence is counted per tenant (K-69, #3540). A scope object's scope-work points for a declared schedule's work say whether the sweeper's pass ran it on its cadence or the scope's own due alarm did (`substrat.scope_work.trigger`, blob 8, stamped only where the due alarm can run), the kernel exports the rule a reader applies (`isFixedCadenceWork`), and staff read each tenant's rows per day with the cadence's share apart at `GET /meters/scope-work`, live from the scope-work dataset.
+- 96a37a4: A subscription to another app's events may declare its receiver policy (`events.consumes[].delivery`: attempts, backoff, jitter, ordered). The generated AsyncAPI contract states it, and a host refuses two modules that disagree on one import. The broker does not apply it yet.
+- 1c447c8: Dead-letter non-repeat-safe broker messages when a receiver may have applied them, including after a restart. Keep explicit rate-limit rejections retryable, and describe unknown outcomes in the generated delivery contract.
+
+### Patch Changes
+
+- Updated dependencies [96a37a4]
+  - @substrat-run/contracts@0.232.0
+
 ## 0.237.0
 
 ### Minor Changes

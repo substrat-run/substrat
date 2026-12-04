@@ -1,5 +1,12 @@
 # @substrat-run/model-emit
 
+## 0.18.1
+
+### Patch Changes
+
+- Updated dependencies [96a37a4]
+  - @substrat-run/contracts@0.232.0
+
 ## 0.18.0
 
 ### Minor Changes
