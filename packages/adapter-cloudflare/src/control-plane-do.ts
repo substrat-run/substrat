@@ -309,7 +309,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
+import { cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
@@ -2189,6 +2189,14 @@ export class ControlPlaneDO extends DurableObject {
   /** Where each tenant's flag stands: a page after `after`, or the one `tenantId` names. */
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number } = {}): CutoverStatus | { enabled: false } {
     return this.directoryCutover ? this.directoryCutover.status(query) : { enabled: false };
+  }
+
+  /** Staff can read whether a flip on currently passes the gate without attempting it. */
+  async directoryCutoverPreflight(tenantId: string): Promise<CutoverPreflight> {
+    if (!this.directoryCutover) {
+      return { tenantId, status: 'blocked', reason: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
+    }
+    return this.directoryCutover.preflight(tenantId);
   }
 
   /** The alarm's cut-over pass, now (staff, and tests): drains, flips off it can complete, registry records. */
@@ -8971,6 +8979,7 @@ const ROUTE_KICK_EXEMPT = new Set([
   'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
+  'directoryCutoverPreflight',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;

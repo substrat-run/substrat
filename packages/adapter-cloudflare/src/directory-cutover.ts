@@ -130,6 +130,13 @@ const tablesOfStored = (stored: string | null): string[] => (stored ?? LEGACY_TA
 
 export type CutoverState = 'on' | 'draining' | 'off';
 
+/** A staff read of the gates for a future flip on. */
+export interface CutoverPreflight {
+  tenantId: string;
+  status: 'ready' | 'blocked' | 'on' | 'draining';
+  reason: string | null;
+}
+
 /** The flag as the registry records it (`directory_tenant_cutover`). */
 export interface CutoverRecord {
   tenantId: string;
@@ -684,6 +691,7 @@ const DRAIN_PAGES = 20;
 
 const tenantPrefix = tenantOwnerOf('');
 const conflict = (message: string): Error => substratError('conflict', message);
+const parkedReason = (count: number): string => `its object holds ${count} parked change(s)`;
 
 /** The directory's half of 3e, one per `ControlPlaneDO` instance while the switch is on or a tenant is not off. */
 export class DirectoryCutover {
@@ -795,6 +803,26 @@ export class DirectoryCutover {
     return null;
   }
 
+  private preflightGate(tenantId: string): CutoverPreflight {
+    const state = this.flag(tenantId)?.state;
+    if (state === 'on' || state === 'draining') return { tenantId, status: state, reason: null };
+    const reason = this.refusal(tenantId);
+    return { tenantId, status: reason === null ? 'ready' : 'blocked', reason };
+  }
+
+  /** Ask the same gates as a flip on, without changing either object's marker or data. */
+  async preflight(tenantId: string): Promise<CutoverPreflight> {
+    const before = this.preflightGate(tenantId);
+    if (before.status !== 'ready') return before;
+    const parked = await this.options.sender.parked(tenantOwnerOf(tenantId)).catch(() => undefined);
+    // The local conditions can change while the tenant object answers. A real flip will check again.
+    const after = this.preflightGate(tenantId);
+    if (after.status !== 'ready') return after;
+    if (parked === undefined) return { tenantId, status: 'blocked', reason: "the tenant object's parked changes could not be read" };
+    if (parked > 0) return { tenantId, status: 'blocked', reason: parkedReason(parked) };
+    return after;
+  }
+
   /**
    * Flip a tenant on (gated, `refusal`) or off (draining, then off once the directory holds every
    * write the object made first). Answers the tenant's row as it stands after the call.
@@ -807,7 +835,7 @@ export class DirectoryCutover {
       // Asked before the transaction (an RPC cannot be inside it). A change parks only from a batch,
       // and a batch for this tenant holds outbox rows until it is acknowledged, which the gate refuses.
       const parked = await this.options.sender.parked(owner);
-      if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: its object holds ${parked} parked change(s)`);
+      if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: ${parkedReason(parked)}`);
       this.options.transaction(() => {
         const refused = this.refusal(tenantId);
         if (refused) throw conflict(`directory cutover refused for ${tenantId}: ${refused}`);

@@ -78,12 +78,34 @@ describe('directory cut-over (K-68 step 3e)', () => {
     expect(await mirror.cutOverTenantDirectory(ulid(), 'on', 'staff:test')).toEqual({ refused: expect.stringMatching(/DIRECTORY_CUTOVER/) });
   });
 
+  it('reports readiness without changing the tenant flag on either side', async () => {
+    const { directory, world } = await verified();
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    const before = await directory.directoryCutoverStatus({ tenantId: world.t });
+    expect(await registry.tenantCutover(world.t)).toBeNull();
+    expect(await directory.directoryCutoverPreflight(world.t)).toEqual({ tenantId: world.t, status: 'ready', reason: null });
+    expect(await directory.directoryCutoverStatus({ tenantId: world.t })).toEqual(before);
+    expect(await registry.tenantCutover(world.t)).toBeNull();
+
+    await runInDurableObject(tenantObject(world.t), (_i, state) =>
+      state.storage.sql.exec(
+        'INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, ?, ?, ?, ?)',
+        '_substrat_roles', 'fixture', 1, '{}', 'cannot apply yet', NOW,
+      ),
+    );
+    expect(await directory.directoryCutoverPreflight(world.t)).toEqual({ tenantId: world.t, status: 'blocked', reason: 'its object holds 1 parked change(s)' });
+    expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({ refused: expect.stringContaining('its object holds 1 parked change(s)') });
+    expect(await directory.directoryCutoverStatus({ tenantId: world.t })).toEqual(before);
+    expect(await registry.tenantCutover(world.t)).toBeNull();
+  });
+
   it('a verified tenant reads from and writes first to its own object, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified();
     expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, inFlight: 0 });
 
     expect(await flip(directory, world.t, 'on')).toMatchObject({ state: 'on', recorded: true, changedBy: 'staff:test' });
     expect(await registryStub(env.DIRECTORY_REGISTRY).tenantCutover(world.t)).toMatchObject({ state: 'on' });
+    expect(await directory.directoryCutoverPreflight(world.t)).toEqual({ tenantId: world.t, status: 'on', reason: null });
 
     // A write: judged and written in the object first, then in the directory with its admin row.
     const audit = auditOf(world.t, 'agent');
@@ -178,6 +200,9 @@ describe('directory cut-over (K-68 step 3e)', () => {
     const status = await directory.directoryMirrorStatus();
     if (!status.enabled) throw new Error('the dual-write is off');
     expect(status.tables.every((t) => t.since < checkedAt)).toBe(true);
+    expect(await directory.directoryCutoverPreflight(world.t)).toMatchObject({
+      status: 'blocked', reason: 'the last comparison of this tenant did not compare _substrat_connect_links; compare again',
+    });
     expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({
       refused: expect.stringMatching(/did not compare _substrat_connect_links; compare again$/),
     });
