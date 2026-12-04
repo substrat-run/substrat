@@ -1233,7 +1233,12 @@ nothing failed to read, the read model never refused a call the directory dispat
 stayed wrong more than five minutes (D-77) after the directory's answer for it changed. The same
 judge reads the workerd parity check (`packages/adapter-cloudflare/test/peer-read-model.test.ts`,
 `K-72 peer parity`), which stages what a live window cannot be told to contain: a warm and a cold
-cache, a promote, a moved binding, a suspended caller and a suspended tenant. In production the
+cache, a promote, a moved binding, a suspended caller and a suspended tenant. A second check
+(`test/peer-parity-todo-notes.test.ts`) runs the same judge over a legitimate pair: `todo` and
+`notes`, whose `substrat.calls` name each other, pushed and installed in one tenant through the
+host's admin calls, and called both ways through the router's own peer handler with the caller its
+dispatch set. `compare` keeps no empty read in memory, so it cannot show the 60 s an isolate under
+`on` holds a refusal after access is restored; that delay is a late answer, never a late revoke. In production the
 lines exist only while the router runs `compare`, and they are collected read-only:
 
 ```sh

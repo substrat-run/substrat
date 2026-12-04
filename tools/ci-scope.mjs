@@ -454,6 +454,13 @@ export const READS = [
     paths: /^apps\/router\/src\//,
     suite: 'packages/adapter-cloudflare/test/hostname-lifecycle.test.ts',
   },
+  // K-72's peer parity runs on the one in-repo pair that declares peer calls, reading each
+  // demo's `substrat.calls`: a change to either declaration re-judges it.
+  {
+    reader: '@substrat-run/adapter-cloudflare',
+    paths: /^demos\/(todo|notes)\/package\.json$/,
+    suite: 'packages/adapter-cloudflare/test/peer-parity-todo-notes.test.ts',
+  },
   // Holds the scope DO to one write-counted SQL handle; the adapter's own suite runs in
   // workerd and cannot read a source file. The kernel does not depend on the adapter.
   {
