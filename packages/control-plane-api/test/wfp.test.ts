@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { assetHash } from '@substrat-run/contracts';
+import { assetHash, ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT } from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
@@ -30,6 +30,7 @@ async function metadataOf(
     brokerTelemetryDataset?: string;
     brokerDeliveryLakeStream?: string;
     brokerDeliveryLakeApps?: ReadonlySet<string>;
+    issuerMailBroker?: { app: string; service: string };
     purgeDue?: 'event';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
@@ -51,6 +52,7 @@ async function metadataOf(
     ...(extra.brokerTelemetryDataset !== undefined ? { brokerTelemetryDataset: extra.brokerTelemetryDataset } : {}),
     ...(extra.brokerDeliveryLakeStream !== undefined ? { brokerDeliveryLakeStream: extra.brokerDeliveryLakeStream } : {}),
     ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
+    ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
@@ -117,6 +119,27 @@ describe('createWfpUploader — secret injection', () => {
 });
 
 describe('createWfpUploader — version identity (#1242)', () => {
+  it('only gives the selected broker-equipped issuer a service binding pinned to its registry app', async () => {
+    const config = { app: 'acme/auth-server', service: 'control-plane-test' };
+    const issuerBinding = async (slug: string, supplyBroker: boolean, enabled: boolean) => {
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, supplyBroker, bindings: [...bundle.bindings, ...scopeWorkBindings(slug, 'live')] },
+        ...(enabled ? { issuerMailBroker: config } : {}),
+      });
+      return (meta.bindings as { name: string }[]).filter((b) => b.name === ISSUER_MAIL_BROKER_BINDING);
+    };
+    expect(await issuerBinding(config.app, true, true)).toEqual([{
+      type: 'service',
+      name: ISSUER_MAIL_BROKER_BINDING,
+      service: config.service,
+      entrypoint: ISSUER_MAIL_BROKER_ENTRYPOINT,
+      props: { app: config.app },
+    }]);
+    expect(await issuerBinding(config.app, true, false)).toEqual([]);
+    expect(await issuerBinding(config.app, false, true)).toEqual([]);
+    expect(await issuerBinding('other/auth-server', true, true)).toEqual([]);
+  });
+
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {
     const meta = await metadataOf({}, { bundle: { ...bundle, versionId: '01JVERSIONID0000000000TEST' } });
     expect(meta['bindings']).toContainEqual({

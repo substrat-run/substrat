@@ -322,6 +322,12 @@ whitespace, whose copies are the alarm's while the global switch stays unset
   `retained`, `skipped` or `failed`). They read back at `GET /tenant-due/evidence` with the coverage
   readings, and never add to `reserve`.
 
+For a single isolated scope, set `SCOPE_COPY_OWNER_PROBE` to its exact `<tenantId>:<scopeId>`
+pair with tenant-wide ownership unset for that tenant. The directory hands over only that
+scope's copy changes. The alarm claims expired moves and retries eligible copies within the same
+pair. Look for its `scopeId` and `moveId` in the copy receipt logs to distinguish the test from
+any earlier tenant-level receipts. Clear the setting to return the work to the reserve pass.
+
 So "which path delivered" is a read of the completion verdicts: `copy-alarm` `done` is the alarm's
 wipe, and `copy-pass` `done` is the pass's. A runner that looked and left the copy (`skipped`, say
 while its source was still live) or threw (`failed`) delivered nothing, whichever came first; one that
@@ -419,7 +425,11 @@ the sweep's. So after a promote, with nothing woken to read it:
   the settled installs by that same path, `before` for one with no receipt for the version found in
   the window read (settled before `since`, after `until`, or past a `truncated` read's cap). A
   receipt is filed under the version it names, never the one its scope runs now, so a version's row
-  holds only work done for it. `until` bounds the receipts and not the scope rows, which are always
+  holds only work done for it. `observedReceiptPaths` counts installs with any receipt from each
+  path in the window. One install can count under several paths; repeated receipts on one path
+  count once. For a wake-only pilot, use `observedReceiptPaths.pass` to see reserve work even if
+  a later wake wrote the latest receipt. A truncated read or a response without this field cannot
+  establish that the pass did no work. `until` bounds the receipts and not the scope rows, which are always
   read as they stand; `version` returns one row. A window that ends before it starts is refused. The
   receipts are read from the directory, which keeps the admin log whole, newest first and at most
   10 000 rows; past that it says `truncated`. A vertical installed in at most 10 tenants is read one

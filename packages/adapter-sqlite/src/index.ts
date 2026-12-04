@@ -1159,7 +1159,7 @@ import {
 import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type RedeemedUploadLink, type UploadLinkRedeemInput, type UploadTarget } from '@substrat-run/kernel';
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, COPY_EXPIRED_SQL, COPY_EXPIRED_FOR_TENANT_SQL, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -12533,11 +12533,9 @@ export class SqliteScopeHost implements ScopeHost {
         return renewed ? { renewedAt, leaseUntil } : null;
       },
       claimExpiredScopeScriptCopies: async (_actor, input) => {
-        const limit = assertRowLimit('limit', input.limit);
+        const query = expiredScopeCopiesQuery(input, assertRowLimit('limit', input.limit));
         return this.directory.transaction(() => {
-          const due = (input.tenantId !== undefined
-            ? this.directory.prepare(COPY_EXPIRED_FOR_TENANT_SQL).all(input.now, input.tenantId, limit)
-            : this.directory.prepare(COPY_EXPIRED_SQL).all(input.now, limit)) as
+          const due = this.directory.prepare(query.sql).all(...query.params) as
             { tenant_id: string; scope_id: string; script_ref: string; move_id: string }[];
           const claimed: ScopeScriptCopyRow[] = [];
           for (const r of due) {

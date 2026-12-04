@@ -134,6 +134,11 @@ export const reconcileParityReading = z.object({
       /** Installs with a receipt naming this version in the window, by the path that wrote their latest one. */
       receipts: byPath,
       /**
+       * Installs with any receipt from each path for this version in the window. An install can count
+       * under more than one path. Omitted by older control planes.
+       */
+      observedReceiptPaths: byPath.optional(),
+      /**
        * The settled installs by the path of their latest receipt for this version in the window. `before`:
        * no receipt for this version was found in the window read — settled before `since`, after
        * `until` (the scope rows are read as they stand), or past a `truncated` read's cap.

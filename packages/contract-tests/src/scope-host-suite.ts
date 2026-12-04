@@ -7013,6 +7013,24 @@ export function scopeHostContractSuite(
       expect((await claim(t2)).map((c) => c.moveId)).toContain(moveB);
     });
 
+    it('can claim an expired copy only in the tenant and scope named for the probe', async () => {
+      const [a, sibling, foreign] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+      for (const [tenant, scope] of [[t1, a], [t1, sibling], [t2, foreign]] as const) {
+        await host.provisionScope(staff, { tenantId: tenant, scopeId: scope });
+        await host.admin.recordScopeScriptCopy(staff, tenant, scope, 'probe-copy', ulid(), { role: 'source', leaseMs: 1 });
+      }
+      const input = {
+        now: new Date(Date.now() + 1_000).toISOString(), leaseUntil: new Date(Date.now() + 60_000).toISOString(),
+        owner: 'probe', limit: 1,
+      };
+      await expect(host.admin.claimExpiredScopeScriptCopies(staff, { ...input, scopeId: a })).rejects.toThrow('requires the tenant');
+      expect(await host.admin.claimExpiredScopeScriptCopies(staff, { ...input, tenantId: t2, scopeId: a })).toEqual([]);
+      for (const [tenant, scope] of [[t1, a], [t1, sibling], [t2, foreign]] as const) {
+        expect(await host.admin.claimExpiredScopeScriptCopies(staff, { ...input, tenantId: tenant, scopeId: scope }))
+          .toEqual([expect.objectContaining({ tenantId: tenant, scopeId: scope })]);
+      }
+    });
+
     it('keeps a pending preview copy alive once, without reviving a settled move', async () => {
       const s = scopeId.parse(ulid());
       const old = new Date(Date.now() - 60_000).toISOString();

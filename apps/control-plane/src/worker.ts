@@ -17,6 +17,7 @@ import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSa
  * Deploy: `pnpm --filter @substrat-run/control-plane deploy` (builds the console,
  * then `wrangler deploy`; needs Workers Paid for DO SQLite + a D1 for the roster).
  */
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
@@ -49,6 +50,8 @@ import {
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
   SEND_EMAIL_KIND,
+  verticalSlug,
+  type IssuerMailBrokerCallsBinding,
   CONNECT_PROVIDER_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
@@ -123,6 +126,7 @@ import {
   defineTenantDueWorkDO,
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
+  scopeCopyProbeOf,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -284,6 +288,7 @@ import {
   type PlatformRuntime,
   type DoNamespaceReader,
   platformScopeStoresFor,
+  type PlatformScopeStoreDispatch,
   scopeStoresOf,
   unrouteScope,
   unreachablePlatformScopeStores,
@@ -848,6 +853,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * pairs; live implies shadow. Unset or `off` (the default): none.
    */
   DELIVERY_BROKER_LIVE?: string;
+  /** One exact registered issuer app. Its scheduled fallback uses the same serialized drain. */
+  AUTH_SERVER_MAIL_BROKER_APP?: string;
+  /** This environment's control-plane Worker service name. Unset keeps issuer mail on drain. */
+  AUTH_SERVER_MAIL_BROKER_SERVICE?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
@@ -1105,6 +1114,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * kept 90 days and read by staff at `GET /tenant-due/evidence`. Unset or empty, nothing changes.
    */
   SCOPE_COPY_OWNER_TENANTS?: string;
+  /** One `tenantId:scopeId` pair for a copy probe. The scheduled pass is still its fallback. */
+  SCOPE_COPY_OWNER_PROBE?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
    * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
@@ -1424,6 +1435,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset ⇒ a reserved store call is refused.
    */
   STORE_PLATFORM_KEY?: string;
+  /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
+  STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
   /**
    * The control plane's `sign` flag (RFC wire-signing §5, step 2): `on` puts a `call` envelope
    * beside the legacy header on every call this worker makes to a deployment
@@ -1539,6 +1552,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
 
@@ -1637,9 +1651,8 @@ function storeEnsurerOptionsOf(env: Env) {
 function storeReleasesFor(env: Env) {
   const bucket = env.STORE_RELEASES;
   const options = storeEnsurerOptionsOf(env);
-  const dispatch = env.DISPATCH;
-  const platformKey = env.STORE_PLATFORM_KEY;
-  if (!bucket || !options || !dispatch || !platformKey) return undefined;
+  const dispatch = platformStoreDispatchFor(env);
+  if (!bucket || !options || !dispatch) return undefined;
   return {
     bytes: {
       get: async (key: string) => {
@@ -1665,12 +1678,7 @@ function storeReleasesFor(env: Env) {
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
-      callPlatformScopeStoreAt(
-        { platformKey, fetch: (scriptName, request) => dispatch.get(scriptName).fetch(request) },
-        target,
-        operation,
-        input,
-      ),
+      callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
 }
 /** `STORE_REBUILD_SETTLE_MINUTES` as the rebuild's settle window, or nothing for the default. */
@@ -3042,18 +3050,26 @@ export function storeStorageReaderFor(
   };
 }
 
+type PlatformStoreEnv = Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY' | 'STORE_PLATFORM_ENVELOPE_V2_SCRIPT'>;
+
+function platformStoreDispatchFor(env: PlatformStoreEnv): PlatformScopeStoreDispatch | undefined {
+  const { DISPATCH: namespace, STORE_PLATFORM_KEY: platformKey } = env;
+  if (!namespace || !platformKey) return undefined;
+  return {
+    platformKey,
+    envelopeV2Script: env.STORE_PLATFORM_ENVELOPE_V2_SCRIPT?.trim() || undefined,
+    fetch: (scriptName, request) => namespace.get(scriptName).fetch(request),
+  };
+}
+
 /**
  * This control plane's caller for the store scripts (#2207). Without the route or the key it is
  * one that refuses every call (503), never an absent one: absent means a co-located host, and a
  * hosted control plane that skipped its stores would back up, wipe and erase without them.
  */
-export function platformStoresFor(env: Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY'>): PlatformScopeStores {
-  return env.DISPATCH && env.STORE_PLATFORM_KEY
-    ? platformScopeStoresFor({
-        platformKey: env.STORE_PLATFORM_KEY,
-        fetch: (scriptName, request) => env.DISPATCH!.get(scriptName).fetch(request),
-      })
-    : unreachablePlatformScopeStores();
+export function platformStoresFor(env: PlatformStoreEnv): PlatformScopeStores {
+  const dispatch = platformStoreDispatchFor(env);
+  return dispatch ? platformScopeStoresFor(dispatch) : unreachablePlatformScopeStores();
 }
 
 type StoreReadAdmin = Pick<HostAdmin, 'verticalServing' | 'versionManifest' | 'verticalScopeStores'>;
@@ -3304,11 +3320,15 @@ async function recordCopyReceipt(
 
 /** The receipt for a handoff the tenant's object acknowledged: whether it started the row, held it, or found it overdue. */
 async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: readonly TenantDueItem[], check: TenantDueCheck): Promise<void> {
-  const copies = items.filter((item) => item.kind === 'copies');
-  if (copies.length === 0 || !scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId)) return;
+  const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
+  const probe = scopeCopyProbeOf(env);
+  const copies = items.filter((item) => item.kind === 'copies' && (named || (probe?.tenantId === tenantId && probe.unit === item.unit)));
+  if (copies.length === 0) return;
   const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
   const dueAt = Math.min(...copies.map((item) => item.dueAt));
+  const probedScope = probe && copies.some((item) => item.unit === probe.unit) ? probe.scopeId : undefined;
   await recordCopyReceipt(env, 'handoff', tenantId, verdict, dueAt, {
+    ...(probedScope ? { scopeId: probedScope } : {}),
     dueAt: new Date(dueAt).toISOString(), started: check.started, held: check.held, overdue: check.overdue,
   });
 }
@@ -3319,9 +3339,10 @@ async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: reado
  */
 function copyReceiptObserver(env: Env, path: 'alarm' | 'pass'): ScopeCopyObserver | undefined {
   const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
-  if (named.size === 0) return undefined;
+  const probe = scopeCopyProbeOf(env);
+  if (named.size === 0 && !probe) return undefined;
   return async (copy, outcome: ScopeCopyOutcome) => {
-    if (!named.has(copy.tenantId)) return;
+    if (!named.has(copy.tenantId) && !(probe?.tenantId === copy.tenantId && probe.scopeId === copy.scopeId)) return;
     await recordCopyReceipt(env, path, copy.tenantId, outcome, null, {
       scopeId: copy.scopeId, scriptRef: copy.scriptRef, moveId: copy.moveId, role: copy.role, ledgerState: copy.state,
     });
@@ -3355,8 +3376,10 @@ async function checkTenantCopyAlarms(env: Env): Promise<void> {
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
-  // A tenant's copies: every tenant's under SCOPE_COPY_OWNER=tenant, or a named tenant's (#3540).
-  owned: (env, kind, tenant) => (kind === 'copies' ? scopeCopyOwnedByTenant(env, tenant) : tenantOwnsDueWork(env, kind)),
+  // The run checks the exact unit before a copy claim, including after a setting change.
+  owned: (env, kind, tenant) => kind === 'copies'
+    ? scopeCopyOwnedByTenant(env, tenant) || scopeCopyProbeOf(env)?.tenantId === tenant
+    : tenantOwnsDueWork(env, kind),
   // #3540's copy probe: a named tenant's object acknowledges each copy handoff with a receipt.
   onEnsured: recordCopyHandoffReceipt,
   // After the arm, the adapter's default: K-69's note-first order and its cadence are still the owner's.
@@ -3401,11 +3424,14 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     if (row.kind === 'copies') {
       const resolveRef = resolveVerticalRefFor(env);
       if (!resolveRef) return 'done';
+      const probe = scopeCopyProbeOf(env);
+      const scoped = probe?.tenantId === tenant && probe.unit === row.unit ? probe.scopeId : undefined;
+      if (!scoped && (row.unit !== tenant || !scopeCopyOwnedByTenant(env, tenant))) return 'done';
       const onCopy = copyReceiptObserver(env, 'alarm');
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t, ...(onCopy ? { onCopy } : {}) });
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t, scopeId: scoped, onCopy });
       if (result.failed) return 'retry';
       const checkedAt = Date.now();
-      const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
+      const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString(), scoped);
       if (next === null) return 'done';
       const nextAt = Date.parse(next);
       // An eligible copy can still be live or unrouted. Poll such rows at the old sweep cadence.
@@ -3556,7 +3582,7 @@ export async function reapRetainedScope(
 
 /** Each declared store's size, for the storage gauge (#2207). Refuses as the fence does. */
 export async function declaredStoreSizes(
-  env: Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY'>,
+  env: PlatformStoreEnv,
   admin: StoreReadAdmin,
   scope: Scope,
   drivers: readonly StoreDriverRegistration[] = STORE_DRIVERS,
@@ -3800,6 +3826,8 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
+    | 'AUTH_SERVER_MAIL_BROKER_APP'
+    | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
     | 'PLATFORM_DRAIN_KICK'
     | 'SUBSTRAT_OUTBOX_STREAM'
     | 'DISPATCH'
@@ -3807,7 +3835,7 @@ export function deliveryOfScope(
   >,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; issuerMail?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
@@ -3815,10 +3843,46 @@ export function deliveryOfScope(
   const mode = switches.modeFor(rec.tenantId, rec.vertical);
   if (mode === 'off') return { mode };
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
+  if (isIssuerMailBrokerApp(env, rec.vertical)) {
+    return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
+      ? { mode, issuerMail: true }
+      : { mode: 'shadow', ...named };
+  }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
   return switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { mode, ...named, lake: true } : { mode, ...named };
+}
+
+type IssuerMailBrokerEnv = Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP' | 'AUTH_SERVER_MAIL_BROKER_SERVICE' | 'PLATFORM_DRAIN_KICK'>;
+
+function isIssuerMailBrokerApp(env: Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP'>, app: string | null): boolean {
+  return app !== null && (app === env.AUTH_SERVER_MAIL_BROKER_APP?.trim() || app.split('/').at(-1) === 'auth-server');
+}
+
+function issuerMailBrokerFor(env: IssuerMailBrokerEnv): { app: string; service: string } | undefined {
+  const app = verticalSlug.safeParse(env.AUTH_SERVER_MAIL_BROKER_APP?.trim());
+  const service = env.AUTH_SERVER_MAIL_BROKER_SERVICE?.trim();
+  if (!app.success || !service || !/^[a-z0-9][a-z0-9-]*$/.test(service) || !env.PLATFORM_DRAIN_KICK) return undefined;
+  return { app: app.data, service };
+}
+
+/** Only the uploader gives a selected app this service, with its app pinned in binding props. */
+export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements IssuerMailBrokerCallsBinding {
+  async kick(rawTenantId: string, rawScopeId: string): Promise<'driven' | 'not-live'> {
+    const app = issuerMailBrokerFor(this.env)?.app;
+    if (!app || (this.ctx.props as { app?: unknown } | undefined)?.app !== app) return 'not-live';
+    const t = tenantId.safeParse(rawTenantId);
+    const s = scopeId.safeParse(rawScopeId);
+    if (!t.success || !s.success) return 'not-live';
+    const rec = await hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
+    if (rec?.tenantId !== t.data || rec.id !== s.data || rec.vertical !== app || !deliveryOfScope(this.env, rec).issuerMail) {
+      return 'not-live';
+    }
+    const kicked = await kickPlatformDrain(this.env, { tenantId: t.data, scopeId: s.data }, ['intents', BROKER_KICK]);
+    if (kicked === 'lost' || kicked === 'unwired') throw new Error('the issuer mail drain could not take the broker kick');
+    return 'driven';
+  }
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
@@ -4064,13 +4128,23 @@ async function drainOneScope(
     byBroker?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
+    /** A scheduled reserve pass delegates the selected issuer to the same runner as the kicks. */
+    issuerMailReserve?: true;
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
 ): Promise<ScopeDrainReport & { attempted: string[] }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
-  const target = await drainTarget(opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s)), resolveVerticalForScope);
+  const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // Keep the reserve and broker on one per-scope runner. The app setting stays in place
+  // when cutting back, so an outstanding live kick cannot race an inline reserve send.
+  if (opts?.issuerMailReserve && env.PLATFORM_DRAIN_KICK && env.AUTH_SERVER_MAIL_BROKER_APP &&
+      record?.vertical === env.AUTH_SERVER_MAIL_BROKER_APP.trim() && isPrimaryScope(record)) {
+    const kicked = await kickPlatformDrain(env, { tenantId: t, scopeId: s });
+    return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], ...(kicked === 'lost' ? { unreachable: true } : {}) };
+  }
+  const target = await drainTarget(record, resolveVerticalForScope);
   if ('report' in target) return { ...target.report, attempted: [] };
   const { rec, vertical, client } = target;
   // #3530 step 6: read only for a scope that is not an install, so an install's drain reads what it did.
@@ -4209,6 +4283,7 @@ async function drainOneScope(
       ...(opts?.holdFrom !== undefined ? { holdFrom: opts.holdFrom } : {}),
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
+      ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       attempted,
     },
   );
@@ -4291,6 +4366,7 @@ interface DirectorySplitDirectory {
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
+  directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -4487,7 +4563,7 @@ export default {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
-        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS });
+        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
         intentCheck?.add(r);
         return r;
       });
@@ -5246,7 +5322,7 @@ export default {
         ...(delivery.lake ? { brokerLake: true as const } : {}),
       };
       // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
-      if (kick.broker && broker !== 'live') return c.json({ ...report, wake, broker: 'declined' });
+      if (kick.broker && (broker !== 'live' || delivery.issuerMail)) return c.json({ ...report, wake, broker: 'declined' });
       // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
       // lake is the broker's here; otherwise the event is the drain's again (`declined`), as it is for a
       // control plane from before A6, which never says `shipping`. A drain object out of reach is a 503
@@ -5951,6 +6027,14 @@ export default {
       const after = c.req.query('after') ?? undefined;
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(await directorySplit(c.env).directoryCutoverParity({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }));
+    });
+    app.get('/api/directory-split/cutover/:tenantId/preflight', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const tenant = tenantId.safeParse(c.req.param('tenantId'));
+      if (!tenant.success) return refuse('validation_failed', 'tenantId must be a tenant id');
+      return c.json(await directorySplit(c.env).directoryCutoverPreflight(tenant.data));
     });
     app.post('/api/directory-split/cutover/:tenantId', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
