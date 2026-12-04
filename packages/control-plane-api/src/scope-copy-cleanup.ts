@@ -135,9 +135,10 @@ async function retryEligibleCopy(
  * `tenantId` retries only that tenant's, for the tenant's own alarm.
  */
 export async function retryScopeScriptCopies(
-  input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId, onCopy?: ScopeCopyObserver,
+  input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId, onCopy?: ScopeCopyObserver, scopeId?: ScopeId,
 ): Promise<{ tried: number; done: number; failed: number }> {
-  const copies = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, ...(tenantId ? { tenantId } : {}) });
+  if (scopeId !== undefined && tenantId === undefined) throw new TypeError('a scope copy retry requires the tenant');
+  const copies = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, tenantId, scopeId });
   let done = 0;
   let failed = 0;
   for (const copy of copies) {
@@ -179,7 +180,7 @@ export async function retryScopeScriptCopies(
  * again. Until then erasure and reap answer retry-later, as they do for any pending move.
  */
 export async function settleExpiredScopeScriptCopies(
-  input: ScopeCopyCleanup, opts: { now?: Date; limit?: number; tenantId?: TenantId; onCopy?: ScopeCopyObserver } = {},
+  input: ScopeCopyCleanup, opts: { now?: Date; limit?: number; tenantId?: TenantId; scopeId?: ScopeId; onCopy?: ScopeCopyObserver } = {},
 ): Promise<{ claimed: number; settled: number; failed: number }> {
   const now = opts.now ?? new Date();
   const owner = `sweep:${ulid()}`;
@@ -188,8 +189,9 @@ export async function settleExpiredScopeScriptCopies(
     leaseUntil: new Date(now.getTime() + SCOPE_COPY_LEASE_MS).toISOString(),
     owner,
     limit: opts.limit ?? 50,
-    // K-69 (#3650): a tenant's own alarm claims only its own entries.
-    ...(opts.tenantId ? { tenantId: opts.tenantId } : {}),
+    // K-69 (#3650): a tenant's own alarm claims only its own entries, optionally in one scope.
+    tenantId: opts.tenantId,
+    scopeId: opts.scopeId,
   });
   let settled = 0;
   let failed = 0;
@@ -235,14 +237,15 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): P
 }
 
 /**
- * The copy ledger's crashed moves first, then eligible source wipes. An owner runs only its tenant.
+ * The copy ledger's crashed moves first, then eligible source wipes. An owner runs only its tenant,
+ * or a single scope of that tenant for the copy probe.
  * `onCopy` hears what became of each copy looked at (#3540's receipts).
  */
 export async function sweepScopeScriptCopies(
-  input: ScopeCopyCleanup, opts: { tenantId?: TenantId; onCopy?: ScopeCopyObserver } = {},
+  input: ScopeCopyCleanup, opts: { tenantId?: TenantId; scopeId?: ScopeId; onCopy?: ScopeCopyObserver } = {},
 ): Promise<{ expired: number; retried: number; failed: number }> {
   const expired = await settleExpiredScopeScriptCopies(input, opts);
-  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy);
+  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy, opts.scopeId);
   return { expired: expired.claimed, retried: retried.tried, failed: expired.failed + retried.failed };
 }
 

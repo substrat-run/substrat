@@ -567,7 +567,7 @@ describe('K-69 tenant due work', () => {
     }
   });
 
-  describe('the copy probe: SCOPE_COPY_OWNER_TENANTS (#3540)', () => {
+  describe('the tenant and scoped copy probes (#3540)', () => {
     const DAY_MS = 86_400_000;
     const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
     const index = () => {
@@ -673,6 +673,59 @@ describe('K-69 tenant due work', () => {
       ]));
       expect(kept).toHaveLength(2);
       expect(kept.find((r) => r.source === 'copy-alarm')!.lastAt).toBeLessThan(passAt);
+    });
+
+    it('hands off and clears one named scope before the pass, leaving its sibling and other tenants to the pass', async () => {
+      const selected = await provision(false);
+      const s = scopeId.parse(ulid());
+      await selected.h.provisionScope(actor, { tenantId: selected.t, scopeId: s });
+      await selected.h.admin.activateScope(actor, selected.t, s);
+      const sibling = { ...selected, s };
+      const foreign = await provision(false);
+      const { wipes, DISPATCH } = wipeRecorder();
+      const bindings = { SCOPE_COPY_OWNER_PROBE: `${selected.t}:${selected.s}`, PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const handoffs = await moveAway(bindings, [selected, sibling, foreign]);
+      expect(handoffs.get(selected.t)).toEqual([expect.objectContaining({ kind: 'copies', unit: `scope:${selected.s}` })]);
+      expect(handoffs.has(foreign.t)).toBe(false);
+
+      // A stale broader row and a stale sibling row may still be queued after a setting change.
+      await fire(selected.t, [
+        ...handoffs.get(selected.t)!,
+        { kind: 'copies', unit: selected.t, dueAt: Date.now() },
+        { kind: 'copies', unit: `scope:${s}`, dueAt: Date.now() },
+      ], bindings);
+      expect(await sourceState(selected)).toBe('done');
+      expect(await sourceState(sibling)).toBe('eligible');
+      expect(await sourceState(foreign)).toBe('eligible');
+      expect(wipes).toEqual([{ ref: 'copy-source', scopeId: selected.s }]);
+      expect(await runInDurableObject(ownerOf(selected.t), (_instance, state) => state.storage.getAlarm())).toBeNull();
+
+      await pass(bindings);
+      expect(await sourceState(sibling)).toBe('done');
+      expect(await sourceState(foreign)).toBe('done');
+      expect(await receipts([selected.t, foreign.t])).toEqual(expect.arrayContaining([
+        expect.objectContaining({ source: 'copy-handoff', tenantId: selected.t, verdict: 'started' }),
+        expect.objectContaining({ source: 'copy-alarm', tenantId: selected.t, verdict: 'done', times: 1 }),
+      ]));
+      expect(await receipts([selected.t, foreign.t])).toHaveLength(2);
+    });
+
+    it('drops the scoped alarm after rollback and leaves the copy for the reserve', async () => {
+      const selected = await provision(false);
+      const { wipes, DISPATCH } = wipeRecorder();
+      const bindings = { SCOPE_COPY_OWNER_PROBE: `${selected.t}:${selected.s}`, PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const handoffs = await moveAway(bindings, [selected]);
+      await runInDurableObject(ownerOf(selected.t), async (_instance, state) => {
+        const enabled = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+        await enabled.ensure(selected.t, handoffs.get(selected.t)!);
+        const rolledBack = new TenantDueWorkDO(state, { ...env, ...bindings, SCOPE_COPY_OWNER_PROBE: '' } as never);
+        await rolledBack.alarm();
+        expect(await state.storage.getAlarm()).toBeNull();
+      });
+      expect(await sourceState(selected)).toBe('eligible');
+      expect(wipes).toEqual([]);
+      await pass({ ...bindings, SCOPE_COPY_OWNER_PROBE: '' });
+      expect(await sourceState(selected)).toBe('done');
     });
 
     it("lets the pass settle a named tenant's copy its alarm could not, and says which path did", async () => {
