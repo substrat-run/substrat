@@ -239,7 +239,23 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   browser client resumes only once the live route maps something it can send (a query parameter)
   onto the header, and `@substrat-run/elements` sends it on reconnect.
 - **Envelope checks in the supervisor.** The supervisor forwards calls as the scope object takes
-  them. Checking the signed envelope (K-58) at the supervisor is a later step.
+  them. One path is checked at the supervisor, `switched` and off by default (#3466): a message
+  another app's broker relays here through the router (K-74). With `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`
+  set to `on`, the relay door does not believe what the platform entry verified, since the script's
+  isolate still runs the app's code: it hands the router's two wire headers and the exact body
+  (`SignedRelayProof`) to the supervisor of the scope the body names (`relaySigned`, through the
+  host's `relaySignedLocal`). The supervisor verifies the router's signature itself
+  (`admitSignedRelay`), with the router's keys and the deployment's audience from its own env, and
+  admits only a version 2 envelope (K-66) naming exactly its pinned tenant, its app and its own
+  scope, with the body's tenant, target and caller the signed lines. The envelope names no
+  environment and the router relays between production installs only, so a supervisor serving a
+  named environment refuses; today's scope supervisor has no record of its environment and serves
+  production. Every refusal it can see is made before the nonce is spent, and the nonce is spent in
+  the supervisor's own storage (the kernel's nonce tables beside the marker table, never the
+  facet's), so a replay is refused. Admitted, the message goes to the broker of the (tenant, app)
+  the supervisor serves, the one the door reaches today; the facet is not called. A refusal is
+  final for the sender (`forbidden`); a scope no platform call has pinned yet throws, so the sender
+  retries. Every other path, the control plane's calls included, is still forwarded unchecked.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

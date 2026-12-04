@@ -73,6 +73,15 @@ export {
   type BrokerScopeRead,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
+// #3466: the signed identity a supervisor checks before it takes a relayed message, off by default.
+export {
+  admitSignedRelay,
+  supervisorRouterKeys,
+  SupervisorIdentityFault,
+  type SupervisorRelayRefusal,
+  type SupervisorRelayVerdict,
+  type SupervisorServes,
+} from './supervisor-identity.js';
 export { ControlPlaneDO } from './control-plane-do.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.

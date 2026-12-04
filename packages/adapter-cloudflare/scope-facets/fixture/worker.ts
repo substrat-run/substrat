@@ -4,6 +4,7 @@
  * `ScratchDO` is a plain object whose storage the fence tests fill by hand.
  */
 import { DurableObject } from 'cloudflare:workers';
+import type { RelayAnswer, RelayEnvelope } from '@substrat-run/contracts';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
@@ -90,6 +91,48 @@ export const FacetSweeperDO = defineScopeSweeperDO<FixtureEnv>({
   intervalMs: 3_600_000,
   host: (env) => platformHost(env.PLATFORM_SCOPE),
 });
+
+/**
+ * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`): the switch
+ * on, the router's public key and its own audience, as an upload would give the script. Its broker
+ * records what it is handed, so the suite sees exactly what an admitted relay delivered. The key pair
+ * is minted by the suite's config for each run; nothing here is a key.
+ */
+export interface SignedRelayEnv extends FixtureEnv {
+  SIGNED_RELAY_SCOPE: DurableObjectNamespace;
+  SIGNED_RELAY_BROKER: DurableObjectNamespace;
+  /** The router's public key for this run (raw Ed25519, base64url), minted by the config. */
+  SIGNED_RELAY_ROUTER_PUBLIC: string;
+  /** Its private key, which the suite signs with as the router would. */
+  SIGNED_RELAY_ROUTER_PRIVATE: string;
+}
+
+/** The deployment's own dispatch name, which every admitted envelope's `aud` names. */
+export const SIGNED_RELAY_AUDIENCE = 'dispatch-facets-platform-signed';
+
+export class SignedRelayScopeDO extends PlatformScopeDO {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv) {
+    super(ctx, {
+      ...env,
+      FACET_BROKER: env.SIGNED_RELAY_BROKER,
+      SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
+      SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
+      SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
+    } as FixtureEnv);
+  }
+}
+
+/** The broker an admitted relay reaches: it keeps each envelope and accepts it. */
+export class SignedRelayBrokerDO extends defineDeliveryBrokerDO() {
+  override async acceptRelayed(envelope: RelayEnvelope): Promise<RelayAnswer> {
+    await this.ctx.storage.put(`relayed:${envelope.message.id}`, envelope);
+    return { outcome: 'accepted', duplicate: false };
+  }
+
+  async relayed(): Promise<RelayEnvelope[]> {
+    return [...(await this.ctx.storage.list<RelayEnvelope>({ prefix: 'relayed:' })).values()];
+  }
+}
 
 /** No routes: the suite reaches the scope through the host, the way the platform does. */
 export default {};

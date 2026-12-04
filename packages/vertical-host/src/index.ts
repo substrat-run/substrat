@@ -234,6 +234,10 @@ import {
   type SubjectReadPage,
   type SubjectReadRequest,
   BROKER_RELAY_PATH,
+  SUPERVISOR_SIGNED_RELAY_VAR,
+  signedRelayProofOf,
+  supervisorSignedRelayOn,
+  type SignedRelayProof,
   DELIVERY_COMPARISON_PATH,
   PLATFORM_BROKER_BINDING,
   BROKER_DEAD_LETTERS_PATH,
@@ -275,6 +279,12 @@ export interface VerticalScopeHost {
   redactSubjectLocal?(scopeId: ScopeId, subjectId: string): Promise<SubjectRedactionCounts>;
   /** One page of what a scope in this deployment holds about one data subject (D-74). Writes nothing. */
   readSubjectLocal?(scopeId: ScopeId, subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage>;
+  /**
+   * #3466: hand a relayed message, as the door received it, to the supervisor of the scope the router
+   * resolved, which verifies the router's signature itself before its broker takes it. Only the
+   * relay door calls it, and only while `SUBSTRAT_SUPERVISOR_SIGNED_RELAY` is `on`.
+   */
+  relaySignedLocal?(scopeId: ScopeId, proof: SignedRelayProof): Promise<RelayAnswer>;
   provisionScopeLocal(input: {
     tenantId: TenantId;
     scopeId: ScopeId;
@@ -2807,6 +2817,30 @@ export function mountPlatformSurface<Env extends object>(
   // the caller from its dispatch and resolved this instance; a version 2 envelope the entry verified
   // must name the same app and scope, or nothing is taken (K-66). With no broker, 404: `no-broker`.
   app.post(BROKER_RELAY_PATH, async (c) => {
+    // #3466 (broker RFC §6.2): with the switch on, the scope's supervisor is what checks the envelope.
+    // The door believes nothing here: it reads the target scope off the body only to address that
+    // supervisor, and hands it the two wire headers and the exact body, which it verifies itself
+    // against the instance it serves. A call carrying no envelope is refused here, finally.
+    if (supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_RELAY_VAR])) {
+      const text = await c.req.text();
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
+      }
+      const addressed = relayEnvelope.parse(json);
+      const proof = signedRelayProofOf(c.req.raw.headers, text);
+      if (!proof) {
+        console.warn(JSON.stringify({ host: 'broker-relay-unsigned-refused', tenantId: addressed.tenantId, caller: addressed.caller.app }));
+        return externalJson(c, relayAnswer.parse({ outcome: 'refused', reason: 'forbidden', message: 'a relay to a supervised scope is signed by the router' }));
+      }
+      const host = deps.hostFor(c.env);
+      if (!host.relaySignedLocal) {
+        return refuseStatus(c, 501, 'this deployment cannot hand a relay to a scope supervisor (#3466) — redeploy it');
+      }
+      return externalJson(c, relayAnswer.parse(await host.relaySignedLocal(addressed.target.scopeId, proof)));
+    }
     const envelope = relayEnvelope.parse(await c.req.json());
     const signed = wireVerifiedCallerOf(c.req.raw);
     if (signed && (signed.callerApp !== envelope.caller.app || signed.callerScope !== envelope.caller.scopeId || signed.actor !== 'app')) {

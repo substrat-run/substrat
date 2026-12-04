@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
@@ -1684,6 +1684,8 @@ interface ScopeStubRpc {
   scopeTypeHere(): Promise<string>;
   /** RFC wire-signing §4: spend a signed call's nonce here (`claimWireNonceLocal`). */
   claimWireNonce(nonce: string, until: number): Promise<boolean>;
+  /** #3466: a relayed message's proof, verified and taken by a scope's supervisor (`relaySignedLocal`). */
+  relaySigned(proof: SignedRelayProof): Promise<RelayAnswer>;
   /** The applied-migration count if this call applied any, else null (nothing changed). */
   migrate(): Promise<number | null>;
   /**
@@ -5361,6 +5363,17 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async claimWireNonceLocal(_tenantId: TenantId, scopeId: ScopeId, nonce: string, until: number): Promise<boolean> {
     return this.scopeStub(scopeId).claimWireNonce(nonce, until);
+  }
+
+  /**
+   * #3466 (broker RFC §6.2): hand a relayed message to the supervisor of the scope the router
+   * resolved, as the door received it. The supervisor verifies the router's signature itself and
+   * holds it to the instance it serves before its broker takes the message (`relaySigned`). A scope
+   * served by the scope class as an object has no such method, so the call fails, and the sending
+   * broker retries: the switch that sends relays here belongs only on a supervised deployment.
+   */
+  async relaySignedLocal(scopeId: ScopeId, proof: SignedRelayProof): Promise<RelayAnswer> {
+    return this.scopeStub(scopeId).relaySigned(proof);
   }
 
   /**

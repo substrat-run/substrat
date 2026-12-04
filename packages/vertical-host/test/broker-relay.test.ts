@@ -6,8 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
-import { PLATFORM_SECRET_HEADER, scopeId, tenantId, type RelayEnvelope } from '@substrat-run/contracts';
-import { recordWireVerifiedCaller } from '@substrat-run/contracts/wire-signing';
+import { PLATFORM_SECRET_HEADER, scopeId, tenantId, type RelayEnvelope, type SignedRelayProof } from '@substrat-run/contracts';
+import { recordWireVerifiedCaller, WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 
@@ -85,5 +85,56 @@ describe('/internal/broker-relay (K-74, #3469)', () => {
     expect(taken).toHaveLength(0);
     expect((await send(e, { verified: { callerApp: e.caller.app, callerScope: e.caller.scopeId } })).status).toBe(200);
     expect(taken).toHaveLength(1);
+  });
+});
+
+describe('/internal/broker-relay with the supervisor switch on (#3466)', () => {
+  type SwitchedEnv = Env & { SUBSTRAT_SUPERVISOR_SIGNED_RELAY: string };
+  const switched = () => {
+    const handed: { scopeId: string; proof: SignedRelayProof }[] = [];
+    const brokered: RelayEnvelope[] = [];
+    const app = new Hono<{ Bindings: SwitchedEnv }>();
+    mountPlatformSurface<SwitchedEnv>(app, {
+      platformSecret: (env) => env.PLATFORM_SECRET,
+      hostFor: () =>
+        ({
+          relaySignedLocal: async (scope: string, proof: SignedRelayProof) => {
+            handed.push({ scopeId: scope, proof });
+            return { outcome: 'accepted', duplicate: false };
+          },
+        }) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'admin',
+      deliveryBroker: () => ({ acceptRelayed: async (e: RelayEnvelope) => (brokered.push(e), { outcome: 'accepted', duplicate: false }) }),
+    });
+    const send = (text: string, wire: Record<string, string>) =>
+      app.request(
+        new Request('http://vertical/internal/broker-relay', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: SECRET, ...wire },
+          body: text,
+        }),
+        undefined,
+        { ...ENV, SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on' },
+      );
+    return { send, handed, brokered };
+  };
+
+  it("hands the wire headers and the exact body to the target scope's supervisor, never to the broker", async () => {
+    const { send, handed, brokered } = switched();
+    const e = envelope();
+    const text = JSON.stringify(e, null, 1);
+    const res = await send(text, { [WIRE_ENVELOPE_HEADER]: 'the-envelope', [WIRE_SIGNATURE_HEADER]: 'the-signature' });
+    expect(await res.json()).toEqual({ outcome: 'accepted', duplicate: false });
+    expect(handed).toEqual([{ scopeId: e.target.scopeId, proof: { envelope: 'the-envelope', signature: 'the-signature', body: text } }]);
+    expect(brokered).toEqual([]);
+  });
+
+  it('refuses a relay carrying no envelope, finally, and hands nothing on', async () => {
+    const { send, handed, brokered } = switched();
+    const res = await send(JSON.stringify(envelope()), { [WIRE_SIGNATURE_HEADER]: 'the-signature' });
+    expect(await res.json()).toMatchObject({ outcome: 'refused', reason: 'forbidden' });
+    expect(handed).toEqual([]);
+    expect(brokered).toEqual([]);
   });
 });
