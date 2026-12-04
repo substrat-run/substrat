@@ -149,8 +149,14 @@ export function deliveryBrokerSwitchesOf(env: {
  */
 export const BROKER_LIVE_HOLD_MS = 10 * 60_000;
 
-/** The name a broker's kick adds to what the drain object is asked for (`KickWants`). */
+/** A broker's intent kick (`KickWants`). Kept distinct from the broker's lake request. */
 export const BROKER_KICK = 'broker';
+export const BROKER_LAKE_KICK = 'broker-lake';
+
+/** The coalescer unions wants. A broker request can lift only its own phase's hold. */
+export function brokerAskedFor(wants: ReadonlySet<string> | null, phase: 'intents' | 'events'): boolean {
+  return wants?.has(phase === 'intents' ? BROKER_KICK : BROKER_LAKE_KICK) === true;
+}
 
 /**
  * The hold a drain of a live tenant's scope runs with, or undefined when it holds nothing: the
