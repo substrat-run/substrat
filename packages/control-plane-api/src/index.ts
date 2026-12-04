@@ -126,7 +126,7 @@ export {
 export { sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
   assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
-  settleExpiredScopeScriptCopies, sweepScopeScriptCopies,
+  settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
 export {
   BIRTH_WINDOW_MS, backfillScopeScriptCopies, type CopyBackfillPage,

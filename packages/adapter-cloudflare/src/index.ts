@@ -125,7 +125,10 @@ export {
 } from './connection-sweep-do.js';
 export {
   defineTenantDueWorkDO,
+  scopeCopyOwnedByTenant,
+  scopeCopyOwnerTenants,
   tenantDueWorkName,
+  type ScopeCopyOwnerEnv,
   type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,

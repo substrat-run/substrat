@@ -121,6 +121,8 @@ import {
   defineKickCoalescerDO,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
+  scopeCopyOwnedByTenant,
+  scopeCopyOwnerTenants,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -156,6 +158,8 @@ import {
   createControlPlaneApi,
   erasePersonAtScope,
   sweepScopeScriptCopies,
+  type ScopeCopyObserver,
+  type ScopeCopyOutcome,
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
@@ -1078,7 +1082,22 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   TENANT_DUE_INDEX_NOTES?: string;
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' runs every tenant's copy cleanup from its tenant's alarm, and the pass
+   * only hands it over (`checkTenantCopyAlarms`) instead of sweeping the ledger itself.
+   */
   SCOPE_COPY_OWNER?: string;
+  /**
+   * K-69 (#3540), the copy alarm's probe: tenant ids, separated by commas or whitespace, whose copy
+   * cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset (`scopeCopyOwnedByTenant`).
+   * The directory hands only these tenants' copies to their objects, and those objects run only
+   * their copies. The pass's own sweep is unchanged and still runs over every tenant, these
+   * included, as their fallback. For these tenants alone, each handoff the object acknowledged and
+   * each copy the alarm or the pass looked at leaves a receipt: a `scopeCopyReceipt` log line, and
+   * where `TENANT_DUE_INDEX` is bound an evidence record (`copy-handoff`, `copy-alarm`, `copy-pass`)
+   * kept 90 days and read by staff at `GET /tenant-due/evidence`. Unset or empty, nothing changes.
+   */
+  SCOPE_COPY_OWNER_TENANTS?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
    * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
@@ -3240,6 +3259,68 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
   if (failures) throw new Error(`Could not arm reap alarms for ${failures} tenants`);
 }
 
+/**
+ * #3540's copy probe: where each receipt for a tenant `SCOPE_COPY_OWNER_TENANTS` names is kept. The
+ * three sources are apart from the coverage reading's sites (`copies` among them), and their count
+ * keys (the outcomes) are none of the coverage verdicts, so the evidence read's `reserve` sum never
+ * includes them.
+ */
+const COPY_RECEIPT_SOURCE = { handoff: 'copy-handoff', alarm: 'copy-alarm', pass: 'copy-pass' } as const;
+type CopyReceiptPath = keyof typeof COPY_RECEIPT_SOURCE;
+
+/**
+ * One receipt of the copy probe: a log line with the detail, and, where the index is bound, an evidence
+ * record (one count, and the tenant named with the verdict, its first and latest time that day).
+ * Written for a tenant `SCOPE_COPY_OWNER_TENANTS` names only, whatever `SCOPE_COPY_OWNER` says, so
+ * the receipts stay bounded to the probe. A record that fails is logged and never fails the run.
+ */
+async function recordCopyReceipt(
+  env: Env,
+  path: CopyReceiptPath,
+  tenantId: string,
+  verdict: string,
+  dueAt: number | null,
+  detail: Record<string, unknown>,
+): Promise<void> {
+  const at = Date.now();
+  console.log(JSON.stringify({ scopeCopyReceipt: path, tenantId, verdict, at: new Date(at).toISOString(), ...detail }));
+  const ns = env.TENANT_DUE_INDEX;
+  if (!ns) return;
+  const index = ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+  await recordTenantDueEvidence(index, {
+    at,
+    source: COPY_RECEIPT_SOURCE[path],
+    counts: { [verdict]: 1 },
+    named: [{ tenantId, verdict, dueAt, indexedAt: null }],
+  });
+}
+
+/** The receipt for a handoff the tenant's object acknowledged: whether it started the row, held it, or found it overdue. */
+async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: readonly TenantDueItem[], check: TenantDueCheck): Promise<void> {
+  const copies = items.filter((item) => item.kind === 'copies');
+  if (copies.length === 0 || !scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId)) return;
+  const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
+  const dueAt = Math.min(...copies.map((item) => item.dueAt));
+  await recordCopyReceipt(env, 'handoff', tenantId, verdict, dueAt, {
+    dueAt: new Date(dueAt).toISOString(), started: check.started, held: check.held, overdue: check.overdue,
+  });
+}
+
+/**
+ * The receipt observer for one runner's copy sweep, or undefined when no tenant is named, so a sweep
+ * with the probe unset runs exactly as before. It writes receipts for named tenants' copies only.
+ */
+function copyReceiptObserver(env: Env, path: 'alarm' | 'pass'): ScopeCopyObserver | undefined {
+  const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
+  if (named.size === 0) return undefined;
+  return async (copy, outcome: ScopeCopyOutcome) => {
+    if (!named.has(copy.tenantId)) return;
+    await recordCopyReceipt(env, path, copy.tenantId, outcome, null, {
+      scopeId: copy.scopeId, scriptRef: copy.scriptRef, moveId: copy.moveId, role: copy.role, ledgerState: copy.state,
+    });
+  };
+}
+
 const copyDueDirectory = (env: Env) =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as
     Pick<ControlPlaneDO, 'listDueScopeCopyTenants' | 'nextScopeCopyDue'>;
@@ -3267,7 +3348,10 @@ async function checkTenantCopyAlarms(env: Env): Promise<void> {
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
-  owned: tenantOwnsDueWork,
+  // A tenant's copies: every tenant's under SCOPE_COPY_OWNER=tenant, or a named tenant's (#3540).
+  owned: (env, kind, tenant) => (kind === 'copies' ? scopeCopyOwnedByTenant(env, tenant) : tenantOwnsDueWork(env, kind)),
+  // #3540's copy probe: a named tenant's object acknowledges each copy handoff with a receipt.
+  onEnsured: recordCopyHandoffReceipt,
   // After the arm, the adapter's default: K-69's note-first order and its cadence are still the owner's.
   index: tenantDueIndexFor,
   async run(env, tenant, row) {
@@ -3310,7 +3394,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     if (row.kind === 'copies') {
       const resolveRef = resolveVerticalRefFor(env);
       if (!resolveRef) return 'done';
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t });
+      const onCopy = copyReceiptObserver(env, 'alarm');
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t, ...(onCopy ? { onCopy } : {}) });
       if (result.failed) return 'retry';
       const checkedAt = Date.now();
       const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
@@ -4343,7 +4428,10 @@ export default {
         if (tenantOwnsDueWork(env, 'copies')) {
           await checkTenantCopyAlarms(env).catch((err) => console.error('scope-copy alarm check failed', err));
         } else {
-          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef });
+          // Every tenant, those SCOPE_COPY_OWNER_TENANTS names included: the pass is their fallback,
+          // and its receipt says when it settled one of their copies instead of their alarm (#3540).
+          const onCopy = copyReceiptObserver(env, 'pass');
+          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef }, onCopy ? { onCopy } : {});
           if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
         }
       }
