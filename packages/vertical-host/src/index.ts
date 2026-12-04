@@ -2841,7 +2841,19 @@ export function mountPlatformSurface<Env extends object>(
       if (!host.relaySignedLocal) {
         return refuseStatus(c, 501, 'this deployment cannot hand a relay to a scope supervisor (#3466) — redeploy it');
       }
-      return externalJson(c, relayAnswer.parse(await host.relaySignedLocal(addressed.target.scopeId, proof)));
+      // A final refusal comes back as an answer (`refused/forbidden`), never as a throw. A throw is
+      // a relay the supervisor did not settle: the switch off there, no tenant pinned yet, no version
+      // 2 signature, a full nonce store, no keys, or its broker not answering. Across the Durable
+      // Object hop only its message survives, so it is classified here: a 503, which the sending
+      // broker retries, never the 400 an unclassified throw would get.
+      let answer: unknown;
+      try {
+        answer = await host.relaySignedLocal(addressed.target.scopeId, proof);
+      } catch (err) {
+        console.warn(JSON.stringify({ host: 'broker-relay-supervisor-unsettled', tenantId: addressed.tenantId, error: messageOf(err) }));
+        return refuseStatus(c, 503, 'the scope supervisor did not take this relay yet (#3466); retry');
+      }
+      return externalJson(c, relayAnswer.parse(answer));
     }
     const envelope = relayEnvelope.parse(await c.req.json());
     const signed = wireVerifiedCallerOf(c.req.raw);

@@ -257,7 +257,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   never a deployment's own `deliveryBroker`. The facet is not called. A signed envelope naming
   another instance is refused, finally (`forbidden`). A relay with no signature, or only a version
   1 one, says the router does not sign version 2 for this deployment yet, so it is refused for now
-  (a 503 at the door, a throw at the supervisor) and the sending broker keeps it and retries, as it
+  (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
   signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them. Every other
   path, the control plane's calls included, is still forwarded unchecked.

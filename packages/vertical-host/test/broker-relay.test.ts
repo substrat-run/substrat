@@ -90,7 +90,7 @@ describe('/internal/broker-relay (K-74, #3469)', () => {
 
 describe('/internal/broker-relay with the supervisor switch on (#3466)', () => {
   type SwitchedEnv = Env & { SUBSTRAT_SUPERVISOR_SIGNED_RELAY: string };
-  const switched = () => {
+  const switched = (supervisor?: () => Promise<unknown>) => {
     const handed: { scopeId: string; proof: SignedRelayProof }[] = [];
     const brokered: RelayEnvelope[] = [];
     const app = new Hono<{ Bindings: SwitchedEnv }>();
@@ -100,7 +100,7 @@ describe('/internal/broker-relay with the supervisor switch on (#3466)', () => {
         ({
           relaySignedLocal: async (scope: string, proof: SignedRelayProof) => {
             handed.push({ scopeId: scope, proof });
-            return { outcome: 'accepted', duplicate: false };
+            return supervisor ? supervisor() : { outcome: 'accepted', duplicate: false };
           },
         }) as unknown as VerticalScopeHost,
       roles: [],
@@ -127,6 +127,15 @@ describe('/internal/broker-relay with the supervisor switch on (#3466)', () => {
     const res = await send(text, { [WIRE_ENVELOPE_HEADER]: 'the-envelope', [WIRE_SIGNATURE_HEADER]: 'the-signature' });
     expect(await res.json()).toEqual({ outcome: 'accepted', duplicate: false });
     expect(handed).toEqual([{ scopeId: e.target.scopeId, proof: { envelope: 'the-envelope', signature: 'the-signature', body: text } }]);
+    expect(brokered).toEqual([]);
+  });
+
+  it("answers a supervisor's throw with a 503 the sender retries, never an unclassified 400", async () => {
+    // Across the Durable Object hop only the message survives, as here: a plain Error.
+    const { send, brokered } = switched(() => Promise.reject(new Error('scope supervisor: a relay refused for now: it carries no version 2 router signature')));
+    const res = await send(JSON.stringify(envelope()), { [WIRE_ENVELOPE_HEADER]: 'a-v1-envelope', [WIRE_SIGNATURE_HEADER]: 'the-signature' });
+    expect(res.status).toBe(503);
+    expect(res.headers.get('content-type')).toMatch(/application\/problem\+json/);
     expect(brokered).toEqual([]);
   });
 
