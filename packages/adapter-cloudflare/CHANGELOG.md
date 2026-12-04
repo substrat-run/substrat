@@ -1,5 +1,19 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.236.0
+
+### Minor Changes
+
+- aa83d58: The delivery broker's queue can be read: what it still owes each receiver, each receiver's pause or slow-down and when it ends, and the oldest waiting messages with why each waits (due, retry, ordering, paused, slowed, expired). The tenant's owner or admin sees each message's content, the platform's staff do not. The dashboard shows it on an app's Data › Delivery page, above the dead letter.
+- da38438: The delivery broker can run as a facet behind a supervisor that holds its alarm and the platform's bindings (`defineDeliveryBrokerSupervisorDO`, `defineDeliveryBrokerFacet`); used by no deployment, and the broker class as an object refuses storage a supervisor served.
+
+### Patch Changes
+
+- 572cde1: Await the tenant alarm handoff after committing a scope-copy ledger change when `SCOPE_COPY_OWNER=tenant`, so the directory RPC stays open until the tenant has accepted the work. The scheduled handoff still picks up work if the immediate handoff fails.
+- Updated dependencies [aa83d58]
+  - @substrat-run/contracts@0.230.0
+  - @substrat-run/kernel@0.236.0
+
 ## 0.235.0
 
 ### Minor Changes
