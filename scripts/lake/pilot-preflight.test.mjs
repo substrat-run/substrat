@@ -1,7 +1,7 @@
 // #3472: the rules the broker-to-lake pilot's preflight judges a tenant and app by (`pilot-preflight.mjs`).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DELIVERY_LAKE_BINDING, bindingsOf, judgePreflight, parseBindings, pickScope, preflightExitCode, ulidTime } from './pilot-preflight.mjs';
+import { DELIVERY_LAKE_BINDING, bindingsOf, judgePreflight, lakeRemedy, parseBindings, pickScope, preflightExitCode, ulidTime } from './pilot-preflight.mjs';
 
 const WEEK = 7 * 86_400_000;
 const STREAM_SINCE = '2026-12-03T17:48:46.000Z';
@@ -21,7 +21,7 @@ const scopeRow = (over = {}) => ({
   errors: [],
   ...over,
 });
-const comparison = (events, intents = 0) => ({ truncated: false, event: { compared: events }, intent: { compared: intents } });
+const comparison = (events, intents = 0, scopeId = INSTALL) => ({ truncated: false, filter: { scopeId }, event: { compared: events }, intent: { compared: intents } });
 
 /** The pilot pair as production read it before the lake switch: live, lake on the drain, served before the stream. */
 const today = () => ({
@@ -91,13 +91,14 @@ test('the quietest primary scope is chosen, and a busy one is owed a quieter cho
   const input = today();
   input.readiness.scopes.push(scopeRow({ scopeId: 'scope-busy' }));
   input.records['scope-busy'] = { servingRef: 'acme-app', verticalVersionId: OLD_VERSION };
-  input.comparisons['scope-busy'] = comparison(5000);
+  input.comparisons['scope-busy'] = comparison(5000, 0, 'scope-busy');
   assert.equal(pickScope({ ...input }).chosen.row.scopeId, INSTALL);
   const busy = judgePreflight({ ...input, scopeId: 'scope-busy' });
   assert.equal(busy.facts.scopeId, 'scope-busy');
   assert.equal(itemOf(busy, 'quiet').state, 'owed');
-  // A truncated or missing comparison is never read as quiet.
+  // A truncated comparison, or one that does not echo the scope asked for (an unfiltered, older read), is never read as quiet.
   assert.equal(itemOf(judgePreflight({ ...input, comparisons: { [INSTALL]: { ...comparison(0), truncated: true } } }), 'quiet').state, 'unread');
+  assert.equal(itemOf(judgePreflight({ ...input, comparisons: { [INSTALL]: { ...comparison(0), filter: {} } } }), 'quiet').state, 'unread');
 });
 
 test('an event type the serving version does not declare is owed; no primary scope at all is owed', () => {
@@ -125,4 +126,13 @@ test("precondition 5's jq output is read: one object per line when bound, an emp
   assert.equal(parseBindings(JSON.stringify({ result: [{ name: 'SCOPE', type: 'durable_object_namespace' }] })).length, 1);
   assert.equal(parseBindings('not json'), undefined);
   assert.equal(parseBindings('{"errors":[]}'), undefined);
+});
+
+test('a lake the switch already names, but the deployment cannot ship from the drain object, is not sent back to the switch', () => {
+  const input = today();
+  input.readiness.scopes[0].configured.lake = { path: 'drain', why: 'lake-not-shipped-from-drain-object' };
+  const says = itemOf(judgePreflight(input), 'lake').says;
+  assert.match(says, /deployment configuration, not the switch/);
+  assert.doesNotMatch(says, /DELIVERY_BROKER_LAKE/);
+  assert.match(lakeRemedy('pushed-before-broker', 'x'), /serve the app again/);
 });

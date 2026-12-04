@@ -94,8 +94,11 @@ export function parseBindings(text) {
   return out;
 }
 
-function quietOf(comparison, windowMs) {
+function quietOf(comparison, windowMs, scopeId) {
   if (!comparison || typeof comparison !== 'object' || comparison.truncated === true) return undefined;
+  // A comparison that does not echo the scope asked for applied no filter (a broker from before the
+  // filtered read): its counts are the whole app's, not this scope's.
+  if (comparison.filter?.scopeId !== scopeId) return undefined;
   const events = Number(comparison.event?.compared);
   const intents = Number(comparison.intent?.compared);
   if (!Number.isFinite(events)) return undefined;
@@ -112,7 +115,7 @@ export function pickScope({ readiness, records = {}, comparisons = {}, windowMs,
   const rows = Array.isArray(readiness?.scopes) ? readiness.scopes : [];
   const candidates = rows.filter((r) => (scopeId ? r.scopeId === scopeId : r.primary === true && r.status === 'active'));
   const ranked = candidates
-    .map((row) => ({ row, record: records[row.scopeId], quiet: quietOf(comparisons[row.scopeId], windowMs) }))
+    .map((row) => ({ row, record: records[row.scopeId], quiet: quietOf(comparisons[row.scopeId], windowMs, row.scopeId) }))
     .sort((a, b) => {
       if (!a.quiet !== !b.quiet) return a.quiet ? -1 : 1;
       if (!a.quiet) return 0;
@@ -172,7 +175,7 @@ export function judgePreflight({ tenantId, app, readiness, records, comparisons,
 
   const lake = row.configured?.lake;
   if (lake?.path === 'broker') item('lake', 'met', 'owner', `the scope's lake is the broker's`);
-  else item('lake', 'owed', 'owner', `the scope's lake is the ${lake?.path ?? 'unknown'} path${lake?.why ? ` (${lake.why})` : ''}: add ${lit} to DELIVERY_BROKER_LAKE`);
+  else item('lake', 'owed', 'owner', `the scope's lake is the ${lake?.path ?? 'unknown'} path${lake?.why ? ` (${lake.why})` : ''}: ${lakeRemedy(lake?.why, lit)}`);
 
   const sinceMs = streamSince === undefined ? undefined : Date.parse(streamSince);
   if (Array.isArray(bindings)) {
@@ -201,6 +204,30 @@ export function judgePreflight({ tenantId, app, readiness, records, comparisons,
 
   const outcome = items.some((i) => i.state === 'owed') ? 'owed' : items.some((i) => i.state === 'unread') ? 'unread' : 'ready';
   return { outcome, facts, items, steps: stepsOf(items) };
+}
+
+/**
+ * What moves the scope's lake to the broker, by the readiness read's reason
+ * (`apps/control-plane/src/delivery-retirement-readiness.ts`, `DrainReason`). Only
+ * `lake-not-switched` is the lake switch; the others are another switch, a serve or the deployment.
+ */
+export function lakeRemedy(why, lit) {
+  switch (why) {
+    case 'lake-not-switched':
+      return `add ${lit} to DELIVERY_BROKER_LAKE`;
+    case 'lake-not-shipped-from-drain-object':
+      return 'the switch is set, but this control-plane deployment cannot ship a scope\'s lake from its drain object: its deployment configuration, not the switch';
+    case 'not-switched':
+    case 'shadow-only':
+      return 'follows the live switch above';
+    case 'pushed-before-broker':
+    case 'no-platform-broker':
+      return 'serve the app again after a release that supplies the platform broker';
+    case 'hands-off-nothing':
+      return 'this scope hands off nothing (not an install): choose a primary scope';
+    default:
+      return `the readiness read's reason ${why ?? '(none)'} decides; see delivery-retirement-readiness.ts`;
+  }
 }
 
 /** The owed and unread items as the order they are taken in: switches, serve, then the reads. */

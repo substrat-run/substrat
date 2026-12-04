@@ -116,8 +116,9 @@ if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(tenantArg)) {
   if (tenantId === undefined) usage(`no tenant has the slug '${tenantArg}'${errors.length ? ` (${errors.join('; ')})` : ''}`);
 }
 
-const readiness = await attempt('the readiness read', () => staffGet('/delivery-broker/retirement-readiness', { tenantId, app, limit: '25' }));
 const scopeArg = flag('scope');
+// A named scope is asked for by id, so one past the read's first 25 still resolves.
+const readiness = await attempt('the readiness read', () => staffGet('/delivery-broker/retirement-readiness', { tenantId, app, ...(scopeArg ? { scopeId: scopeArg } : { limit: '25' }) }));
 const primary = (readiness?.scopes ?? []).filter((s) => (scopeArg ? s.scopeId === scopeArg : s.primary === true && s.status === 'active'));
 const since = new Date(Date.now() - windowMs).toISOString();
 const records = {};
