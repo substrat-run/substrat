@@ -44,6 +44,17 @@ everything that changes production (a switch, a serve, the event itself) is an o
 All of these hold before the controlled event (section 4). The checker verifies the ones marked ✓; the rest are confirmed
 by the owner, who records the answer in the pilot's issue.
 
+`node scripts/lake-pilot-preflight.mjs --tenant <id or team slug> --app <team>/<slug>` reads the ones
+the staff session can see before any event exists. It picks the quietest primary scope of the install, and names its
+`servingRef` and serving version. It reports the broker's mode and whose the scope's intents and lake are, judges whether
+the serving script can carry the delivery-events binding, and lists the steps still owed, each marked with who owes it.
+Its rules are `scripts/lake/pilot-preflight.mjs`, tested beside the checker's by `pnpm test:lake-pilot`. It reads no
+secrets file and no Cloudflare credential, so precondition 5 stays the owner's read. Pass that read's output with
+`--bindings <file>`. Without it, a serving version uploaded before production carried the stream setting is reported
+as owing a serve, and a later one as unread. Pass `--event-type <type>` to check the controlled event against the
+serving version's declared events. It writes nothing and switches nothing; exit 0 means ready, 1 a step is owed, 2 a
+read is missing.
+
 1. **The release.** `0.234.0` (`@substrat-run/kernel` and `@substrat-run/control-plane-api`,
    3 December 2026, Version PR #3839), the first to carry #3830's pilot configuration
    (`.changeset/delivery-lake-single-app.md`), or any later one. Its deploy puts that configuration
