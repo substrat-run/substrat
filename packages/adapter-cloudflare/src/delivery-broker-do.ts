@@ -78,6 +78,7 @@ import {
   type BrokerMessage,
   type BrokerRelayOptions,
   type BrokerTiming,
+  type BrokerQueue,
   type DeadLetter,
   type DeliveryPass,
   type DeliveryPolicyInput,
@@ -186,6 +187,11 @@ export interface DeliveryBrokerRelayRpc {
 /** The broker's dead letter, over RPC: read, resend, discard. */
 export interface DeliveryBrokerDeadLetterRpc {
   deadLetters(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<DeadLetter[]>;
+  /**
+   * #3877: the queue still owed: each receiver's share and pause, and the pending deliveries oldest
+   * first. Not `queue`: workerd reserves that name for a Queues consumer and never exposes it over RPC.
+   */
+  deliveryQueue(opts?: { receiver?: string; limit?: number; content?: boolean }): Promise<BrokerQueue>;
   resend(messageId: string, receiver?: string): Promise<number>;
   discard(messageId: string, receiver?: string): Promise<number>;
 }
@@ -354,6 +360,10 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
 
     async deadLetters(opts: { receiver?: string; limit?: number; content?: boolean } = {}): Promise<DeadLetter[]> {
       return this.store.deadLetters(opts, now());
+    }
+
+    async deliveryQueue(opts: { receiver?: string; limit?: number; content?: boolean } = {}): Promise<BrokerQueue> {
+      return this.store.queue(opts, now());
     }
 
     async resend(messageId: string, receiver?: string): Promise<number> {

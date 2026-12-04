@@ -38,6 +38,8 @@ import type {
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
   BrokerDeadLettersQuery,
+  BrokerQueuePage,
+  BrokerQueueQuery,
   LifecycleFlowInput,
   LifecycleFlowResult,
   OperationSeriesInput,
@@ -2698,6 +2700,22 @@ export class TenantNarrowedControlPlane {
     if (query.limit !== undefined) q.set('limit', String(query.limit));
     try {
       return await this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/dead-letters?${q}`);
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * The app's delivery-broker queue (#3877), with each waiting message's content: this credential is
+   * the tenant's own. Null when the app runs no broker. The caller checks the dead-letter permission first.
+   */
+  async brokerQueue(scopeId: ScopeId, query: BrokerQueueQuery = {}): Promise<BrokerQueuePage | null> {
+    const q = new URLSearchParams();
+    if (query.receiver !== undefined) q.set('receiver', query.receiver);
+    if (query.limit !== undefined) q.set('limit', String(query.limit));
+    try {
+      return await this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/broker/queue?${q}`);
     } catch (err) {
       if (err instanceof ControlPlaneError && err.status === 404) return null;
       throw err;

@@ -427,6 +427,85 @@ export interface BrokerStats {
 }
 
 /**
+ * #3877: why a pending delivery is not being sent at this moment, in the order `due` decides it:
+ * - `expired`: past the sender's time to live; the next pass moves it to dead letter.
+ * - `paused`: its receiver's breaker is open; after the pause one probe goes.
+ * - `slowed`: its receiver asked to be sent less (429, `Retry-After`); nothing was spent.
+ * - `ordering`: an earlier message with its key is still owed at this receiver (pending or dead).
+ * - `retry`: it failed and waits out its backoff.
+ * - `scheduled`: never tried yet, and not yet due (a held message, or one just accepted).
+ * - `due`: the next pass sends it.
+ */
+export type QueuedWait = 'expired' | 'paused' | 'slowed' | 'ordering' | 'retry' | 'scheduled' | 'due';
+
+/** #3877: one delivery the broker still owes a receiver, as the queue view lists it. */
+export interface QueuedDelivery {
+  messageId: string;
+  receiver: string;
+  kind: BrokerMessageKind;
+  type: string;
+  tenantId: string;
+  scopeId: string;
+  committedAt: string;
+  /** The sender's ordering key, or null. */
+  key: string | null;
+  /** Attempts already spent on it at this receiver. */
+  attempts: number;
+  /** Epoch ms the broker accepted the message. */
+  receivedAt: number;
+  wait: QueuedWait;
+  /**
+   * Epoch ms it can next be attempted: its own next attempt or its receiver's pause, whichever ends
+   * later. Null while it waits on its lane's head (`ordering`) or is past its time to live.
+   */
+  nextAt: number | null;
+  /** The receiver's HTTP status on the last failure, when it gave one. */
+  lastStatus: number | null;
+  traceId: string | null;
+  invocationId: string | null;
+  /** Epoch ms the sender's time to live ends, or null when it declared none. */
+  ttlEndsAt: number | null;
+  repeatSafe: boolean;
+  /** Content: the receiver's error text about the last attempt. Only when content was asked for. */
+  lastError?: string | null;
+  /** Content: the message's row, screened against erasures. Only when content was asked for. */
+  body?: string;
+}
+
+/** #3877: one receiver's queue at the broker. */
+export interface ReceiverQueue {
+  receiver: string;
+  /** Deliveries it is still owed. */
+  pending: number;
+  /** Of those, the ones that failed at least once and will be tried again. */
+  retrying: number;
+  /** Deliveries in dead letter for it, inside their retention. */
+  dead: number;
+  /** Epoch ms the oldest message it is still owed arrived, or null when it is owed none. */
+  oldestAt: number | null;
+  /** `paused` while its breaker is open, `slowed` while it asked to be sent less, else `open`. */
+  state: 'open' | 'paused' | 'slowed';
+  /** Epoch ms the pause or slow-down ends, or null when it is open. */
+  blockedUntil: number | null;
+  /** Failures in a row counting toward a pause. */
+  failures: number;
+}
+
+/** #3877: the broker's queue, as `BrokerStore.queue` reads it. */
+export interface BrokerQueue {
+  stats: BrokerStats;
+  /** Messages accepted while the broker had no receiver: owed to whichever receiver it gets. */
+  held: number;
+  /** One per receiver the broker has, or still owes something, or holds a pause for. */
+  receivers: ReceiverQueue[];
+  /** The pending deliveries, oldest message first, at most the read's limit. */
+  deliveries: QueuedDelivery[];
+}
+
+/** #3877: how many pending deliveries one queue read lists by default. */
+export const BROKER_QUEUE_DEFAULT_LIMIT = 50;
+
+/**
  * Told the outcome of each attempt in a pass (#3474, `BrokerTelemetry.passObserver`), after the
  * store recorded it. It must not throw.
  */
@@ -1093,6 +1172,103 @@ export class BrokerStore {
       pausedReceivers: Number(row?.paused ?? 0),
       deadLetters: Number(row?.dead ?? 0),
     };
+  }
+
+  /**
+   * #3877: the queue as a person reads it: `stats`, each receiver's share of it and its pause, and the
+   * pending deliveries oldest first (of one receiver, when `receiver` is given), each with why it is
+   * waiting. `content` adds each delivery's body, screened against erasures as a dead letter's is, and
+   * the receiver's last error; without it neither leaves the store. Reads only: nothing moves.
+   */
+  queue(opts: { receiver?: string; limit?: number; content?: boolean }, now: number): BrokerQueue {
+    const only = opts.receiver ?? null;
+    const counted = this.sql.all<{ receiver: string; pending: number; retrying: number; dead: number; oldest: number | null }>(
+      `SELECT d.receiver,
+              SUM(CASE WHEN d.state = 'pending' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN d.state = 'pending' AND d.attempts > 0 THEN 1 ELSE 0 END) AS retrying,
+              SUM(CASE WHEN d.state = 'dead' AND d.dead_at > ? THEN 1 ELSE 0 END) AS dead,
+              MIN(CASE WHEN d.state = 'pending' THEN m.received_at END) AS oldest
+         FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+        WHERE d.state IN ${OPEN} AND (? IS NULL OR d.receiver = ?)
+        GROUP BY d.receiver`,
+      now - this.timing.deadLetterRetentionMs,
+      only,
+      only,
+    );
+    const breakers = this.sql.all<{ receiver: string; failures: number; open: number; blocked_until: number | null }>(
+      'SELECT receiver, failures, open, blocked_until FROM broker_receivers WHERE (? IS NULL OR receiver = ?)',
+      only,
+      only,
+    );
+    const names = new Set<string>([...this.policies.keys()].filter((n) => only === null || n === only));
+    for (const r of counted) names.add(r.receiver);
+    for (const b of breakers) names.add(b.receiver);
+    const receivers = [...names].sort().map((receiver): ReceiverQueue => {
+      const c = counted.find((r) => r.receiver === receiver);
+      const b = breakers.find((r) => r.receiver === receiver);
+      const blocked = b?.blocked_until != null && b.blocked_until > now;
+      return {
+        receiver,
+        pending: Number(c?.pending ?? 0),
+        retrying: Number(c?.retrying ?? 0),
+        dead: Number(c?.dead ?? 0),
+        oldestAt: c?.oldest ?? null,
+        state: !blocked ? 'open' : b!.open ? 'paused' : 'slowed',
+        blockedUntil: blocked ? b!.blocked_until : null,
+        failures: Number(b?.failures ?? 0),
+      };
+    });
+
+    const held = this.sql.all<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM broker_messages m WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)',
+    )[0];
+
+    const rows = this.sql.all<DueRow & {
+      next_at: number | null; last_error: string | null; last_status: number | null; received_at: number;
+      open: number | null; blocked_until: number | null; head: number;
+    }>(
+      `SELECT d.message_id, d.receiver, d.attempts, d.next_at, d.last_error, d.last_status, m.received_at,
+              r.open, r.blocked_until, CASE WHEN ${LANE_HEAD} THEN 1 ELSE 0 END AS head, ${MESSAGE_COLUMNS}
+         FROM broker_deliveries d
+         JOIN broker_messages m ON m.id = d.message_id
+         LEFT JOIN broker_receivers r ON r.receiver = d.receiver
+        WHERE d.state = 'pending' AND (? IS NULL OR d.receiver = ?)
+        ORDER BY m.received_at, d.message_id, d.receiver LIMIT ?`,
+      only,
+      only,
+      opts.limit ?? BROKER_QUEUE_DEFAULT_LIMIT,
+    );
+    const bodies = opts.content ? screenErasedSubjects(this.sql, rows.map(messageOf)) : [];
+    const deliveries = rows.map((r, i): QueuedDelivery => {
+      const blocked = r.blocked_until != null && r.blocked_until > now;
+      const wait: QueuedWait =
+        r.expires_at != null && r.expires_at <= now ? 'expired'
+        : blocked ? (r.open ? 'paused' : 'slowed')
+        : !r.head ? 'ordering'
+        : r.next_at != null && r.next_at > now ? (r.attempts > 0 ? 'retry' : 'scheduled')
+        : 'due';
+      return {
+        messageId: r.message_id,
+        receiver: r.receiver,
+        kind: r.kind,
+        type: r.type,
+        tenantId: r.tenant_id,
+        scopeId: r.scope_id,
+        committedAt: r.committed_at,
+        key: r.ordering_key,
+        attempts: r.attempts,
+        receivedAt: r.received_at,
+        wait,
+        nextAt: wait === 'expired' || wait === 'ordering' || r.next_at == null ? null : Math.max(r.next_at, blocked ? r.blocked_until! : 0),
+        lastStatus: r.last_status,
+        traceId: r.trace_id ?? null,
+        invocationId: r.invocation_id ?? null,
+        ttlEndsAt: r.expires_at ?? null,
+        repeatSafe: r.repeat_safe !== 0,
+        ...(opts.content ? { lastError: r.last_error, body: bodies[i]!.body } : {}),
+      };
+    });
+    return { stats: this.stats(), held: Number(held?.n ?? 0), receivers, deliveries };
   }
 
   /** #3474: whether a receiver's breaker is open (paused, as against slowed). One primary-key read. */

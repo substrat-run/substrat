@@ -33,6 +33,10 @@ import {
   brokerDeadLetter,
   brokerDeadLetterActionAnswer,
   BROKER_DEAD_LETTERS_MAX,
+  brokerQueuePage,
+  brokerQueuedDelivery,
+  brokerReceiverQueue,
+  BROKER_QUEUE_MAX,
   defineRoutes,
   subjectAccessBody,
   dnsRecord,
@@ -1232,6 +1236,24 @@ export const dashboardRoutes = defineRoutes({
       entries: z.array(brokerDeadLetter.extend({ kind: z.string() })),
     }),
     http: { method: 'GET', path: '/apps/{scopeId}/broker-dead-letters' },
+  },
+  'dashboard/read-app-broker-queue': {
+    summary:
+      "What this app's delivery broker still owes each receiver, its pauses, and the oldest waiting messages with their content: owners and admins only",
+    input: z.object({
+      scopeId: z.string().min(1),
+      receiver: z.string().min(1).max(200).optional(),
+      limit: z.coerce.number().int().min(1).max(BROKER_QUEUE_MAX).optional(),
+    }),
+    // `available: false` while the app runs no broker (K-74 is rolled out per tenant). A receiver's
+    // `state` and a delivery's `kind` and `wait` opened to strings (#2401): the vocabulary is the
+    // plane's, which ships separately.
+    output: brokerQueuePage.extend({
+      available: z.boolean(),
+      receivers: z.array(brokerReceiverQueue.extend({ state: z.string() })),
+      deliveries: z.array(brokerQueuedDelivery.extend({ kind: z.string(), wait: z.string() })),
+    }),
+    http: { method: 'GET', path: '/apps/{scopeId}/broker-queue' },
   },
   'dashboard/resend-app-broker-dead-letter': {
     summary: "Resend one message this app's delivery broker gave up on: it is due again, its attempts afresh",

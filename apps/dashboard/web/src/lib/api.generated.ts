@@ -1382,6 +1382,13 @@ export interface DashboardClient {
   queryAppScope(input: { scopeId: string; sql: string }): Promise<{ columns: string[]; rows: unknown[][]; truncated: boolean }>;
 
   /**
+   * What this app's delivery broker still owes each receiver, its pauses, and the oldest waiting messages with their content: owners and admins only
+   *
+   * `GET /apps/{scopeId}/broker-queue` — `dashboard/read-app-broker-queue`
+   */
+  readAppBrokerQueue(input: { scopeId: string; receiver?: string; limit?: number }): Promise<{ totals: { depth: number; oldestAt: string | null; pausedReceivers: number; deadLetters: number }; held: number; receivers: ({ receiver: string; pending: number; retrying: number; dead: number; oldestAt: string | null; state: string; blockedUntil: string | null; failures: number })[]; deliveries: ({ messageId: string; receiver: string; kind: string; type: string; scopeId: string; committedAt: string; key: string | null; attempts: number; receivedAt: string; wait: string; nextAt: string | null; lastStatus: number | null; traceId: string | null; invocationId: string | null; ttlEndsAt: string | null; repeatSafe: boolean; lastError?: string | null; body?: string })[]; content: boolean; environment?: string; available: boolean }>;
+
+  /**
    * The causal chain leading to an event in this app scope
    *
    * `GET /apps/{scopeId}/cause` — `dashboard/read-app-cause`
@@ -1997,6 +2004,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote`, "POST", omit(input, ["slug"]), undefined),
     queryAppScope: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/query`, "POST", omit(input, ["scopeId"]), undefined),
+    readAppBrokerQueue: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-queue`, "GET", undefined, omit(input, ["scopeId"])),
     readAppCause: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/cause`, "GET", undefined, omit(input, ["scopeId"])),
     readAppEffects: (input: Args) =>

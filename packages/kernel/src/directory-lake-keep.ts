@@ -258,6 +258,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   auditedOperations: FILTER,
   bindingImpact: FILTER,
   brokerDeadLetters: FILTER,
+  brokerQueue: FILTER,
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,
   directoryLakeCapture: FILTER,

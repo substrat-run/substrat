@@ -53,6 +53,7 @@ import {
   type BrokerMessage,
   type BrokerRelayOptions,
   type BrokerTiming,
+  type BrokerQueue,
   type DeadLetter,
   type DeliveryBroker,
   type DeliveryPass,
@@ -296,6 +297,11 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   /** The dead letters, oldest first; `content` adds each message's body. */
   deadLetters(opts: { receiver?: string; limit?: number; content?: boolean } = {}): DeadLetter[] {
     return this.store.deadLetters(opts, this.now());
+  }
+
+  /** #3877: the queue: each receiver's share and pause, and the pending deliveries oldest first; `content` adds bodies. */
+  deliveryQueue(opts: { receiver?: string; limit?: number; content?: boolean } = {}): BrokerQueue {
+    return this.store.queue(opts, this.now());
   }
 
   /** Resend a dead letter (at `receiver`, or wherever it is dead). Idempotent; returns the deliveries moved. */
