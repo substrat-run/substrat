@@ -62,6 +62,15 @@ describe("a connection's own sweep object (K-69, step 4.2)", () => {
     expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
   });
 
+  it('the ownership check uses the stored connection ID on the alarm path', async () => {
+    const id = '01K00000000000000000000001';
+    const stub = objectOf(env.CONNECTION_SWEEP_UNOWNED, id);
+    await ensure(stub, refOf(id));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runsOf(id)).toBe(1);
+    expect((await storageOf(stub)).alarm).not.toBeNull();
+  });
+
   it('refuses a check for another connection than the one it sweeps', async () => {
     const id = ulid();
     const stub = objectOf(env.CONNECTION_SWEEP_TEST, id);

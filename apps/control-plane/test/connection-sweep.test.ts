@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { connectionId, platformActorId, tenantId, type Connection } from '@substrat-run/contracts';
 import type { ScopeHost, SweepRunInput } from '@substrat-run/kernel';
-import { checkConnectionSweeps, connectorSweepOwnerOf, sweepOwnConnection } from '../src/connection-sweep.js';
+import { checkConnectionSweeps, connectorSweepOwnerOf, ownsConnectionSweep, sweepOwnConnection } from '../src/connection-sweep.js';
 
 const ACTOR = platformActorId.parse('01JZ00000000000000000000SV');
 const T = tenantId.parse('01JZ00000000000000000000TN');
@@ -23,6 +23,21 @@ describe('CONNECTOR_SWEEP_OWNER', () => {
     expect(connectorSweepOwnerOf('connections', true)).toBe('pass');
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+
+  it('accepts one exact connection ID and leaves all others with the pass', () => {
+    const [pilot, other] = [conn(), conn()];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const owner = connectorSweepOwnerOf(`connection:${pilot.id}`, true);
+      expect(ownsConnectionSweep(owner, pilot.id)).toBe(true);
+      expect(ownsConnectionSweep(owner, other.id)).toBe(false);
+      expect(connectorSweepOwnerOf(`connection:${pilot.id}`, false)).toBe('pass');
+      expect(connectorSweepOwnerOf(`connection:${pilot.id},${other.id}`, true)).toBe('pass');
+      expect(connectorSweepOwnerOf('connection:all', true)).toBe('pass');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -44,12 +59,30 @@ describe("the pass's check", () => {
       }),
     } as unknown as DurableObjectNamespace;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { check, fallback } = await checkConnectionSweeps(ns, [held, started, overdue, lost, revoked]);
+    const { check, sweepInPass } = await checkConnectionSweeps(ns, [held, started, overdue, lost, revoked]);
     warn.mockRestore();
     expect(check).toEqual({ held: 1, started: 1, overdue: 1, fallback: 1 });
-    expect(fallback).toEqual([lost]);
+    expect(sweepInPass).toEqual([lost]);
     // A revoked connection's object is not woken: it is terminal, and its object clears itself.
     expect(asked).not.toContain(`connection:${revoked.id}`);
+  });
+
+  it('checks one pilot alarm and includes it in the pass only if its check fails', async () => {
+    const [pilot, other] = [conn(), conn()];
+    const ensure = vi.fn(async (_ref: unknown) => 'held');
+    const ns = { idFromName: (name: string) => name, get: () => ({ ensure }) } as unknown as DurableObjectNamespace;
+    const owner = { connectionId: pilot.id };
+    const first = await checkConnectionSweeps(ns, [pilot, other], owner);
+    expect(ensure).toHaveBeenCalledExactlyOnceWith(refOf(pilot));
+    expect(first).toEqual({ check: { held: 1, started: 0, overdue: 0, fallback: 0 }, sweepInPass: [other] });
+    ensure.mockRejectedValueOnce(new Error('unreachable'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const failed = await checkConnectionSweeps(ns, [pilot, other], owner);
+      expect(failed).toEqual({ check: { held: 0, started: 0, overdue: 0, fallback: 1 }, sweepInPass: [other, pilot] });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

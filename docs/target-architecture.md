@@ -453,6 +453,9 @@ The pure SQLite host keeps one database.
 | A directory object recovers by point-in-time restore and an incremental export to R2 | `proposed` [D-78](decisions/D-078-a-directory-object-recovers-by-point-in-time-restore-and-an-incremental-export-not-a-daily-whole-copy.md) | `partly` | The interim is on `main`: the daily copy reads append-only and log tables by reference, resumes across passes and restores a page at a time. The per-object export, the copy outside the account, and restore by point in time as the first tool are missing. |
 | A tenant at rest costs storage only | `proposed` [D-79](decisions/D-079-a-tenant-at-rest-costs-storage-only-and-every-platform-change-is-held-to-that.md) | a rule | Held in review. Cost per tenant is measured (#3316). |
 
+For the connector alarm pilot, `CONNECTOR_SWEEP_OWNER=connection:<id>` selects one live connection.
+The pass sweeps every other connection and takes over the pilot if its alarm object is unreachable.
+
 **Replaces.** One `ControlPlaneDO` that every request's route read, every tenant's rows and
 every log pass through. The `*/15` platform sweep as the thing that does the work. The daily
 whole-directory copy.

@@ -1476,9 +1476,9 @@ export const ConnectionSweepTestDO = defineConnectionSweepDO<KickEnv>({
   onError: () => undefined,
 });
 
-/** The same, in a deployment that has handed the sweep back to the pass. */
+/** The same, where only one connection is selected. */
 export const ConnectionSweepUnownedDO = defineConnectionSweepDO<KickEnv>({
-  owned: () => false,
+  owned: (_env, connection) => connection.id === '01K00000000000000000000001',
   run: connectionSweepRun,
   firstDelayMs: () => 60_000,
 });

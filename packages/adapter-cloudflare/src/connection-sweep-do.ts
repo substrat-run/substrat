@@ -84,10 +84,10 @@ export function spreadOf(connectionId: string, spreadMs: number): number {
 
 export interface ConnectionSweepConfig<Env> {
   /**
-   * Whether this deployment's connections are swept by their own objects. Read on every alarm, so
-   * handing the sweep back to the pass needs no call to each object: each clears on its next wake.
+   * Whether this connection is swept by its object. Read on every alarm, so handing the sweep back
+   * needs no call to the object: it clears on its next wake.
    */
-  owned(env: Env): boolean;
+  owned(env: Env, connection: ConnectionSweepRef): boolean;
   /**
    * One run of one connection's sweep. CODE-TIME, as `defineKickCoalescerDO`'s `run`: the authority
    * is the deployment's, so this object decides only WHEN. A throw is logged and the next run armed
@@ -141,7 +141,7 @@ export function defineConnectionSweepDO<Env>(
 
     async alarm(): Promise<void> {
       const connection = await this.ctx.storage.get<ConnectionSweepRef>(KEY);
-      if (!connection || !config.owned(this.env)) {
+      if (!connection || !config.owned(this.env, connection)) {
         await this.#clear();
         return;
       }

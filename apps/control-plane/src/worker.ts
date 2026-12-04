@@ -362,7 +362,7 @@ import {
   type ConnectorEnv,
 } from './connectors.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
-import { checkConnectionSweeps, connectorSweepOwnerOf, sweepOwnConnection } from './connection-sweep.js';
+import { checkConnectionSweeps, connectorSweepOwnerOf, ownsConnectionSweep, sweepOwnConnection, type ConnectorSweepOwner } from './connection-sweep.js';
 import {
   SCOPE_WAKE_CHECK_GRACE_MS,
   SCOPE_WAKE_EVENT_BATCH,
@@ -485,16 +485,17 @@ export async function scopeWokeAtFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>, t: T
 
 /**
  * K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep when
- * `CONNECTOR_SWEEP_OWNER` is `connection` (`connection-sweep.ts`). The sweep is the pass's own
+ * `CONNECTOR_SWEEP_OWNER` selects it (`connection-sweep.ts`). The sweep is the pass's own
  * `runConnectorSweep` over the one connection, with the pass's options, so the object holds no
  * authority; it decides only when.
  */
 export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
-  owned: (env) => connectorSweepOwnerFor(env) === 'connection',
+  owned: (env, connection) => ownsConnectionSweep(connectorSweepOwnerFor(env), connection.id),
   run: (env, connection) => {
     const host = hostFor(env);
     const writes = pendingWrites();
-    return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options: connectorSweepOptionsFor(env, host, writes), settle: () => writes.settle() }, connection);
+    const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
+    return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle() }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
 });
@@ -4392,8 +4393,14 @@ export function pausedConnectionsOf(value: string | undefined): ReadonlySet<stri
  * (K-69, step 4.2), so both sweep with the same sweepers, landings, recorders and pause. Ledger
  * writes are tracked on `writes`, which the caller settles before it returns.
  */
-function connectorSweepOptionsFor(env: Env, host: CloudflareScopeHost, writes: ReturnType<typeof pendingWrites>): ConnectorSweepOptions {
-  const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).catch(() => undefined));
+function connectorSweepOptionsFor(
+  env: Env, host: CloudflareScopeHost, writes: ReturnType<typeof pendingWrites>, owner: ConnectorSweepOwner, path: 'alarm' | 'pass',
+): ConnectorSweepOptions {
+  const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(() => {
+    if (typeof owner === 'object' && e.kind === 'connector' && owner.connectionId === e.connectionId) {
+      console.log('connector-sweep-pilot', { connectionId: e.connectionId, path, outcome: e.outcome });
+    }
+  }).catch(() => undefined));
   const recordFailure = (entry: Omit<OpsFailureInput, 'actor'>) =>
     writes.track(
       host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }).catch((err: unknown) =>
@@ -4418,7 +4425,7 @@ function connectorSweepOptionsFor(env: Env, host: CloudflareScopeHost, writes: R
     // called once for all of them instead, and the platform lands its answer in each scope.
     sweeperFor: (c) =>
       isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper({ ...verticalConnectorDepsFor(env, host, SWEEP_ACTOR), connectionSweep: connectorSweepOwnerFor(env) === 'connection' }, c)
+        ? verticalConnectorSweeper({ ...verticalConnectorDepsFor(env, host, SWEEP_ACTOR), connectionSweep: ownsConnectionSweep(owner, c.id) }, c)
         : undefined,
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
@@ -4587,7 +4594,8 @@ export default {
       // #3324: the connector sweep, run LAST in this pass (below), after every phase that keeps the
       // fleet moving. A connection's sweep downloads a third party's data through this isolate; when
       // one exhausted it, the reset took every phase after it, on every pass, for three days.
-      const connectorSweep = connectorSweepOptionsFor(env, host, writes);
+      const connectorOwner = connectorSweepOwnerFor(env);
+      const connectorSweep = connectorSweepOptionsFor(env, host, writes, connectorOwner, 'pass');
       const report = await runPlatformSweep(host, {
         actor: SWEEP_ACTOR,
         fetch: globalFetch,
@@ -5013,13 +5021,13 @@ export default {
       // rows (`recordFailure`), so the next pass's digest carries them. Contained like the steps
       // above: loud, never sunk.
       try {
-        // K-69, step 4.2: where each connection's own object sweeps it, the pass checks that each is
-        // armed, and sweeps only a connection whose object it could not reach.
+        // K-69, step 4.2: check the selected connections' alarms. The pass still sweeps all the
+        // others, and falls back for a selected connection whose object it could not reach.
         let only: Connection[] | undefined;
-        if (connectorSweepOwnerFor(env) === 'connection') {
-          const { check, fallback } = await checkConnectionSweeps(env.CONNECTION_SWEEP!, await host.admin.listConnections(SWEEP_ACTOR, {}));
+        if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
+          const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
           console.log('connector-wake-check', check);
-          only = fallback;
+          only = sweepInPass;
         }
         if (only === undefined || only.length > 0) {
           const connectors = await runConnectorSweep(host, only ? { ...connectorSweep, connections: only } : connectorSweep);
