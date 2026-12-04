@@ -11,11 +11,13 @@ export interface ScopeCopyCleanup {
 
 /**
  * What one sweep did with one copy (#3540), for a caller that keeps receipts of which runner settled
- * it: `done`, `kept` and `retained` are the states it settled the entry in; `skipped`, an entry it
- * looked at and left (still live or unrouted, or claimed by another runner); `failed`, one it threw on
- * and left for the next run.
+ * it: `done`, `kept` and `retained` are the states it settled the entry in by its own wipe or
+ * judgement; `foundWiped`, an eligible copy whose wipe this runner was refused because the store
+ * already holds the tombstone of an earlier wipe (another runner's, or an earlier attempt whose ledger
+ * write failed), so it only settled the ledger `done`; `skipped`, an entry it looked at and left (still
+ * live or unrouted, or claimed by another runner); `failed`, one it threw on and left for the next run.
  */
-export type ScopeCopyOutcome = 'done' | 'kept' | 'retained' | 'skipped' | 'failed';
+export type ScopeCopyOutcome = 'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped' | 'failed';
 
 /** Called once per copy a sweep looked at. Awaited; a throw is logged and never fails the sweep. */
 export type ScopeCopyObserver = (copy: ScopeScriptCopy, outcome: ScopeCopyOutcome) => void | Promise<void>;
@@ -83,6 +85,14 @@ export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: S
 
 /** One eligible source. A changed store is kept, never discarded to satisfy the ledger; a pre-fence one is retained. */
 export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'kept' | 'retained' | 'skipped'> {
+  const outcome = await retryEligibleCopy(input, copy);
+  return outcome === 'foundWiped' ? 'done' : outcome;
+}
+
+/** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
+async function retryEligibleCopy(
+  input: ScopeCopyCleanup, copy: ScopeScriptCopy,
+): Promise<'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped'> {
   if (copy.state !== 'eligible') return 'skipped';
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'skipped'; // a reap must drain before it removes the row
@@ -113,7 +123,7 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
     const alreadyWiped = await hasCarriedAwayTombstone(holder, copy.scopeId);
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
       alreadyWiped ? 'done' : 'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
-    return alreadyWiped ? 'done' : 'kept';
+    return alreadyWiped ? 'foundWiped' : 'kept';
   }
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });
@@ -133,8 +143,8 @@ export async function retryScopeScriptCopies(
   for (const copy of copies) {
     let outcome: ScopeCopyOutcome;
     try {
-      outcome = await retryScopeScriptCopy(input, copy);
-      if (outcome === 'done') done++;
+      outcome = await retryEligibleCopy(input, copy);
+      if (outcome === 'done' || outcome === 'foundWiped') done++;
       if (tenantId && outcome === 'skipped') {
         await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
       }

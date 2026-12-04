@@ -318,12 +318,16 @@ whitespace, whose copies are the alarm's while the global switch stays unset
 - for a named tenant alone, three receipts are written, each a `scopeCopyReceipt` log line and, where
   `TENANT_DUE_INDEX` is bound, an evidence record under its own source: `copy-handoff` when the
   object acknowledged a handoff (`started`, `held` or `overdue`), `copy-alarm` for each copy the
-  alarm looked at, and `copy-pass` for each copy the pass looked at (`done`, `kept`, `retained`,
-  `skipped` or `failed`). They read back at `GET /tenant-due/evidence` with the coverage readings, and
-  never add to `reserve`.
+  alarm looked at, and `copy-pass` for each copy the pass looked at (`done`, `foundWiped`, `kept`,
+  `retained`, `skipped` or `failed`). They read back at `GET /tenant-due/evidence` with the coverage
+  readings, and never add to `reserve`.
 
-So "which path delivered" is a read: a named tenant whose copy was settled by its alarm has a
-`copy-alarm` `done` before any `copy-pass` row, and one the pass rescued has `copy-pass` `done`.
+So "which path delivered" is a read of the completion verdicts: `copy-alarm` `done` is the alarm's
+wipe, and `copy-pass` `done` is the pass's. A runner that looked and left the copy (`skipped`, say
+while its source was still live) or threw (`failed`) delivered nothing, whichever came first; one that
+found the tombstone of an earlier wipe records `foundWiped`, not `done`. The receipts are evidence of
+what ran, never proof of what did not: the evidence is kept only where `TENANT_DUE_INDEX` is bound,
+and a receipt that fails to record is logged without failing the handoff or the run.
 
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
