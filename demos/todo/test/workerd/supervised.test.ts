@@ -22,7 +22,17 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type Page, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  principalId,
+  scopeId,
+  tenantId,
+  type Page,
+  type PrincipalId,
+  type ScopeDumpTable,
+  type ScopeId,
+  type ScopeQueryResult,
+  type TenantId,
+} from '@substrat-run/contracts';
 import { checkedWithin, ulid } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -226,5 +236,144 @@ describe("Todo's generated entry, its scopes served by the supervisor (#3466)", 
     await runInDurableObject(object(s), (_instance, state) => {
       expect(() => new ObjectForm(state, {})).toThrow(ScopeSupervisedFenced);
     });
+  });
+});
+
+/**
+ * The control plane's own calls into a supervised scope (#3466, `scope-facets.md` §7): the
+ * `/internal/*` verbs the platform surface serves, made as the control plane makes them, through
+ * the generated app's own door with the platform secret. Each answer is the one the object form
+ * gives: read from the facet, where the scope's rows are, and never from the supervisor's storage,
+ * which holds only its marker table.
+ */
+describe('the control plane\'s calls into a supervised scope (#3466)', () => {
+  /** One call on the app's platform surface: a GET's arguments in the query, a POST's in the body. */
+  async function platform<T>(method: 'GET' | 'POST', path: string, args: Record<string, unknown>): Promise<{ status: number; body: T }> {
+    const url = new URL(`https://todo.test${path}`);
+    const headers: Record<string, string> = { 'x-substrat-platform': e.PLATFORM_SECRET };
+    let body: string | undefined;
+    if (method === 'GET') for (const [k, v] of Object.entries(args)) url.searchParams.set(k, String(v));
+    else {
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify(args);
+    }
+    const res = await SELF.fetch(url, { method, headers, ...(body !== undefined ? { body } : {}) });
+    const text = await res.text();
+    let parsed: unknown = text;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      // A refusal's plain text stays as it is.
+    }
+    return { status: res.status, body: parsed as T };
+  }
+
+  const itemTexts = (dump: ScopeDumpTable[]) => {
+    const table = dump.find((t) => t.name === 'todo_items');
+    if (!table) return [];
+    const at = table.columns.indexOf('text');
+    return table.rows.map((r) => r[at]);
+  };
+
+  /** A fresh scope with one list holding 'Milk', written by its owner. */
+  async function withMilk() {
+    const { t, s, owner } = await freshScope();
+    const { scope, list } = await withList(t, s, owner);
+    await scope.invoke('todo/add-item', { listId: list.id, text: 'Milk' });
+    return { t, s, owner, list };
+  }
+
+  it("answers the control plane's reads from the facet", async () => {
+    const { t, s, list } = await withMilk();
+    const get = <T>(path: string, args: Record<string, unknown> = {}) => platform<T>('GET', path, { scopeId: s, ...args });
+
+    const dump = await get<ScopeDumpTable[]>('/internal/export');
+    expect(dump.status).toBe(200);
+    expect(itemTexts(dump.body)).toEqual(['Milk']);
+    expect(dump.body.map((d) => d.name)).not.toContain(SUPERVISOR_MARKER_TABLE);
+
+    const query = await platform<ScopeQueryResult>('POST', '/internal/query', { scopeId: s, sql: 'SELECT text FROM todo_items' });
+    expect([query.status, query.body.rows]).toEqual([200, [['Milk']]]);
+
+    const history = await get<Page<unknown>>('/internal/history', { entityType: 'list', entityId: list.id });
+    expect(history.status).toBe(200);
+    expect(history.body.entries.length).toBeGreaterThan(0);
+
+    const migrations = await get<unknown[]>('/internal/migrations');
+    expect(migrations.status).toBe(200);
+    expect(migrations.body.length).toBeGreaterThan(0);
+
+    // The facet's database, not the supervisor's one small table.
+    const size = await get<{ bytes: number }>('/internal/database-size');
+    const supervisorBytes = await runInDurableObject(object(s), (_i, state) => state.storage.sql.databaseSize);
+    expect(size.status).toBe(200);
+    expect(size.body.bytes).toBeGreaterThan(supervisorBytes);
+
+    // The id analytics bill the object under: one object holds both halves.
+    expect((await get<{ objectId: string }>('/internal/scope-object-id')).body).toEqual({ objectId: object(s).id.toString() });
+
+    // What a promote judges the incoming role set against: the scope's stored roles and seats.
+    // (Todo declares no member roles, so `/internal/members` is a 501 in either form.)
+    const roles = await get<{ roles: { key: string }[]; seated: string[] }>('/internal/role-state', { tenantId: t });
+    expect(roles.status).toBe(200);
+    expect(roles.body.seated).toContain('admin');
+
+    // The scope's own journals, empty on a scope that has sent and refused nothing.
+    for (const [path, args] of [
+      ['/internal/dead-letters', {}],
+      ['/internal/platform-requests', { tenantId: t }],
+      ['/internal/denials', {}],
+    ] as const) {
+      expect([path, (await get(path, args)).status]).toEqual([path, 200]);
+    }
+  });
+
+  it("carries a scope's bytes as a snapshot and a restore do, each into a facet of its own", async () => {
+    const { t, s, owner, list } = await withMilk();
+    const texts = async (scope: ScopeId) =>
+      (await (await host.getScope(owner, t, scope)).invoke<Page<{ text: string }>>('todo/list-items', { listId: list.id })).entries.map(
+        (i) => i.text,
+      );
+
+    // A snapshot copies the scope into a sibling object inside this deployment.
+    const copy = scopeId.parse(ulid());
+    const snap = await platform<{ tables: number }>('POST', '/internal/snapshot', { sourceScopeId: s, newScopeId: copy, tenantId: t });
+    expect(snap.status).toBe(201);
+    expect(await texts(copy)).toEqual(['Milk']);
+    expect((await supervisorSide(copy)).tables).toEqual([SUPERVISOR_MARKER_TABLE]);
+
+    // A restore loads the export into another fresh scope, as a carry or a backout does.
+    const dump = (await platform<ScopeDumpTable[]>('GET', '/internal/export', { scopeId: s })).body;
+    const restored = scopeId.parse(ulid());
+    const load = await platform<{ tables: number }>('POST', '/internal/restore', {
+      tenantId: t,
+      scopeId: restored,
+      tables: dump,
+      sourceScopeId: s,
+      exact: true,
+    });
+    expect(load.status).toBe(200);
+    expect(await texts(restored)).toEqual(['Milk']);
+    expect((await supervisorSide(restored)).tables).toEqual([SUPERVISOR_MARKER_TABLE]);
+
+    // The source is untouched by either.
+    expect(await texts(s)).toEqual(['Milk']);
+  });
+
+  it('reaps the facet on delete, and answers for it as for a scope never provisioned here', async () => {
+    const { t, s } = await withMilk();
+    expect((await platform('POST', '/internal/delete-scope', { scopeId: s, tenantId: t })).status).toBe(200);
+
+    const never = scopeId.parse(ulid());
+    const sizeOf = async (scope: ScopeId) => (await platform<unknown>('GET', '/internal/database-size', { scopeId: scope })).status;
+    expect(await sizeOf(s)).toBe(await sizeOf(never));
+    expect(await sizeOf(s)).not.toBe(200);
+    // Nothing of the scope's rows is left to export, however the reaped store answers.
+    const dump = await platform<unknown>('GET', '/internal/export', { scopeId: s });
+    expect(Array.isArray(dump.body) ? itemTexts(dump.body as ScopeDumpTable[]) : []).toEqual([]);
+
+    // What the supervisor keeps of a reaped scope: its marker table, so the object form still
+    // refuses to open the reaped scope as an empty one, and no alarm that would wake it again.
+    expect(await supervisorSide(s)).toEqual({ alarm: null, tables: [SUPERVISOR_MARKER_TABLE] });
   });
 });

@@ -232,8 +232,19 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
   real delivery broker and a real scope sweeper, with the control plane's answer to the kick given
-  by the suite. The control plane's own calls into a supervised scope, and scope work, are still to
-  be run against one in a suite of their own.
+  by the suite. The control plane's own calls run against a supervised scope in Todo's suite
+  (`demos/todo/test/workerd/supervised.test.ts`), through the generated app's `/internal/*` door
+  with the platform secret, as the control plane makes them: the export, a query, a record's
+  history, the applied migrations, the database size (the facet's, never the supervisor's), the
+  object id, the role state a promote judges, and the scope's journals answer from the facet; a
+  snapshot and an export restored into a fresh scope each land in a facet of their own and leave
+  the source as it was; and a delete reaps the facet, after which the scope answers as one never
+  provisioned here, and the supervisor keeps its marker table (its pinned tenant included) and no
+  alarm. The switch-holds object a delete releases runs behind a supervisor too, and its release
+  goes through. Not run: a point-in-time rewind and the bookmarks taken before a migration, which
+  are the facet's storage and which local workerd refuses; the paged copy and its capture, the
+  kept-copy and carried-copy verbs, and a subject's erasure. Scope work is still to be run against
+  a supervised scope.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)
