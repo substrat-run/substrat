@@ -301,6 +301,7 @@ import {
   type RouteReadModelStatus,
 } from './route-read-model-publisher.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
+import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
 import { durableMirrorSender } from './directory-objects.js';
@@ -5131,6 +5132,16 @@ export class ControlPlaneDO extends DurableObject {
       }
     }
     return read.row;
+  }
+
+  /**
+   * A sending broker's `subscribers` (K-74), for the router's supervisor relay entrypoint: which apps
+   * of the caller's tenant import `type` from the caller's app, each with the receiver policy its
+   * running version declares (`readRelaySubscribers`). A read, in two SQL statements. The router asks
+   * it only for a binding it admits, which no deployment is given yet (#3491).
+   */
+  relaySubscribers(tenantId: string, callerScopeId: string, callerVertical: string, type: string): RelaySubscribersRow {
+    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type);
   }
 
   /**
