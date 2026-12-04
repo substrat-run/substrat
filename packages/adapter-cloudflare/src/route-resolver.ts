@@ -9,8 +9,8 @@ import {
   type RouteTarget,
 } from '@substrat-run/contracts';
 import {
+  readModelPeerCallLookup,
   readModelPeerCallRead,
-  readModelPeerCallReader,
   readModelRouteRead,
   readModelRouteReader,
   type PeerCallKey,
@@ -37,6 +37,15 @@ export {
   type RouteReadSource,
   type ServingPolicyEntry,
 } from './route-read-model.js';
+export {
+  PEER_READ_EVIDENCE_BOUND_MS,
+  peerComparisonsIn,
+  peerReadEvidence,
+  renderPeerReadEvidence,
+  type PeerMismatchRun,
+  type PeerReadEvidence,
+  type PeerReadGap,
+} from './peer-read-evidence.js';
 
 /**
  * Hostname → route target, for the router worker (K-26).
@@ -396,15 +405,34 @@ export interface PeerReadModelOptions {
   mode: Exclude<RouteReadModelMode, 'off'>;
   /** `compare` runs its read model half here, off the call's path. */
   waitUntil?: (promise: Promise<unknown>) => void;
-  /** `compare`'s report of a disagreement. Defaults to one JSON log line. */
+  /** `compare`'s report of each comparison, agreements included. Defaults to one JSON log line. */
   report?: (comparison: PeerReadModelComparison) => void;
   now?: () => number;
 }
 
-/** One peer comparison's outcome, as `compare` logs it: the two DECISIONS, not the rows. */
+/**
+ * One peer comparison, as `compare` logs it: the two DECISIONS, not the rows. Every comparison is
+ * reported, agreements included, so a window of these lines says how much was compared and not
+ * only what went wrong (`peerReadEvidence` judges them).
+ *
+ * - `agree`: the read model decides what the directory decided, or it holds no entry and the
+ *   directory refuses (a refusal is never published, so `on` would ask the directory and refuse).
+ * - `miss`: the directory dispatches and the read model holds no entry yet. `on` would ask the
+ *   directory, which is right and slower. The first call of every key is one, since an answer is
+ *   published only once asked for.
+ * - `mismatch`: the read model holds an entry and decides otherwise. Within K-72's bound after a
+ *   change that is the accepted staleness; a run longer than it is a defect.
+ * - `error`: the read model could not be read (`on` would ask the directory).
+ *
+ * `path` is where the read model's answer came from: `memory` when this isolate held every entry
+ * it read (a warm cache), `kv` when it read at least one from KV (a cold one).
+ */
 export interface PeerReadModelComparison {
   key: PeerCallKey;
-  outcome: 'mismatch' | 'miss' | 'error';
+  outcome: 'agree' | 'miss' | 'mismatch' | 'error';
+  path: 'memory' | 'kv';
+  /** When the comparison ran, ISO 8601, from the resolver's clock. */
+  at: string;
   directory: PeerCallDecision;
   readModel: PeerCallDecision | undefined;
 }
@@ -482,25 +510,29 @@ function peerCallRead(
   }
   // `compare`: the directory serves. Unlike a route, an answer is published only once a router asked
   // for it, so this mode asks too — otherwise it would compare against an empty namespace forever.
-  const fromModel = readModelPeerCallReader(base);
+  const fromModel = readModelPeerCallLookup(base);
   const report = opts.report ?? logPeerComparison;
+  const now = opts.now ?? Date.now;
   return async (key, decide) => {
     const served = decide(await directory(true)(key));
     const compare = (async () => {
-      let modelled: PeerCallTargetRowLike | 'miss';
+      const at = new Date(now()).toISOString();
+      let modelled: { row: PeerCallTargetRowLike | 'miss'; fromKv: boolean };
       try {
         modelled = await fromModel(key);
       } catch {
-        report({ key, outcome: 'error', directory: served, readModel: undefined });
+        report({ key, outcome: 'error', path: 'kv', at, directory: served, readModel: undefined });
         return;
       }
-      if (modelled === 'miss') {
+      const path = modelled.fromKv ? 'kv' : 'memory';
+      if (modelled.row === 'miss') {
         // Only a dispatch is published, so a miss beside a refusal is the agreement.
-        if (served.outcome === 'dispatch') report({ key, outcome: 'miss', directory: served, readModel: undefined });
+        report({ key, outcome: served.outcome === 'dispatch' ? 'miss' : 'agree', path, at, directory: served, readModel: undefined });
         return;
       }
-      const readModel = decide(modelled);
-      if (JSON.stringify(readModel) !== JSON.stringify(served)) report({ key, outcome: 'mismatch', directory: served, readModel });
+      const readModel = decide(modelled.row);
+      const same = JSON.stringify(readModel) === JSON.stringify(served);
+      report({ key, outcome: same ? 'agree' : 'mismatch', path, at, directory: served, readModel });
     })();
     if (opts.waitUntil) opts.waitUntil(compare);
     else await compare;

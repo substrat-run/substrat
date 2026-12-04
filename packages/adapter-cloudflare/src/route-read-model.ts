@@ -457,27 +457,42 @@ export function readModelRouteRead(
  * `'miss'` when only the directory can answer — which is every refusal, since none is published.
  */
 export function readModelPeerCallReader(opts: ReadModelRouteReaderOptions) {
+  const lookup = readModelPeerCallLookup(opts);
+  return async (key: PeerCallKey): Promise<PeerCallTargetRowLike | 'miss'> => (await lookup(key)).row;
+}
+
+/**
+ * `readModelPeerCallReader`, also saying whether any entry was read from KV rather than the
+ * isolate's memory: `PEER_READ_MODEL=compare` reports it, so a window's comparisons say how many
+ * a warm isolate answered and how many a cold read of KV did.
+ */
+export function readModelPeerCallLookup(opts: ReadModelRouteReaderOptions) {
   const now = opts.now ?? Date.now;
   const ttl = opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS;
   const cacheTtl = opts.kvCacheTtlSeconds ?? ROUTE_KV_CACHE_TTL_S;
-  const entry = async (key: string): Promise<unknown> => {
-    const at = now();
-    const hit = opts.cache.get(key, at);
-    if (hit) return hit.value;
-    const value = (await opts.kv.get(key, { type: 'json', cacheTtl })) ?? null;
-    if (value !== null) opts.cache.set(key, value, at + ttl);
-    return value;
-  };
-  return async (key: PeerCallKey): Promise<PeerCallTargetRowLike | 'miss'> => {
-    const found = await entry(peerCallKvKey(key));
-    if (!isPeerCallEntry(found)) return 'miss';
-    let serving: ServingPolicyEntry | undefined;
-    if (found.target.dispatch.kind === 'serving') {
-      const policy = await entry(servingPolicyKvKey(found.target.vertical));
-      if (!isServingPolicyEntry(policy)) return 'miss';
-      serving = policy;
-    }
-    return assemblePeerCallRow(found, serving) ?? 'miss';
+  return async (key: PeerCallKey): Promise<{ row: PeerCallTargetRowLike | 'miss'; fromKv: boolean }> => {
+    let fromKv = false;
+    const entry = async (k: string): Promise<unknown> => {
+      const at = now();
+      const hit = opts.cache.get(k, at);
+      if (hit) return hit.value;
+      fromKv = true;
+      const value = (await opts.kv.get(k, { type: 'json', cacheTtl })) ?? null;
+      if (value !== null) opts.cache.set(k, value, at + ttl);
+      return value;
+    };
+    const row = await (async (): Promise<PeerCallTargetRowLike | 'miss'> => {
+      const found = await entry(peerCallKvKey(key));
+      if (!isPeerCallEntry(found)) return 'miss';
+      let serving: ServingPolicyEntry | undefined;
+      if (found.target.dispatch.kind === 'serving') {
+        const policy = await entry(servingPolicyKvKey(found.target.vertical));
+        if (!isServingPolicyEntry(policy)) return 'miss';
+        serving = policy;
+      }
+      return assemblePeerCallRow(found, serving) ?? 'miss';
+    })();
+    return { row, fromKv };
   };
 }
 
