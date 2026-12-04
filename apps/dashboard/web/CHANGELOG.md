@@ -1,5 +1,17 @@
 # @substrat-run/dashboard-web
 
+## 0.22.0
+
+### Minor Changes
+
+- aa83d58: The delivery broker's queue can be read: what it still owes each receiver, each receiver's pause or slow-down and when it ends, and the oldest waiting messages with why each waits (due, retry, ordering, paused, slowed, expired). The tenant's owner or admin sees each message's content, the platform's staff do not. The dashboard shows it on an app's Data › Delivery page, above the dead letter.
+- 47aa442: The Overview lists every app the team pushes that has a version newer than production serves: ready to promote, still waiting for admission, or promoted with a serve that did not finish. Each row opens the app's Deployments tab.
+
+### Patch Changes
+
+- Updated dependencies [aa83d58]
+  - @substrat-run/contracts@0.230.0
+
 ## 0.21.66
 
 ### Patch Changes
