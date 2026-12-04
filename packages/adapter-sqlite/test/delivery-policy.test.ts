@@ -102,6 +102,34 @@ describe('the in-process broker under policy (K-74, A4)', () => {
     delivering.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('recovers an unsafe attempt without calling its receiver again after losing the receipt', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-broker-unsafe-attempt-'));
+    const file = join(dir, 'broker.sqlite');
+    const now = () => Date.parse('2026-11-28T10:00:00Z');
+    const unsafe = { ...message(), repeatSafe: false };
+    const got: string[] = [];
+    let broker = new InProcessDeliveryBroker({
+      file,
+      now,
+      receiver: { async deliver(m) { got.push(m.id); broker.close(); } },
+    });
+    try {
+      await broker.handOff([unsafe]);
+      // The receiver applied the effect, then the broker stopped before it could store success.
+      await expect(broker.deliverDue()).rejects.toThrow();
+      broker = new InProcessDeliveryBroker({ file, now, receiver: { deliver: async (m) => void got.push(m.id) } });
+      expect(await broker.deliverDue()).toMatchObject({ delivered: 0, deadLettered: 1 });
+      expect(await broker.deliverDue()).toMatchObject({ delivered: 0, deadLettered: 0 });
+      expect(got).toEqual([unsafe.id]);
+      expect(broker.deadLetters({ content: true })).toMatchObject([
+        { messageId: unsafe.id, attempts: 1, lastError: expect.stringContaining('before recording the answer') },
+      ]);
+    } finally {
+      broker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('a broker store opened over A1 tables (broker-schema.ts step 2)', () => {

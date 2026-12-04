@@ -7,9 +7,8 @@
  * exported here, on a clock the fixture moves, so a pause or an expiry is judged without a real wait.
  * Each case has a broker of its own (one tenant each), so no case reads another's deliveries.
  *
- * Two receivers: `ordered` asks for order, `plain` does not. Both allow 3 attempts, 1 s then 2 s then
- * 4 s apart, with no jitter. A receiver is paused after 4 retried failures in a row, for 10 s, then
- * twice that after a failed probe.
+ * `ordered` allows three attempts and waits 1 s then 2 s. `plain` allows four attempts and waits
+ * 400 ms, 800 ms and 1.6 s. Neither uses jitter. A receiver pauses after four failures in a row.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
@@ -29,7 +28,7 @@ const POLICY = { attempts: 3, backoff: { initialMs: 1_000, multiplier: 2, maxMs:
 /** The receivers every fixture's broker has, with their policies. */
 export const POLICY_SUITE_SUBSCRIPTIONS: readonly BrokerSubscriptionSpec[] = [
   { name: 'ordered', policy: { ...POLICY, ordered: true } },
-  { name: 'plain', policy: POLICY },
+  { name: 'plain', policy: { ...POLICY, attempts: 4, backoff: { ...POLICY.backoff, initialMs: 400 } } },
 ];
 
 /** The platform's timing in every fixture's broker: production's ratios, small numbers. */
@@ -118,6 +117,84 @@ export function deliveryPolicyContractSuite(
         attempts: (receiver: string, id?: string) => mine(receiver).filter((t) => id === undefined || t.id === id).length,
       };
     };
+
+    it('applies each receiver’s own attempt budget, backoff and ordering to the same messages', async () => {
+      const { broker, message, answers, attempts, delivered } = await fresh();
+      const head = message('17');
+      const next = message('17');
+      answers((_receiver, m) => { if (m.id === head.id) throw new DeliveryFailure('timeout', { status: 408 }); });
+      await broker.handOff([head, next]);
+      const start = fixture.now();
+      await broker.deliverDue();
+      expect(delivered('plain')).toEqual([next.id]);
+      expect(attempts('ordered', next.id)).toBe(0);
+      const queue = await broker.deliveryQueue();
+      expect(queue.deliveries.filter(d => d.messageId === head.id).map(d => [d.receiver, d.nextAt])).toEqual([
+        ['ordered', start + 1_000], ['plain', start + 400],
+      ]);
+
+      fixture.advance(399);
+      await broker.deliverDue();
+      expect(attempts('plain', head.id)).toBe(1);
+      fixture.advance(1);
+      await broker.deliverDue();
+      expect(attempts('plain', head.id)).toBe(2);
+      expect(attempts('ordered', head.id)).toBe(1);
+      fixture.advance(600);
+      await broker.deliverDue();
+      expect(attempts('ordered', head.id)).toBe(2);
+      fixture.advance(200);
+      await broker.deliverDue();
+      fixture.advance(1_600);
+      await broker.deliverDue();
+      expect(await broker.deadLetters()).toMatchObject([{ messageId: head.id, receiver: 'plain', attempts: 4 }]);
+      fixture.advance(200);
+      await broker.deliverDue();
+      expect(await broker.deadLetters({ receiver: 'ordered' })).toMatchObject([{ messageId: head.id, attempts: 3 }]);
+      expect(attempts('ordered', next.id)).toBe(0);
+    });
+
+    it.each([
+      new Error('connection lost'),
+      new DeliveryFailure('timed out', { status: 408 }),
+      new DeliveryFailure('gateway unavailable', { status: 503, retryAfterMs: 500 }),
+    ])('requires an explicit resend of a non-repeat-safe message after %s', async (failure) => {
+      const { broker, message, answers, attempts, delivered } = await fresh();
+      const unsafe = { ...message('17'), repeatSafe: false };
+      const next = message('17');
+      answers((receiver, m) => { if (m.id === unsafe.id && receiver === 'ordered') throw failure; });
+      await broker.handOff([unsafe, next]);
+      expect(await broker.deliverDue()).toMatchObject({ deadLettered: 1 });
+      expect(await broker.deadLetters({ content: true })).toMatchObject([
+        { messageId: unsafe.id, receiver: 'ordered', attempts: 1, repeatSafe: false, lastError: expect.stringContaining('delivery outcome unknown') },
+      ]);
+      fixture.advance(5_000);
+      await broker.deliverDue();
+      expect(attempts('ordered', unsafe.id)).toBe(1);
+      expect(attempts('ordered', next.id)).toBe(0);
+      expect(delivered('plain')).toEqual([unsafe.id, next.id]);
+
+      answers(() => {});
+      expect(await broker.resend(unsafe.id, 'ordered')).toBe(1);
+      await broker.deliverDue();
+      expect(delivered('ordered')).toEqual([unsafe.id, next.id]);
+    });
+
+    it('can retry a non-repeat-safe message after an explicit 429 rejection', async () => {
+      const { broker, message, answers, attempts, delivered } = await fresh();
+      const unsafe = { ...message(), repeatSafe: false };
+      answers((receiver) => { if (receiver === 'ordered') throw new DeliveryFailure('busy', { status: 429, retryAfterMs: 500 }); });
+      await broker.handOff([unsafe]);
+      expect(await broker.deliverDue()).toMatchObject({ failed: 1, deadLettered: 0 });
+      expect((await broker.deliveryQueue({ receiver: 'ordered' })).deliveries[0]).toMatchObject({ attempts: 0 });
+      answers(() => {});
+      fixture.advance(499);
+      await broker.deliverDue();
+      expect(attempts('ordered', unsafe.id)).toBe(1);
+      fixture.advance(1);
+      await broker.deliverDue();
+      expect(delivered('ordered')).toEqual([unsafe.id]);
+    });
 
     it('the queue says, per receiver and per delivery, what is owed and why it waits: due, ordering, retry, paused, and behind a dead head (#3877)', async () => {
       const { broker, message, answers } = await fresh();

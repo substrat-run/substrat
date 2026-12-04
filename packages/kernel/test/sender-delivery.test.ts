@@ -9,7 +9,7 @@ import { BrokerStore, TTL_PASSED, messagesOf, runDeliveryPass, senderDeliveryOf,
 import { z } from '@substrat-run/contracts';
 import { declaredPayloadsOf, deliveryContractOf, type ContractManifest } from '../src/delivery-contract.js';
 import { operationsFor, undeclaredOperations } from '../src/module-operations.js';
-import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY } from '../src/delivery-policy.js';
+import { BROKER_TIMING, DEFAULT_DELIVERY_POLICY, DeliveryFailure } from '../src/delivery-policy.js';
 import { ulid } from '../src/ulid.js';
 
 const T = 'tenant-a';
@@ -104,7 +104,7 @@ describe('a time to live ending at the broker (#3488)', () => {
     });
     const [timed, untimed] = of([row('shop.order-paid', { orderId: 'o-1' }), row('shop.viewed', {})]);
     store.accept([timed!, untimed!], now);
-    const down = { hook: { deliver: async () => Promise.reject(new Error('receiver down')) } };
+    const down = { hook: { deliver: async () => { throw new DeliveryFailure('busy', { status: 429 }); } } };
     await runDeliveryPass(store, down, () => now);
     // The next wake is the expiry once the retries are further out than it.
     const retryAt = store.nextAttemptAt(timed!.id, 'hook')!;
@@ -178,6 +178,7 @@ describe('the generated event contract (#3488)', () => {
       key: { field: 'orderId' },
       ttlMinutes: 30,
       repeatSafe: false,
+      unknownOutcome: 'dead-letter',
     });
     expect(doc.operations['test.shop.send.shop.viewed']!['x-substrat-delivery']).toEqual({ key: null, ttlMinutes: null, repeatSafe: true });
     expect(doc.operations['test.engine.receive.shop.viewed']!['x-substrat-dispatch']).toEqual({ inScope: true });

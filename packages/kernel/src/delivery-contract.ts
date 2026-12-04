@@ -15,8 +15,8 @@
  * | `x-substrat-export` on a channel | `events.exports`: who outside the vertical may receive it, under which key |
  * | `x-substrat-platform` | what the platform decides undeclared: `DEFAULT_DELIVERY_POLICY` and `BROKER_TIMING` |
  *
- * No subscription declares its own policy yet (the broker's subscriptions are the platform's), so
- * every receiver reads as the platform default.
+ * Broker hosts can set policies for their registered receivers. The manifest's relayed imports
+ * do not declare a receiver policy yet, so those operations show the platform default.
  *
  * A payload is the JSON Schema `eventPayloadSchemasOf` (contracts) makes of an operation's `emits`:
  * the same conversion that puts an exported payload in `model.json`, so the two documents state one
@@ -47,6 +47,7 @@ function senderTerms(d: SenderDelivery | undefined): Record<string, unknown> {
     key: d?.key === undefined ? null : d.key === 'entity' ? { entity: true } : { field: d.key.field },
     ttlMinutes: d?.ttl?.minutes ?? null,
     repeatSafe: d?.repeatSafe ?? true,
+    ...(d?.repeatSafe === false ? { unknownOutcome: 'dead-letter' } : {}),
   };
 }
 
