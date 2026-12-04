@@ -146,7 +146,7 @@ the event's lake row is in, it is the only commit time the checker has, and with
 | before T0 | checker | `node scripts/lake-pilot-check.mjs --tenant <t> --app <app> --scope <s> --since <T0 − 1 min>` | `ownership` ✓. Every event check unproven (no event yet). Exit 2. |
 | T0 | **owner** | Run the controlled operation once, in the pilot scope. Note the time and, if the response names it, the event id. | One commit. |
 | T0 + 1 min | checker | Same command, adding `--committed-at <T0>`. | `once` pending (the lake shows a row up to ~6 min after its ship). Exit 2. A `delivery-events` row this early is a retry: note it. |
-| T0 + 7 min | checker | Same command, with `--committed-at <T0>`, and `--event <id>` if the operation's response named the event. Otherwise, with one event in the scope it is found on its own; with more, add `--event <id>` from the list printed. | `once` ✓, `sealed` ✓, `delivery-events` ✓. `latency` and `drain-idle` pending (the comparison counts an event 20 min after commit). Exit 2. |
+| T0 + 7 min | checker | Same command with `--committed-at <T0>`. Pass `--event <id>` if the response named it, or let the checker pick the scope's only event. If other events are present, narrow `--since` only if they all preceded the probe. | `once` ✓, `sealed` ✓, `delivery-events` ✓. `latency` and `drain-idle` pending (the comparison counts an event 20 min after commit). Exit 2. |
 | T0 + 21 min | checker | Same command, with `--committed-at <T0>` and `--json` for the record. | Every required check ✓. `PASS`, exit 0. Attach the JSON to the pilot's issue. |
 
 ## 5. Pass and fail
@@ -159,6 +159,8 @@ the event's lake row is in, it is the only commit time the checker has, and with
 - `latency`: commit to `drained_at` at most **60 s**. The comparison must come from the requested
   scope's serving deployment and name the controlled event as its only event (`event.onlyMessageId`).
   An older broker that omits the id, a busy scope or an incomplete window leaves latency unproven.
+  `--event` selects the exact lake row. If the comparison window still has more than one event,
+  repeat in a quiet scope to prove the latency and delivery path.
   One lake-receiver attempt watches about 15 s
   for its ship to land, so a figure near that means one retry; over 60 s is a fail to look into
   even when the rest passes.
