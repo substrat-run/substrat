@@ -11,6 +11,9 @@
  *   nothing is stamped, and the same events ship sealed once a host holds the key again. The wrong
  *   key mints no replacement for a subject that has one, so every cell opens under the one key the
  *   directory holds;
+ * - **but a wrong key is not harmless**: for a subject it sees first it mints a key wrapped under
+ *   itself, which the right key cannot open, so that scope's drain stalls once the right key is back
+ *   (the limit the target architecture states; re-wrapping is not built);
  * - **the refusal needs no key**: an erased subject's payload ships with nothing in it even from a
  *   host with no key at all;
  * - **rows from before the switch**: a row already shipped stays as it shipped (an erasure does not
@@ -105,7 +108,7 @@ export function lakeSealContractSuite(adapterName: string, makeFixture: () => Pr
 
       // Another key cannot unwrap the subject's key, and mints none in its place: nothing ships.
       await emit(t, s, { subject, secret: 'after-the-key-moved' });
-      await expect(drain(fixture.otherKey, t, s)).rejects.toThrow();
+      await expect(drain(fixture.otherKey, t, s)).rejects.toThrow(/cannot open a secret sealed by key/);
       expect(lake).toHaveLength(2);
       expect(await undrained(t, s)).toBe(1);
       expect((await drain(fixture.host, t, s)).shipped).toBe(1);
@@ -119,6 +122,22 @@ export function lakeSealContractSuite(adapterName: string, makeFixture: () => Pr
       await emit(t, s, { subject, secret: 'after-the-erasure' });
       expect((await drain(fixture.keyless, t, s)).shipped).toBe(1);
       expect(lake.at(-1)!.payload ?? null).toBeNull();
+    });
+
+    it('another key mints for a subject it sees first, under itself: the right key then cannot open it, and that scope stalls', async () => {
+      // The limit the target architecture states for activation: a wrong key is not harmless for a
+      // subject with no key yet. Pinned so the row's text stays true; re-wrapping is not built.
+      const { t, s } = await fresh();
+      const subject = dataSubjectId.parse(ulid());
+      lake.length = 0;
+      await emit(t, s, { subject, secret: 'first-seen-by-the-wrong-key' });
+      expect((await drain(fixture.otherKey, t, s)).shipped).toBe(1);
+      expect(JSON.stringify(lake[0])).not.toContain('first-seen-by-the-wrong-key');
+
+      await emit(t, s, { subject, secret: 'after-the-right-key-is-back' });
+      await expect(drain(fixture.host, t, s)).rejects.toThrow(/cannot open a secret sealed by key/);
+      expect(await undrained(t, s)).toBe(1);
+      await expect(open(t, s, subject, [lake[0]!])).rejects.toThrow(/cannot open a secret sealed by key/);
     });
 
     it('rows from before the switch: shipped ones stay as shipped, unshipped ones and a redrain ship sealed', async () => {
@@ -146,11 +165,11 @@ export function lakeSealContractSuite(adapterName: string, makeFixture: () => Pr
         'written-before-sealing',
       ]);
 
-      // The erasure reaches every sealed copy. The copy shipped before the switch is not sealed, and
-      // no key reaches it: that row is the owner's to rebuild or rewrite.
+      // The erasure reaches every sealed copy. The copy shipped before the switch (`before`, asserted
+      // in the clear above) is not sealed, so no key reaches it: the lake keeps it as it shipped, and
+      // that row is the owner's to rebuild or rewrite.
       await fixture.host.admin.shredSubject(staff, t, s, subject);
       expect(await open(t, s, subject, sealed)).toEqual([null, null, null]);
-      expect(before.payload).toMatchObject({ secret: 'shipped-before-sealing' });
     });
   });
 }
