@@ -6310,6 +6310,22 @@ const routeHandlers = {
     const page = await cp.brokerDeadLetters(scope, { ...(receiver ? { receiver } : {}), ...(limit ? { limit } : {}) });
     return page === null ? { available: false, entries: [], content: false } : { available: true, ...page };
   },
+  // #3877: the broker's queue, with each waiting message's content: the dead letter's gate and plane.
+  'dashboard/read-app-broker-queue': async (ctx, { scopeId: asked, receiver, limit }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
+    const { cp, scope } = await browsableDataIn(ctx, asked);
+    const page = await cp.brokerQueue(scope, { ...(receiver ? { receiver } : {}), ...(limit ? { limit } : {}) });
+    return page === null
+      ? {
+          available: false,
+          totals: { depth: 0, oldestAt: null, pausedReceivers: 0, deadLetters: 0 },
+          held: 0,
+          receivers: [],
+          deliveries: [],
+          content: false,
+        }
+      : { available: true, ...page };
+  },
   'dashboard/resend-app-broker-dead-letter': async (ctx, { scopeId: asked, messageId, receiver }) => {
     await assertMay(ctx.host, ctx.node, 'dashboard/authorize-dead-letters');
     const { cp, scope } = await browsableDataIn(ctx, asked);

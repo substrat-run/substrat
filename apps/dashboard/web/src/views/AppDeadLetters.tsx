@@ -30,7 +30,7 @@ function keptLabel(expiresAt: string): string {
 }
 
 /** The body as a person reads it: the row's JSON, with an event's payload (itself JSON text) opened up. */
-function readable(body: string): string {
+export function readable(body: string): string {
   try {
     const row = JSON.parse(body) as Record<string, unknown>;
     if (typeof row.payload === 'string') {

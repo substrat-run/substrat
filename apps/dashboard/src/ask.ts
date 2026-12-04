@@ -173,6 +173,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/list-app-denials': 'deployed app data was not an assistant tool before this route moved',
   'dashboard/list-app-dead-letters': 'deployed app data was not an assistant tool before this route moved',
   'dashboard/list-app-broker-dead-letters': 'undelivered messages carry their content and are held to owners and admins; not an assistant tool',
+  'dashboard/read-app-broker-queue': 'waiting messages carry their content and are held to owners and admins, as the dead letter; not an assistant tool',
   'dashboard/list-team-lake-events': 'each lake read scans the shared lake and is held to owners and admins; not an assistant tool',
   // #3628: an owner's or admin's trace scans the lake for its events, as the lake read does.
   'dashboard/get-trace': 'a trace read scans the shared lake for an owner or admin, as the lake read does; not an assistant tool',

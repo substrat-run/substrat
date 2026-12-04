@@ -26,6 +26,7 @@ import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
 import { AppDeadLetters } from './AppDeadLetters';
+import { AppDeliveryQueue } from './AppDeliveryQueue';
 import { TenantLogs } from './ObservabilityPanels';
 import { AppHeader } from './AppHeader';
 import { PRODUCTION_ENVIRONMENT, environmentLabel, shownEnvironment, type ShownEnvironment } from '../lib/app-objects';
@@ -3490,7 +3491,8 @@ const DATA_SECTIONS = [
   { value: 'previews', label: 'Previews' },
   { value: 'export', label: 'Export & import' },
   { value: 'personal-data', label: 'Personal data' },
-  { value: 'dead-letter', label: 'Dead letter' },
+  // #3877: the broker's queue and its dead letter; the value stays, so a link to it still lands.
+  { value: 'dead-letter', label: 'Delivery' },
 ];
 
 /**
@@ -3510,7 +3512,12 @@ export function Data({ teamId, app, section, onSection, canRestore, environment 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <Tabs tabs={[...DATA_SECTIONS, { value: 'logs', label: 'Logs' }]} value={section} onChange={onSection} />
         {section === 'tables' && <DataBrowser key={environment.scopeId} teamId={teamId} app={app} scopeId={environment.scopeId} />}
-        {section === 'dead-letter' && <AppDeadLetters key={`${teamId}/${environment.scopeId}`} teamId={teamId} app={app} scopeId={environment.scopeId} environment={environment.name} canManage={canRestore} />}
+        {section === 'dead-letter' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <AppDeliveryQueue key={`q/${teamId}/${environment.scopeId}`} teamId={teamId} app={app} scopeId={environment.scopeId} environment={environment.name} canManage={canRestore} />
+            <AppDeadLetters key={`${teamId}/${environment.scopeId}`} teamId={teamId} app={app} scopeId={environment.scopeId} environment={environment.name} canManage={canRestore} />
+          </div>
+        )}
         {section === 'logs' && <TenantLogs key={environment.scopeId} teamId={teamId} scopeId={environment.scopeId} hours={24} nonce={0} />}
         {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
       </div>
@@ -3533,7 +3540,13 @@ export function Data({ teamId, app, section, onSection, canRestore, environment 
       {/* Keyed, so a package collected for one app never stays downloadable under another's heading. */}
       {section === 'personal-data' && <PersonalData key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canRequest={canRestore} />}
       {/* #3474: the broker's undelivered messages, with content — the same owner/admin hint as above. */}
-      {section === 'dead-letter' && <AppDeadLetters key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canManage={canRestore} />}
+      {/* #3877: what the broker still owes, above what it gave up on. */}
+      {section === 'dead-letter' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <AppDeliveryQueue key={`q/${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canManage={canRestore} />
+          <AppDeadLetters key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canManage={canRestore} />
+        </div>
+      )}
     </div>
   );
 }
