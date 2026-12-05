@@ -66,8 +66,11 @@ const {
   PLATFORM_PASS_DOOR_ENTRYPOINT: PASS_DOOR,
   PLATFORM_PASS_EGRESS_ENTRYPOINT: PASS_EGRESS,
 } = await import('../packages/contracts/dist/manifest.js');
-/** It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when written); this refuses one that grew a dependency. */
-const PASS_BOX_CEILING_BYTES = 13_000;
+/**
+ * It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when
+ * written, 14 120 once it watched its container start, #3995); this refuses one that grew a dependency.
+ */
+const PASS_BOX_CEILING_BYTES = 16_000;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 /** It imports nothing but `cloudflare:workers` and contracts' zod-free gate rule (3 745 bytes when written); this refuses one that grew a dependency. */

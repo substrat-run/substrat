@@ -127,6 +127,7 @@ import {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -1073,6 +1074,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_REBUILD_SETTLE_MINUTES?: string;
   /**
+   * D-65 (approval RFC §5 step 5): `enforce` refuses a store driver's first rollout until a person
+   * has attested, under the registration this control plane holds, that the deploy registering the
+   * driver has finished (`store-driver rebuild --deploy-finished`). Unset in every environment;
+   * any other value is unset.
+   */
+  STORE_ROLLOUT_ATTESTATION?: string;
+  /**
    * #1705: consumer scopes one cross-vertical pass visits, at most. Unset is the kernel's
    * default (`CROSS_VERTICAL_CONSUMERS_PER_PASS`), and `0` pauses the phase: nothing is read or
    * delivered, watermarks hold, and the producers' outboxes keep the backlog. A garbled value
@@ -1299,6 +1307,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BROKER_DELIVERY_LAKE_STREAM?: string;
   /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
   BROKER_DELIVERY_LAKE_APPS?: string;
+  /** `lake` lets the existing trace route read delivery events when asked under the lake's gate. */
+  BROKER_TRACE_DELIVERIES?: string;
   /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
@@ -1692,6 +1702,7 @@ function storeReleasesFor(env: Env) {
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
+    ...(env.STORE_ROLLOUT_ATTESTATION === 'enforce' ? { deployAttestation: 'enforce' as const } : {}),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
@@ -3351,7 +3362,18 @@ async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: reado
   const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
   const probe = scopeCopyProbeOf(env);
   const copies = items.filter((item) => item.kind === 'copies' && (named || (probe?.tenantId === tenantId && probe.unit === item.unit)));
-  if (copies.length === 0) return;
+  if (copies.length === 0) {
+    // #3540: the directory hands copies over only where its selector matched, so copies this object's
+    // selector names the tenant for yet does not match mean the two saw different settings. Written
+    // only while a selector names the tenant, so a fleet with none writes nothing.
+    const given = items.filter((item) => item.kind === 'copies');
+    const scoped = given.find((item) => item.unit.startsWith('scope:'))?.unit.slice('scope:'.length);
+    const seen = scopeCopySelectorSeen(env, tenantId, scoped);
+    if (given.length > 0 && seen.names && !scopeCopyOwnedByTenant(env, tenantId)) {
+      console.log(JSON.stringify({ scopeCopyReceipt: 'unmatched', tenantId, units: given.map((item) => item.unit), probe: seen.probe, named: seen.named }));
+    }
+    return;
+  }
   const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
   const dueAt = Math.min(...copies.map((item) => item.dueAt));
   const probedScope = probe && copies.some((item) => item.unit === probe.unit) ? probe.scopeId : undefined;
@@ -6257,6 +6279,7 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The

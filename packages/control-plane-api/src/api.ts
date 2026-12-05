@@ -296,7 +296,7 @@ import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
-import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
@@ -888,6 +888,14 @@ export interface ControlPlaneApiOptions {
     fingerprint?: () => Promise<string>;
     /** The rebuild's settle window (`STORE_REBUILD_SETTLE_MS` by default). */
     settleMs?: number;
+    /**
+     * The first-rollout attestation gate (D-65, approval RFC §5 step 5). `'enforce'`: a driver's
+     * first rollout is refused (409) until a person has attested, with `store-driver rebuild
+     * --deploy-finished` on a control plane holding the same registration, that the deploy
+     * registering the driver has finished. Absent ⇒ not judged (the default), and the first
+     * rollout waits on the runbook alone.
+     */
+    deployAttestation?: 'enforce';
   };
   /**
    * The actor a request's credential names when that credential is a person's staff session,
@@ -17707,6 +17715,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       ensureCanary: (to, approvals) => flow.ensureCanary({ driver: registration.driver, to, loadRelease, approvals }),
       callCanary: flow.callCanary,
+      ...(flow.deployAttestation ? { deployAttestation: flow.deployAttestation } : {}),
     });
     return c.json(result, result.complete ? 200 : 202);
   };
@@ -17900,7 +17909,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw e;
     } finally {
       // Written however the pass ended, a refused one included: a staff request reached the fleet.
-      await c.var.admin.recordStoreDriverRebuildRun(actor, ran);
+      // An attestation names the registration it was made under, which is what the first-rollout
+      // gate matches (`findStoreDriverDeployAttestation`); the response does not carry it.
+      await c.var.admin.recordStoreDriverRebuildRun(
+        actor,
+        body.deployFinished ? { ...ran, registrationDigest: await storeDriverRegistrationDigest(registration) } : ran,
+      );
     }
     if (ran.outcome === 'error') throw new ControlPlaneError(502, `the rebuild of '${registration.driver}' failed: ${ran.error}`);
     const rebuild = (await rebuildView(c.var.admin, actor, registration.driver, fingerprint))!;
