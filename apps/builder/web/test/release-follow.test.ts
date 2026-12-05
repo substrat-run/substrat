@@ -41,6 +41,17 @@ describe('followRelease', () => {
 		expect(states).toEqual(['building', 'publishing']);
 	});
 
+	it('keeps reading while a copy runs, telling each read the last answer, so the next continues it', async () => {
+		const copying: ReleaseProgress<string> = { state: 'copying', buildId: ID, versionId: 'ver_1', progress: { pages: 1, rows: 10, attempt: 1 }, retryAfter: 5 };
+		const seen: Array<string | null> = [];
+		const answers: Array<ReleaseProgress<string>> = [copying, copying, { state: 'published', buildId: ID, release: 'slot' }];
+		const states: string[] = [];
+		const out = await followRelease<string>(ID, { read: async (last) => { seen.push(last?.state ?? null); return answers.shift()!; }, ...clock(), onState: (s) => states.push(s) });
+		expect(out).toBe('slot');
+		expect(seen).toEqual([null, 'copying', 'copying']);
+		expect(states).toEqual(['building', 'copying']);
+	});
+
 	it("ends with the plane's sentence when the build failed", async () => {
 		const r = reads(building, { state: 'failed', buildId: ID, detail: "the project's `test` script failed in the platform build (exit 1)" });
 		await expect(followRelease(ID, { read: r.read, ...clock() })).rejects.toThrow("the project's `test` script failed");

@@ -15,6 +15,8 @@ import { ApiError } from './api.js';
 export type ReleaseProgress<T = { id: string; admission: string }> =
 	| { state: 'building'; buildId: string }
 	| { state: 'publishing'; buildId: string }
+	/** A production-data Run's copy is still running (#2450): the next read continues it. */
+	| { state: 'copying'; buildId: string; versionId: string; progress: { pages: number; rows: number; attempt: number }; retryAfter: number }
 	| { state: 'published'; buildId: string; release: T }
 	| { state: 'failed'; buildId: string; detail: string };
 
@@ -26,10 +28,10 @@ export const RELEASE_FOLLOW_MS = 150 * 60_000;
 export const RELEASE_READ_FAILURES = 10;
 
 export interface FollowReleaseOptions<T> {
-	/** One read of the build's progress; a refusal is an `ApiError`. */
-	read: () => Promise<ReleaseProgress<T>>;
+	/** One read of the build's progress, told the last answer read; a refusal is an `ApiError`. */
+	read: (last: ReleaseProgress<T> | null) => Promise<ReleaseProgress<T>>;
 	/** Told each time the build moves on, so the dialog can say where it is. */
-	onState?: (state: 'building' | 'publishing') => void;
+	onState?: (state: 'building' | 'publishing' | 'copying') => void;
 	now?: () => number;
 	sleep?: (ms: number) => Promise<void>;
 	followMs?: number;
@@ -51,6 +53,7 @@ export async function followRelease<T = { id: string; admission: string }>(build
 	const deadline = now() + (opts.followMs ?? RELEASE_FOLLOW_MS);
 	let seen: ReleaseProgress<T>['state'] = 'building';
 	let failures = 0;
+	let last: ReleaseProgress<T> | null = null;
 	opts.onState?.('building');
 	for (let read = 0; ; read++) {
 		await sleep(RELEASE_POLL_MS[Math.min(read, RELEASE_POLL_MS.length - 1)]!);
@@ -63,12 +66,13 @@ export async function followRelease<T = { id: string; admission: string }>(build
 		}
 		let progress: ReleaseProgress<T>;
 		try {
-			progress = await opts.read();
+			progress = await opts.read(last);
 		} catch (e) {
 			if (!transient(e) || ++failures >= RELEASE_READ_FAILURES) throw e;
 			continue;
 		}
 		failures = 0;
+		last = progress;
 		if (progress.state === 'failed') throw new Error(progress.detail);
 		if (progress.state === 'published') return progress.release;
 		if (progress.state !== seen) opts.onState?.(progress.state);

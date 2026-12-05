@@ -242,6 +242,9 @@ async function bindStudioPreview(cp: ControlPlaneCall, slug: string, versionId: 
  * slug as it stands, or under the team's prefix, which is how the deploy route registers a bare
  * slug the team does not already own.
  *
+ * A `POST` (`/api/preview/follow/:buildId`), since it binds: a repeat, or two at once, rebinds the
+ * same `studio` tag, which the plane's create converges on (#1920), so no second slot is made.
+ *
  * Answers the progress shape the page's follow loop reads (release-follow.ts): `building` and
  * `publishing` as they come, `failed` with the platform's sentence, and `published` with the bound
  * slot as its `release`.
@@ -252,13 +255,22 @@ export async function followStudioPreview(
 	team: { id: string; slug: string },
 	slug: string | null,
 	buildId: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
 	const published = await publishedVersion(cp, project, team, slug, buildId);
 	if (published instanceof Response) return published;
 	const bound = await bindStudioPreview(cp, project.slug, published.versionId, true);
 	if (!bound.ok) return bound;
 	return json(200, { state: 'published', buildId, release: await bound.json() });
 }
+
+/**
+ * Following a Run binds or copies, so it answers only while the studio asks for accepted builds:
+ * with `STUDIO_ASYNC_BUILD` off, no Run is ever answered with a build to follow, and a published
+ * build reached another way is not bound through this door.
+ */
+const FOLLOW_OFF = 'following an accepted build is switched off in this studio';
 
 /**
  * The pinned read both follows stand on: the version a published build of the project's own
@@ -542,14 +554,30 @@ export async function runStudioDataPreview(
 	return await createDataPreview(asPerson, project.slug, run.versionId, run.built);
 }
 
-/** Fork the installed app's data into the studio's production-data slot at `versionId`, as the person. */
-async function createDataPreview(asPerson: ControlPlaneCall, slug: string, versionId: string, built: boolean): Promise<Response> {
+/**
+ * Fork the installed app's data into the studio's production-data slot at `versionId`, as the
+ * person. With `copy` (the follow only), the create takes a copy too large for one request in the
+ * background (#2450): the plane answers 202 with how far it got, and the same call repeated, with
+ * `poll` once a 202 named this version, continues that copy and never starts another. Without it
+ * the create is answered as before, once the copy is done.
+ */
+async function createDataPreview(
+	asPerson: ControlPlaneCall,
+	slug: string,
+	versionId: string,
+	built: boolean,
+	copy?: { poll: boolean },
+): Promise<Response> {
 	const created = await asPerson(`/verticals/${encodeURIComponent(slug)}/previews`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId }),
+		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId, ...(copy ? { async: true, ...(copy.poll ? { poll: true } : {}) } : {}) }),
 	});
 	if (!created.ok) return created;
+	if (copy && created.status === 202) {
+		const copying = copyingPreview.parse(await created.json());
+		return json(202, copying);
+	}
 	const ready = createdPreview.parse(await created.json());
 	return json(200, {
 		state: 'ready',
@@ -561,6 +589,14 @@ async function createDataPreview(asPerson: ControlPlaneCall, slug: string, versi
 	} satisfies StudioPreview);
 }
 
+/** The plane's 202 while a job copies a preview's data (#2450): how far it got, and when to call again. */
+const copyingPreview = z.object({
+	copying: z.literal(true),
+	versionId: z.string().min(1),
+	progress: z.object({ pages: z.number(), rows: z.number(), attempt: z.number() }),
+	retryAfter: z.number(),
+});
+
 /**
  * Where a production-data Run's accepted build has got to, and once it is published, the slot its
  * version was forked into. The version is the one the team-pinned read found published, of the
@@ -568,6 +604,12 @@ async function createDataPreview(asPerson: ControlPlaneCall, slug: string, versi
  * the installed app's data is asked again before the copy, since the build took minutes and they
  * may have stopped being its owner meanwhile; and the copy is made as them, so the plane judges them
  * once more. A person refused is answered 403 and nothing is copied.
+ *
+ * A `POST` (`/api/preview/data/follow/:buildId`), answered only while the switch is on. The copy
+ * may outlast one request: the plane's 202 is answered as `copying`, and the page's next follow
+ * says `poll`, so it continues that copy, never starts another. Every call names the one
+ * `studio-data` tag, which the plane's create converges on, so a repeat or two at once make no
+ * second slot.
  */
 export async function followStudioDataPreview(
 	cp: ControlPlaneCall,
@@ -576,12 +618,18 @@ export async function followStudioDataPreview(
 	team: { id: string; slug: string },
 	slug: string | null,
 	buildId: string,
+	opts: { async?: boolean; poll?: boolean } = {},
 ): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
 	const published = await publishedVersion(cp, project, team, slug, buildId);
 	if (published instanceof Response) return published;
 	const fork = await forkAvailability(asPerson, project);
 	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
-	const created = await createDataPreview(asPerson, project.slug, published.versionId, true);
+	const created = await createDataPreview(asPerson, project.slug, published.versionId, true, { poll: opts.poll === true });
 	if (!created.ok) return created;
+	if (created.status === 202) {
+		const { versionId, progress, retryAfter } = copyingPreview.parse(await created.json());
+		return json(200, { state: 'copying', buildId, versionId, progress, retryAfter });
+	}
 	return json(200, { state: 'published', buildId, release: await created.json() });
 }
