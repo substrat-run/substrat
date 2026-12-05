@@ -365,11 +365,16 @@ import {
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
+  checkOverdueConnectionSweeps,
+  connectorIndexEvidenceOf,
+  connectorSweepCheckOf,
   connectorSweepOwnerOf,
   connectorSweepReceiptOf,
   connectorWakeEvidenceOf,
+  walksConnectionsThisPass,
   ownsConnectionSweep,
   sweepOwnConnection,
+  type ConnectorIndexCheck,
   type ConnectorSweepOwner,
 } from './connection-sweep.js';
 import {
@@ -508,7 +513,26 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle() }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
+  // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
+  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : boundTenantDueIndex(env)),
 });
+
+/**
+ * #3376: a tenant just stored a credential for (vertical, provider). Under `CONNECTOR_SWEEP_CHECK`,
+ * each selected live connection of it is armed now, so its object's first note reaches the index
+ * without waiting for a walk. Never throws: the walk still finds a connection this missed.
+ */
+export async function armUpsertedConnections(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  const owner = connectorSweepOwnerFor(env);
+  if (owner === 'pass' || !env.CONNECTION_SWEEP || connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk') return;
+  try {
+    const rows = await hostFor(env).admin.listConnections(SWEEP_ACTOR, upserted);
+    const { check } = await checkConnectionSweeps(env.CONNECTION_SWEEP, rows, owner);
+    console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
+  } catch (err) {
+    console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
 
 /** K-69, step 4.2: who sweeps the connections here (`CONNECTOR_SWEEP_OWNER`). */
 function connectorSweepOwnerFor(env: Env) {
@@ -1056,6 +1080,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * each is armed. Unset, the default, or `pass`: the pass sweeps them as before.
    */
   CONNECTOR_SWEEP_OWNER?: string;
+  /**
+   * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
+   * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
+   * connection at the write that stores it, and read the index's overdue connections first on every
+   * pass; `compare` still walks every connection after that read, `index` walks only once an hour.
+   * Unset, the default, or `walk`: the pass walks every connection as before, and nothing notes.
+   */
+  CONNECTOR_SWEEP_CHECK?: string;
   /**
    * #3316: the daily Cloudflare cost rollup. `on` reads each closed day of the account's billed
    * Workers and Durable Objects analytics into the directory, attributed through it; anything else
@@ -5146,11 +5178,28 @@ export default {
         // others, and falls back for a selected connection whose object it could not reach.
         let only: Connection[] | undefined;
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
-          const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
-          console.log('connector-wake-check', check);
           const index = boundTenantDueIndex(env);
-          if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
-          only = sweepInPass;
+          // #3376: the index's overdue connections first, then the walk: on every pass under `compare`,
+          // once an hour under `index` (the fallback). Without an index, the walk is the only check.
+          const checkMode = connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK);
+          let found: ConnectorIndexCheck | undefined;
+          if (index && checkMode !== 'walk') {
+            found = await checkOverdueConnectionSweeps(index, env.CONNECTION_SWEEP, Date.now());
+            console.log('connector-index-check', found);
+            await recordTenantDueEvidence(index, connectorIndexEvidenceOf(found, Date.now()));
+          }
+          // A read of the index that failed leaves the walk as this pass's only check, whatever the hour.
+          if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime, found)) {
+            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
+            console.log('connector-wake-check', check);
+            if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
+            only = sweepInPass;
+          } else {
+            // The selection's connections are their objects'; with one pilot, every other one is still the pass's.
+            only = connectorOwner === 'connection'
+              ? []
+              : (await host.admin.listConnections(SWEEP_ACTOR, {})).filter((c) => c.revokedAt === null && !ownsConnectionSweep(connectorOwner, c.id));
+          }
         }
         if (only === undefined || only.length > 0) {
           const connectors = await runConnectorSweep(host, only ? { ...connectorSweep, connections: only } : connectorSweep);
@@ -5723,11 +5772,12 @@ export default {
             },
             // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
             // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
-            onUpserted: ({ tenantId: t, vertical, ownerScopeId }) =>
+            onUpserted: ({ tenantId: t, vertical, provider, ownerScopeId }) =>
               c.executionCtx.waitUntil(
                 Promise.all([
                   kickConnectionDrains(c.env, t, vertical).catch(() => undefined),
                   reconcileOwnConnectionScope(c.env, { tenantId: t, ownerScopeId }),
+                  armUpsertedConnections(c.env, { tenantId: t, vertical, provider }),
                 ]),
               ),
           },
@@ -6318,8 +6368,12 @@ export default {
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
         // #3530 step 6: and a named environment's own connection, made by a consent round, reaches its scope now.
-        onConnectionUpserted: async ({ tenantId: t, vertical, ownerScopeId }) => {
-          await Promise.all([kickConnectionDrains(env, t, vertical), reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId })]);
+        onConnectionUpserted: async ({ tenantId: t, vertical, provider, ownerScopeId }) => {
+          await Promise.all([
+            kickConnectionDrains(env, t, vertical),
+            reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
+            armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          ]);
         },
         // #3365: a re-driven delivery is the scope's drain's to run now.
         onDeliveryRedriven: async (scope) => {
