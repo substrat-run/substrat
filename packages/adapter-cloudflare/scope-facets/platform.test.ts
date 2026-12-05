@@ -22,6 +22,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, ulid, type HandoffMarks } from '@substrat-run/kernel';
+import { defineScopeDO } from '../src/scope-do.js';
+import { scopeRpcMethods } from '../src/scope-facets.js';
+import { BROKER_GUARD_CLEARED_BY } from '../src/scope-supervisor-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import type { WakeKick } from '../src/scope-wake.js';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
@@ -51,7 +54,7 @@ interface PlatformStub {
   backdate(binId: string, days: number): Promise<boolean>;
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
-  brokerAsk(method: 'marks' | 'handOff' | 'eraseSubject', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }>;
+  brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }>;
 }
 const stubIn = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as DurableObjectStub & PlatformStub;
 const stub = (s: ScopeId) => stubIn(e.PLATFORM_SCOPE, s);
@@ -94,8 +97,9 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_
 
 /** Every K-69 kick that left this isolate for the control plane: only the supervisor can send one. */
 const kicks: { secret: string | null; body: WakeKick }[] = [];
-/** What the control plane adds to its wake answer for a scope: a delivery mode and its environment. */
-const kickAnswers = new Map<string, { broker: 'off' | 'shadow' | 'live'; brokerEnvironment?: string }>();
+/** What the control plane adds to its wake answer for a scope: a delivery mode, its environment, who drains. */
+type KickAnswer = { broker: 'off' | 'shadow' | 'live'; brokerEnvironment?: string; events?: 'scope' | 'pass' };
+const kickAnswers = new Map<string, KickAnswer>();
 
 /** Reset the whole object, facet included, as a crash or an eviction would. */
 const reset = (s: ScopeId) =>
@@ -110,13 +114,48 @@ const reset = (s: ScopeId) =>
  */
 async function namedScope(environment: string | undefined, on = host, ns = e.PLATFORM_SCOPE): Promise<{ t: TenantId; s: ScopeId }> {
   const scope = await pinnedScope(on);
-  kickAnswers.set(scope.s, { broker: 'live', ...(environment === undefined ? {} : { brokerEnvironment: environment }) });
-  await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'second' }, on);
-  expect(await stubIn(ns, scope.s).wakeNow()).toBe(true);
-  await runDurableObjectAlarm(stubIn(ns, scope.s) as DurableObjectStub);
-  expect(kicks.filter((k) => k.body.scopeId === scope.s)).not.toEqual([]);
+  await kickWith(scope, { broker: 'live', ...(environment === undefined ? {} : { brokerEnvironment: environment }) }, on, ns);
   return scope;
 }
+
+/** Run the scope's wake now, with the control plane answering its kick with `answer`. */
+async function kickWith(
+  scope: { t: TenantId; s: ScopeId },
+  answer: KickAnswer,
+  on = host,
+  ns = e.PLATFORM_SCOPE,
+): Promise<void> {
+  kickAnswers.set(scope.s, answer);
+  const before = kicks.filter((k) => k.body.scopeId === scope.s).length;
+  await invoke(scope.t, scope.s, 'facets/touch', { noteId: ulid() }, on);
+  expect(await stubIn(ns, scope.s).wakeNow()).toBe(true);
+  await runDurableObjectAlarm(stubIn(ns, scope.s) as DurableObjectStub);
+  expect(kicks.filter((k) => k.body.scopeId === scope.s).length).toBeGreaterThan(before);
+}
+
+/**
+ * The supervisor's `broker_guard` row on an `UnconfirmedScopeDO` scope: planted (`true`) or removed
+ * (`false`) first when asked, as a supervisor that has the pin, or an earlier one, would have left it.
+ */
+const guardRow = (s: ScopeId, set?: boolean) =>
+  runInDurableObject(stubIn(e.UNCONFIRMED_SCOPE, s) as DurableObjectStub, (_instance, state) => {
+    const sql = state.storage.sql;
+    if (set === true) sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('broker_guard', '1')`);
+    if (set === false) sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'broker_guard'`);
+    return sql.exec(`SELECT 1 FROM _substrat_supervisor WHERE key = 'broker_guard'`).toArray().length > 0;
+  });
+
+/**
+ * A person's erasure on an `UnconfirmedScopeDO` scope, as the control plane's coordinator asks it
+ * (`/internal/redact-subject`): null when it was answered, what refused it otherwise. Through the
+ * scope's own method, never a fixture probe, since a method a deployment adds clears the guard.
+ */
+const erase = (s: ScopeId): Promise<string | null> =>
+  unconfirmed.redactSubjectLocal(s, principalId.parse(ulid())).then(
+    () => null,
+    (err: unknown) => (err instanceof Error ? err.message : String(err)),
+  );
+const REFUSED_FOR_NOW = /refused for now: no trusted kick has confirmed/;
 
 describe('a supervised scope reaches the platform through its supervisor (#3466)', () => {
   beforeAll(() => {
@@ -224,14 +263,118 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     }
   });
 
-  it('answers a person\'s erasure, empty, before any kick, while a handoff and a marks read stay refused', async () => {
+  it('answers a fresh scope\'s erasure, empty, before any kick, while a handoff and a marks read stay refused', async () => {
     const { t, s } = await pinnedScope(unconfirmed);
-    const ask = (method: 'marks' | 'handOff' | 'eraseSubject') => stubIn(e.UNCONFIRMED_SCOPE, s).brokerAsk(method, t, s);
-    // Every handoff was refused, so no broker holds this scope's messages: nothing to erase, and no refusal.
-    expect(await ask('eraseSubject')).toEqual({ value: { messages: 0 }, error: null });
+    // Guarded since its first call: every handoff refused, so no broker holds its messages.
+    expect(await guardRow(s)).toBe(true);
+    expect(await erase(s)).toBeNull();
     for (const method of ['marks', 'handOff'] as const) {
-      expect(await ask(method), method).toEqual({ value: null, error: expect.stringMatching(/refused for now: no trusted kick has confirmed/) });
+      expect(await stubIn(e.UNCONFIRMED_SCOPE, s).brokerAsk(method, t, s), method).toEqual({
+        value: null,
+        error: expect.stringMatching(REFUSED_FOR_NOW),
+      });
     }
+    // A method the deployment added to what is forwarded runs app code the platform cannot read, so
+    // it counts as a load: the probe just made cleared the guard, and the erasure is refused now.
+    expect(await guardRow(s)).toBe(false);
+    expect(await erase(s)).toEqual(expect.stringMatching(REFUSED_FOR_NOW));
+  });
+
+  it('refuses the erasure of a scope an earlier supervisor served, with no guard, until a kick confirms', async () => {
+    const { s } = await pinnedScope(unconfirmed);
+    // A marker without the guard: written by a supervisor that handed off unchecked.
+    expect(await guardRow(s, false)).toBe(false);
+    expect(await erase(s)).toEqual(expect.stringMatching(REFUSED_FOR_NOW));
+  });
+
+  it('clears the guard on every forwarded call that brings in other data or older state, and misses none', async () => {
+    // Every forwarded method of this shape is listed as clearing the guard, or as bringing nothing in:
+    // the reads, and the cross-app event imports, whose own handoffs pass the pin like any other.
+    // Compiler-private helpers count: they are on the prototype, so the supervisor forwards them.
+    const SHAPE = /dump|stag|copy|kept|carr|restore|rewind|seed|wipe|fork|load|import|snapshot|bookmark/i;
+    const BRINGS_NOTHING_IN = new Set([
+      'exportDump',
+      'exportDumpPage',
+      'exportDumpChanges',
+      'exportDumpStamped',
+      'estimateDump',
+      'endDumpCapture',
+      'isCopy',
+      'isCleanRoomCopy',
+      'keptCopy',
+      'rewindProbe',
+      'importStateRead',
+      'importApply',
+      'importPushed',
+      'importCursorMove',
+      'applyImport',
+      'importContext',
+      'handoffSeed',
+      'stageHead',
+      'stagedModuleObjects',
+      'stagedRows',
+      'loadStamp',
+      'dumpObjects',
+      'dumpPage',
+      'dumpTableDefs',
+      'isCopyRead',
+      'migrationBookmarks',
+      'migrationBookmarksIfHeld',
+      'loadMarker',
+      // An attachment's links: a read, and a person's new upload, which is new work here, not older state.
+      'downloadLinkResolveReply',
+      'uploadLinkInspectReply',
+      'attachmentRedeemUploadLinkReply',
+    ]);
+    const shaped = scopeRpcMethods(defineScopeDO([], {}).prototype).filter((m) => SHAPE.test(m));
+    expect(shaped.filter((m) => BROKER_GUARD_CLEARED_BY.has(m) === BRINGS_NOTHING_IN.has(m))).toEqual([]);
+    for (const m of BROKER_GUARD_CLEARED_BY) expect(shaped, m).toContain(m);
+    // Every RPC alias a snapshot load arrives under, and the carried and kept-copy rewrites, by name.
+    for (const m of [
+      'importDump',
+      'importDumpChecked',
+      'importDumpJudged',
+      'importDumpProjected',
+      'commitStagedDumpChecked',
+      'commitStagedDumpJudged',
+      'wipeCarried',
+      'releaseKeptCopy',
+      'discardKeptCopy',
+      'clearCopyMark',
+    ]) {
+      expect(BROKER_GUARD_CLEARED_BY.has(m), m).toBe(true);
+    }
+
+    const { s } = await pinnedScope(unconfirmed);
+    const object = stubIn(e.UNCONFIRMED_SCOPE, s) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const threw: string[] = [];
+    for (const m of BROKER_GUARD_CLEARED_BY) {
+      expect(await guardRow(s, true), m).toBe(true);
+      // No arguments: the facet refuses most of these, and the guard is cleared before it is asked,
+      // so a forward that throws after the clear has still cleared it.
+      if (await object[m]!().then(() => false, () => true)) threw.push(m);
+      expect(await guardRow(s), m).toBe(false);
+    }
+    expect(threw).toContain('importDump');
+    expect(await erase(s)).toEqual(expect.stringMatching(REFUSED_FOR_NOW));
+  });
+
+  it('keeps a confirmed environment through an off answer, and erases through its broker; an off answer confirms nothing', async () => {
+    // Confirmed by a shadow answer, which records production as a live one does, leaving the drain
+    // to the scope (`events: 'scope'`) so its next wake kicks again and can carry the off answer.
+    const confirmed = await pinnedScope(unconfirmed);
+    await kickWith(confirmed, { broker: 'shadow', events: 'scope' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    await kickWith(confirmed, { broker: 'off' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    // No guard either, so only the confirmed broker can answer this erasure.
+    expect(await guardRow(confirmed.s, false)).toBe(false);
+    const ask = (scope: { t: TenantId; s: ScopeId }, method: 'marks') =>
+      stubIn(e.UNCONFIRMED_SCOPE, scope.s).brokerAsk(method, scope.t, scope.s);
+    expect(await erase(confirmed.s)).toBeNull();
+    expect((await ask(confirmed, 'marks')).error).toBeNull();
+
+    const fresh = await pinnedScope(unconfirmed);
+    await kickWith(fresh, { broker: 'off' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    expect((await ask(fresh, 'marks')).error).toEqual(expect.stringMatching(REFUSED_FOR_NOW));
   });
 
   it('admits only the broker a trusted kick confirmed: production\'s, or a named environment\'s', async () => {

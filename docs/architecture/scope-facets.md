@@ -232,15 +232,37 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   environment is refused before any broker is reached. With nothing recorded nothing is confirmed,
   and every broker call is refused for now, production's included: a named environment's scope that
   has not yet heard from the control plane must not reach production's broker. Its handoff keeps its
-  retry until a kick confirms. A person's erasure is the one call answered then, empty and reaching
-  no broker: with every handoff refused, no broker holds the scope's messages, and a refusal would
-  fail the erasure before it reaches the key. The one exception is a standalone script: one that hands off on every
-  commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane configured, neither its origin
-  nor the platform secret, all read from the supervisor's own env, which an upload sets and the facet
-  cannot. Production's broker answers it from the start. Any part of a managed config, even an
-  incomplete one, waits for a trusted kick. An answer turning
-  the mode off confirms nothing and keeps the last environment, as the scope's own last handoff
-  outlives its mode. The record survives a reset of the object. A facet told its environment any other way (the scope's public
+  retry until a kick confirms. The one exception is a standalone script: one that hands off on every
+  commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no managed configuration, neither a
+  control-plane origin nor the platform credential, all read from the supervisor's own env, which an
+  upload sets and the facet cannot. Production's broker answers it from the start. Any part of a
+  managed configuration, even an incomplete one, waits for a trusted kick.
+
+  A person's erasure before any confirmation is answered only for a scope that is fresh under this
+  guard. The supervisor writes `broker_guard` with its marker's first row, so it covers a scope
+  that has refused every handoff since its first call, and no broker in any environment can hold
+  its messages. Its erasure is answered, empty, reaching no broker, since a refusal would fail the
+  erasure before it reaches the key. A scope first served by an earlier supervisor has no
+  `broker_guard`. So does a scope that took in other data or older state through a call the
+  supervisor forwards, which clears it for good (`BROKER_GUARD_CLEARED_BY`: a snapshot load under
+  every RPC alias it arrives by, a paged stage or its commit, a carry's wipe, a copy's mark set or
+  cleared, a kept copy kept or let go, a point-in-time rewind, and the load's own helpers, which only
+  the compiler keeps private, so they are on the prototype and forwarded). A method a deployment adds to what is
+  forwarded clears it too, whatever its name: it runs app code the platform does not read, and that
+  code may wrap a data load. The guard is removed synchronously, before the forwarded call's first
+  await, so a call that fails part-way has removed it as well, and nothing writes it again: a reset
+  of the object finds the marker's first row already there. Such a scope may have messages in a
+  broker the supervisor cannot name, so its erasure is refused until a kick confirms the environment,
+  and the control plane stops the erasure before the key. Whether such a scope should have any other
+  erasure path is an owner decision still open (#3466); until it is made, the refusal is the answer.
+  The guard is read only while nothing is recorded and past the rollback fence: a recorded
+  environment, and the fence, always win over it. Once confirmed, an erasure goes to the confirmed
+  environment's broker, the supervisor's record and never the facet's word.
+
+  An answer turning the mode off, with or without an environment, confirms nothing: the control
+  plane answers `off` for a tenant with no record too, so it never records, recovers or clears a
+  pin. A recorded environment is kept after it, as the scope's own last handoff outlives its mode.
+  The record survives a reset of the object. A facet told its environment any other way (the scope's public
   `applyDeliveryMode`, which no platform caller uses today; only the wake applies a mode) hands off
   to a broker the supervisor refuses until the next kick agrees, and its handoff keeps its retry.
   Whether a later answer may move the environment at all, and whether a refused call is logged, are

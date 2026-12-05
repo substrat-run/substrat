@@ -208,6 +208,50 @@ const KEY_TENANT = 'tenant';
  * production's. Never written from a facet's word.
  */
 const KEY_BROKER_ENVIRONMENT = 'broker_environment';
+/**
+ * Evidence that no broker holds this scope's messages from before its environment was confirmed
+ * (#3466): written once, with the marker's first row, by a supervisor that refuses every handoff
+ * until a kick confirms. A marker an earlier supervisor wrote has none, since that one handed off
+ * unchecked. Cleared for good, never written again, when the supervisor forwards a call that brings
+ * in other data (`BROKER_GUARD_CLEARED_BY`), since that data's earlier deliveries are not this
+ * guard's to vouch for.
+ */
+const KEY_BROKER_GUARD = 'broker_guard';
+
+/**
+ * The forwarded scope methods that bring in other data or older state, and so clear
+ * `KEY_BROKER_GUARD`: a snapshot load (every RPC alias of it), a paged stage and its commit, a
+ * carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
+ * A method a deployment adds through `options.forward` clears it too, whatever its name: the
+ * platform cannot read what app code an added method runs, and it may wrap a data load. Exported
+ * for the suite, which holds every forwarded scope method of this shape to being listed here or
+ * among the reads.
+ */
+export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
+  'importDump',
+  'importDumpChecked',
+  'importDumpJudged',
+  'importDumpProjected',
+  'stageDumpPage',
+  'stageDumpChanges',
+  'commitStagedDumpJudged',
+  'commitStagedDumpChecked',
+  'discardStagedDump',
+  'wipeCarried',
+  'markCopy',
+  'clearCopyMark',
+  'releaseKeptCopy',
+  'discardKeptCopy',
+  'rewindToBookmark',
+  // The load's own helpers: \`private\` to the compiler only, so on the prototype, and forwarded.
+  'checkedLoad',
+  'judgedLoad',
+  'loadTables',
+  'stagePage',
+  'stageRows',
+  'stageChanges',
+  'dropStage',
+]);
 
 /** An environment as a broker's name takes it: production is named by none, however it is spelled. */
 const namedEnvironment = (environment: string | undefined): string | undefined =>
@@ -291,6 +335,8 @@ interface PlatformPins {
    * while nothing trusted has confirmed one.
    */
   brokerEnvironment(): { readonly environment: string | undefined } | null;
+  /** Whether `KEY_BROKER_GUARD` still stands: no broker can hold this scope's messages from before. */
+  brokerGuarded(): boolean;
   /** Record what a kick's answer named, undefined for production's (`KEY_BROKER_ENVIRONMENT`). */
   recordBrokerEnvironment(environment: string | undefined): void;
 }
@@ -365,10 +411,13 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     // broker. A facet naming any other environment is refused here, before any broker is reached.
     const pinned = this.#pins.brokerEnvironment();
     if (pinned === null) {
-      // A person's erasure is answered, empty, reaching no broker: while nothing is confirmed every
-      // handoff is refused here, so no broker in any environment holds this scope's messages, and a
-      // refusal would fail the erasure before it reaches the key.
-      if (method === 'eraseSubject') return { messages: 0 } satisfies BrokerErasure;
+      // A person's erasure is answered, empty, reaching no broker, only for a scope this guard has
+      // covered since its first call (`KEY_BROKER_GUARD`): every handoff refused since, so no broker in
+      // any environment holds its messages. An upgraded scope, or one that took in other data, may have
+      // messages in a broker this supervisor cannot name, so its erasure is refused like any other
+      // call, and the control plane stops it before the key. The guard is read only here, with no
+      // pin recorded and past the rollback fence: a recorded pin, and the fence, always win.
+      if (method === 'eraseSubject' && this.#pins.brokerGuarded()) return { messages: 0 } satisfies BrokerErasure;
       throw new Error('scope supervisor: a broker call refused for now: no trusted kick has confirmed this scope\'s environment yet');
     }
     const named = namedEnvironment(environment);
@@ -423,7 +472,11 @@ export function defineScopeSupervisorDO(
   if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
   // The platform's own class, with no module: its surface is the scope's RPC surface, whatever any
   // bundle adds. No app code is read to decide what is forwarded.
-  const forwarded = new Set([...scopeRpcMethods(defineScopeDO([], {}).prototype), ...(options.forward ?? [])]);
+  const scopeOwn: ReadonlySet<string> = new Set(scopeRpcMethods(defineScopeDO([], {}).prototype));
+  const forwarded = new Set([...scopeOwn, ...(options.forward ?? [])]);
+  /** Whether a call clears `KEY_BROKER_GUARD`: a listed load, or a method the platform's class does not have. */
+  const clearsBrokerGuard = (method: string): boolean =>
+    BROKER_GUARD_CLEARED_BY.has(method) || (method !== 'liveAdmit' && !scopeOwn.has(method));
 
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
@@ -459,11 +512,14 @@ export function defineScopeSupervisorDO(
       this.#fenced = null;
       // The rollback fence's marker, before any call can reach the facet (`assertNotSupervised`).
       storage.sql.exec(`CREATE TABLE IF NOT EXISTS _substrat_supervisor (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      const first = storage.sql.exec(`SELECT 1 FROM _substrat_supervisor WHERE key = ?`, KEY_SERVED_SINCE).toArray().length === 0;
       storage.sql.exec(
         `INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, ?)`,
         KEY_SERVED_SINCE,
         new Date().toISOString(),
       );
+      // #3466: only with the marker's first row, so a marker an earlier supervisor wrote stays without it.
+      if (first) storage.sql.exec(`INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, '1')`, KEY_BROKER_GUARD);
     }
 
     // -- the supervisor's own table ---------------------------------------------------------
@@ -530,13 +586,14 @@ export function defineScopeSupervisorDO(
             if (recorded !== null) return { environment: recorded === PRODUCTION_ENVIRONMENT ? undefined : recorded };
             // No kick has confirmed one. Only a standalone script is production's without one: it hands
             // off on every commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane to ask,
-            // neither its origin nor the platform secret, all in the supervisor's own env, which an
+            // neither its origin nor the platform credential, all in the supervisor's own env, which an
             // upload sets and the facet cannot. Any part of a managed config, even an incomplete one,
             // waits for a trusted kick.
             const env = this.env;
             const standalone = env.SUBSTRAT_DELIVERY_HANDOFF === 'always' && !env.CONTROL_PLANE_URL && !env.PLATFORM_SECRET;
             return standalone ? { environment: undefined } : null;
           },
+          brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,
           recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? PRODUCTION_ENVIRONMENT),
         }),
       };
@@ -662,6 +719,9 @@ export function defineScopeSupervisorDO(
     async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      // #3466: synchronously, before the first await, so a call that fails part-way, or one that
+      // runs beside another, has cleared it too. Nothing writes it again after this.
+      if (clearsBrokerGuard(method)) this.#write(KEY_BROKER_GUARD, null);
       this.#inflight += 1;
       let reply: SupervisedReply | undefined;
       try {

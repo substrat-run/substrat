@@ -87,17 +87,14 @@ export class ScopeFacet extends Base {
 
   /**
    * One broker call on this scope's own work, production's environment named, as the facet's own
-   * handoff and erasure make it: what the supervisor answered, or what it refused.
+   * handoff makes it: what the supervisor answered, or what it refused. (An erasure is asked through
+   * the scope's own `redactSubject`: this probe is a method the deployment adds, so calling it clears
+   * the supervisor's broker guard.)
    */
-  async brokerAsk(method: 'marks' | 'handOff' | 'eraseSubject', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }> {
+  async brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }> {
     const handle = this.#platform?.handle;
     if (!handle) throw new Error('fixture: this call carried no platform handle');
-    const args =
-      method === 'marks'
-        ? [tenantId, scopeId]
-        : method === 'handOff'
-          ? [[{ tenantId, scopeId, id: crypto.randomUUID(), kind: 'event' }], {}]
-          : [{ tenantId, scopeId, subjectId: 'subject-a', at: new Date().toISOString() }];
+    const args = method === 'marks' ? [tenantId, scopeId] : [[{ tenantId, scopeId, id: crypto.randomUUID(), kind: 'event' }], {}];
     try {
       return { value: await handle.broker(undefined, method, args), error: null };
     } catch (err) {
