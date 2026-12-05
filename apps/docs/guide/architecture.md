@@ -66,8 +66,10 @@ type that names no parent, and is not a copy, becomes a child of its app's home 
 If there is no home scope, the provision is refused. The host refuses a parent in another tenant or app, a parent that is not
 active, a copy, a child of a child, and a type the parent's type does not name as a child. A child
 keeps its own database and its own serialization. Host code reaches it through its parent
-(`getChildScope`), as a person whose own grants in the child are checked. A child type that accepts
-only its parent refuses a direct request, and its store is reached through the parent's door too.
+(`getChildScope`), as a person whose own grants in the child are checked. A child scope whose type
+accepts only its parent refuses a direct request, and its store is reached through the parent's door
+too. That refusal follows the parent link, not the type: a copy keeps its source's type but has no
+parent, so it takes direct requests.
 See [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes).
 
 See [Tenants & scopes](/concepts/tenancy) and
@@ -126,10 +128,11 @@ bundles:
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
   checked against that key as the caller, so the run commits with the operation or not at all. A job
   can be started only in a scope whose type runs its module. The host drives the run's passes under
-  a lease. Today that happens in the scope sweeper's pass. Once the due-by-event switch above is on,
-  a Durable Object scope's own alarm drives them instead (K-69). The run's end is a `job.run-ended`
-  event. A pass
-  that needs more than a worker runs in a container the platform supplies. See
+  a lease. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
+  the sweeper the platform supplies leaves that option off. When the due-by-event switch above is
+  on and a sweeper is bound, a Durable Object scope's own alarm drives them too (K-69). The run's
+  end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the
+  platform supplies. See
   [Heavy work in a container](/concepts/platform#container-passes).
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
