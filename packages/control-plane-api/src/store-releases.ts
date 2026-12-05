@@ -238,43 +238,67 @@ async function goodRolloutRow(input: {
 }
 
 /**
- * The first-rollout attestation gate, with its re-arm (approval RFC §5 step 5). A rollout is judged
- * when no rollout of the driver has ended good, or when the newest one that did was moved under
- * another registration digest, or under none, or cannot be found within the bound. A rollback never
- * makes a rollout unjudged: only a good rollout's digest is compared, so a rollback served after a
- * deploy changed the basis does not stand in for the attestation. A judged rollout needs an
- * attestation under this registration, written after that good rollout when there is one, so an
- * attestation from an earlier time under the same basis does not count again. Refuses 409.
+ * Where the first-rollout attestation gate stands for a driver's next rollout (approval RFC §5
+ * step 5): the one judgement both the gate and the staff status read make, so the two cannot
+ * disagree. `judged` is false when the newest rollout that ended good was moved under this
+ * registration. Otherwise `reason` says why it is judged:
+ * - `first`: no rollout of the driver has ended good;
+ * - `basisChanged`: the newest that did was moved under another registration digest, or none;
+ * - `notFound`: it is not among the newest rollout audit rows read, so it is judged (fail closed).
+ *
+ * A rollback never makes a rollout unjudged: only a good rollout's digest is compared, so a rollback
+ * served after a deploy changed the basis does not stand in for the attestation. A judged rollout
+ * needs an attestation under this registration, written after that good rollout when it was found,
+ * so an attestation from an earlier time under the same basis does not count again. `attestation`
+ * is the one that counts, or null; it is read only when the rollout is judged. Reads that fail
+ * refuse (503).
  */
-async function assertStoreDriverDeployAttested(input: {
+export interface StoreDriverDeployVerdict {
+  readonly registrationDigest: string;
+  readonly judged: boolean;
+  readonly reason: 'first' | 'basisChanged' | 'notFound' | null;
+  readonly attestation: StoreDriverDeployAttestation | null;
+}
+
+export async function storeDriverDeployVerdict(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   registration: StoreDriverRegistration;
-  registrationDigest: string;
   rollouts: readonly StoreDriverRolloutRecord[];
+  /** For a test: fewer audit rows read than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
   scan?: number;
-}): Promise<void> {
+}): Promise<StoreDriverDeployVerdict> {
   const { registration } = input;
   const driver = registration.driver;
+  const registrationDigest = await storeDriverRegistrationDigest(registration);
   const scan = input.scan === undefined ? {} : { scan: input.scan };
   const lastGood = [...input.rollouts].reverse().find((r) => r.action === 'rollout' && r.state === 'good');
   let newerThan: string | undefined;
-  let why = `the first rollout of '${driver}'`;
+  let reason: NonNullable<StoreDriverDeployVerdict['reason']> = 'first';
   if (lastGood) {
     const row = await goodRolloutRow({ admin: input.admin, actor: input.actor, driver, seq: lastGood.seq, ...scan });
-    if (row?.registrationDigest === input.registrationDigest) return;
-    // Not found within the bound: judged, with no lower bound on the attestation but a fresh one.
+    if (row?.registrationDigest === registrationDigest) return { registrationDigest, judged: false, reason: null, attestation: null };
+    // Not found within the bound: judged, with no lower bound on the attestation.
     newerThan = row?.id;
-    why = `a rollout of '${driver}' after a control-plane deploy changed which of its releases it admits`;
+    reason = row ? 'basisChanged' : 'notFound';
   }
-  const attested = await findStoreDriverDeployAttestation({ admin: input.admin, actor: input.actor, registration, ...(newerThan === undefined ? {} : { newerThan }), ...scan });
-  if (!attested) {
-    throw new ControlPlaneError(
-      409,
-      `${why} waits for a person to attest that the control-plane deploy registering it has finished: ` +
-        `once no deploy is rolling out, run \`substrat store-driver rebuild --driver ${driver} --deploy-finished\`, then post the rollout again`,
-    );
-  }
+  const attestation = await findStoreDriverDeployAttestation({ admin: input.admin, actor: input.actor, registration, ...(newerThan === undefined ? {} : { newerThan }), ...scan });
+  return { registrationDigest, judged: true, reason, attestation: attestation ?? null };
+}
+
+/** The gate itself: a judged rollout with no attestation that counts is refused (409). */
+async function assertStoreDriverDeployAttested(input: Parameters<typeof storeDriverDeployVerdict>[0]): Promise<void> {
+  const verdict = await storeDriverDeployVerdict(input);
+  if (!verdict.judged || verdict.attestation) return;
+  const driver = input.registration.driver;
+  const why = verdict.reason === 'first'
+    ? `the first rollout of '${driver}'`
+    : `a rollout of '${driver}' after a control-plane deploy changed which of its releases it admits`;
+  throw new ControlPlaneError(
+    409,
+    `${why} waits for a person to attest that the control-plane deploy registering it has finished: ` +
+      `once no deploy is rolling out, run \`substrat store-driver rebuild --driver ${driver} --deploy-finished\`, then post the rollout again`,
+  );
 }
 
 export interface StoreDriverRevokeResult {
@@ -763,7 +787,6 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
         admin,
         actor,
         registration,
-        registrationDigest,
         rollouts,
         ...(deps.attestationScan === undefined ? {} : { scan: deps.attestationScan }),
       });
