@@ -651,6 +651,50 @@ describe('vertical-defined connectors — the platform side', () => {
       expect([...bare.values()]).toEqual([expect.objectContaining({ status: 'failed', lastError: `no handler for platform-request kind '${kind}'` })]);
     });
 
+    // #3377: a vertical's failed answer may carry the status and who refused (vertical-host's runner
+    // fills them). Behind `failureFacts` the status settles the event as a first-party dispatch's does
+    // (#618); who refused is never taken from the vertical. Off, today's path exactly.
+    describe('a failure the vertical answers, with its status (#3377)', () => {
+      const kind = `connector:${PROVIDER}`;
+      const failing = (facts: Record<string, unknown>, error = 'box said no') => async () => ({ status: 200, body: { ok: false, refused: false, error, uses: [], ...facts } });
+      const dispatchWith = (failureFacts: boolean) =>
+        verticalConnectorDispatchHandler({ ...deps(), ...(failureFacts ? { failureFacts: true } : {}) })(
+          { tenantId: t, scopeId: a, vertical: SLUG } as never,
+          intent(kind, { executorId: PROVIDER, event: event('x') }),
+        );
+
+      it("settles a non-retryable 4xx final and the provider's, and retries a 5xx, behind the switch", async () => {
+        await bind(a);
+        answer = failing({ status: 409, origin: 'provider' });
+        expect(await dispatchWith(true)).toMatchObject({
+          status: 'failed',
+          error: expect.stringMatching(/box said no — a client error acme\.box will refuse identically on retry/),
+          failure: { origin: 'provider', code: null, permission: null },
+        });
+        answer = failing({ status: 503, origin: 'provider' });
+        await expect(dispatchWith(true)).rejects.toMatchObject({ name: 'ConnectorCallFailed', status: 503 });
+      });
+
+      it('never lets a vertical make the operator view say the platform refused', async () => {
+        await bind(a);
+        answer = failing({ status: 403, origin: 'platform', code: 'permission_denied', permission: 'docs:land' }, 'permission denied: docs:land');
+        const settled = await dispatchWith(true);
+        expect(settled).toMatchObject({ status: 'failed', failure: { origin: 'unknown', code: null, permission: null } });
+        expect((settled as { error: string }).error).not.toMatch(/refused by this platform/);
+      });
+
+      it('is off by default, and off settles exactly as before: a failure that is no refusal is retried', async () => {
+        await bind(a);
+        answer = failing({ status: 409, origin: 'provider' });
+        const thrown = await dispatchWith(false).then(() => null, (e: unknown) => e);
+        expect(thrown).toBeInstanceOf(Error);
+        expect(thrown).toMatchObject({ name: 'Error', message: 'box said no' });
+        expect(thrown).not.toHaveProperty('status');
+        const pending = intent(kind, { executorId: PROVIDER, event: event('x') });
+        expect((await drain([pending], true)).get(pending.id)).toMatchObject({ status: 'pending', lastError: 'box said no' });
+      });
+    });
+
     it("defers a dispatch while a sweep holds the scope's state lease, settling nothing, and delivers it once the lease is free", async () => {
       await bind(a);
       const lease = 'vc:sweep:' + a;
