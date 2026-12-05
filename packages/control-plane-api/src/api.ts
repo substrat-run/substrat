@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -496,7 +496,17 @@ import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WI
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
-import { LakeTenantMismatchError, queryLakeEvents, queryLakeTraceEvents, teamWindowRefusal, type LakeQueryEngine } from './lake-gateway.js';
+import {
+  LAKE_TRACE_DELIVERIES_MAX,
+  LakeDeliveryOutsideError,
+  LakeTenantMismatchError,
+  queryLakeEvents,
+  queryLakeTraceDeliveries,
+  queryLakeTraceEvents,
+  teamWindowRefusal,
+  type LakeQueryEngine,
+  type LakeTraceDelivery,
+} from './lake-gateway.js';
 import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } from './trace-view.js';
 import { OBSERVABILITY_RETENTION_DAYS, traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
@@ -1010,6 +1020,14 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * Target §11 (#3472): `'lake'` adds the broker's delivery events in the lake to a trace's answer
+   * (`GET /observability/trace`, `sources.deliveries`): each retry, dead letter and pause, found by
+   * the trace id its row carries. Off by default, and no host sets it today, so no answer carries
+   * the source. Needs `lakeQuery`, and is read under the lake's own gate: a caller who asked for the
+   * lake's events and is not a builder credential.
+   */
+  traceDeliveries?: 'lake';
   /**
    * Per-provider connection **inspectors** (#605), keyed by provider slug — what makes
    * an integration something an operator can interrogate rather than trust.
@@ -11843,6 +11861,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ registry });
   });
 
+  // What one version's STORED manifest declares about vertical-defined connectors (K-69, #3376):
+  // the top-level `connectors` the connector proxy reads for the running version on every call,
+  // which no other route returns (`/registry` is a different field, and the registry row's copy is
+  // the newest push's). It lets staff see whether a version declares `sweepsConnection` before the
+  // connection it serves is picked for the per-connection sweep pilot. `connectors` is
+  // `connectorsOfManifestJson`'s three answers: none, the rows, or unreadable. Staff-only by being
+  // absent from BUILDER_ROUTES. K-24: it reads through the audited `admin.versionManifest`, so
+  // each read leaves one access-log row naming the vertical and the version, never the proxy's
+  // unaudited `versionConnectors`. A version of another vertical is 404 (the host refuses it).
+  app.get('/verticals/:slug/versions/:id/connectors', async (c) => {
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
+    return c.json({ connectors: connectorsOfManifestJson(json) });
+  });
+
   // The SQL migrations one version adds on top of another (#1677): what the promote dialog
   // and `substrat promote` show before a migration change is acknowledged. `?base=` names the
   // version to compare against (the one `prod` serves); without it every migration is listed.
@@ -14530,6 +14563,62 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
 
+    // Target §11 (#3472), optional and off unless the host passes `traceDeliveries: 'lake'`: the
+    // broker's delivery events in the lake, under the lake's gate and the tenant's own apps. Found by
+    // the trace id the row carries, so neither the lines nor their retention decide it.
+    //
+    // Two failures, answered differently:
+    // - The read could not be made (the tenant's scopes could not be listed, the engine threw on its
+    //   way to the lake): only `sources.deliveries` says `failed`, the other sources still answer,
+    //   and nothing is recorded, since the lake was never asked.
+    // - The lake answered with a row of another tenant, trace or app: the predicate was not applied,
+    //   so the whole trace fails loudly, as the event read does on `LakeTenantMismatchError`, before
+    //   any row enters the answer. The read reached the lake, so it is recorded first (K-24).
+    let deliveryRecords: LakeTraceDelivery[] | null = null;
+    let deliveries: TraceSource | undefined;
+    if (options.traceDeliveries === 'lake') {
+      deliveries = !options.lakeQuery
+        ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
+        : input.events !== 'lake' || c.get('principal').kind === 'builder'
+          ? { state: 'not-permitted', detail: 'the lake\'s delivery events were not asked for, or this credential may not read them' }
+          : { state: 'read', detail: null };
+      if (deliveries.state === 'read') {
+        const recordRead = (resultCount: number) =>
+          c.var.admin.recordDelegatedRead(c.get('actor'), {
+            method: 'lakeEvents',
+            tenantId: input.tenantId,
+            scopeId: null,
+            params: { source: 'trace-deliveries', traceId: input.traceId, since: window.since, until: window.until },
+            resultCount,
+          });
+        let read: Awaited<ReturnType<typeof queryLakeTraceDeliveries>> | null = null;
+        try {
+          // Inside the try, as the other two callers await it: the scope list is shared and memoised,
+          // so a directory read that failed stays failed for the request, and fails this source alone.
+          const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];
+          read = await queryLakeTraceDeliveries(options.lakeQuery!, input.tenantId, input.traceId, apps, window);
+        } catch (e) {
+          if (e instanceof LakeTenantMismatchError || e instanceof LakeDeliveryOutsideError) {
+            await recordRead(0);
+            throw e;
+          }
+          deliveries = failed(e);
+        }
+        if (read !== null) {
+          if (read.queried) await recordRead(read.deliveries.length);
+          deliveryRecords = read.deliveries;
+          if (read.more) linesIncomplete = true;
+          deliveries = {
+            state: 'read',
+            detail:
+              'Retries, dead letters and pauses only: a delivery that succeeded on its first attempt leaves no row here.' +
+              (read.blank > 0 ? ` ${read.blank} row${read.blank === 1 ? '' : 's'} missing a trace, app, scope, receiver, step or time left out.` : '') +
+              (read.more ? ` Cut at ${LAKE_TRACE_DELIVERIES_MAX}.` : ''),
+          };
+        }
+      }
+    }
+
     return c.json(assembleTrace({
       traceId: input.traceId,
       ...window,
@@ -14537,7 +14626,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       linesIncomplete,
       lakeEvents,
       brokerPoints,
-      sources: { logs, lake, broker },
+      ...(deliveries ? { deliveries: deliveryRecords } : {}),
+      sources: { logs, lake, broker, ...(deliveries ? { deliveries } : {}) },
       ...(scopeApps ? { scopeApps } : {}),
     }));
   });

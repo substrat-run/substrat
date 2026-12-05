@@ -203,6 +203,40 @@ export function flattenDeclaredEvents(
   return { events: unique.slice(0, DECLARED_EVENTS_CAP), truncated: unique.length > DECLARED_EVENTS_CAP };
 }
 
+/** One value as JSON with every object's keys sorted, so two spellings of one declaration compare equal. */
+const canonicalJson = (v: unknown): string =>
+  JSON.stringify(v, (_, x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : x,
+  );
+
+/**
+ * The receiver policies the modules' imports declare (K-74), one row per (from, type), sorted: what
+ * the pushed manifest carries as `importDelivery`, outside the permission registry. An import that
+ * declares none has no row. Two modules declaring different policies for one edge are refused here,
+ * as every host refuses them at registration, so the platform is never handed a choice between two.
+ */
+export function flattenImportDelivery(permissions: PermissionsInput): NonNullable<DeployManifest['importDelivery']> {
+  const byEdge = new Map<string, { row: NonNullable<DeployManifest['importDelivery']>[number]; moduleId: string }>();
+  for (const m of permissions.modules) {
+    for (const c of m.manifest.events?.consumes ?? []) {
+      if (c.from === undefined || c.delivery === undefined) continue;
+      const key = `${c.from}\u0000${c.type}`;
+      const row = { from: c.from, type: c.type, delivery: c.delivery };
+      const prior = byEdge.get(key);
+      if (prior && canonicalJson(prior.row.delivery) !== canonicalJson(row.delivery)) {
+        throw new Error(
+          `'${c.type}' from '${c.from}' is imported by ${prior.moduleId} and ${m.manifest.id} under different delivery ` +
+            'policies — one edge is one subscription, so declare the same `delivery` on both',
+        );
+      }
+      if (!prior) byEdge.set(key, { row, moduleId: m.manifest.id });
+    }
+  }
+  return [...byEdge.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v.row);
+}
+
 /** The freshness twin of `flattenDeclaredSchedules` (#1232) — `within.hours` exists
  *  nowhere off the manifest, and the dashboard's declared-vs-observed read needs it. */
 export function flattenDeclaredFreshness(
@@ -438,6 +472,8 @@ export interface DeclaredSurface {
   readonly declaredEvents: NonNullable<DeployManifest['declaredEvents']>;
   /** True when the surface above hit its cap and is a sample — see the manifest field. */
   readonly declaredEventsTruncated: boolean;
+  /** The imports' declared receiver policies (K-74) — see {@link flattenImportDelivery}. */
+  readonly importDelivery: NonNullable<DeployManifest['importDelivery']>;
   /** Every module's SQL migrations (#1677) — see {@link flattenDeclaredMigrations}. */
   readonly migrations: ReturnType<typeof flattenDeclaredMigrations>;
   /** True when any module declares an attachment target (#1995): the push then declares the
@@ -632,6 +668,7 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
     freshness: flattenDeclaredFreshness(mod.permissions),
     declaredEvents: declaredEvents.events,
     declaredEventsTruncated: declaredEvents.truncated,
+    importDelivery: flattenImportDelivery(mod.permissions),
     declaresAttachments: declaresAttachmentTargets(mod.permissions.modules.map((m) => m.manifest)),
     migrations: flattenDeclaredMigrations(
       mod.permissions,
@@ -2166,6 +2203,7 @@ export async function buildRelease(
     freshness,
     declaredEvents,
     declaredEventsTruncated,
+    importDelivery,
     migrations,
     declaresAttachments,
     replay,
@@ -2326,6 +2364,9 @@ export async function buildRelease(
     // as that, or an app that declares none loses its provider findings too.
     declaredEvents,
     ...(declaredEventsTruncated ? { declaredEventsTruncated: true } : {}),
+    // K-74: the imports' receiver policies, outside the registry so a retry change moves no
+    // permission digest. Absent when none is declared: absent and empty mean the same here.
+    ...(importDelivery.length > 0 ? { importDelivery } : {}),
     // The SQL migrations (#1677), sent as `[]` when there are none for the same reason:
     // absence is what a pre-#1677 push looks like, and the promote dialog reads it as
     // "SQL not available".
