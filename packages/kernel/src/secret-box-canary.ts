@@ -146,6 +146,31 @@ export async function secretBoxCanaryPreflight(
   };
 }
 
+/** #3464: what a host's `HostAdmin.secretBoxCanaryPreflight` answers: its mode, and with a key, the preflight. */
+export type SecretBoxCanaryPreflightReport = { mode: SecretBoxCanaryMode } & (
+  | { keyConfigured: false }
+  | ({ keyConfigured: true } & Awaited<ReturnType<typeof secretBoxCanaryPreflight>>)
+);
+
+/**
+ * The K-24 access receipt a preflight leaves. The preflight opens sealed material for a person (the
+ * canary, or the directory's oldest sealed secret), so it is recorded like every other directory read
+ * of it, even though it returns only a verdict. The receipt carries verdicts and nothing else: no
+ * plaintext, no ciphertext, no key id, and no subject or connection id, since the oldest secret is
+ * read without knowing whose it is. `resultCount` is how many sealed values the box opened: 0 or 1.
+ */
+export function secretBoxCanaryReceipt(report: SecretBoxCanaryPreflightReport): {
+  params: { mode: SecretBoxCanaryMode; keyConfigured: boolean; canary?: CanaryRead; oldestSealedSecret?: CanaryRead | 'not-read' };
+  resultCount: number;
+} {
+  if (!report.keyConfigured) return { params: { mode: report.mode, keyConfigured: false }, resultCount: 0 };
+  const { mode, canary, oldestSealedSecret } = report;
+  return {
+    params: { mode, keyConfigured: true, canary, oldestSealedSecret },
+    resultCount: canary === 'opens' || oldestSealedSecret === 'opens' ? 1 : 0,
+  };
+}
+
 /**
  * `box`, guarded: every `seal` first proves the box holds the directory's key, and refuses as an
  * unconfigured box does when it does not. `open` is the box's own. `off` returns `box` itself, so a

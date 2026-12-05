@@ -470,7 +470,10 @@ import {
   unconfiguredSecretBox,
   createSubjectKeys,
   guardSecretBox,
+  secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
   type SecretBoxCanaryMode,
+  type SecretBoxCanaryPreflightReport,
   generateSealingKeyPair,
   openSealed,
   ImpersonationRefused,
@@ -3767,6 +3770,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly predicateNames = new Map<string, string>(); // name → module
   /** Executor id → {eventType, handler} (K-22 §4.2). Coordinator-side, not in the DO. */
   private readonly secretBox: SecretBox;
+  /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
+  private readonly secretBoxCanaryMode: SecretBoxCanaryMode;
   private readonly fetchImpl: FetchLike;
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
@@ -3862,6 +3867,7 @@ export class CloudflareScopeHost implements ScopeHost {
       noteDeclaredKeys(this.declaredKeys, m.manifest);
     }
     this.secretBox = options.secretBox ?? unconfiguredSecretBox;
+    this.secretBoxCanaryMode = options.secretBoxCanary ?? 'off';
     this.tenantStores = options.tenantStores;
     this.blobStores = options.blobStores;
     this.attachmentBuckets = options.attachmentBuckets ?? ambientAttachmentBucket;
@@ -3893,15 +3899,7 @@ export class CloudflareScopeHost implements ScopeHost {
       : nullControlPlane();
     // #3464: guarded after `cp`, which keeps the canary; its records are read at seal time only.
     if (options.secretBox && options.controlPlane) {
-      this.secretBox = guardSecretBox(
-        options.secretBox,
-        {
-          read: () => this.cp.readSecretBoxCanary(),
-          insert: (row) => this.cp.insertSecretBoxCanary(row),
-          oldestWrapped: () => this.cp.oldestWrappedSecret(),
-        },
-        options.secretBoxCanary ?? 'off',
-      );
+      this.secretBox = guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), this.secretBoxCanaryMode);
     }
     this.connectorDelegation = options.connectorDelegation;
     this.eventDrainDelegation = options.eventDrainDelegation;
@@ -11619,6 +11617,16 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         return opened;
       },
+      // #3464: read-only; the guard's `open` is the box's own, so nothing here can seed the canary. A
+      // CP-less host has no directory to read, and its null control plane throws.
+      secretBoxCanaryPreflight: async (actor) => {
+        const report: SecretBoxCanaryPreflightReport = isSecretBoxConfigured(this.secretBox)
+          ? { mode: this.secretBoxCanaryMode, keyConfigured: true, ...(await secretBoxCanaryPreflight(this.secretBox, this.secretBoxCanaryRecords())) }
+          : { mode: this.secretBoxCanaryMode, keyConfigured: false };
+        const receipt = secretBoxCanaryReceipt(report);
+        await this.recordAccess(actor, 'secretBoxCanaryPreflight', {}, receipt.params, receipt.resultCount);
+        return report;
+      },
       listShreddedSubjects: async (actor, tenantId, scopeId, cursor) => {
         await this.assertScope(tenantId, scopeId);
         const rows = await this.cp.listShreddedSubjects(scopeId, tenantId, cursor ?? null);
@@ -13259,6 +13267,15 @@ export class CloudflareScopeHost implements ScopeHost {
    * Record a staff read (K-24). `params` is a bounded summary, capped so one query
    * cannot write an unbounded row.
    */
+  /** #3464: the directory's SecretBox canary, kept by the ControlPlaneDO. Read at seal time, never before. */
+  private secretBoxCanaryRecords() {
+    return {
+      read: () => this.cp.readSecretBoxCanary(),
+      insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => this.cp.insertSecretBoxCanary(row),
+      oldestWrapped: () => this.cp.oldestWrappedSecret(),
+    };
+  }
+
   private async recordAccess(
     actor: PlatformActorId,
     method: AccessLogMethod,

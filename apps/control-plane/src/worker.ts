@@ -91,7 +91,6 @@ import {
   StorageReadUnsupported,
   ConnectorRevokeUnsupported,
   webCryptoSecretBox,
-  secretBoxCanaryPreflight,
   globalFetch,
   type CrossVerticalOptions,
   type PlatformSweepReport,
@@ -6096,22 +6095,15 @@ export default {
 
     // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on
     // this directory: whether the canary is there and opens, and if not, whether the oldest sealed secret
-    // opens. Reads only (the canary's two read RPCs; nothing that writes is reachable from here), and
-    // answers no secret, only whether each opened. Staff only, as the cut-over preflight beside it.
+    // opens. Seeds nothing in any mode, and answers no secret, only whether each opened. Its one write
+    // is the K-24 access receipt (K-24 accepted). Staff only, as the cut-over preflight beside it.
     app.get('/api/secret-box/canary/preflight', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
-      const mode = boxCanaryOf(c.env.BOX_CANARY);
-      const box = secretBoxFor(c.env);
-      if (!box) return c.json({ mode, keyConfigured: false });
-      const cp = c.env.CONTROL_PLANE.get(c.env.CONTROL_PLANE.idFromName('control-plane')) as unknown as Pick<
-        ControlPlaneDO,
-        'readSecretBoxCanary' | 'oldestWrappedSecret'
-      >;
-      const report = await secretBoxCanaryPreflight(box, { read: () => cp.readSecretBoxCanary(), oldestWrapped: () => cp.oldestWrappedSecret() });
-      console.log(JSON.stringify({ secretBoxCanaryPreflight: actor, mode, canary: report.canary, oldestSealedSecret: report.oldestSealedSecret }));
-      return c.json({ mode, keyConfigured: true, ...report });
+      // The host's own verb: its box and mode are the ones every seal is guarded with, and the receipt
+      // carries verdicts only, since it opens sealed material for a person.
+      return c.json(await hostFor(c.env).admin.secretBoxCanaryPreflight(actor));
     });
 
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and

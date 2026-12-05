@@ -808,7 +808,10 @@ import {
   OLDEST_WRAPPED_SECRET_SQL,
   SECRET_BOX_CANARY_DDL,
   SECRET_BOX_CANARY_ID,
+  secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
   type SecretBoxCanaryMode,
+  type SecretBoxCanaryPreflightReport,
   generateSealingKeyPair,
   noSealingKeyMessage,
   openSealed,
@@ -2799,6 +2802,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly accessSummary: { current: AccessSummary | null } = { current: null };
   private readonly systemPrincipal: PrincipalId = principalId.parse(ulid());
   private readonly secretBox: SecretBox;
+  /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
+  private readonly secretBoxCanaryMode: SecretBoxCanaryMode;
   /** The parsers attachment text is extracted with (K-43); the host's own, never imported here. */
   private readonly attachmentExtractors: readonly AttachmentExtractor[];
   /** D-85 (#3752): `SqliteScopeHostOptions.containerPasses`. */
@@ -2843,8 +2848,9 @@ export class SqliteScopeHost implements ScopeHost {
   // process-wide `ulid()` that every other id here still uses.
 
   constructor(options: SqliteScopeHostOptions) {
+    this.secretBoxCanaryMode = options.secretBoxCanary ?? 'off';
     this.secretBox = options.secretBox
-      ? guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), options.secretBoxCanary ?? 'off')
+      ? guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), this.secretBoxCanaryMode)
       : unconfiguredSecretBox;
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
@@ -14002,6 +14008,15 @@ export class SqliteScopeHost implements ScopeHost {
           opened.filter((o) => o !== null).length,
         );
         return opened;
+      },
+      // #3464: read-only; the guard's `open` is the box's own, so nothing here can seed the canary.
+      secretBoxCanaryPreflight: async (actor) => {
+        const report: SecretBoxCanaryPreflightReport = isSecretBoxConfigured(this.secretBox)
+          ? { mode: this.secretBoxCanaryMode, keyConfigured: true, ...(await secretBoxCanaryPreflight(this.secretBox, this.secretBoxCanaryRecords())) }
+          : { mode: this.secretBoxCanaryMode, keyConfigured: false };
+        const receipt = secretBoxCanaryReceipt(report);
+        this.recordAccess(actor, 'secretBoxCanaryPreflight', {}, receipt.params, receipt.resultCount);
+        return report;
       },
       // `stamp` is the erasure epoch an orchestrated erasure's claim compared (#1722). A direct shred
       // claims nothing and records the epoch it ran under: the backfill orders erasures by them.

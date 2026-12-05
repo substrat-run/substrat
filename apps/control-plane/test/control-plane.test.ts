@@ -45,15 +45,21 @@ describe('shared control-plane worker', () => {
     expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
   });
 
-  it('lets only staff read the SecretBox canary preflight, which reports and writes nothing (#3464)', async () => {
+  it('lets only staff read the SecretBox canary preflight, which seeds nothing and leaves one access receipt per read (#3464)', async () => {
     const url = 'https://cp.test/api/secret-box/canary/preflight';
-    expect((await SELF.fetch(url)).status).toBe(401);
-    expect((await SELF.fetch(url, { headers: { 'x-service-token': 'test-service-token' } })).status).toBe(403);
     // A secret sealed under the suite's own key, as the worker's box seals it: the oldest one then opens.
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: webCryptoSecretBox('sb1', new Uint8Array(32).fill(7)) });
+    const staff = platformActorId.parse(ACTOR);
+    const receipts = () => host.admin.accessLog(staff, { actor: staff, method: 'secretBoxCanaryPreflight' });
+    const before = (await receipts()).length;
+    // Refused callers are answered before the host is reached, so they leave no receipt.
+    expect((await SELF.fetch(url)).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { 'x-service-token': 'test-service-token' } })).status).toBe(403);
+    expect(await receipts()).toHaveLength(before);
+
     const tenant = tenantId.parse(ulid());
-    await host.admin.createTenant(platformActorId.parse(ACTOR), { id: tenant, slug: `canary-${tenant.slice(-6).toLowerCase()}`, name: 'Canary' });
-    await host.admin.createConnection(platformActorId.parse(ACTOR), {
+    await host.admin.createTenant(staff, { id: tenant, slug: `canary-${tenant.slice(-6).toLowerCase()}`, name: 'Canary' });
+    await host.admin.createConnection(staff, {
       id: connectionId.parse(ulid()),
       tenantId: tenant,
       vertical: 'canary-vertical',
@@ -74,6 +80,12 @@ describe('shared control-plane worker', () => {
     expect(await first.json()).toEqual(expected);
     // Read twice: the first seeded nothing.
     expect(await (await SELF.fetch(url, { headers: authed })).json()).toEqual(expected);
+    // One receipt per read, of verdicts alone (the whole params string): no tenant, no secret, no
+    // ciphertext, no connection id.
+    const log = await receipts();
+    expect(log).toHaveLength(before + 2);
+    const verdicts = JSON.stringify({ mode: 'off', keyConfigured: true, canary: 'absent', oldestSealedSecret: 'opens' });
+    expect(log.filter((r) => r.tenantId === null && r.resultCount === 1 && r.params === verdicts).length).toBeGreaterThanOrEqual(2);
   });
 
   it('serves the tenant registry before this suite creates anything', async () => {

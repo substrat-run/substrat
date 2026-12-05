@@ -323,7 +323,9 @@ export { createSubjectKeys } from './subject-keys.js';
 export {
   guardSecretBox,
   secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
   type CanaryRead,
+  type SecretBoxCanaryPreflightReport,
   type SecretBoxCanaryInspection,
   OLDEST_WRAPPED_SECRET_SQL,
   SECRET_BOX_CANARY_DDL,
