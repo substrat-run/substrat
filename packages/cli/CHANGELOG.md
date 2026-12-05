@@ -1,5 +1,17 @@
 # @substrat-run/cli
 
+## 0.76.0
+
+### Minor Changes
+
+- afbf6a0: `substrat push` carries each import's declared receiver policy in the manifest's `importDelivery`, outside the permission registry, and `importDeliveryOfManifestJson` reads it back from a stored manifest.
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+
 ## 0.75.1
 
 ### Patch Changes

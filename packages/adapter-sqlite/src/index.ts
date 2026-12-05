@@ -1176,6 +1176,7 @@ import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, trac
 
 export { scopeStoreRunnersFor } from './scope-store-runners.js';
 export { InProcessDeliveryBroker, type InProcessDeliveryBrokerOptions, type InProcessSubscription } from './delivery-broker.js';
+export { relayEdgeSubscription, type RelayEdge } from './relay-edges.js';
 export { devMailOutbox, MAIL_OUTBOX_ENV, type DevMailOutbox, type DevMailOutboxOptions, type OutboxNode } from './dev-mail-outbox.js';
 export { devConnectorNetwork, DEV_RECORDING_FILE, type DevConnectorNetwork, type DevConnectorNetworkOptions } from './dev-connector-network.js';
 
@@ -7329,8 +7330,11 @@ export class SqliteScopeHost implements ScopeHost {
     return capCoverage(await this.checker.covers(subject, role.permissions, { tenantId, scopeId }), role.permissions, ceiling);
   }
 
-  /** #1705: what this deployment imports — the sweep's reason to call no scope when it is empty. */
-  registeredImports(): { from: string; type: string; schemaVersion: number }[] {
+  /**
+   * #1705: what this deployment imports — the sweep's reason to call no scope when it is empty —
+   * with each edge's declared receiver policy (K-74), which the local relay router answers with.
+   */
+  registeredImports(): ReturnType<CrossVerticalRegistry['consumes']> {
     return this.crossVertical.consumes();
   }
 
@@ -13049,7 +13053,12 @@ export class SqliteScopeHost implements ScopeHost {
         if (consumes.length === 0) return { consumes: [], cursors: [] };
         const cursors = this.importCursors(this.scopeReadDbFor(tenantId, scopeId));
         this.recordAccess(actor, 'importState', { tenantId, scopeId }, null, cursors.length);
-        return { consumes, cursors } as ImportState;
+        // The edges alone, as the hosted answer's parse leaves them: a declared receiver policy
+        // (K-74) is the relay's to read, not this answer's.
+        return {
+          consumes: consumes.map(({ from, type, schemaVersion }) => ({ from, type, schemaVersion })),
+          cursors,
+        } as ImportState;
       },
       moveImportCursor: async (actor, tenantId, scopeId, raw): Promise<ImportCursorMoved> => {
         // #1705 PR 3: the replay lever. Parsed at the door: the acknowledgement literal is part

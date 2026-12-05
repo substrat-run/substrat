@@ -47,6 +47,14 @@ on:
     - cron: '17 6 * * 1'
   workflow_dispatch:
 
+# The same rule as ci.yml: a new push to a PR cancels that PR's run still in progress. A push
+# to main, the release PR (changeset-release/main), the weekly schedule, a manual dispatch and a
+# re-run (run_attempt > 1) each get a group of their own, keyed on the run id and attempt, so
+# nothing cancels them.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main' }}
+
 permissions:
   contents: read
 

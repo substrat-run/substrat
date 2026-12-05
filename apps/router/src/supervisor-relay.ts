@@ -1,4 +1,12 @@
-import { relayHandoff, supervisorRelayProps, supervisorRelaySender, type PeerCaller } from '@substrat-run/contracts';
+import {
+  relayHandoff,
+  relaySubscribersQuery,
+  supervisorRelayProps,
+  supervisorRelaySender,
+  type PeerCaller,
+  type RelaySubscriber,
+} from '@substrat-run/contracts';
+import { createRelaySubscribersReader, type RelaySubscribersRow } from '@substrat-run/adapter-cloudflare/routing';
 import { carryRelay, refusedRelay, type BrokerRelayOutcome, type Env } from './worker.js';
 
 /**
@@ -59,3 +67,53 @@ export async function handleSupervisorRelay(
  * transport meets RFC §6.4 (#3491); the entrypoint passes nothing else.
  */
 export type SupervisorRelayAdmission = 'held' | 'open';
+
+/**
+ * What the subscribers entrypoint answers: the subscribing apps, or a failure the sending broker
+ * retries (a refused caller included: its standing can change, as a peer caller's can).
+ */
+export type SupervisorSubscribersOutcome = { ok: true; subscribers: RelaySubscriber[] } | { ok: false; status: number; message: string };
+
+/**
+ * A sending broker's `subscribers` over the supervisor's transport (K-74, #3491): which apps of its
+ * tenant subscribe to one event type from the calling app, each with the receiver policy its running
+ * version declares (`importDelivery`, outside the permission registry). The answer is the directory's
+ * (`ControlPlaneDO.relaySubscribers`), read once per message: the sending relay keeps the resolution
+ * beside the message, so a retry does not ask again.
+ *
+ * The caller is named as `relay` names it: the app from the binding's `props`, which only the uploader
+ * sets, and the tenant and scope from the supervisor's `sender`, which the directory holds to a live
+ * primary install of that app in that tenant before anything is listed. **Held as `relay` is**, for the
+ * same reason (#3491): the entrypoint passes `held`, so every call fails, retried, and reads nothing.
+ */
+export async function handleSupervisorSubscribers(
+  env: Env,
+  rawProps: unknown,
+  rawSender: unknown,
+  rawQuery: unknown,
+  admission: SupervisorRelayAdmission,
+  read: (tenantId: string, callerScopeId: string, callerVertical: string, type: string) => Promise<RelaySubscribersRow> =
+    createRelaySubscribersReader(env.CONTROL_PLANE),
+): Promise<SupervisorSubscribersOutcome> {
+  const props = supervisorRelayProps.safeParse(rawProps);
+  if (!props.success) return { ok: false, status: 503, message: 'this binding carries no app the uploader set, so the router cannot name the caller' };
+  if (admission === 'held') {
+    return { ok: false, status: 503, message: `this router answers no supervisor relay yet, so '${props.data.app}' is told no subscribers over this binding (#3491)` };
+  }
+  const sender = supervisorRelaySender.safeParse(rawSender);
+  if (!sender.success) return { ok: false, status: 400, message: 'the sender names one tenant and one scope' };
+  const query = relaySubscribersQuery.safeParse(rawQuery);
+  if (!query.success) return { ok: false, status: 400, message: 'the query names one event type' };
+  const row = await read(sender.data.tenantId, sender.data.scopeId, props.data.app, query.data.type);
+  if (row.caller.state !== 'ok') {
+    return {
+      ok: false,
+      status: 403,
+      message:
+        row.caller.state === 'unknown'
+          ? `scope ${sender.data.scopeId} is not an instance of '${props.data.app}' in this tenant`
+          : `'${props.data.app}' relays nothing from a scope that is not a live primary install (${row.caller.state}${row.caller.status ? `, ${row.caller.status}` : ''})`,
+    };
+  }
+  return { ok: true, subscribers: row.subscribers };
+}
