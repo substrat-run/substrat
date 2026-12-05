@@ -1,5 +1,19 @@
 # @substrat-run/contracts
 
+## 0.235.0
+
+### Minor Changes
+
+- 2f55e01: Share the persisted platform identity-pool key across relying parties and describe the current OIDC configuration in the starter playbook.
+- 5928fc6: The egress gate, packaged for no upload yet: contracts gains zero-import `./egress-gate` and `./outbound-match` subpaths (`matchesOutboundHost` moved unchanged into a module that imports nothing, still re-exported where it was), the gate imports through it, and the platform entry emitter builds it into a self-contained module that exports `defineEgressGate` alone.
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 009aec8: The served version's declared outbound hosts as a platform binding (`SUBSTRAT_OUTBOUND_HOSTS`), written beside `SUBSTRAT_VERSION_ID` on a push and every in-place serve only when a control plane opts in with `servedOutboundBinding`; contracts gains its writer and reader.
+
+### Patch Changes
+
+- 3015eff: Have generated CI workflows report pending staff admission and skip promotion or test scope binding until the version is admitted.
+- 30a6a69: Queue generated preview and cleanup jobs per app and pull request. Skip both jobs on Dependabot pull requests.
+
 ## 0.234.0
 
 ### Minor Changes

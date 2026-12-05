@@ -1,5 +1,43 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.242.0
+
+### Minor Changes
+
+- 3fcc046: adapter-cloudflare: the tenant due index keeps connections' rows apart from the tenants' (`noteConnection`, `overdueConnections`), and `defineConnectionSweepDO` takes an optional `index` to note into after every check, arm and clear. control-plane: behind `CONNECTOR_SWEEP_CHECK` (unset by default), the pass reads the index's overdue connections before walking every connection: `compare` still walks every pass, `index` walks once an hour as the fallback, and a stored connection is armed at its write.
+- 4d2d21c: Each copy-ledger write that hands copies over (a recorded copy, a confirmed move from an eligible source, a settle to eligible) logs what the directory saw of the copy selectors, and a tenant's object logs a copies handoff that none of its own selectors matches (`scopeCopySelectorSeen`).
+- f9ebf17: With a lifecycle retry owner, the tenant-record ask is the tenant's alarm's: the heal hands each unrecorded scope over instead of asking it, and the owner asks again a quarter hour on while the deployment cannot record (`LIFECYCLE_TENANT_ASK_RELOOK_MS`).
+- 2126960: `ListedControlPlaneDO` serves the directory behind a prototype that holds only its public RPC methods (`CONTROL_PLANE_RPC_METHODS`, compile-checked against the class), each forwarded to a `ControlPlaneDO` constructed inside it. The class's internal helpers are then not RPC methods. Opt-in: nothing serves it unless a script exports it as its `ControlPlaneDO`.
+- 09c58dd: `CloudflareScopeHost` takes `projectsVerticals`, the verticals whose scopes its scope namespace serves. With it set, a permission projection (the fan-out after a tenant-level write, and the push on provision and unarchive) skips a scope of any other vertical, which keeps reading its permissions from the directory. Unset, every scope the directory lists is projected into, as before.
+- 1cd187c: `defineScopeDO(modules, ops, { rpc: 'listed' })` serves a scope as its own Durable Object behind a prototype that holds only the scope's listed RPC methods (`SCOPE_RPC_METHODS`) and the hooks the runtime calls (`fetch`, `alarm`, the WebSocket handlers). The scope class's internal helpers are then not RPC methods. Opt-in: without the option, `defineScopeDO` returns the scope class as before.
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 7c49b08: Add an opt-in SecretBox canary (`secretBoxCanary`: `fresh-only` or `adopt-oldest`, off by default): every seal first proves the host's key is the directory's, so a wrong key refuses as no key does instead of writing what the right key cannot open.
+- fb6fde9: A store driver's rollout and rollback audit rows record the registration digest they were moved under (`registrationDigest` on `beginStoreDriverRollout` and `finishStoreDriverRollout`). With the first-rollout attestation gate on, a rollout is judged again after a deploy changes the driver's isolation basis, and needs an attestation written after the last good rollout.
+
+### Patch Changes
+
+- 6cb7bde: A directory whose connections table predates the owner column and has no live-connection index starts again: the index is created after the column is added, not before.
+- b1b1bce: control-plane-api: an upload carrying the pass box prepares each pinned runtime image for the Containers runtime first, and fails the push with Cloudflare's reason when it cannot.
+  adapter-cloudflare: the supplied pass box fails a pass whose container stops before it reaches its door, or has not reached it within two minutes, naming why, instead of leaving it to wait out its lease.
+- 5928fc6: The egress gate, packaged for no upload yet: contracts gains zero-import `./egress-gate` and `./outbound-match` subpaths (`matchesOutboundHost` moved unchanged into a module that imports nothing, still re-exported where it was), the gate imports through it, and the platform entry emitter builds it into a self-contained module that exports `defineEgressGate` alone.
+- 5f53598: A scope supervisor's refusal of a custom forward naming a scope-class member reads the class the facet runs (`defineScopeFacet`), so it holds whatever object form `defineScopeDO` serves.
+- b67a57d: Skip an owner seat whose role belongs to a different scope type while still provisioning the scope and reconciling its projections.
+- Updated dependencies [311de1a]
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/model-view@0.9.0
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
 ## 0.241.0
 
 ### Minor Changes
