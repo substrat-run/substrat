@@ -281,6 +281,8 @@ export class EntityTableModel<T, S extends string = string> {
   #parents = new Map<string, string>();
   /** How many pages were appended to the first, for a re-read to walk again. */
   #appended = 0;
+  /** The problem a failed `more()` set: the next one that reads its page takes it away. */
+  #moreFailed: Problem | null = null;
   /** Per open row, its latest read: an answer to any older one is dropped. */
   #levelReads = new Map<string, { appended: number }>();
   #entries: { state: TableState<T, S>; list: TableEntry<T>[] } | undefined;
@@ -569,11 +571,15 @@ export class EntityTableModel<T, S extends string = string> {
       this.#appended++;
       this.#pageKeys[this.state.page] = rows.map(this.keyOf);
       this.#remember(page.entries);
-      this.#set({ rows, next: page.next, loadingMore: false });
+      // A problem something else set since (an action, a re-read) is not this read's to clear.
+      const problem = this.state.problem === this.#moreFailed ? null : this.state.problem;
+      this.#moreFailed = null;
+      this.#set({ rows, next: page.next, loadingMore: false, problem });
       await this.#readMissingLevels();
     } catch (error) {
       if (generation !== this.#generation) return;
-      this.#set({ loadingMore: false, problem: { kind: 'failed', message: messageOf(error) } });
+      this.#moreFailed = { kind: 'failed', message: messageOf(error) };
+      this.#set({ loadingMore: false, problem: this.#moreFailed });
     }
   }
 

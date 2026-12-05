@@ -63,7 +63,12 @@
  *     single click can preview and a double-click open. `row-select` never waits.
  *   Any of `row-select`, `row-open`, `row-draggable` or `childrenOf` makes it an ARIA grid (a
  *     treegrid with `childrenOf`) with one focusable row: Up/Down move, Home/End jump, Shift+Up/Down
- *     extend, Space toggles. Controls inside a row stay in the Tab order.
+ *     extend, Space toggles. Controls inside a row stay in the Tab order. Tab lands on the row the
+ *     cursor last stood on, else the first selected row. Rows are numbered (`aria-rowindex`) across
+ *     the whole list, and `aria-rowcount` is -1 while more rows wait unless the server counted them.
+ *   `sub-cursor-move` `{ key, row }` fires when a key moves the cursor onto a row. With `row-select`,
+ *     `select-follows-cursor` makes that row the selection too, as in a file manager; Shift extends
+ *     and Ctrl/Cmd moves without selecting.
  *   `paging="scroll"` loads the next page as the end of the list comes into view, keeps a real
  *     "Load more" for a keyboard or screen reader, and Down on the last row loads too. A re-read
  *     keeps every page already loaded, where `more` falls back to the first.
@@ -469,6 +474,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     longPressMs: { attribute: false },
     rowSelect: { type: Boolean, attribute: 'row-select', reflect: true },
     rowOpen: { type: Boolean, attribute: 'row-open', reflect: true },
+    selectFollowsCursor: { type: Boolean, attribute: 'select-follows-cursor', reflect: true },
     rowDraggable: { type: Boolean, attribute: 'row-draggable', reflect: true },
     rowClick: { type: Boolean, attribute: 'row-click', reflect: true },
     columnPicker: { type: Boolean, attribute: 'column-picker', reflect: true },
@@ -508,6 +514,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   declare longPressMs: number;
   declare rowSelect: boolean;
   declare rowOpen: boolean;
+  declare selectFollowsCursor: boolean;
   /** Not `draggable`: every element already has one, and it means the element itself. */
   declare rowDraggable: boolean;
   declare rowClick: boolean;
@@ -587,6 +594,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.longPressMs = 500;
     this.rowSelect = false;
     this.rowOpen = false;
+    this.selectFollowsCursor = false;
     this.rowDraggable = false;
     this.rowClick = false;
     this.label = '';
@@ -754,6 +762,19 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     const list = this.#focusable;
     const next = list[Math.min(at, list.length - 1)];
     if (next) this.#focus(next.id);
+  }
+
+  /** The row Tab lands on: where the cursor last was, else the first selected row, else the first. */
+  #tabStop(focusable: Exclude<TableEntry<T>, { kind: 'status' }>[], state: TableState<T, S>): string | null {
+    if (focusable.some((e) => e.id === this.#current)) return this.#current;
+    const selected = focusable.find((e) => e.kind === 'row' && state.selected.has(e.key));
+    return (selected ?? focusable[0])?.id ?? null;
+  }
+
+  /** The cursor came to rest on a row by keyboard: say so, and select it if selection follows. */
+  #cursorTo(entry: RowEntry<T>, modified: boolean) {
+    if (this.selectFollowsCursor && this.rowSelect && !modified) this.#model!.selectOnly(entry.key);
+    this.#emit('sub-cursor-move', { key: entry.key, row: entry.row });
   }
 
   #focus(id: string, options?: FocusOptions) {
@@ -931,17 +952,18 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     const mod = e.metaKey || e.ctrlKey;
     const go = (to: number) => {
       const next = list[to];
-      if (!next) return;
+      if (!next || next === entry) return;
       if (next.kind === 'row') {
         if (e.shiftKey && picks) model.extendTo(next.key, entry.kind === 'row' ? { from: entry.key } : {});
         else model.setAnchor(next.key);
       }
       this.#focus(next.id);
+      if (next.kind === 'row') this.#cursorTo(next, e.shiftKey || mod);
     };
     switch (e.key) {
       case 'ArrowDown':
         if (at < list.length - 1) go(at + 1);
-        else void this.#loadOnThenFocus(list.length);
+        else void this.#loadOnThenFocus(list.length, e.shiftKey || mod);
         return true;
       case 'ArrowUp':
         go(at - 1);
@@ -993,13 +1015,15 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   /** Down on the last row reads the next page, then steps onto the first row it brought. */
-  async #loadOnThenFocus(index: number) {
+  async #loadOnThenFocus(index: number, modified: boolean) {
     const model = this.#model!;
     if (this.paging === 'pages' || !model.state.next || model.state.mode === 'search') return;
     await model.more();
     await this.updateComplete;
     const next = this.#focusable[index];
-    if (next) this.#focus(next.id);
+    if (!next) return;
+    this.#focus(next.id);
+    if (next.kind === 'row') this.#cursorTo(next, modified);
   }
 
   /** The "Load more" line goes when its level is walked, so focus lands where it stood. */
@@ -1937,16 +1961,22 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       navigable,
       nested,
       picks: this.rowSelect || this.selectable,
-      tabStop: focusable.some((e) => e.id === this.#current) ? this.#current : (focusable[0]?.id ?? null),
+      tabStop: this.#tabStop(focusable, state),
       span: columns.length + (this.selectable ? 1 : 0) + (rowActions.length ? 1 : 0),
     };
-    const draw = (entry: TableEntry<T>, index: number) => (entry.kind === 'row' ? this.#row(entry, index, line) : this.#levelLine(entry, index, line));
+    // Rows are counted across the list, not the page: the pages before this one come first.
+    const before = state.mode === 'page' ? state.offset : 0;
+    const loaded = before + entries.length + 1;
+    // Unknown (-1) while more rows wait to be read, unless the server counted them and no level is open.
+    const rowCount = !state.next ? loaded : state.total !== null && !(nested && state.open.size > 0) ? state.total + 1 : -1;
+    const draw = (entry: TableEntry<T>, index: number) =>
+      entry.kind === 'row' ? this.#row(entry, before + index, line) : this.#levelLine(entry, before + index, line);
     return html`<div class="scroll">
         <table
           part="table"
           class=${state.refreshing ? 'refreshing' : ''}
           role=${navigable ? (nested ? 'treegrid' : 'grid') : nothing}
-          aria-rowcount=${navigable ? entries.length + 1 : nothing}
+          aria-rowcount=${navigable ? rowCount : nothing}
           aria-multiselectable=${navigable && line.picks ? 'true' : nothing}
         >
           ${this.label ? html`<caption class="vh">${this.label}</caption>` : nothing}
