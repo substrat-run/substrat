@@ -797,9 +797,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PAYLOAD_SEAL?: string;
   /**
    * K-70 (tenants × time data leaves the objects): the stream that feeds the lake's directory
-   * table (`scripts/lake/directory-stream-schema.generated.json`). Not bound anywhere yet: binding
-   * it needs the stream provisioned first. Absent ⇒ the directory-lake phase and a real backfill
-   * are off, and capture is never switched on.
+   * table (`scripts/lake/directory-stream-schema.generated.json`). Bound only by the production
+   * deploy's bindings (`wrangler.deploy.json`), never on the test plane. Absent ⇒ the directory-lake
+   * phase and a real backfill are off, and capture is never switched on.
    */
   DIRECTORY_LAKE_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
