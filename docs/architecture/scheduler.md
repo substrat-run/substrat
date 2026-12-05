@@ -354,6 +354,26 @@ found the tombstone of an earlier wipe records `foundWiped`, not `done`. The rec
 what ran, never proof of what did not: the evidence is kept only where `TENANT_DUE_INDEX` is bound,
 and a receipt that fails to record is logged without failing the handoff or the run.
 
+A handoff that never happened leaves no receipt either. So while a copy selector names a tenant
+(`SCOPE_COPY_OWNER_TENANTS`, or a probe pair that parses), the directory also writes one line per
+copy-ledger write for that tenant: `{"scopeCopyHandoff": "owned" | "probe" | "none", tenantId,
+scopeId, probe, named, dueAt}`.
+- `probe` is the probe as that instance sees it: `unset`; `unusable` (missing wiring); `elsewhere`,
+  for the tenant's other scopes; or `here`.
+- `named` counts the named tenants.
+- The line never carries the setting's value.
+
+A tenant's object given copies that its own selector names the tenant for but does not match writes
+`{"scopeCopyReceipt": "unmatched", tenantId, units, probe, named}`. With no selector set, neither line
+is written: an unconfigured fleet logs nothing new.
+
+Workers Logs stamps every line with the script version (`$workers.scriptVersion.id`). While the probe
+is set, therefore:
+- a copy-ledger write with no `scopeCopyHandoff` line is an instance that sees no selector, one
+  still on an earlier version;
+- a line followed by no receipt points at the tenant's object, or at a handoff that threw
+  (`directory could not arm tenant due work`).
+
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
 A **CP-less dispatch vertical** (scope-local-permissions.md §8 stage 3 — what `substrat push`
