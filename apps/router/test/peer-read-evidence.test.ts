@@ -210,11 +210,11 @@ describe('peer read evidence under PEER_READ_MODEL=on (#3707)', () => {
   });
 
   it('reads on lines apart from compare lines, strictly', () => {
-    const on = { router: 'peer-read-model', ...read(1, 'kv') };
+    const on = { router: 'peer-read-model', ...onRead(1, 'kv') };
     const bad = [
-      { router: 'peer-read-model', ...read(1, 'kv'), reason: 'pinned' }, // a reason only the directory has
-      { router: 'peer-read-model', ...read(1, 'directory') }, // the directory, without its reason
-      { router: 'peer-read-model', ...read(1, 'kv'), mode: 'shadow' },
+      { router: 'peer-read-model', ...onRead(1, 'kv'), reason: 'pinned' }, // a reason only the directory has
+      { router: 'peer-read-model', ...onRead(1, 'directory') }, // the directory, without its reason
+      { router: 'peer-read-model', ...onRead(1, 'kv'), mode: 'shadow' },
     ];
     const r = peerComparisonsIn([{ logs: [{ message: [JSON.stringify(on)] }] }, ...bad]);
     expect(r).toEqual({ comparisons: [], onReads: [on], unrecorded: 0, unrecognised: 3 });
