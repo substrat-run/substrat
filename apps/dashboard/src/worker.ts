@@ -6724,8 +6724,6 @@ async function setupGithubCiIn(
   if (!cp || !cpUrl) {
     throw new HTTPException(501, { message: 'one-click CI setup needs the shared control plane (CP_PUBLIC_URL) on this deployment' });
   }
-  const { token, tenantSlug } = await cp.mintPushToken();
-
   // A monorepo package deploys under ITS name, not the repo's — `acme/tools` with
   // path `apps/helpdesk` registers `helpdesk`, exactly what an in-package push claims.
   const path = packageDirOrThrow(body.path);
@@ -6733,11 +6731,17 @@ async function setupGithubCiIn(
   const workflowPath = DEPLOY_WORKFLOW_PATH;
   const link = repoLinkStub(c.env, body.repo);
   const stored = await link.getLink();
+  // One repo link still owns the shared Actions secret and preview webhooks (#2949).
+  if (stored && (stored.tenantId !== node.tenantId || stored.slug !== slug)) {
+    throw new HTTPException(409, { message: 'This repository is already linked to a different deployment. Configure an additional workflow and its credential manually.' });
+  }
+  const { token, tenantSlug } = await cp.mintPushToken();
   // The link's explicit choice only: a link stored before the mode existed re-commits on request.
   const previews = resolvePreviewMode({ requested: body.previews, stored: stored?.previews });
   const result = await setupRepoCi(cfg, installationId, {
     repoFullName: body.repo,
     branch: body.branch,
+    slug,
     workflowPath,
     workflowContent: deployWorkflowYaml({ branch: body.branch, slug, cpUrl, previews, ...(path ? { path } : {}) }),
     secretName: 'SUBSTRAT_SERVICE_TOKEN',
@@ -6747,6 +6751,9 @@ async function setupGithubCiIn(
   if ('needsPermissions' in result) {
     // Structured, not an HTTP error: the UI offers the re-approve link + manual path.
     return { ok: false as const, needsPermissions: true as const };
+  }
+  if ('workflowConflict' in result) {
+    throw new HTTPException(409, { message: `${workflowPath} on this branch already exists and could not be matched to this app. Keep it and configure the deploy workflow manually.` });
   }
   // The durable repo → app link: what lets the App's webhook stream route a PR
   // event back to this tenant's app (preview comment + reap). Idempotent; re-running

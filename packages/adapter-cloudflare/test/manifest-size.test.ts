@@ -25,6 +25,7 @@ import {
   executableSqlStatements,
   splitVersionMigrationsBatch,
   SWEEP_RUNS_INTENT_INDEX,
+  CONNECTIONS_LIVE_INDEX,
   ulid,
   UNSAFE_allowAllChecker,
   VERSION_MIGRATIONS_DDL,
@@ -559,10 +560,17 @@ describe('the #1764 backfill survives a failing batch', () => {
  * statement that only mentions the table is never skipped silently, and the held-back set
  * cannot drift from what the DDL carries.
  */
-/** What the plan holds back: #1764's fragment, then the sweep-runs index (#3395: it names `request_id`). */
-const heldBack = () => [...executableSqlStatements(VERSION_MIGRATIONS_DDL), ...executableSqlStatements(SWEEP_RUNS_INTENT_INDEX)];
+/**
+ * What the plan holds back: #1764's fragment, then the sweep-runs index (#3395: it names `request_id`),
+ * then the live-connection index (it names `owner_scope_id`, #2732).
+ */
+const heldBack = () => [
+  ...executableSqlStatements(VERSION_MIGRATIONS_DDL),
+  ...executableSqlStatements(SWEEP_RUNS_INTENT_INDEX),
+  ...executableSqlStatements(CONNECTIONS_LIVE_INDEX),
+];
 
-describe('the directory DDL plan holds back exactly #1764\'s statements and the sweep-runs index', () => {
+describe('the directory DDL plan holds back exactly #1764\'s statements and the sweep-runs and live-connection indexes', () => {
   it('the real DDL: the held statements run after the columns, every other statement in the loop', () => {
     // The plan holds the statements as they EXECUTE: comment-blanked (#2068).
     const fragment = heldBack();
@@ -571,8 +579,9 @@ describe('the directory DDL plan holds back exactly #1764\'s statements and the 
     for (const stmt of fragment) expect(DIRECTORY_DDL_PLAN.loop).not.toContain(stmt);
     // Nothing else is held back: the loop is every other statement, the table's own neighbours included.
     expect(DIRECTORY_DDL_PLAN.loop.some((s) => s.includes('CREATE TABLE IF NOT EXISTS vertical_versions'))).toBe(true);
-    // The sweep-runs table itself is created in the loop; only its index waits for the columns.
+    // The sweep-runs and connections tables are created in the loop; only their indexes wait for the columns.
     expect(DIRECTORY_DDL_PLAN.loop.some((s) => s.includes('CREATE TABLE IF NOT EXISTS _substrat_sweep_runs'))).toBe(true);
+    expect(DIRECTORY_DDL_PLAN.loop.some((s) => s.includes('CREATE TABLE IF NOT EXISTS _substrat_connections ('))).toBe(true);
   });
 
   it('a statement that only names the table or the index runs in the loop, and a missing one is named', () => {
@@ -580,15 +589,15 @@ describe('the directory DDL plan holds back exactly #1764\'s statements and the 
       'CREATE INDEX IF NOT EXISTS vvm_module ON vertical_version_migrations (module_id)',
       "SELECT 'vertical_versions_unsplit'",
     ];
-    const plan = planDirectoryDdl(`${VERSION_MIGRATIONS_DDL};\n${SWEEP_RUNS_INTENT_INDEX}\n${extra.join(';\n')};`);
+    const plan = planDirectoryDdl(`${VERSION_MIGRATIONS_DDL};\n${SWEEP_RUNS_INTENT_INDEX}\n${CONNECTIONS_LIVE_INDEX}\n${extra.join(';\n')};`);
     expect(plan.loop).toEqual(extra);
     expect(plan.missing).toEqual([]);
     // A DDL that no longer carries the held statements says so, rather than quietly running them
     // twice, and the module-load check refuses it outright.
     const drifted = planDirectoryDdl(extra.join(';\n'));
     expect(drifted.missing).toEqual(heldBack());
-    // Four: the table, the #1764 index, the #2339 one, and the sweep-runs index.
-    expect(() => assertDirectoryDdlPlan(drifted)).toThrow(/does not carry 4 statement/);
+    // Five: the table, the #1764 index, the #2339 one, the sweep-runs index and the live-connection one.
+    expect(() => assertDirectoryDdlPlan(drifted)).toThrow(/does not carry 5 statement/);
     expect(assertDirectoryDdlPlan(plan)).toBe(plan);
   });
 });
