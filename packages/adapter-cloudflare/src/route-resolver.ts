@@ -39,12 +39,14 @@ export {
 } from './route-read-model.js';
 export {
   PEER_READ_EVIDENCE_BOUND_MS,
+  PEER_REVOCATION_ESTIMATE_MS,
   peerComparisonsIn,
   peerReadEvidence,
   renderPeerReadEvidence,
   type PeerMismatchRun,
   type PeerReadEvidence,
   type PeerReadGap,
+  type PeerRevocation,
 } from './peer-read-evidence.js';
 import type { RelaySubscribersReader, RelaySubscribersRow } from './relay-subscribers.js';
 
