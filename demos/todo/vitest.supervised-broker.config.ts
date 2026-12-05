@@ -10,12 +10,12 @@
  *
  * The script's bindings are `substrat serve`'s own (`localConfigFor` with both facets): the scope
  * supervisor and its loader, and the broker's supervisor bound as `SUBSTRAT_DELIVERY_BROKER` with its
- * local migration. One thing is swapped, on purpose: the packaged broker (`bundleBrokerFacet` over
- * Todo) reaches the broker's supervisor as a Text module the test worker publishes under
- * `BROKER_FACET_KEY`, the way an upload would carry it, rather than the var `serve` binds. Two
- * additions make a local run deliver: `SUBSTRAT_DELIVERY_HANDOFF=always`, since there is no control
- * plane to tell a scope its mode, and a control plane's address for the broker alone, which the suite
- * answers itself.
+ * local migration, its facet the actual packaged broker (`bundleBrokerFacet` over Todo, about 1 MB)
+ * in the `SUBSTRAT_BROKER_FACET` var, as `serve` passes it. Nothing stands in for it, and no Text
+ * module is published: the fallback to one is `test/workerd-broker/`'s to test. Two additions make
+ * a local run deliver: `SUBSTRAT_DELIVERY_HANDOFF=always`, since there is no control plane to tell a
+ * scope its mode, and a control plane's address for the broker alone, which the suite answers
+ * itself.
  *
  * Everything is written to `.workerd-uploaded/supervised-broker/` (gitignored). Built output
  * (model-emit, the CLI and every package Todo imports): run their build first.
@@ -80,15 +80,10 @@ if (envSpec === undefined) {
 }
 
 writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug, broker: true } }));
-writeFileSync(join(out, 'broker-facet.txt'), await bundleBrokerFacet(here));
 writeFileSync(
   join(out, 'test-worker.ts'),
-  `// The rendered entry, the packaged broker published from a Text module, and the broker's control plane. Never part of an upload.
-import brokerFacet from './broker-facet.txt';
-import { BROKER_FACET_KEY } from '@substrat-run/adapter-cloudflare';
+  `// The rendered entry, and the broker's control plane. Never part of an upload.
 import { DeliveryBrokerDO as Rendered } from './worker.generated.js';
-
-(globalThis as Record<symbol, unknown>)[Symbol.for(BROKER_FACET_KEY)] = brokerFacet;
 
 export * from './worker.generated.js';
 export { default } from './worker.generated.js';
@@ -102,10 +97,9 @@ export class DeliveryBrokerDO extends Rendered {
 `,
 );
 
-// `substrat serve`'s config for both opt-ins, then the swaps the header names.
-const served = localConfigFor(here, 'test-platform-secret', {}, await bundleScopeFacet(here), 'served as a Text module below');
+// `substrat serve`'s config for both opt-ins, with the packaged broker it passes, then the additions the header names.
+const served = localConfigFor(here, 'test-platform-secret', {}, await bundleScopeFacet(here), await bundleBrokerFacet(here));
 const { assets: _assets, build: _build, vars, ...rest } = served as Record<string, unknown> & { vars: Record<string, string> };
-const { SUBSTRAT_BROKER_FACET: _var, ...kept } = vars;
 const config = join(here, 'node_modules/.cache/workerd-test/supervised-broker.json');
 mkdirSync(dirname(config), { recursive: true });
 writeFileSync(
@@ -116,7 +110,7 @@ writeFileSync(
     // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
     compatibility_date: '2026-07-01',
     compatibility_flags: [...new Set([...((rest.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],
-    vars: { ...kept, SUBSTRAT_DELIVERY_HANDOFF: 'always', SUBSTRAT_VERSION_ID: '01JTESTSVPRVBR0KER000000AA' },
+    vars: { ...vars, SUBSTRAT_DELIVERY_HANDOFF: 'always', SUBSTRAT_VERSION_ID: '01JTESTSVPRVBR0KER000000AA' },
   }),
 );
 

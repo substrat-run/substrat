@@ -12,7 +12,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
-import { brokerFacetCodeFrom, type DeliveryBrokerSupervisorEnv } from '@substrat-run/adapter-cloudflare';
+import { BROKER_FACET_KEY, BROKER_FACET_MODULE, brokerFacetCodeFrom, type DeliveryBrokerSupervisorEnv } from '@substrat-run/adapter-cloudflare';
+// The same packaged broker, as the Text module an upload would carry it in (`vitest.broker-facet.config.ts`).
+import packagedText from '../../.workerd-uploaded/broker-facet/broker-facet.txt';
 
 interface BrokerSuiteEnv extends DeliveryBrokerSupervisorEnv {
   BROKER: DurableObjectNamespace;
@@ -64,9 +66,25 @@ const intent = (t: string, s: string): BrokerMessage => ({
 });
 
 describe("the packaged broker facet, from Todo's packages (Track B, #3466)", () => {
-  it('refuses to serve a broker when the script carries no packaged facet', () => {
-    expect(e.SUBSTRAT_BROKER_FACET.length).toBeGreaterThan(0);
-    expect(() => brokerFacetCodeFrom({ ...e, SUBSTRAT_BROKER_FACET: '' })).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
+  it('reads a published Text module when the var is absent, the var winning, and refuses when neither holds one', () => {
+    const key = Symbol.for(BROKER_FACET_KEY);
+    const published = globalThis as Record<symbol, unknown>;
+    const codeOf = (env: DeliveryBrokerSupervisorEnv) => brokerFacetCodeFrom(env).modules[BROKER_FACET_MODULE];
+    // The Text module carries the whole packaged broker, byte for byte what the var carries.
+    expect(packagedText.length).toBeGreaterThan(500_000);
+    expect(packagedText).toBe(e.SUBSTRAT_BROKER_FACET);
+    try {
+      published[key] = packagedText;
+      expect(codeOf({})).toBe(packagedText);
+      expect(codeOf({ SUBSTRAT_BROKER_FACET: '' })).toBe(packagedText);
+      expect(codeOf({ SUBSTRAT_BROKER_FACET: 'the var' })).toBe('the var');
+      published[key] = '';
+      expect(() => codeOf({})).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
+      delete published[key];
+      expect(() => codeOf({ SUBSTRAT_BROKER_FACET: '' })).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
+    } finally {
+      delete published[key];
+    }
   });
 
   it('takes a handoff, delivers it from the alarm, and keeps what it holds across a facet reload', async () => {

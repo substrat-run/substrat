@@ -4,23 +4,23 @@
  * early refusal of the opt-in given alone, and every push path refusing it. The broker it binds,
  * running and delivering, is Todo's `test/workerd-supervised-broker/`.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertScopesDeployable, entryVerdict, servesBrokerSupervised, supervisedBrokerDeclarationRefusal } from '../src/entry.js';
 import { assertNoSupervisedBroker } from '../src/push.js';
-import { localConfigFor } from '../src/serve.js';
+import { localConfigFor, serve } from '../src/serve.js';
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 /** A project declaring `entry`, with a deploy config binding its scopes. */
-function project(entry?: Record<string, unknown>, extra: Record<string, unknown> = {}): string {
+function project(entry?: Record<string, unknown>, extra: Record<string, unknown> = {}, slug = 'demo'): string {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-serve-broker-'));
   dirs.push(dir);
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'demo', substrat: { slug: 'demo', ...(entry ? { entry } : {}) } }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: slug, substrat: { slug, ...(entry ? { entry } : {}) } }));
   writeFileSync(
     join(dir, 'wrangler.jsonc'),
     JSON.stringify({
@@ -76,6 +76,23 @@ describe('the supervised broker opt-in (#3466)', () => {
     expect(servesBrokerSupervised(project(BOTH))).toBe(true);
     expect(servesBrokerSupervised(project(SCOPES))).toBe(false);
     expect(servesBrokerSupervised(project())).toBe(false);
+  });
+
+  // Each refusal is the first error `serve` meets: the entry check, wrangler and workerd all come after
+  // it, and none of them could start in a bare temporary project without failing on something else.
+  it.each([
+    ['the opt-in alone', () => ({ dir: project({ broker: 'supervised' }) }), /substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is not/],
+    ['an authored broker binding', () => ({ dir: project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_DELIVERY_BROKER', class_name: 'Mine' }] } }) }), /Rename the binding/],
+    ['a peer giving it alone, before the main project starts', () => ({ dir: project(), peers: [{ dir: project({ broker: 'supervised' }, {}, 'peer') }] }), /substrat serve refused: substrat\.entry\.broker/],
+  ])('serve refuses %s before any workerd starts', async (_name, options, message) => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const opts = options();
+      expect(await serve({ ...opts, dataDir: join(opts.dir, '.data') })).toBe(1);
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toMatch(message);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('is refused by every push path: the upload, --check and the platform build, even one told the plane ships scope facets', async () => {

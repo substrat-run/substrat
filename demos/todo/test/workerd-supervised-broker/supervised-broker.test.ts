@@ -1,8 +1,8 @@
 /**
  * Track B (#3466): Todo's entry with both supervised opt-ins, `substrat.entry.scopes` and
  * `substrat.entry.broker`, in local workerd with `substrat serve`'s bindings
- * (`vitest.supervised-broker.config.ts`). The broker's facet is the packaged broker, loaded from a
- * Text module. The scope-only mode, which binds no broker, is `test/workerd/`'s, unchanged; the
+ * (`vitest.supervised-broker.config.ts`). The broker's facet is the actual packaged broker, in the
+ * var `serve` passes it in. The scope-only mode, which binds no broker, is `test/workerd/`'s, unchanged; the
  * modes' configs are `packages/cli/test/serve-broker-optin.test.ts`'s.
  *
  * What it holds: a write in a supervised scope commits its events, the scope hands them off through
@@ -18,13 +18,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, ulid, type BrokerCountDay, type HandoffMarks } from '@substrat-run/kernel';
-import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { BROKER_FACET_KEY, CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { MODULES, permissions } from '../../src/provision.js';
 
 interface SupervisedBrokerEnv {
   SCOPE: DurableObjectNamespace;
   SUBSTRAT_DELIVERY_BROKER: DurableObjectNamespace;
   PLATFORM_SECRET: string;
+  SUBSTRAT_BROKER_FACET: string;
 }
 interface BrokerStub {
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
@@ -89,6 +90,10 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
   });
 
   it("hands a write's events off to the supervised broker, which delivers each from the packaged module", async () => {
+    // The whole packaged broker reaches the supervisor through serve's var, and no Text module stands in.
+    expect(e.SUBSTRAT_BROKER_FACET.length).toBeGreaterThan(500_000);
+    expect(e.SUBSTRAT_BROKER_FACET).toMatch(/\bBrokerFacet\b/);
+    expect((globalThis as Record<symbol, unknown>)[Symbol.for(BROKER_FACET_KEY)]).toBeUndefined();
     const { t, s, owner } = await freshScope();
     const scope = await host.getScope(owner, t, s, { verifiedEmail: 'ada@example.com' });
     await scope.invoke('todo/join', { displayName: 'Ada' });
