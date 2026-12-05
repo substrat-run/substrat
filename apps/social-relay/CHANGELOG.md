@@ -1,5 +1,11 @@
 # @substrat-run/social-relay
 
+## 0.2.86
+
+### Patch Changes
+
+- @substrat-run/kernel@0.240.0
+
 ## 0.2.85
 
 ### Patch Changes
