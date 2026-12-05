@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { judgePeerTestPreflight, peerPreflightExitCode } from './peer-test-preflight.mjs';
@@ -129,4 +133,23 @@ test('each environment’s steps name its own workers: production is the top-lev
   assert.match(testEnv, /binds ROUTES to CF_KV_ROUTES_ID_TEST\)/);
 
   assert.throws(() => judge({ env: 'staging' }), /no worker names for environment 'staging'/);
+});
+
+test('an option given with no value is refused (exit 3), never read as absent and defaulted', () => {
+  // An empty home: no stored session is read, so nothing here can reach a control plane.
+  const home = mkdtempSync(join(tmpdir(), 'peer-preflight-'));
+  const script = new URL('../peer-test-preflight.mjs', import.meta.url).pathname;
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  for (const [args, named] of [
+    [['--tenant', 'acme', '--env'], '--env'],
+    [['--tenant', 'acme', '--cp'], '--cp'],
+    [['--tenant', '--env', 'test'], '--tenant'],
+    [['--tenant', 'acme', '--env='], '--env'],
+  ]) {
+    const r = run(...args);
+    assert.equal(r.status, 3, args.join(' '));
+    assert.match(r.stderr, new RegExp(`${named} needs a value`), args.join(' '));
+  }
+  // Absent, the default still holds: it gets as far as asking for a session.
+  assert.match(run('--tenant', 'acme').stderr, /no staff session/);
 });

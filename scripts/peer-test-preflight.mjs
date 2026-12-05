@@ -37,11 +37,14 @@ const APPS = ['todo', 'notes'];
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
+/** An option's value; undefined only when the option is absent, so a default never stands in for a missing value. */
 const flag = (n) => {
   const eq = argv.find((a) => a.startsWith(`--${n}=`));
-  if (eq) return eq.slice(n.length + 3);
   const i = argv.indexOf(`--${n}`);
-  return i >= 0 ? argv[i + 1] : undefined;
+  if (!eq && i < 0) return undefined;
+  const value = eq ? eq.slice(n.length + 3) : argv[i + 1];
+  if (!value || value.startsWith('--')) usage(`--${n} needs a value`);
+  return value;
 };
 function usage(msg) {
   console.error(`✗ ${msg}\nusage: node scripts/peer-test-preflight.mjs --tenant <id | team slug> [--env test|prod] [--cp <url>] [--json]`);
