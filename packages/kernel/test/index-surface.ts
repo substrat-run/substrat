@@ -367,6 +367,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SUBJECT_ERASURE_CLAIM_SQL',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
+  // #3540: the actions a switch call's rows carry, which the reconcile parity read judges a receipt by.
+  'SWITCH_ACTIONS',
   'SWITCH_FENCES_DDL',
   'SWITCH_KINDS',
   'SWITCH_OWED_DDL',

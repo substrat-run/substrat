@@ -11,6 +11,8 @@ import {
   type TraceView,
 } from '@substrat-run/contracts';
 
+import type { LakeTraceDelivery } from './lake-gateway.js';
+
 /** A hop as it is built here: its instant a plain ISO string until the view is parsed. */
 export type TraceHop = Omit<ContractHop, 'at'> & { at: string };
 
@@ -30,6 +32,12 @@ export type TraceHop = Omit<ContractHop, 'at'> & { at: string };
  * - **The broker's Analytics Engine points** (#3474) hold its handoff, receipt and each delivery
  *   attempt, with the trace the message was committed under. Read only where the control plane
  *   is told the dataset.
+ *
+ * - **The broker's delivery events in the lake** (#3472, optional and off by default: the API's
+ *   `traceDeliveries: 'lake'`): each retry, dead letter and pause, kept as a record rather than a
+ *   sample. Found by the trace id each row carries, not through the log lines, so it is not bound
+ *   to their retention. A delivery that succeeded on its first attempt leaves no row there, so it
+ *   owes nothing and proves no absence.
  *
  * Every hop is ids, names, outcomes and times; nothing here reads a payload. A source not read
  * is said in `sources`, and a hop owed but not arrived is listed in `awaiting` with its counts —
@@ -68,7 +76,10 @@ export interface TraceReads {
   linesIncomplete: boolean;
   lakeEvents: readonly LakeEvent[] | null;
   brokerPoints: readonly BrokerTracePoint[] | null;
-  sources: { logs: TraceSource; lake: TraceSource; broker: TraceSource };
+  /** The broker's delivery events from the lake, where that optional source is on and was read. */
+  deliveries?: readonly LakeTraceDelivery[] | null;
+  /** `deliveries` only where the optional source is on: absent, the answer is the one before it. */
+  sources: { logs: TraceSource; lake: TraceSource; broker: TraceSource; deliveries?: TraceSource };
   /**
    * The tenant's own apps by scope, where the caller listed them: the app of an event the lake
    * reached through `caused_by`, in a scope no line of this trace named.
@@ -315,6 +326,39 @@ export function hopsFromBrokerPoints(points: readonly BrokerTracePoint[]): Trace
   });
 }
 
+const LAKE_DELIVERY_RESULT: Record<string, TraceHop['result']> = {
+  scheduled: 'warn',
+  slowed: 'warn',
+  dead: 'error',
+  expired: 'error',
+  discarded: 'warn',
+  resent: 'ok',
+  paused: 'warn',
+  resumed: 'ok',
+};
+
+/** The key one delivery step has in both broker sources, so the lake's record replaces the sampled point. */
+const deliveryStepKey = (d: { app: string | null; messageId: string | null; receiver: string | null; step: string; outcome: string; attempts: number }) =>
+  `${d.app}|${d.messageId}|${d.receiver}|${d.step}|${d.outcome}|${d.attempts}`;
+
+/** The broker's delivery events from the lake as hops: a retry, a dead letter, a receiver's pause. */
+export function hopsFromLakeDeliveries(deliveries: readonly LakeTraceDelivery[]): TraceHop[] {
+  return deliveries.map((d) => ({
+    kind: 'delivery',
+    at: d.at,
+    app: d.app,
+    scopeId: d.scopeId,
+    name: d.receiver,
+    result: LAKE_DELIVERY_RESULT[d.outcome] ?? 'warn',
+    outcome: d.attempts > 1 && (d.step === 'retry' || d.step === 'dead-letter') ? `${d.outcome} (attempt ${d.attempts})` : d.outcome,
+    status: d.status,
+    durationMs: null,
+    invocationId: null,
+    parentInvocationId: null,
+    causedBy: null,
+  }));
+}
+
 /**
  * The hops owed and not arrived. Each is judged only where its source was read: a lake that was
  * not read owes nothing here, and `sources` says why instead.
@@ -378,6 +422,18 @@ export function awaitingOf(input: {
   return awaiting;
 }
 
+/**
+ * The broker's sampled points less the steps the lake recorded, so one retry is one hop. Only a
+ * retry or dead letter is in both; a handoff, a receipt and a first-attempt delivery stay. A point
+ * whose key the lake's row does not share stays too: the worst case is a step shown twice, never one
+ * lost.
+ */
+function brokerPointsBeside(points: readonly BrokerTracePoint[], deliveries: readonly LakeTraceDelivery[] | null): readonly BrokerTracePoint[] {
+  if (!deliveries || deliveries.length === 0) return points;
+  const recorded = new Set(deliveries.map(deliveryStepKey));
+  return points.filter((p) => !((p.step === 'retry' || p.step === 'dead-letter') && recorded.has(deliveryStepKey(p))));
+}
+
 /** The trace, in order, from whatever was read. */
 export function assembleTrace(reads: TraceReads): TraceView {
   const fromLines = reads.lines ? hopsFromLines(reads.lines) : { hops: [], owed: [], routedScopes: new Map<string, string | null>() };
@@ -386,7 +442,8 @@ export function assembleTrace(reads: TraceReads): TraceView {
   const hops = [
     ...fromLines.hops,
     ...(reads.lakeEvents ? hopsFromLakeEvents(reads.lakeEvents, (s) => appByScope.get(s) ?? reads.scopeApps?.get(s) ?? null) : []),
-    ...(reads.brokerPoints ? hopsFromBrokerPoints(reads.brokerPoints) : []),
+    ...(reads.brokerPoints ? hopsFromBrokerPoints(brokerPointsBeside(reads.brokerPoints, reads.deliveries ?? null)) : []),
+    ...(reads.deliveries ? hopsFromLakeDeliveries(reads.deliveries) : []),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || KIND_RANK[a.kind] - KIND_RANK[b.kind]);
   const awaiting = awaitingOf({
     hops,

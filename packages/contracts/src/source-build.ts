@@ -291,6 +291,26 @@ export const CHECK_RUN_STAGES = ['build', 'typecheck', 'test'] as const;
 export type CheckRunStage = (typeof CHECK_RUN_STAGES)[number];
 export const checkRunName = (stage: CheckRunStage): string => `substrat/${stage}`;
 
+/**
+ * A check run's `external_id`: the build it reports and the stage, `<buildId>:<stage>`. The builder
+ * writes it, so a repeated report updates the run the first created; and a rerun asked for on
+ * GitHub carries it back, which is how the rerun finds the build it repeats (#2957).
+ */
+export const checkRunExternalId = (buildId: string, stage: CheckRunStage): string => `${buildId}:${stage}`;
+
+/**
+ * The build and stage an `external_id` names, or `null` for one the builder did not write: no
+ * build, or a stage that is not one of `CHECK_RUN_STAGES`. The stage follows the last `:`, so a
+ * build id holding one is read whole.
+ */
+export function parseCheckRunExternalId(externalId: string): { buildId: string; stage: CheckRunStage } | null {
+  const cut = externalId.lastIndexOf(':');
+  if (cut <= 0) return null;
+  const stage = externalId.slice(cut + 1);
+  if (!(CHECK_RUN_STAGES as readonly string[]).includes(stage)) return null;
+  return { buildId: externalId.slice(0, cut), stage: stage as CheckRunStage };
+}
+
 /** GitHub's own cap on a check run's `output.text` and `output.summary`. */
 export const CHECK_RUN_TEXT_MAX = 65_535;
 
