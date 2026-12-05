@@ -114,10 +114,22 @@ export const DEFAULT_BROKER_PREARM_MS = 30_000;
 export const BROKER_FACET_MODULE = 'broker-facet.js';
 /** The class a packaged broker facet exports: `definePlatformDeliveryBrokerFacet()`'s, as `bundleBrokerFacet` names it. */
 export const BROKER_FACET_EXPORT = 'BrokerFacet';
+/**
+ * The `Symbol.for` key a script publishes the packaged broker facet's text under when it carries it
+ * as a Text module rather than the `SUBSTRAT_BROKER_FACET` var, as the platform entry does for a
+ * scope facet (`PLATFORM_SCOPE_FACET_KEY`). Nothing deployed publishes it yet.
+ */
+export const BROKER_FACET_KEY = 'substrat.broker-facet';
 
 /**
  * #3466: the packaged broker facet's code, for `defineDeliveryBrokerSupervisorDO`'s `code`: the text
- * `bundleBrokerFacet` wrote, from the `SUBSTRAT_BROKER_FACET` var. Bundled from the vertical's own
+ * `bundleBrokerFacet` wrote, from two places in this order, as `scopeFacetCodeFrom` reads a scope's:
+ *
+ * - the `SUBSTRAT_BROKER_FACET` var, which a local run binds (`substrat serve`);
+ * - the text a script published under `Symbol.for(BROKER_FACET_KEY)`, imported from a Text module.
+ *   A deployed var holds 5 KB, and the facet carries the kernel.
+ *
+ * Bundled from the vertical's own
  * pinned adapter and kernel, so the broker runs the kernel its scopes run, as the platform's supplied
  * broker does by forwarding to the class the vertical's kernel registered.
  *
@@ -125,9 +137,13 @@ export const BROKER_FACET_EXPORT = 'BrokerFacet';
  * fails the call that needed it, loudly, rather than serving a broker of another kernel.
  */
 export function brokerFacetCodeFrom(env: DeliveryBrokerSupervisorEnv): BrokerFacetCode {
-  const text = env.SUBSTRAT_BROKER_FACET;
+  const fromEnv = env.SUBSTRAT_BROKER_FACET;
+  const published = (globalThis as Record<symbol, unknown>)[Symbol.for(BROKER_FACET_KEY)];
+  const text = typeof fromEnv === 'string' && fromEnv.length > 0 ? fromEnv : published;
   if (typeof text !== 'string' || text.length === 0) {
-    throw new Error('broker bundle: SUBSTRAT_BROKER_FACET holds no packaged broker facet (docs/architecture/scope-facets.md §8)');
+    throw new Error(
+      'broker bundle: neither SUBSTRAT_BROKER_FACET nor a published Text module holds a packaged broker facet (docs/architecture/scope-facets.md §8)',
+    );
   }
   return {
     mainModule: BROKER_FACET_MODULE,
