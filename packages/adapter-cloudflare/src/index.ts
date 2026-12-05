@@ -137,6 +137,7 @@ export {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type ScopeCopyOwnerEnv,
   type TenantDueCheck,

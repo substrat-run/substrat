@@ -1230,7 +1230,12 @@ for a warm isolate, `kv` for a cold one) and the time. `peerReadEvidence`
 (`packages/adapter-cloudflare/src/peer-read-evidence.ts`) judges a window of them. It reports
 parity only when something was compared, the read model answered warm and cold at least once each,
 nothing failed to read, the read model never refused a call the directory dispatched, and no key
-stayed wrong more than five minutes (D-77) after the directory's answer for it changed. The same
+stayed wrong more than five minutes (D-77) after the directory's answer for it changed. It also
+reads out each revocation, timed from the first comparison that saw the refusal, since no line says
+when the directory changed: how long its key was still seen wrong (a lower bound), and when a cold
+read first agreed (KV was right by then, which bounds nothing about how long it was wrong), against
+K-72's 240 s estimate and D-77's bound. A revocation no comparison saw wrong, or with no agreeing
+cold read inside the bound, is `not-established`, never passed. The same
 judge reads the workerd parity check (`packages/adapter-cloudflare/test/peer-read-model.test.ts`,
 `K-72 peer parity`), which stages what a live window cannot be told to contain: a warm and a cold
 cache, a promote, a moved binding, a suspended caller and a suspended tenant. A second check
@@ -1247,6 +1252,14 @@ node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
 ```
 
 A window under `off` holds no line, and the report says `no-comparisons` rather than passing.
+
+Before a window, `scripts/peer-test-preflight.mjs --tenant <team>` (read-only, a staff `substrat login`
+session for that environment's control plane) says whether the window can show anything: the
+directory publishes to its routing namespace, one tenant holds one live, primary, unpinned install
+of `todo` and of `notes` with a hostname each, each install's version declares the call to the
+other, and whether a router has asked for a peer answer yet. It prints the steps still owed, then
+the window's own (the switch, the collection, a call each way, the judge). The switch is a secret,
+so it is always the owner's step.
 
 ### 4.8 Tenant delete lifecycle ([#36](https://github.com/substrat-run/substrat/issues/36))
 
@@ -1963,7 +1976,7 @@ Two consequences:
    liability, not a milestone.
 2. **Platform-staff auth is a different regime from tenant-user auth.** Staff: SSO, MFA, no
    self-service signup, short sessions, a small closed population, plausibly its own IdP
-   tenant. Tenant users: the authhero path, self-service, org membership. Two jobs; only one
+   tenant. Tenant users: the tenant sign-in path, self-service, org membership. Two jobs; only one
    is on this critical path.
 
 Inverting the order means designing the admin's auth before knowing what the admin *does* —

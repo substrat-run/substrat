@@ -1,5 +1,26 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.241.0
+
+### Minor Changes
+
+- dc779dc: Package the delivery broker's facet: `bundleBrokerFacet` in the CLI bundles the platform's broker from the packages a vertical pins into one module, and `brokerFacetCodeFrom` in adapter-cloudflare reads it for the broker supervisor. Nothing carries it in a push or a local run yet.
+- 227a670: `peerReadEvidence` reads out each revocation in a `PEER_READ_MODEL=compare` window: how long the key was still seen wrong and when a cold read first agreed, both timed from the first comparison that saw the refusal, against K-72's 240 s estimate (`PEER_REVOCATION_ESTIMATE_MS`) and D-77's 300 s bound.
+
+### Patch Changes
+
+- cf6b19a: Add the egress gate's entrypoint (`src/egress-gate.ts`), bound nowhere: a facet's call judged by host and method with contracts' `judgeEgress`, an admitted call handed on unchanged, and a refusal answered 403 with nothing sent.
+- 7c081e4: A scope supervisor forwards only the scope class's written RPC surface (`SCOPE_RPC_METHODS`) and the methods a facet bundle adds. It no longer forwards the class's private helpers, which a surface read off the prototype included. The facet's own door checks the same list. `defineScopeSupervisorDO` refuses a custom `forward` that names a member of the scope class.
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.240.0
 
 ### Patch Changes

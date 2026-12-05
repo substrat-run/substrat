@@ -1,0 +1,8 @@
+{
+  // The project the type-aware lint reads this suite through (tools/floating-promises.mjs, #2131):
+  // tsgolint types a file by its NEAREST tsconfig.json. The fixture's entry is rendered into
+  // `fixture/.workerd-uploaded/` when the suite starts (vitest.store-entry.config.ts), and `**/*`
+  // skips a dot-directory, so it is named: after a local run the lint finds it there.
+  "extends": "../tsconfig.test.json",
+  "include": ["**/*", "fixture/.workerd-uploaded/*.ts"]
+}

@@ -3,11 +3,9 @@
  * platform apps (console, dashboard) so the security-critical verifier is written
  * once, not copied per app.
  *
- * It authenticates against the platform's AuthHero instance (the Auth0-compatible
- * OIDC authority). The kernel keeps authorization (roles/grants/tenancy); this
- * package only proves *who* the caller is — the `sub` (and `email`, and whatever the
- * issuer asserts about that address being verified), taken from the
- * ID token and, for the claims OIDC Core §5.4 routes to UserInfo instead, from there.
+ * It authenticates against the configured OIDC issuer. The kernel keeps authorization
+ * (roles/grants/tenancy). This package verifies the caller's `sub`, `email` and
+ * `email_verified` claims in the ID token or through UserInfo under OIDC Core §5.4.
  *
  * Standard Authorization-Code + PKCE, discovery-driven so nothing but the issuer
  * URL is wired in: endpoints and signing keys come from
@@ -38,7 +36,7 @@ export {
 } from './email-identity.js';
 
 export interface OidcEnv {
-  /** The AuthHero issuer, e.g. https://auth.substrat.run — the only wired-in value. */
+  /** The issuer URL for this environment, e.g. https://auth.substrat.net. */
   OIDC_ISSUER: string;
   OIDC_CLIENT_ID: string;
   /** Secret (wrangler secret put OIDC_CLIENT_SECRET). */
@@ -255,7 +253,7 @@ export async function beginLogin(
   u.searchParams.set('nonce', nonce);
   u.searchParams.set('code_challenge', await pkceChallenge(verifier));
   u.searchParams.set('code_challenge_method', 'S256');
-  // Optional UX hints (both AuthHero/Auth0-standard, ignored by IdPs that don't
+  // Optional UX hints (ignored by IdPs that don't
   // support them): `login_hint` prefills the email field (e.g. from an invite), and
   // `screen_hint=signup` opens the sign-up view for a first-time invitee.
   if (opts.loginHint) u.searchParams.set('login_hint', opts.loginHint);
