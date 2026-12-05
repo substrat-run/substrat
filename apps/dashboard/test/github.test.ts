@@ -167,7 +167,13 @@ describe('GitHub App client', () => {
     }
 
     /** A fake GitHub for the CI-setup flow. `existingSha` simulates an already-present workflow. */
-    function fakeCiGithub(opts: { existingSha?: string; secretStatus?: number; keyStatus?: number } = {}) {
+    function fakeCiGithub(opts: {
+      existingSha?: string;
+      existingContent?: string;
+      rootStatus?: number;
+      secretStatus?: number;
+      keyStatus?: number;
+    } = {}) {
       const writes: WriteCall[] = [];
       const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
         const u = String(url);
@@ -181,9 +187,16 @@ describe('GitHub App client', () => {
         }
         if (u.includes('/actions/secrets/')) return json({}, opts.secretStatus ?? 201);
         if (u.includes('/contents/') && method === 'GET') {
-          return json(opts.existingSha ? { sha: opts.existingSha } : { message: 'Not Found' }, opts.existingSha ? 200 : 404);
+          const existing = opts.existingSha
+            ? {
+              type: 'file', sha: opts.existingSha, encoding: 'base64',
+              content: opts.existingContent === undefined ? undefined : Buffer.from(opts.existingContent).toString('base64'),
+            }
+            : { message: 'Not Found' };
+          return json(existing, opts.existingSha ? 200 : 404);
         }
         if (u.includes('/contents/') && method === 'PUT') return json({ content: {} }, 201);
+        if (u.includes('/contents?ref=')) return json([], opts.rootStatus ?? 200);
         return json({});
       }) as unknown as typeof globalThis.fetch;
       return { writes, fetchImpl };
@@ -195,6 +208,7 @@ describe('GitHub App client', () => {
     const input = {
       repoFullName: 'acme-inc/hr-portal',
       branch: 'main',
+      slug: 'hr-portal',
       workflowPath: '.github/workflows/substrat-deploy.yml',
       workflowContent: 'name: Deploy\n',
       secretName: 'SUBSTRAT_SERVICE_TOKEN',
@@ -232,11 +246,33 @@ describe('GitHub App client', () => {
     });
 
     it('updates an existing workflow via its blob sha', async () => {
-      const { writes, fetchImpl } = fakeCiGithub({ existingSha: 'abc123' });
+      const { writes, fetchImpl } = fakeCiGithub({
+        existingSha: 'abc123',
+        existingContent: deployWorkflowYaml({ branch: 'main', slug: input.slug, cpUrl: 'https://console.example/api', release: 'changesets' }),
+      });
       const result = await setupRepoCi(cfgFor(fetchImpl), '987', input);
       expect(result).toEqual({ workflowUpdated: true });
       const wf = writes[1]!.body as { sha?: string };
       expect(wf.sha).toBe('abc123');
+    });
+
+    it.each([
+      ['another app', deployWorkflowYaml({ branch: 'main', slug: 'inventory', cpUrl: 'https://console.example/api' })],
+      ['a workflow it did not generate', 'name: Deploy manually\n'],
+      ['an unreadable workflow', undefined],
+    ])('refuses to replace %s before it writes either the secret or the workflow', async (_label, existingContent) => {
+      const { writes, fetchImpl } = fakeCiGithub({
+        existingSha: 'abc123',
+        ...(existingContent === undefined ? {} : { existingContent }),
+      });
+      expect(await setupRepoCi(cfgFor(fetchImpl), '987', input)).toEqual({ workflowConflict: true });
+      expect(writes).toEqual([]);
+    });
+
+    it('treats a 404 with unreadable branch contents as missing permissions, before setting the secret', async () => {
+      const { writes, fetchImpl } = fakeCiGithub({ rootStatus: 404 });
+      expect(await setupRepoCi(cfgFor(fetchImpl), '987', input)).toEqual({ needsPermissions: true });
+      expect(writes).toEqual([]);
     });
 
     const wf = (release?: 'trunk' | 'changesets') =>
