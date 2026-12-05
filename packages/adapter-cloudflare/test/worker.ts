@@ -309,6 +309,12 @@ export const BrokenScopeDO = defineScopeDO([brokenMod], {});
 export const LiveScopeDO = defineScopeDO([liveMod], {});
 
 /**
+ * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
+ * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
+ */
+export const ListedLiveScopeDO = defineScopeDO([liveMod], {}, { rpc: 'listed' });
+
+/**
  * #2055: a scope class carrying ONLY `causedByMod`, whose consumer can be held mid-handler —
  * its own class for the reason `LiveScopeDO` has one. See `scopeCausedByContractSuite`.
  */
@@ -963,6 +969,8 @@ export const NarrowedPeerScopeDO = defineScopeDO([peerModNarrowed], {});
 export const RemovedPeerScopeDO = defineScopeDO([peerModWithoutCaller], {});
 
 export { ControlPlaneDO };
+/** #3466: the directory behind its written RPC surface — listed-control-plane.test.ts. */
+export { ListedControlPlaneDO } from '../src/control-plane-object.js';
 // K-68 (directory split), step 3a.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects.js';
 
@@ -1482,6 +1490,8 @@ export const ConnectionSweepTestDO = defineConnectionSweepDO<KickEnv>({
   intervalMs: 10 * 60_000,
   firstDelayMs: () => 60_000,
   onError: () => undefined,
+  // #3376: notes when it is next due into the shared test index.
+  index: (env) => dueIndexOf(env as unknown as DueIndexEnv),
 });
 
 /** The same, where only one connection is selected. */

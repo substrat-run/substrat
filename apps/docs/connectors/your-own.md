@@ -255,6 +255,28 @@ It cannot know which other strings are a person's data, so read the file before 
 replay a kept recording, pass it as `file` to `devConnectorNetwork`. A recording outside `.data/`
 that was not scrubbed is refused.
 
+A suite that exercises several scopes can give each its own recording, a mock profile, with
+`devConnectorProfiles`. Each profile is keyed on an exact tenant, app, environment and scope (`null`
+for a connection-level call such as a probe), and is held in memory or read from a scrubbed file.
+The app is the slug you pass `devConnectorPlatform` as `vertical`.
+Pass its `networkFor` to `localConnectorCalls` as `fetchFor`, in place of `fetch`:
+
+```ts
+import { devConnectorProfiles } from '@substrat-run/adapter-sqlite';
+
+const profiles = devConnectorProfiles({
+  profiles: [
+    { tenantId, app: 'acme-docs', environment: 'production', scopeId: null, recording: { file: 'test/recordings/probe.json' } },
+    { tenantId, app: 'acme-docs', environment: 'production', scopeId, recording: { file: 'test/recordings/sweep.json' } },
+  ],
+});
+const call = localConnectorCalls({ connectors, host: connectorDoorOf(host), fetchFor: profiles.networkFor });
+```
+
+A call no profile is keyed for, and a request its profile did not record, are refused; profiles never
+fall back to the provider. Only `production` is selectable: a named environment's scopes are previews,
+which reach no connector in a local run, so a profile for one is refused when the profiles are built.
+
 ## Push checks
 
 `substrat push` refuses a connector that:

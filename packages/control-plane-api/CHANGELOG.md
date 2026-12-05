@@ -1,5 +1,73 @@
 # @substrat-run/control-plane-api
 
+## 0.242.0
+
+### Minor Changes
+
+- 009aec8: The served version's declared outbound hosts as a platform binding (`SUBSTRAT_OUTBOUND_HOSTS`), written beside `SUBSTRAT_VERSION_ID` on a push and every in-place serve only when a control plane opts in with `servedOutboundBinding`; contracts gains its writer and reader.
+- fb6fde9: A store driver's rollout and rollback audit rows record the registration digest they were moved under (`registrationDigest` on `beginStoreDriverRollout` and `finishStoreDriverRollout`). With the first-rollout attestation gate on, a rollout is judged again after a deploy changes the driver's isolation basis, and needs an attestation written after the last good rollout.
+- 07bb24f: A store driver's first rollout can wait on a person's attestation that the deploy registering it has finished (`storeReleases.deployAttestation: 'enforce'`, off by default). The attestation is `store-driver rebuild --deploy-finished`, whose audit row now records the digest of the registration it was made under (`storeDriverRegistrationDigest`, `findStoreDriverDeployAttestation`).
+
+### Patch Changes
+
+- b1b1bce: control-plane-api: an upload carrying the pass box prepares each pinned runtime image for the Containers runtime first, and fails the push with Cloudflare's reason when it cannot.
+  adapter-cloudflare: the supplied pass box fails a pass whose container stops before it reaches its door, or has not reached it within two minutes, naming why, instead of leaving it to wait out its lease.
+- 5928fc6: The egress gate, packaged for no upload yet: contracts gains zero-import `./egress-gate` and `./outbound-match` subpaths (`matchesOutboundHost` moved unchanged into a module that imports nothing, still re-exported where it was), the gate imports through it, and the platform entry emitter builds it into a self-contained module that exports `defineEgressGate` alone.
+- 6c8586b: A keyed connector's failed dispatch, probe or bind answer is rethrown as `ConnectorCallFailed`, keeping its status, origin and code for the drain.
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.241.0
+
+### Minor Changes
+
+- 6330a09: The reconcile parity read splits the batched pass's receipts by why it wrote them (K-69, #3540). Each version row of `GET /verticals/:slug/reconcile-parity` carries `passReceiptKinds`: the installs whose pass receipt was a first receipt, a follow-up, behind on a receipt, or unjudged, each judged from the admin-log row before it on the install, with at most 200 such reads a reading. For the app left to the wake, only `behind` is work the wake owns. The kernel exports `SWITCH_ACTIONS`.
+- 8ecf4d2: Under a copy selector, the scheduled pass hands a selected tenant's due copies to its alarm and leaves them to it. `sweepScopeScriptCopies` and `retryScopeScriptCopies` take an optional `skip`.
+- fe47c84: A trace can carry the broker's delivery events from the lake as an optional source (`sources.deliveries`), off unless the control plane passes `traceDeliveries: 'lake'`.
+
+### Patch Changes
+
+- dbb0db4: `connectorCallFailureOf` reads a connector's caught error as the drain does (status, who refused, code), and a failed call answer may carry the permission key a platform refusal names, which `ConnectorCallFailed` keeps for the attribution.
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
+## 0.240.0
+
+### Minor Changes
+
+- 5a824ef: Add a staff-only `GET /verticals/:slug/versions/:id/connectors`: what one version's stored manifest declares about vertical-defined connectors (none, the rows, or unreadable), read the way the connector proxy reads it.
+
+### Patch Changes
+
+- @substrat-run/kernel@0.240.0
+
+## 0.239.0
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/kernel@0.239.0
+
 ## 0.238.0
 
 ### Minor Changes
@@ -7301,7 +7369,7 @@ only`). Even relaxing that 403 wasn't enough, because `bindScopeVersion` hard-re
 
 - 17eec41: Platform intent handlers for the manager-vertical capability (#412): `provision-tenant`
   and `set-entitlements`. A manager vertical (a console whose job is to add tenants — the
-  AuthHero console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
+  an issuer console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
   executes both kinds with `HostAdmin` authority. `provision-tenant` creates a NEW customer
   tenant, grants its entitlements, and materializes its first scope running the PAYLOAD's
   vertical exactly as a first install would (serving-deployment resolution, per-tenant store
@@ -8755,7 +8823,7 @@ resolveVertical` resolution provisioning uses reaches it; a co-located host fall
     cascade included). `fetch` is injectable.
   - `sessionPlatformAuth(readSession, resolveActor)` + `staffAllowlist` — the real
     `PlatformActorAuth` for platform staff, split so the auth provider and the staff
-    roster are independent. Swapping the provider (e.g. to AuthHero) changes only the
+    roster are independent. Swapping the provider (e.g. to OIDC) changes only the
     session reader.
 
 ### Patch Changes

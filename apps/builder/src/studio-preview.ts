@@ -31,8 +31,10 @@
  * Not a PR either: a per-PR preview is a GitHub Actions flow and exists only for GitHub
  * projects. That stays the separate "Create preview PR" step.
  */
+import { RESPOND_ASYNC, sourceDeployAccepted, sourceDeployProgress, verticalSlug } from '@substrat-run/contracts';
 import { FLOW_COOKIE } from '@substrat-run/oidc-rp';
 import { z } from 'zod';
+import { isBuildId } from './build-log.js';
 import { refuse } from './problem.js';
 
 /** The one tag the studio's slot lives under — never a `pr-<n>`, which CI owns. */
@@ -95,18 +97,44 @@ const json = (status: number, body: unknown): Response =>
  * Build `revision` into a version of the project's vertical — the one deploy call both
  * `/api/release` and Run make. The tenant pin is what proves the slug is this team's: deploy
  * refuses a vertical the pinned workspace does not own.
+ *
+ * With `async` (the release only, behind `STUDIO_ASYNC_BUILD`), the call asks for an accepted
+ * build (#2951, D-66): the plane answers 202 with the build's id and the registry slug at once, and
+ * the studio follows it (`followRelease`) instead of holding this request open for the whole build.
+ * A plane that cannot accept ignores the preference and answers once built, as without it.
  */
 export async function releaseRevision(
 	cp: ControlPlaneCall,
 	project: StudioProject & { revision: string },
 	tenantId: string,
 	version: string | undefined,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	return await cp(`/verticals/${encodeURIComponent(project.slug)}/deploy`, {
 		method: 'POST',
-		headers: { 'content-type': 'application/json' },
+		headers: { 'content-type': 'application/json', ...(opts.async ? { prefer: RESPOND_ASYNC } : {}) },
 		body: JSON.stringify({ version, revision: project.revision, tenant: tenantId }),
 	});
+}
+
+/** The builder's switch for the studio's release following an accepted build: on only at this value. */
+export const STUDIO_ASYNC_BUILD_ON = 'on';
+
+/** Whether the studio's release asks for an accepted build. Off by default. */
+export const studioAsyncBuild = (value: string | undefined): boolean => value === STUDIO_ASYNC_BUILD_ON;
+
+/**
+ * Where an accepted release has got to: the plane's progress read (`GET /verticals/:slug/deploy/
+ * :buildId`), answered as it comes. The tenant is the team the studio acts for and never the
+ * browser's: the plane looks the build up in that tenant's builder, so a build of another team
+ * reads as none whatever the browser names. The slug is the one the 202 answered, which only
+ * narrows the read: a build of another vertical of the team reads as none too.
+ */
+export async function followRelease(cp: ControlPlaneCall, tenantId: string, slug: string | null, buildId: string): Promise<Response> {
+	if (!slug || !verticalSlug.safeParse(slug).success) return refuse(400, 'slug names no vertical');
+	// A build id is a ulid (build-log.ts), so no path or query can ride in on one.
+	if (!isBuildId(buildId)) return refuse(400, 'build id is malformed');
+	return await cp(`/verticals/${encodeURIComponent(slug)}/deploy/${encodeURIComponent(buildId)}?tenantId=${encodeURIComponent(tenantId)}`);
 }
 
 /**
@@ -125,7 +153,22 @@ export async function versionToRun(
 	project: StudioProject & { revision: string },
 	tenantId: string,
 	versionLabel: string,
-): Promise<{ versionId: string; built: boolean } | Response> {
+): Promise<{ versionId: string; built: boolean } | Response>;
+/** With `async`, a build the plane accepted is answered as `accepted`, for the caller to follow. */
+export async function versionToRun(
+	cp: ControlPlaneCall,
+	project: StudioProject & { revision: string },
+	tenantId: string,
+	versionLabel: string,
+	opts: { async?: boolean },
+): Promise<{ versionId: string; built: boolean } | { accepted: { buildId: string; slug: string } } | Response>;
+export async function versionToRun(
+	cp: ControlPlaneCall,
+	project: StudioProject & { revision: string },
+	tenantId: string,
+	versionLabel: string,
+	opts: { async?: boolean } = {},
+): Promise<{ versionId: string; built: boolean } | { accepted: { buildId: string; slug: string } } | Response> {
 	const lookup = await cp(
 		`/verticals/${encodeURIComponent(project.slug)}/builds/${encodeURIComponent(project.revision)}?tenant=${encodeURIComponent(tenantId)}`,
 	).catch(() => null);
@@ -133,8 +176,12 @@ export async function versionToRun(
 		const found = releasedVersion.safeParse(await lookup.json().catch(() => null));
 		if (found.success) return { versionId: found.data.id, built: false };
 	}
-	const released = await releaseRevision(cp, project, tenantId, versionLabel);
+	const released = await releaseRevision(cp, project, tenantId, versionLabel, opts);
 	if (!released.ok) return released;
+	if (opts.async && released.status === 202) {
+		const { buildId, slug } = sourceDeployAccepted.parse(await released.json());
+		return { accepted: { buildId, slug } };
+	}
 	return { versionId: releasedVersion.parse(await released.json()).id, built: true };
 }
 
@@ -152,15 +199,27 @@ export async function runStudioPreview(
 	project: StudioProject,
 	tenantId: string,
 	versionLabel: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	if (!project.revision) return refuse(409, 'save source before running a preview');
-	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel);
+	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel, opts);
 	if (run instanceof Response) return run;
+	// Accepted (STUDIO_ASYNC_BUILD): nothing is bound yet. The page follows the build at
+	// `followStudioPreview`, which binds it once a pinned read finds it published.
+	if ('accepted' in run) return json(202, { state: 'building', ...run.accepted } satisfies StudioPreviewBuilding);
 	// Only after the pinned lookup or deploy succeeded, so the slug is proven this team's.
-	const created = await cp(`/verticals/${encodeURIComponent(project.slug)}/previews`, {
+	return await bindStudioPreview(cp, project.slug, run.versionId, run.built);
+}
+
+/** Run's answer while an accepted build of it runs: the build to follow, and the slug its 202 named. */
+export type StudioPreviewBuilding = { state: 'building'; buildId: string; slug: string };
+
+/** Bind `versionId` to the studio's seeded clean-room slot, and answer the slot as the page shows it. */
+async function bindStudioPreview(cp: ControlPlaneCall, slug: string, versionId: string, built: boolean): Promise<Response> {
+	const created = await cp(`/verticals/${encodeURIComponent(slug)}/previews`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ tag: STUDIO_PREVIEW_TAG, versionId: run.versionId, empty: true, seed: true }),
+		body: JSON.stringify({ tag: STUDIO_PREVIEW_TAG, versionId, empty: true, seed: true }),
 	});
 	if (!created.ok) return created;
 	const ready = createdPreview.parse(await created.json());
@@ -169,9 +228,73 @@ export async function runStudioPreview(
 		url: ready.url,
 		versionId: ready.versionId,
 		reused: ready.reused,
-		built: run.built,
+		built,
 		...(ready.auth ? { authNote: ready.auth.note } : {}),
 	} satisfies StudioPreview);
+}
+
+/**
+ * Where a Run's accepted build has got to, and once it is published, the slot it is bound to. The
+ * progress is read in the team's own tenant (`followRelease`), and the version bound is the one
+ * that read answers, never one the page names: the slot's create carries no tenant pin, so the
+ * pinned read is what proves the version is this team's, as the pinned deploy does for a waited-for
+ * Run. A release of any vertical but the project's is refused and nothing is bound: the project's
+ * slug as it stands, or under the team's prefix, which is how the deploy route registers a bare
+ * slug the team does not already own.
+ *
+ * A `POST` (`/api/preview/follow/:buildId`), since it binds: a repeat, or two at once, rebinds the
+ * same `studio` tag, which the plane's create converges on (#1920), so no second slot is made.
+ *
+ * Answers the progress shape the page's follow loop reads (release-follow.ts): `building` and
+ * `publishing` as they come, `failed` with the platform's sentence, and `published` with the bound
+ * slot as its `release`.
+ */
+export async function followStudioPreview(
+	cp: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+	opts: { async?: boolean } = {},
+): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const bound = await bindStudioPreview(cp, project.slug, published.versionId, true);
+	if (!bound.ok) return bound;
+	return json(200, { state: 'published', buildId, release: await bound.json() });
+}
+
+/**
+ * Following a Run binds or copies, so it answers only while the studio asks for accepted builds:
+ * with `STUDIO_ASYNC_BUILD` off, no Run is ever answered with a build to follow, and a published
+ * build reached another way is not bound through this door.
+ */
+const FOLLOW_OFF = 'following an accepted build is switched off in this studio';
+
+/**
+ * The pinned read both follows stand on: the version a published build of the project's own
+ * vertical became, or the answer to give instead (the build still running or failed, as the plane
+ * answers it; a refusal; a release of another vertical, refused with nothing bound).
+ */
+async function publishedVersion(
+	cp: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+): Promise<{ versionId: string } | Response> {
+	const read = await followRelease(cp, team.id, slug, buildId);
+	if (!read.ok) return read;
+	const progress = sourceDeployProgress.safeParse(await read.json().catch(() => null));
+	if (!progress.success) return refuse(502, `the control plane answered build ${buildId}'s progress in a shape the studio does not know`);
+	const now = progress.data;
+	if (now.state !== 'published') return json(200, now);
+	const released = now.release.verticalSlug;
+	if (released !== project.slug && released !== `${team.slug}/${project.slug}`) {
+		return refuse(409, `build ${buildId} published a version of '${released}', not of this project's '${project.slug}', so nothing was bound`);
+	}
+	return { versionId: now.release.id };
 }
 
 /**

@@ -309,7 +309,7 @@ describe('VerticalClient — transport rejections become diagnosable 502s (#391)
 
 /**
  * #424 case 1: the vertical's error body IS the diagnosis, whatever its shape. The
- * authhero-auth-core install failure answered a plain-text 503 whose body said exactly
+ * OIDC issuer install failure answered a plain-text 503 whose body said exactly
  * what was wrong — and the old `res.json().catch(() => null)` dropped it, surfacing only
  * "vertical refused provisioning: 503 Service Unavailable". Any non-empty body must
  * survive to the operator.

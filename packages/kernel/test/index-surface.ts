@@ -262,6 +262,7 @@ export const INDEX_VALUE_EXPORTS = [
   'NO_BINDING',
   'NotListable',
   'NotSearchable',
+  'OLDEST_WRAPPED_SECRET_SQL',
   // K-65 (#3539 part 2): whether a scope runs an earlier major.
   'ON_EARLIER_MAJOR_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
@@ -334,6 +335,11 @@ export const INDEX_VALUE_EXPORTS = [
   'SCRIPT_SERVING_VERSION_SQL',
   // #2447: the scope statuses whose seats a role definition is judged against, on both adapters.
   'SEAT_HOLDING_SCOPE_STATUSES',
+  // #3464: the SecretBox canary; both adapters' directories keep it and run its queries.
+  'SECRET_BOX_CANARY_DDL',
+  'SECRET_BOX_CANARY_ID',
+  // #3464: the canary's modes, read by the control plane's switch.
+  'SECRET_BOX_CANARY_MODES',
   'SECURE_DELETE_MIN_SQLITE',
   'SERVES_NOW_CONDITION',
   'SERVES_NOW_PREDICATE',
@@ -367,6 +373,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SUBJECT_ERASURE_CLAIM_SQL',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
+  // #3540: the actions a switch call's rows carry, which the reconcile parity read judges a receipt by.
+  'SWITCH_ACTIONS',
   'SWITCH_FENCES_DDL',
   'SWITCH_KINDS',
   'SWITCH_OWED_DDL',
@@ -734,6 +742,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3378: an open sign-up's shape, only on a record nobody holds it on.
   'grantEntityShapeUnheldIn',
   'grantedEntitiesForContext',
+  // #3464: the guard both adapters' hosts put in front of their SecretBox.
+  'guardSecretBox',
   'guardSecrets',
   'guardSpine',
   'guardSqlLimits',
@@ -1226,6 +1236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeTypeRoleRefusal',
   'scopeTypeRuns',
   'scopesSwitchedOffFor',
+  // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
+  'screenRelayError',
   'scriptMajorOf',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
@@ -1243,6 +1255,10 @@ export const INDEX_VALUE_EXPORTS = [
   'seatWorldWith',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
   'secondHomeRefusal',
+  // #3464: the canary's read-only preflight, behind a staff route on the control plane.
+  'secretBoxCanaryPreflight',
+  // #3464: the K-24 receipt that preflight leaves, verdicts only, the same on both adapters.
+  'secretBoxCanaryReceipt',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
   'senderDeliveryOf',
   'serveContainerPassDoor',

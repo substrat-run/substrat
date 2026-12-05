@@ -43,6 +43,23 @@ describe('an operation the engine does not have', () => {
   });
 });
 
+describe('an MCP hint the bound method contradicts', () => {
+  it('is refused when the vertical binds the route, where the method is first known', () => {
+    const hinted = defineOperations(entities, ['order:close'] as const)({
+      'engine/discard': {
+        summary: 'Discard it',
+        permission: 'order:close',
+        input: z.object({ orderId: z.string() }),
+        output: z.object({ id: z.string() }),
+        mcp: { destructive: false },
+      },
+    });
+    expect(() => defineEngineRoutes(hinted)({ 'engine/discard': { method: 'DELETE', path: '/orders/{orderId}' } })).toThrow(
+      /run it without asking/,
+    );
+  });
+});
+
 describe('what it merges', () => {
   const routes = defineEngineRoutes(engineOps)({
     'engine/get': { method: 'GET', path: '/orders/{orderId}' },

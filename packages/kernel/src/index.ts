@@ -320,6 +320,20 @@ export {
 } from './sealed-box.js';
 export type { SealingKeyPair, SealingPublicKey } from './sealed-box.js';
 export { createSubjectKeys } from './subject-keys.js';
+export {
+  guardSecretBox,
+  secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
+  type CanaryRead,
+  type SecretBoxCanaryPreflightReport,
+  type SecretBoxCanaryInspection,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
+  SECRET_BOX_CANARY_MODES,
+  type SecretBoxCanaryMode,
+  type SecretBoxCanaryRecords,
+} from './secret-box-canary.js';
 export type { SubjectKeyRecords, SubjectKeyRow, SubjectKeys } from './subject-keys.js';
 export { readableScopes, resolveScopeRecord } from './scope-record.js';
 export type { ResolvedScopeRecord } from './scope-record.js';
@@ -824,6 +838,7 @@ export type {
   DeliveryPass,
   DeliveryReceiver,
   DueDelivery,
+  EligibilityHold,
   FailureOutcome,
   HandOffAnswer,
   HandoffMarks,
@@ -915,6 +930,8 @@ export type {
   BrokerDeliveryEventStep,
 } from './broker-delivery-events.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
+// K-74: the relay's screen of a failure's text, reused by the pure host's per-app relay edges.
+export { screenRelayError } from './broker-relay-erasure.js';
 // #3492: the relay's three seams over a host's own export, pushed-import and system doors.
 export { relayResumeKey, relayScopeEnds } from './broker-relay-scope.js';
 export type { RelayScopeDoors } from './broker-relay-scope.js';
@@ -974,6 +991,7 @@ export type {
 } from './system-switch.js';
 export {
   PEER_SWITCHES_DDL,
+  SWITCH_ACTIONS,
   SWITCH_KINDS,
   SWITCH_OWED_DDL,
   SYSTEM_SWITCHES_DDL,

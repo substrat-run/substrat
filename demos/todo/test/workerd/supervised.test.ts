@@ -22,7 +22,19 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type Page, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  principalId,
+  scopeId,
+  tenantId,
+  type Page,
+  type PrincipalId,
+  type ScopeDumpPage,
+  type ScopeDumpTable,
+  type ScopeId,
+  type ScopeQueryResult,
+  type TenantId,
+} from '@substrat-run/contracts';
+import { LOAD_STAMP_HEADER, WRITE_REVISION_HEADER } from '@substrat-run/contracts/wire-headers';
 import { checkedWithin, ulid } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -226,5 +238,273 @@ describe("Todo's generated entry, its scopes served by the supervisor (#3466)", 
     await runInDurableObject(object(s), (_instance, state) => {
       expect(() => new ObjectForm(state, {})).toThrow(ScopeSupervisedFenced);
     });
+  });
+});
+
+/**
+ * The control plane's own calls into a supervised scope (#3466, `scope-facets.md` §7): the
+ * `/internal/*` verbs the platform surface serves, made as the control plane makes them, through
+ * the generated app's own door with the platform secret. Each answer is the one the object form
+ * gives: read from the facet, where the scope's rows are, and never from the supervisor's storage,
+ * which holds only its marker table.
+ */
+describe('the control plane\'s calls into a supervised scope (#3466)', () => {
+  /** One call on the app's platform surface: a GET's arguments in the query, a POST's in the body. */
+  async function platform<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    args: Record<string, unknown>,
+  ): Promise<{ status: number; body: T; headers: Headers }> {
+    const url = new URL(`https://todo.test${path}`);
+    const headers: Record<string, string> = { 'x-substrat-platform': e.PLATFORM_SECRET };
+    let body: string | undefined;
+    if (method === 'GET') for (const [k, v] of Object.entries(args)) url.searchParams.set(k, String(v));
+    else {
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify(args);
+    }
+    const res = await SELF.fetch(url, { method, headers, ...(body !== undefined ? { body } : {}) });
+    const text = await res.text();
+    let parsed: unknown = text;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      // A refusal's plain text stays as it is.
+    }
+    return { status: res.status, body: parsed as T, headers: res.headers };
+  }
+
+  const itemTexts = (dump: ScopeDumpTable[]) => {
+    const table = dump.find((t) => t.name === 'todo_items');
+    if (!table) return [];
+    const at = table.columns.indexOf('text');
+    return table.rows.map((r) => r[at]);
+  };
+
+  /** A fresh scope with one list holding 'Milk', written by its owner. */
+  async function withMilk() {
+    const { t, s, owner } = await freshScope();
+    const { scope, list } = await withList(t, s, owner);
+    await scope.invoke('todo/add-item', { listId: list.id, text: 'Milk' });
+    return { t, s, owner, list };
+  }
+
+  /** The item texts of the owner's list in `scope`, as the owner reads them. */
+  const textsIn = async (w: { t: TenantId; owner: PrincipalId; list: { id: string } }, scope: ScopeId) =>
+    (await (await host.getScope(w.owner, w.t, scope)).invoke<Page<{ text: string }>>('todo/list-items', { listId: w.list.id })).entries.map(
+      (i) => i.text,
+    );
+
+  it("answers the control plane's reads from the facet", async () => {
+    const { t, s, list } = await withMilk();
+    const get = <T>(path: string, args: Record<string, unknown> = {}) => platform<T>('GET', path, { scopeId: s, ...args });
+
+    const dump = await get<ScopeDumpTable[]>('/internal/export');
+    expect(dump.status).toBe(200);
+    expect(itemTexts(dump.body)).toEqual(['Milk']);
+    expect(dump.body.map((d) => d.name)).not.toContain(SUPERVISOR_MARKER_TABLE);
+
+    const query = await platform<ScopeQueryResult>('POST', '/internal/query', { scopeId: s, sql: 'SELECT text FROM todo_items' });
+    expect([query.status, query.body.rows]).toEqual([200, [['Milk']]]);
+
+    const history = await get<Page<unknown>>('/internal/history', { entityType: 'list', entityId: list.id });
+    expect(history.status).toBe(200);
+    expect(history.body.entries.length).toBeGreaterThan(0);
+
+    const migrations = await get<unknown[]>('/internal/migrations');
+    expect(migrations.status).toBe(200);
+    expect(migrations.body.length).toBeGreaterThan(0);
+
+    // The facet's database, not the supervisor's one small table.
+    const size = await get<{ bytes: number }>('/internal/database-size');
+    const supervisorBytes = await runInDurableObject(object(s), (_i, state) => state.storage.sql.databaseSize);
+    expect(size.status).toBe(200);
+    expect(size.body.bytes).toBeGreaterThan(supervisorBytes);
+
+    // The id analytics bill the object under: one object holds both halves.
+    expect((await get<{ objectId: string }>('/internal/scope-object-id')).body).toEqual({ objectId: object(s).id.toString() });
+
+    // What a promote judges the incoming role set against: the scope's stored roles and seats.
+    // (Todo declares no member roles, so `/internal/members` is a 501 in either form.)
+    const roles = await get<{ roles: { key: string }[]; seated: string[] }>('/internal/role-state', { tenantId: t });
+    expect(roles.status).toBe(200);
+    expect(roles.body.seated).toContain('admin');
+
+    // The scope's own journals, empty on a scope that has sent and refused nothing.
+    for (const [path, args] of [
+      ['/internal/dead-letters', {}],
+      ['/internal/platform-requests', { tenantId: t }],
+      ['/internal/denials', {}],
+    ] as const) {
+      expect([path, (await get(path, args)).status]).toEqual([path, 200]);
+    }
+  });
+
+  it("carries a scope's bytes as a snapshot and a restore do, each into a facet of its own", async () => {
+    const w = await withMilk();
+    const { t, s } = w;
+    const texts = (scope: ScopeId) => textsIn(w, scope);
+
+    // A snapshot copies the scope into a sibling object inside this deployment.
+    const copy = scopeId.parse(ulid());
+    const snap = await platform<{ tables: number }>('POST', '/internal/snapshot', { sourceScopeId: s, newScopeId: copy, tenantId: t });
+    expect(snap.status).toBe(201);
+    expect(await texts(copy)).toEqual(['Milk']);
+    expect((await supervisorSide(copy)).tables).toEqual([SUPERVISOR_MARKER_TABLE]);
+
+    // A restore loads the export into another fresh scope, as a carry or a backout does.
+    const dump = (await platform<ScopeDumpTable[]>('GET', '/internal/export', { scopeId: s })).body;
+    const restored = scopeId.parse(ulid());
+    const load = await platform<{ tables: number }>('POST', '/internal/restore', {
+      tenantId: t,
+      scopeId: restored,
+      tables: dump,
+      sourceScopeId: s,
+      exact: true,
+    });
+    expect(load.status).toBe(200);
+    expect(await texts(restored)).toEqual(['Milk']);
+    expect((await supervisorSide(restored)).tables).toEqual([SUPERVISOR_MARKER_TABLE]);
+
+    // The source is untouched by either.
+    expect(await texts(s)).toEqual(['Milk']);
+  });
+
+  it('reaps the facet on delete, and answers for it as for a scope never provisioned here', async () => {
+    const { t, s } = await withMilk();
+    // A rewind's claim on the scope, held on the switch-holds object, which in this script is a
+    // supervisor as well: the delete releases it there, and swallows a failure to, so it is read back.
+    type SwitchHolds = {
+      switchHoldToken(): Promise<number>;
+      switchHoldClaim(scopeId: string, moduleIds: string[], claimId: string, token: number): Promise<void>;
+      switchHoldClaims(scopeId: string): Promise<{ claimId: string }[]>;
+    };
+    // `SWITCH_HOLDS_NAME` in adapter-cloudflare's host.ts, which the package does not export.
+    const holds = e.SCOPE.get(e.SCOPE.idFromName('substrat:switch-holds')) as unknown as SwitchHolds;
+    const claimId = ulid();
+    await holds.switchHoldClaim(s, [MODULES[0]!.manifest.id], claimId, await holds.switchHoldToken());
+    expect(await holds.switchHoldClaims(s)).toEqual([expect.objectContaining({ claimId })]);
+
+    expect((await platform('POST', '/internal/delete-scope', { scopeId: s, tenantId: t })).status).toBe(200);
+    expect(await holds.switchHoldClaims(s)).toEqual([]);
+
+    const never = scopeId.parse(ulid());
+    const sizeOf = async (scope: ScopeId) => (await platform<unknown>('GET', '/internal/database-size', { scopeId: scope })).status;
+    expect(await sizeOf(s)).toBe(await sizeOf(never));
+    expect(await sizeOf(s)).not.toBe(200);
+    // Nothing of the scope is left to export: an empty dump, not a refusal.
+    const dump = await platform<ScopeDumpTable[]>('GET', '/internal/export', { scopeId: s });
+    expect([dump.status, dump.body]).toEqual([200, []]);
+
+    // What the supervisor keeps of a reaped scope: its marker table, so the object form still
+    // refuses to open the reaped scope as an empty one, and no alarm that would wake it again.
+    expect(await supervisorSide(s)).toEqual({ alarm: null, tables: [SUPERVISOR_MARKER_TABLE] });
+  });
+
+  it('copies a scope in pages while it takes a write, and lands the copy from the stage', async () => {
+    const w = await withMilk();
+    const copyId = ulid();
+    const dest = scopeId.parse(ulid());
+    const stageId = ulid();
+    let seq = 0;
+    let cursor: string | null = null;
+    do {
+      const page: { status: number; body: ScopeDumpPage } = await platform<ScopeDumpPage>('GET', '/internal/export-page', { scopeId: w.s, capture: copyId, ...(cursor ? { cursor } : {}) });
+      // The echo a copy reads to know the capture is held in the facet.
+      expect([page.status, page.body.captured]).toEqual([200, true]);
+      expect((await platform('POST', '/internal/stage', { scopeId: dest, stageId, seq: seq++, tables: page.body.tables })).body).toEqual({ staged: true });
+      cursor = page.body.next;
+    } while (cursor !== null && seq < 20);
+    expect(cursor).toBeNull();
+
+    // A write the pages never read: only the capture carries it to the copy.
+    await (await host.getScope(w.owner, w.t, w.s)).invoke('todo/add-item', { listId: w.list.id, text: 'Eggs' });
+    let final = false;
+    for (let batch = 0; !final && batch < 10; batch++) {
+      const changes = await platform<{ tables: unknown[]; final: boolean }>('POST', '/internal/export-changes', { scopeId: w.s, copyId, seq: batch });
+      expect(changes.status).toBe(200);
+      expect((await platform('POST', '/internal/stage-changes', { scopeId: dest, stageId, seq: seq++, tables: changes.body.tables })).body).toEqual({
+        staged: true,
+      });
+      final = changes.body.final;
+    }
+    expect(final).toBe(true);
+
+    const load = await platform('POST', '/internal/restore-staged', { tenantId: w.t, scopeId: dest, stageId, sourceScopeId: w.s, exact: true });
+    expect(load.status).toBe(200);
+    expect(await textsIn(w, dest)).toEqual(['Milk', 'Eggs']);
+    expect((await supervisorSide(dest)).tables).toEqual([SUPERVISOR_MARKER_TABLE]);
+  });
+
+  it('wipes a carried copy, and keeps one written since the carry read it until it is discarded', async () => {
+    const carriedTo = 'todo-next';
+    const at = new Date().toISOString();
+    /** A carry's export: the dump, and the stamp and revision it is fenced on. */
+    const carryExport = async (scope: ScopeId) => {
+      const res = await platform<ScopeDumpTable[]>('GET', '/internal/export', { scopeId: scope, stamp: 1 });
+      return { tables: res.body, stamp: res.headers.get(LOAD_STAMP_HEADER), revision: res.headers.get(WRITE_REVISION_HEADER) };
+    };
+    const kept = async (scope: ScopeId) => (await platform<{ kept: { carriedTo: string } | null }>('GET', '/internal/kept-copy', { scopeId: scope })).body.kept;
+    const exported = async (scope: ScopeId) => itemTexts((await platform<ScopeDumpTable[]>('GET', '/internal/export', { scopeId: scope })).body);
+
+    // Unchanged since the carry read it: wiped, and the store takes a later restore like any scope.
+    const a = await withMilk();
+    const fromA = await carryExport(a.s);
+    expect(fromA.stamp).not.toBeNull();
+    const wipe = await platform('POST', '/internal/wipe-carried', {
+      scopeId: a.s,
+      expectLoadStamp: fromA.stamp,
+      expectRevision: fromA.revision,
+      protectIfChanged: true,
+      carriedTo,
+      at,
+    });
+    expect(wipe.body).toEqual({ wiped: true });
+    expect(await exported(a.s)).toEqual([]);
+    expect(await kept(a.s)).toBeNull();
+    const back = await platform('POST', '/internal/restore', { tenantId: a.t, scopeId: a.s, tables: fromA.tables, sourceScopeId: a.s, exact: true });
+    expect(back.status).toBe(200);
+    expect(await textsIn(a, a.s)).toEqual(['Milk']);
+
+    // Written since: kept, and gone only once a discard names the revision it was kept at.
+    const b = await withMilk();
+    const fromB = await carryExport(b.s);
+    await (await host.getScope(b.owner, b.t, b.s)).invoke('todo/add-item', { listId: b.list.id, text: 'Eggs' });
+    const refused = await platform('POST', '/internal/wipe-carried', {
+      scopeId: b.s,
+      expectLoadStamp: fromB.stamp,
+      expectRevision: fromB.revision,
+      protectIfChanged: true,
+      carriedTo,
+      at,
+    });
+    expect(refused.body).toEqual({ wiped: false });
+    expect(await kept(b.s)).toEqual(expect.objectContaining({ carriedTo }));
+    expect(await exported(b.s)).toEqual(['Milk', 'Eggs']);
+    // As the control plane resolves one: fenced on the store's load marker, read just before.
+    const marker = (await platform<{ loadStamp: string | null; revision: string | null }>('GET', '/internal/load-marker', { scopeId: b.s })).body;
+    const discard = await platform('POST', '/internal/kept-copy/discard', {
+      scopeId: b.s,
+      revision: marker.revision,
+      carriedTo,
+      at,
+      loadStamp: marker.loadStamp,
+    });
+    expect(discard.body).toEqual({ discarded: true });
+    expect(await kept(b.s)).toBeNull();
+    expect(await exported(b.s)).toEqual([]);
+  });
+
+  it("reads a person's events in the facet, and redacts them there", async () => {
+    const { s, owner } = await withMilk();
+    type SubjectPage = { events: { type: string; erased: boolean }[] };
+    const read = async () => (await platform<SubjectPage>('POST', '/internal/read-subject', { scopeId: s, subjectId: owner })).body.events;
+    const joined = (events: { type: string; erased: boolean }[]) => events.filter((ev) => ev.type === 'todo.owner-joined');
+
+    expect(joined(await read())).toEqual([expect.objectContaining({ erased: false })]);
+    const redacted = await platform<{ events: number }>('POST', '/internal/redact-subject', { scopeId: s, subjectId: owner });
+    expect(redacted.status).toBe(200);
+    expect(redacted.body.events).toBeGreaterThan(0);
+    expect(joined(await read())).toEqual([expect.objectContaining({ erased: true })]);
   });
 });

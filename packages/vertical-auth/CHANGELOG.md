@@ -1,5 +1,52 @@
 # @substrat-run/vertical-auth
 
+## 0.42.5
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.42.4
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
+## 0.42.3
+
+### Patch Changes
+
+- @substrat-run/kernel@0.240.0
+
+## 0.42.2
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/kernel@0.239.0
+
 ## 0.42.1
 
 ### Patch Changes
@@ -2509,7 +2556,7 @@
 
   - **`@substrat-run/vertical-auth`** (new): the `AuthProvider` contract (`handle` + `resolve`); an
     OIDC provider (`oidcAuthProvider` — verifies a bearer JWT against the issuer's JWKS, covering
-    Supabase, Auth0, AuthHero, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
+    Supabase, Auth0, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
     `drizzle-orm/durable-sqlite` (its own SQLite, one DO per tenant) plus the provider-agnostic
     `sub → principal` directory (`setPendingOwner` / `resolvePrincipal`). Source-exported (`.`,
     `./provider`, `./oidc`).

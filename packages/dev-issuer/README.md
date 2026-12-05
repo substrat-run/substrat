@@ -84,6 +84,20 @@ curl -XPOST localhost:8879/dev/token -d '{"sub":"dev|greta"}'   # → id_token +
 This *is* impersonation, and its address is the point: a process bound to localhost that is
 never deployed, rather than a flag inside the thing that ships.
 
+## From an MCP client
+
+A vertical's local `/api/mcp` names this issuer in its protected-resource document, and the
+issuer takes a client the way a team auth-server does: dynamic registration (RFC 7591), with a
+loopback redirect URI, and an access token for the `resource` the client names (RFC 8707), which
+is the endpoint's own URL. So an MCP client signs in with the picker and no setup:
+
+```bash
+claude mcp add --transport http app http://localhost:8891/api/mcp
+```
+
+Nothing is registered or stored: the client id is made up on the spot and nothing checks it, as
+with every other client here.
+
 ## Why the key is public
 
 A relying party verifies an ID token against the issuer's JWKS, so the issuer needs a keypair.

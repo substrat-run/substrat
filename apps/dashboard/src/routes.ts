@@ -1065,7 +1065,9 @@ const openTraceSource = z.object({ state: z.string(), detail: z.string().nullabl
 const dashboardTraceView = traceView.extend({
   hops: z.array(traceHop.extend({ kind: z.string(), result: z.string() })),
   awaiting: z.array(traceAwaiting.extend({ kind: z.string() })),
-  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource }),
+  // `deliveries` (#3472) is the plane's optional fourth source, present only where the plane turns it
+  // on. Declared here so the route's output parse does not strip it; absent, the answer is as before.
+  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource, deliveries: openTraceSource.optional() }),
 });
 
 export const dashboardRoutes = defineRoutes({
@@ -2241,6 +2243,7 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/setup-github-ci': {
     summary: "One-click deploy: commit the workflow to a repo and store a push credential for this team as its secret",
+    // A conflicting repo link or occupied workflow path returns 409 before GitHub writes.
     input: z.object({
       repo: githubRepo,
       branch: z.string().min(1).max(200),

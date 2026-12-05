@@ -177,20 +177,40 @@ export interface PushBuild {
 
 const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/** A vertical's project that builds from a GitHub repository. */
+export type GithubProject = Extract<ProjectRepositoryStatus, { state: 'github' }>;
+
+/**
+ * What any build started from a delivery for `repo` asks of the vertical, whichever event started
+ * it: its consent, for the branch its project builds; the repo's link naming that repository; and
+ * a `github` project for the same repository. Answers the project, or why not.
+ */
+export function consentedProject(
+  repo: string,
+  target: PushBuildTarget,
+): { project: GithubProject } | { skip: 'not-opted-in' | 'other-repository' | 'not-a-github-project' | 'other-branch' } {
+  const { link, optIn, project } = target;
+  if (!optIn || optIn.slug !== link.slug) return { skip: 'not-opted-in' };
+  if (!sameRepo(repo, link.repo)) return { skip: 'other-repository' };
+  if (project.state !== 'github') return { skip: 'not-a-github-project' };
+  if (!sameRepo(`${project.owner}/${project.repo}`, repo)) return { skip: 'other-repository' };
+  if (optIn.branch !== project.branch) return { skip: 'other-branch' };
+  return { project };
+}
+
 /** The whole policy, pure: build this push, or why not. */
 export function decidePushBuild(
   evt: PushEvent,
   target: PushBuildTarget,
   platformActors: readonly string[],
 ): { build: PushBuild } | { skip: PushSkipReason } {
-  const { link, optIn, project } = target;
+  const { link } = target;
   if (evt.branch === null) return { skip: 'not-a-branch' };
   if (evt.deleted) return { skip: 'branch-deleted' };
-  if (!optIn || optIn.slug !== link.slug) return { skip: 'not-opted-in' };
-  if (!sameRepo(evt.repo, link.repo)) return { skip: 'other-repository' };
-  if (project.state !== 'github') return { skip: 'not-a-github-project' };
-  if (!sameRepo(`${project.owner}/${project.repo}`, evt.repo)) return { skip: 'other-repository' };
-  if (evt.branch !== project.branch || optIn.branch !== project.branch) return { skip: 'other-branch' };
+  const consent = consentedProject(evt.repo, target);
+  if ('skip' in consent) return consent;
+  const { project } = consent;
+  if (evt.branch !== project.branch) return { skip: 'other-branch' };
   if (evt.sender !== null && platformActors.some((a) => a.toLowerCase() === evt.sender!.toLowerCase())) {
     return { skip: 'platform-push' };
   }
@@ -222,8 +242,12 @@ export function pushBuildRequest(build: PushBuild): SourceBuildRequest {
 
 /** One project and commit, as the ledger knows it. A claim names its holder by `token`. */
 export type PushLedgerEntry =
-  | { state: 'claimed'; at: number; token: string }
-  | { state: 'accepted'; at: number; buildId: string };
+  /** `replaced`: the build a rerun claim stands in for (`claimRerun`), so a claim left by a reset can be taken over. */
+  | { state: 'claimed'; at: number; token: string; replaced?: PushLedgerAccepted }
+  | PushLedgerAccepted;
+
+/** A project and commit settled with the build it became. */
+export type PushLedgerAccepted = { state: 'accepted'; at: number; buildId: string };
 
 /** A claim taken (`claimed`, the token its holder settles or releases it with), or the entry holding the key. */
 export type PushClaim = { claimed: string } | { held: PushLedgerEntry };
@@ -300,6 +324,38 @@ export class PushLedger {
   /** Gives the claim `token` holds up, so a redelivery may claim it again; nothing once taken over. */
   release(key: string, token: string): Promise<boolean> {
     return this.#serial(async () => (await this.#heldBy(key, token)) && this.storage.delete(key));
+  }
+
+  /**
+   * Claims the key for a rerun of `buildId` (github-check-rerun.ts), only while it is settled with
+   * that build: a commit the ledger has no build for, one claimed now, or one a later build has
+   * superseded is answered with the entry holding it (`null` for none). The claim records the entry
+   * it replaced and answers it, which `restore` puts back if the rerun is not accepted. A rerun claim
+   * of the same build gone stale (a reset between the claim and its settle or restore) is taken
+   * over, as `claim` takes over a push's, answering the entry the first claim replaced.
+   */
+  claimRerun(key: string, buildId: string, now: number): Promise<{ claimed: string; previous: PushLedgerAccepted } | { held: PushLedgerEntry | null }> {
+    return this.#serial(async () => {
+      const held = await this.storage.get<PushLedgerEntry>(key);
+      const previous = held?.state === 'accepted'
+        ? held
+        : held?.state === 'claimed' && now - held.at > (this.opts.staleMs ?? PUSH_CLAIM_STALE_MS)
+          ? held.replaced
+          : undefined;
+      if (!previous || previous.buildId !== buildId) return { held: held ?? null };
+      const token = (this.opts.token ?? (() => crypto.randomUUID()))();
+      await this.storage.put(key, { state: 'claimed', at: now, token, replaced: previous } satisfies PushLedgerEntry);
+      return { claimed: token, previous };
+    });
+  }
+
+  /** Puts `previous` back under the claim `token` holds, so a rerun not accepted leaves the build it would have repeated; nothing once taken over. */
+  restore(key: string, token: string, previous: PushLedgerEntry): Promise<boolean> {
+    return this.#serial(async () => {
+      if (!(await this.#heldBy(key, token))) return false;
+      await this.storage.put(key, previous);
+      return true;
+    });
   }
 }
 

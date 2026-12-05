@@ -15,9 +15,10 @@ import { warmControlPlane } from './do-warmup.js';
 // ROUTES_CONTROL_PLANE (#3395) is the one directory with the routing read model on; no scope reads it.
 // MIRROR_CONTROL_PLANE (K-68 step 3b) is the one with the dual-write on; no scope reads it either.
 // BACKFILL_CONTROL_PLANE (step 3c) has the dual-write and the backfill on; no scope reads it.
+// LISTED_CONTROL_PLANE (#3466) is the directory behind its listed RPC surface; no scope reads it.
 const DIRECTORIES = [
   'CONTROL_PLANE', 'SCHED_CONTROL_PLANE', 'SWEEP_CONTROL_PLANE', 'VE_CONTROL_PLANE', 'PC_CONTROL_PLANE', 'ROUTES_CONTROL_PLANE', 'MIRROR_CONTROL_PLANE',
-  'BACKFILL_CONTROL_PLANE', 'RELAY_CONTROL_PLANE',
+  'BACKFILL_CONTROL_PLANE', 'RELAY_CONTROL_PLANE', 'LISTED_CONTROL_PLANE',
 ] as const;
 type Directory = (typeof DIRECTORIES)[number];
 
@@ -53,6 +54,8 @@ const SHARED_SCOPES = [
   'HOLDING_BROKER_SCOPE',
   'JOURNAL_FENCE_DROP_SCOPE',
   'JOURNAL_WRITE_SCOPE',
+  // #3466: the live module behind the listed RPC surface (listed-scope-object.test.ts) — a CP-less host, so no directory is read.
+  'LISTED_LIVE_SCOPE',
   'LIVE_SCOPE',
   'LOCAL_SWEEP_SCOPE',
   'METERED_SCOPE',

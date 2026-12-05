@@ -465,7 +465,7 @@ discovered.
    The executor drains the outbox inline after commit and stamps `causedBy` on the admin
    rows it writes; the invites engine emits and never touches the directory itself.
 6. **The tenant-admin surface (#35, app half; #33).** Its own app, its own auth — the
-   authhero path, self-service, org membership. Not bolted into the staff console: §6's
+   tenant sign-in path, self-service, org membership. Not bolted into the staff console: §6's
    two-regimes point means that would be a category error.
 7. **The admin vertical itself** — the platform tenant composing the same engines. This is
    where dogfooding is actually collected.

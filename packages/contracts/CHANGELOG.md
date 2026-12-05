@@ -1,5 +1,39 @@
 # @substrat-run/contracts
 
+## 0.235.0
+
+### Minor Changes
+
+- 2f55e01: Share the persisted platform identity-pool key across relying parties and describe the current OIDC configuration in the starter playbook.
+- 5928fc6: The egress gate, packaged for no upload yet: contracts gains zero-import `./egress-gate` and `./outbound-match` subpaths (`matchesOutboundHost` moved unchanged into a module that imports nothing, still re-exported where it was), the gate imports through it, and the platform entry emitter builds it into a self-contained module that exports `defineEgressGate` alone.
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 009aec8: The served version's declared outbound hosts as a platform binding (`SUBSTRAT_OUTBOUND_HOSTS`), written beside `SUBSTRAT_VERSION_ID` on a push and every in-place serve only when a control plane opts in with `servedOutboundBinding`; contracts gains its writer and reader.
+
+### Patch Changes
+
+- 3015eff: Have generated CI workflows report pending staff admission and skip promotion or test scope binding until the version is admitted.
+- 30a6a69: Queue generated preview and cleanup jobs per app and pull request. Skip both jobs on Dependabot pull requests.
+
+## 0.234.0
+
+### Minor Changes
+
+- 0cd0ce5: `checkRunExternalId` and `parseCheckRunExternalId`: a platform check run's `external_id` (`<buildId>:<stage>`), written and read back by one pair.
+- dbb0db4: `connectorCallFailureOf` reads a connector's caught error as the drain does (status, who refused, code), and a failed call answer may carry the permission key a platform refusal names, which `ConnectorCallFailed` keeps for the attribution.
+- 6330a09: The reconcile parity read splits the batched pass's receipts by why it wrote them (K-69, #3540). Each version row of `GET /verticals/:slug/reconcile-parity` carries `passReceiptKinds`: the installs whose pass receipt was a first receipt, a follow-up, behind on a receipt, or unjudged, each judged from the admin-log row before it on the install, with at most 200 such reads a reading. For the app left to the wake, only `behind` is work the wake owns. The kernel exports `SWITCH_ACTIONS`.
+- fe47c84: A trace can carry the broker's delivery events from the lake as an optional source (`sources.deliveries`), off unless the control plane passes `traceDeliveries: 'lake'`.
+
+### Patch Changes
+
+- cf6b19a: `judgeEgress` judges a call's host as its canonical name, so a trailing dot no longer gets a host past the platform deny list.
+
+## 0.233.0
+
+### Minor Changes
+
+- afbf6a0: `substrat push` carries each import's declared receiver policy in the manifest's `importDelivery`, outside the permission registry, and `importDeliveryOfManifestJson` reads it back from a stored manifest.
+- 469e099: The directory answers a sending broker's `subscribers` (`ControlPlaneDO.relaySubscribers`): each install in the tenant that imports the type from the caller's app, with the receiver policy its running version declares. The router's supervisor entrypoint gains a `subscribers` method, held as `relay` is, so it answers nothing yet.
+
 ## 0.232.0
 
 ### Minor Changes
@@ -6715,7 +6749,7 @@ pull`, with one heuristic sweeping _both_ halves. Driving this surfaced a real g
 
 - 17eec41: Platform intent handlers for the manager-vertical capability (#412): `provision-tenant`
   and `set-entitlements`. A manager vertical (a console whose job is to add tenants — the
-  AuthHero console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
+  an issuer console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
   executes both kinds with `HostAdmin` authority. `provision-tenant` creates a NEW customer
   tenant, grants its entitlements, and materializes its first scope running the PAYLOAD's
   vertical exactly as a first install would (serving-deployment resolution, per-tenant store

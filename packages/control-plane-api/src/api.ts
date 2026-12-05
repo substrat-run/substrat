@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -296,7 +296,7 @@ import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
-import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
@@ -344,6 +344,7 @@ import {
   verticalUploadBindings,
   migrationsDigestBindings,
   scopeWorkBindings,
+  servedOutboundBindings,
   deployManifest,
   storedDeployManifest,
   pushedOwnerGrantProblems,
@@ -496,7 +497,17 @@ import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WI
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
-import { LakeTenantMismatchError, queryLakeEvents, queryLakeTraceEvents, teamWindowRefusal, type LakeQueryEngine } from './lake-gateway.js';
+import {
+  LAKE_TRACE_DELIVERIES_MAX,
+  LakeDeliveryOutsideError,
+  LakeTenantMismatchError,
+  queryLakeEvents,
+  queryLakeTraceDeliveries,
+  queryLakeTraceEvents,
+  teamWindowRefusal,
+  type LakeQueryEngine,
+  type LakeTraceDelivery,
+} from './lake-gateway.js';
 import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } from './trace-view.js';
 import { OBSERVABILITY_RETENTION_DAYS, traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
@@ -762,6 +773,15 @@ export interface ControlPlaneApiOptions {
    */
   storeDrivers?: readonly StoreDriverRegistration[];
   /**
+   * #3476 M2: every upload this plane makes (a push's version script, a channel's serving script on
+   * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
+   * uploaded version's declared outbound hosts from its stored manifest, beside
+   * `SUBSTRAT_VERSION_ID`. Off unless `true`, and the hosted worker sets nothing: with it off, no
+   * upload carries the binding. Nothing reads it yet; it is what a future egress gate takes its
+   * hosts from, exact to the running code.
+   */
+  servedOutboundBinding?: boolean;
+  /**
    * RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment for the envelope's
    * verifier, and which deployments they give it to (`wireUploadFor`). Absent, or with the rollout
    * unset, no upload gives anything, and each still records that it gave nothing.
@@ -868,6 +888,14 @@ export interface ControlPlaneApiOptions {
     fingerprint?: () => Promise<string>;
     /** The rebuild's settle window (`STORE_REBUILD_SETTLE_MS` by default). */
     settleMs?: number;
+    /**
+     * The first-rollout attestation gate (D-65, approval RFC §5 step 5). `'enforce'`: a driver's
+     * first rollout is refused (409) until a person has attested, with `store-driver rebuild
+     * --deploy-finished` on a control plane holding the same registration, that the deploy
+     * registering the driver has finished. Absent ⇒ not judged (the default), and the first
+     * rollout waits on the runbook alone.
+     */
+    deployAttestation?: 'enforce';
   };
   /**
    * The actor a request's credential names when that credential is a person's staff session,
@@ -1010,6 +1038,14 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * Target §11 (#3472): `'lake'` adds the broker's delivery events in the lake to a trace's answer
+   * (`GET /observability/trace`, `sources.deliveries`): each retry, dead letter and pause, found by
+   * the trace id its row carries. Off by default, and no host sets it today, so no answer carries
+   * the source. Needs `lakeQuery`, and is read under the lake's own gate: a caller who asked for the
+   * lake's events and is not a builder credential.
+   */
+  traceDeliveries?: 'lake';
   /**
    * Per-provider connection **inspectors** (#605), keyed by provider slug — what makes
    * an integration something an operator can interrogate rather than trust.
@@ -11843,6 +11879,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ registry });
   });
 
+  // What one version's STORED manifest declares about vertical-defined connectors (K-69, #3376):
+  // the top-level `connectors` the connector proxy reads for the running version on every call,
+  // which no other route returns (`/registry` is a different field, and the registry row's copy is
+  // the newest push's). It lets staff see whether a version declares `sweepsConnection` before the
+  // connection it serves is picked for the per-connection sweep pilot. `connectors` is
+  // `connectorsOfManifestJson`'s three answers: none, the rows, or unreadable. Staff-only by being
+  // absent from BUILDER_ROUTES. K-24: it reads through the audited `admin.versionManifest`, so
+  // each read leaves one access-log row naming the vertical and the version, never the proxy's
+  // unaudited `versionConnectors`. A version of another vertical is 404 (the host refuses it).
+  app.get('/verticals/:slug/versions/:id/connectors', async (c) => {
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
+    return c.json({ connectors: connectorsOfManifestJson(json) });
+  });
+
   // The SQL migrations one version adds on top of another (#1677): what the promote dialog
   // and `substrat promote` show before a migration change is acknowledged. `?base=` names the
   // version to compare against (the one `prod` serves); without it every migration is listed.
@@ -12634,6 +12685,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
             // #3316: what each scope object's row counts are stamped with — this is the live script.
             ...scopeWorkBindings(slug, 'live'),
+            // #3476 M2: the served version's outbound hosts, from the manifest it retained (read by
+            // its id above and validated, never the registry's pointer), so promote, backout and
+            // rollback all replace or drop it. None unless this plane opts in.
+            ...servedOutboundBindings(manifest, options.servedOutboundBinding),
           ],
         }),
         // #1242: the version now being served, injected as `SUBSTRAT_VERSION_ID` so the
@@ -12889,6 +12944,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
             // #3316: a preview's scope runs here, so its counts are a preview's, as on a version script.
             ...scopeWorkBindings(slug, 'preview'),
+            // #3476 M2: the environment's version's outbound hosts, from its retained, validated manifest.
+            ...servedOutboundBindings(manifest, options.servedOutboundBinding),
           ],
         }),
         versionId,
@@ -13930,6 +13987,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               ...(await migrationsDigestBindings(manifest.migrations ?? null)),
               // #3316: this version's own script, where its previews (and their forks) run.
               ...scopeWorkBindings(slug, 'preview'),
+              // #3476 M2: this version's outbound hosts, from the manifest validated above, which is
+              // the one the push stores (less `artifacts` for an unlisted app, `outbound` unchanged).
+              ...servedOutboundBindings(manifest, options.servedOutboundBinding),
             ],
           }),
           // #1242: the freshly minted version id — this archive script IS that version,
@@ -14530,6 +14590,62 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
 
+    // Target §11 (#3472), optional and off unless the host passes `traceDeliveries: 'lake'`: the
+    // broker's delivery events in the lake, under the lake's gate and the tenant's own apps. Found by
+    // the trace id the row carries, so neither the lines nor their retention decide it.
+    //
+    // Two failures, answered differently:
+    // - The read could not be made (the tenant's scopes could not be listed, the engine threw on its
+    //   way to the lake): only `sources.deliveries` says `failed`, the other sources still answer,
+    //   and nothing is recorded, since the lake was never asked.
+    // - The lake answered with a row of another tenant, trace or app: the predicate was not applied,
+    //   so the whole trace fails loudly, as the event read does on `LakeTenantMismatchError`, before
+    //   any row enters the answer. The read reached the lake, so it is recorded first (K-24).
+    let deliveryRecords: LakeTraceDelivery[] | null = null;
+    let deliveries: TraceSource | undefined;
+    if (options.traceDeliveries === 'lake') {
+      deliveries = !options.lakeQuery
+        ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
+        : input.events !== 'lake' || c.get('principal').kind === 'builder'
+          ? { state: 'not-permitted', detail: 'the lake\'s delivery events were not asked for, or this credential may not read them' }
+          : { state: 'read', detail: null };
+      if (deliveries.state === 'read') {
+        const recordRead = (resultCount: number) =>
+          c.var.admin.recordDelegatedRead(c.get('actor'), {
+            method: 'lakeEvents',
+            tenantId: input.tenantId,
+            scopeId: null,
+            params: { source: 'trace-deliveries', traceId: input.traceId, since: window.since, until: window.until },
+            resultCount,
+          });
+        let read: Awaited<ReturnType<typeof queryLakeTraceDeliveries>> | null = null;
+        try {
+          // Inside the try, as the other two callers await it: the scope list is shared and memoised,
+          // so a directory read that failed stays failed for the request, and fails this source alone.
+          const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];
+          read = await queryLakeTraceDeliveries(options.lakeQuery!, input.tenantId, input.traceId, apps, window);
+        } catch (e) {
+          if (e instanceof LakeTenantMismatchError || e instanceof LakeDeliveryOutsideError) {
+            await recordRead(0);
+            throw e;
+          }
+          deliveries = failed(e);
+        }
+        if (read !== null) {
+          if (read.queried) await recordRead(read.deliveries.length);
+          deliveryRecords = read.deliveries;
+          if (read.more) linesIncomplete = true;
+          deliveries = {
+            state: 'read',
+            detail:
+              'Retries, dead letters and pauses only: a delivery that succeeded on its first attempt leaves no row here.' +
+              (read.blank > 0 ? ` ${read.blank} row${read.blank === 1 ? '' : 's'} missing a trace, app, scope, receiver, step or time left out.` : '') +
+              (read.more ? ` Cut at ${LAKE_TRACE_DELIVERIES_MAX}.` : ''),
+          };
+        }
+      }
+    }
+
     return c.json(assembleTrace({
       traceId: input.traceId,
       ...window,
@@ -14537,7 +14653,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       linesIncomplete,
       lakeEvents,
       brokerPoints,
-      sources: { logs, lake, broker },
+      ...(deliveries ? { deliveries: deliveryRecords } : {}),
+      sources: { logs, lake, broker, ...(deliveries ? { deliveries } : {}) },
       ...(scopeApps ? { scopeApps } : {}),
     }));
   });
@@ -17598,6 +17715,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       ensureCanary: (to, approvals) => flow.ensureCanary({ driver: registration.driver, to, loadRelease, approvals }),
       callCanary: flow.callCanary,
+      ...(flow.deployAttestation ? { deployAttestation: flow.deployAttestation } : {}),
     });
     return c.json(result, result.complete ? 200 : 202);
   };
@@ -17646,11 +17764,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       readStoreDriverApprovals(c.var.admin, c.get('actor'), registration),
     ]);
     const rebuild = await rebuildView(c.var.admin, c.get('actor'), registration.driver);
+    // Where the first-rollout attestation gate stands for the next rollout, judged by the function the
+    // gate itself calls (approval RFC §5 step 5), whether or not this control plane enforces it.
+    const verdict = await storeDriverDeployVerdict({ admin: c.var.admin, actor: c.get('actor'), registration, rollouts: state.rollouts });
+    const deployAttestation = { enforced: options.storeReleases?.deployAttestation === 'enforce', ...verdict };
     // `pins` stays for released CLIs (RFC §5 step 3): the releases a move may go to now, one per live approval.
     const pins = approvals.records
       .filter((a) => liveApprovalOf(approvals, a.sha256) === a)
       .map((a) => ({ sha256: a.sha256, sourceCommit: a.sourceCommit, schema: a.schema, foundation: a.foundation }));
-    return c.json({ driver: registration.driver, pins, approvals: approvals.records, ...state, ...(rebuild ? { rebuild } : {}) });
+    return c.json({ driver: registration.driver, pins, approvals: approvals.records, ...state, deployAttestation, ...(rebuild ? { rebuild } : {}) });
   });
 
   // Store a release's bytes, before or after a person approves them (D-65). Idempotent per bundle.
@@ -17791,7 +17913,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw e;
     } finally {
       // Written however the pass ended, a refused one included: a staff request reached the fleet.
-      await c.var.admin.recordStoreDriverRebuildRun(actor, ran);
+      // An attestation names the registration it was made under, which is what the first-rollout
+      // gate matches (`findStoreDriverDeployAttestation`); the response does not carry it.
+      await c.var.admin.recordStoreDriverRebuildRun(
+        actor,
+        body.deployFinished ? { ...ran, registrationDigest: await storeDriverRegistrationDigest(registration) } : ran,
+      );
     }
     if (ran.outcome === 'error') throw new ControlPlaneError(502, `the rebuild of '${registration.driver}' failed: ${ran.error}`);
     const rebuild = (await rebuildView(c.var.admin, actor, registration.driver, fingerprint))!;
