@@ -83,6 +83,11 @@ export interface DeliveryBrokerSupervisorEnv extends PlatformBrokerEnv {
   SUBSTRAT_VERSION_ID?: string;
   /** The app's slug. A broker named for another app is refused. */
   SUBSTRAT_VERTICAL?: string;
+  /**
+   * #3466: the packaged broker facet, as text (`bundleBrokerFacet` in `@substrat-run/cli`), which
+   * `brokerFacetCodeFrom` reads. A local run binds it; no upload carries it yet.
+   */
+  SUBSTRAT_BROKER_FACET?: string;
 }
 
 export interface DeliveryBrokerSupervisorOptions {
@@ -104,6 +109,35 @@ export interface DeliveryBrokerSupervisorOptions {
 
 /** See `DeliveryBrokerSupervisorOptions.prearmMs`. */
 export const DEFAULT_BROKER_PREARM_MS = 30_000;
+
+/** The module a packaged broker facet is loaded as: never the supervisor's own (`FACET_ENTRY_MODULE`). */
+export const BROKER_FACET_MODULE = 'broker-facet.js';
+/** The class a packaged broker facet exports: `definePlatformDeliveryBrokerFacet()`'s, as `bundleBrokerFacet` names it. */
+export const BROKER_FACET_EXPORT = 'BrokerFacet';
+
+/**
+ * #3466: the packaged broker facet's code, for `defineDeliveryBrokerSupervisorDO`'s `code`: the text
+ * `bundleBrokerFacet` wrote, from the `SUBSTRAT_BROKER_FACET` var. Bundled from the vertical's own
+ * pinned adapter and kernel, so the broker runs the kernel its scopes run, as the platform's supplied
+ * broker does by forwarding to the class the vertical's kernel registered.
+ *
+ * Not carried by an upload yet, so no deployed broker reads it. A supervisor with no packaged facet
+ * fails the call that needed it, loudly, rather than serving a broker of another kernel.
+ */
+export function brokerFacetCodeFrom(env: DeliveryBrokerSupervisorEnv): BrokerFacetCode {
+  const text = env.SUBSTRAT_BROKER_FACET;
+  if (typeof text !== 'string' || text.length === 0) {
+    throw new Error('broker bundle: SUBSTRAT_BROKER_FACET holds no packaged broker facet (docs/architecture/scope-facets.md §8)');
+  }
+  return {
+    mainModule: BROKER_FACET_MODULE,
+    modules: { [BROKER_FACET_MODULE]: text },
+    className: BROKER_FACET_EXPORT,
+    // The scope facet's date and flags (`SCOPE_FACET_COMPATIBILITY_DATE`): one bundle of the same packages.
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  };
+}
 
 /** The generated module the supervisor puts in front of the bundle, so the env stays empty. */
 const FACET_ENTRY_MODULE = 'substrat-broker-facet.js';
