@@ -3134,9 +3134,14 @@ export interface CloudflareScopeHostOptions {
    * `provisionScope` and `unarchiveScope` push) writes through `this.scopeStub`, so a scope of
    * any other vertical would be addressed in THIS namespace under its id: a Durable Object
    * nothing serves, created by a membership change. With the list set, a scope whose directory
-   * row names another vertical (or none) is skipped. Skipping is the safe side: a scope never
-   * projected keeps reading its permissions from the directory, so it answers correctly, only
-   * not locally. Unset: every scope the directory lists, as before.
+   * row names another vertical (or none) is skipped: the vertical is always the one the
+   * directory records, never one a caller or the scope supplies. Skipping is safe only for a
+   * scope never projected, which keeps reading its permissions from the directory. A scope
+   * already on its local projection (`permission_source = 'local'`) has no path back to the
+   * directory, so skipping it would withhold every later revocation from it. Before a host
+   * sets this, every scope it would exclude that is already projected needs its projection kept
+   * current by whichever host serves it, or an explicit reconciliation. Unset: every scope the
+   * directory lists, as before.
    */
   projectsVerticals?: readonly string[];
   /**
@@ -13947,7 +13952,10 @@ export class CloudflareScopeHost implements ScopeHost {
     }));
   }
 
-  /** Whether a scope of `vertical` is this host's to project into (`projectsVerticals`). */
+  /**
+   * Whether a scope of `vertical` is this host's to project into (`projectsVerticals`). Both
+   * callers pass the vertical from the directory's own row (`listScopes`, `getScopeRecord`).
+   */
   private projectsInto(vertical: string | null): boolean {
     return this.projectsVerticals === undefined || (vertical !== null && this.projectsVerticals.has(vertical));
   }

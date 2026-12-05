@@ -62,7 +62,7 @@ describe('a host projects only into the verticals it serves (projectsVerticals, 
     return { t, dashboard, app };
   };
 
-  it('a tenant-level change reaches the served scope and not the other; unset, it reaches both', async () => {
+  it('a tenant-level grant and revoke reach the served scope and not the other; unset, both are reached', async () => {
     const { t, dashboard, app } = await tenantWithTwoScopes();
     const bob = principalId.parse(ulid());
     await guarded.admin.assignRole(staff, { principalId: bob, roleKey: 'member', node: { tenantId: t, scopeId: null } });
@@ -72,6 +72,13 @@ describe('a host projects only into the verticals it serves (projectsVerticals, 
     expect(served.source).toBe('local');
     expect(served.subjects.some((s) => s.includes(bob))).toBe(true);
     expect(await projected(app)).toEqual({ subjects: [], source: null });
+
+    // A revoke still reaches the served scope, which reads its projection and has no way back to
+    // the directory; the excluded one stays unprojected.
+    await guarded.admin.unassignRole(staff, { principalId: bob, roleKey: 'member', node: { tenantId: t, scopeId: null } });
+    expect((await projected(dashboard)).subjects.some((s) => s.includes(bob))).toBe(false);
+    expect(await projected(app)).toEqual({ subjects: [], source: null });
+    await guarded.admin.assignRole(staff, { principalId: bob, roleKey: 'member', node: { tenantId: t, scopeId: null } });
 
     // The option is what kept it out: a host without it projects into the app scope too.
     await unguarded.reconcileTenantProjection(t);
