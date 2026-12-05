@@ -165,6 +165,8 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   const gaps: string[] = [];
 
   // -- what keeps the report from covering the app ------------------------------------------------
+  // A read narrowed by `scopeIds` or `limit` that leaves an active scope out says so in
+  // `coverage.configured`, so it is incomplete here and a gap like any other.
   if (!r.coverage.complete) gaps.push(...r.coverage.configured, ...r.coverage.evidence);
   if (r.coverage.scopesRead < r.coverage.scopesListed) gaps.push(`${r.coverage.scopesRead} of ${r.coverage.scopesListed} active scopes read`);
   if (scopes.length === 0) gaps.push('no scope read');
@@ -173,6 +175,9 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
     if (s.platformBroker === 'unread') gaps.push(`scope ${s.scopeId}: serving version's broker decision not read`);
     if (s.errors.length > 0) gaps.push(...s.errors.map((e) => `scope ${s.scopeId}: ${e}`));
     if (!r.issuer && s.evidenceNotApplicable === null && s.evidence === null) gaps.push(`scope ${s.scopeId}: journal not read`);
+    // The per-kind window is a second read with its own failure: one that threw is named only in
+    // the report's `evidenceByKind.omitted`, never in `errors` or `coverage`, so read its absence here.
+    if (!r.issuer && s.evidenceNotApplicable === null && s.evidenceByKind === null) gaps.push(`scope ${s.scopeId}: settled-intent window not read`);
     if (s.evidence?.limited) gaps.push(`scope ${s.scopeId}: receipts cut at the read's limit`);
     if (s.evidenceByKind?.limited) gaps.push(`scope ${s.scopeId}: settled-intent window full, older rows not read`);
   }

@@ -102,6 +102,7 @@ describe('one report, judged on its own (#3473)', () => {
       ['mixed adapters', report(CRM, { adapters: 'mixed', verdict: 'unknown' }), /mixed adapters/],
       ['a configuration not read', report(CRM, {}, [scope({ configured: null })]), /configuration not read/],
       ['a broker decision not read', report(CRM, {}, [scope({ platformBroker: 'unread' })]), /broker decision not read/],
+      ['an install whose per-kind window threw after its broker kicks were read', report(CRM, { evidenceByKind: { window: 50, kinds: [], omitted: ['scope scope-1: journal: timeout'] } }, [scope({ evidenceByKind: null })]), /scope scope-1: settled-intent window not read/],
       ['an install whose own window is empty, beside one with receipts', report(CRM, {}, [scope(), scope({ scopeId: 'scope-2', evidence: { read: 0, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: false }, evidenceByKind: { read: 0, limited: false, kinds: [] } })]), /scope scope-2: no receipt in its window/],
       ['no receipt at all', report(CRM, {}, [scope({ evidence: { read: 0, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: false } })]), /no receipt attributes a broker kick/],
     ];
