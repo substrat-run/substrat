@@ -48,13 +48,19 @@ describe('a host projects only into the verticals it serves (projectsVerticals, 
     await Promise.all([writer.close(), guarded.close(), unguarded.close()]);
   });
 
-  /** A tenant whose directory lists a dashboard scope and an app scope, neither projected yet. */
-  const tenantWithTwoScopes = async () => {
+  /** A tenant with the `member` role defined. */
+  const tenant = async () => {
     const t = tenantId.parse(ulid());
-    const dashboard = scopeId.parse(ulid());
-    const app = scopeId.parse(ulid());
     await writer.admin.createTenant(staff, { id: t, slug: `psv-${t.toLowerCase()}`, name: 'Projection reach' });
     await writer.admin.defineRole(staff, t, { key: 'member', permissions: [USE], source: 'vertical' });
+    return t;
+  };
+
+  /** A tenant whose directory lists a dashboard scope and an app scope, neither projected yet. */
+  const tenantWithTwoScopes = async () => {
+    const t = await tenant();
+    const dashboard = scopeId.parse(ulid());
+    const app = scopeId.parse(ulid());
     for (const [s, vertical] of [[dashboard, 'dashboard'], [app, 'psv-app']] as const) {
       await writer.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
       await writer.admin.activateScope(staff, t, s);
@@ -88,7 +94,9 @@ describe('a host projects only into the verticals it serves (projectsVerticals, 
   });
 
   it('a scope provisioned through the host is projected only when its vertical is served', async () => {
-    const { t } = await tenantWithTwoScopes();
+    const t = await tenant();
+    // Someone holds a role, or the projection does not flip a scope to local at all (#332).
+    await writer.admin.assignRole(staff, { principalId: principalId.parse(ulid()), roleKey: 'member', node: { tenantId: t, scopeId: null } });
     const dashboard = scopeId.parse(ulid());
     const app = scopeId.parse(ulid());
     await guarded.provisionScope(staff, { tenantId: t, scopeId: dashboard, vertical: 'dashboard' });
