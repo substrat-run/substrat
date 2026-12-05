@@ -10,6 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { api, type ProjectInfo } from './api.js';
+import { followRelease } from './release-follow.js';
 
 export function ProjectMenu(props: {
 	name: string;
@@ -124,7 +125,15 @@ export function ProjectMenu(props: {
 		setError('');
 		setReleaseResult('');
 		try {
-			const result = await api.buildRelease(version);
+			const started = await api.buildRelease(version);
+			const result = 'release' in started
+				? started.release
+				: await followRelease(started.accepted.buildId, {
+					read: () => api.releaseProgress(started.accepted.buildId, started.accepted.slug),
+					onState: (state) => setReleaseResult(state === 'publishing'
+						? `Build ${started.accepted.buildId} built; publishing its release…`
+						: `Build ${started.accepted.buildId} accepted; building on the platform…`),
+				});
 			setReleaseResult(`Release ${result.id} is ${result.admission}. Promote it from the dashboard or CLI to go live.`);
 		} catch (e) { setError((e as Error).message); }
 		finally { setSaving(false); }
