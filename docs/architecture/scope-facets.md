@@ -117,7 +117,7 @@ writes anything.
   serves fresh scopes only. Pointing it at an existing scope would open an empty facet beside the
   scope's real rows, and the scope would look empty.
 - **Rollback fence.** On first use the supervisor writes a marker table, `_substrat_supervisor`
-  (`served_since`, the tenant once known, and the broker environment once named, §7). The scope
+  (`served_since`, the tenant once known, and the broker environment once confirmed, §7). The scope
   class as an object (`defineScopeDO`) refuses to construct on storage that holds the marker
   (`ScopeSupervisedFenced`), before its own DDL. A
   rollback that pointed the old class at a supervised scope would otherwise find no scope rows in
@@ -227,11 +227,16 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
 
   The broker's environment is pinned the same way, and never taken from the facet. When the control
   plane answers the supervisor's own kick with a mode that hands off (`shadow` or `live`), the
-  supervisor records the environment that answer names in its marker table (`broker_environment`,
-  no row for production's), and a broker call naming any other environment is refused before any
-  broker is reached. With nothing recorded, only production's broker answers. An answer turning the
-  mode off keeps the last environment, as the scope's own last handoff outlives its mode. The record
-  survives a reset of the object. A facet told its environment any other way (the scope's public
+  supervisor records the environment that answer confirms in its marker table (`broker_environment`:
+  a named environment, or `prod` when the answer names none), and a broker call naming any other
+  environment is refused before any broker is reached. With nothing recorded nothing is confirmed,
+  and every broker call is refused for now, production's included: a named environment's scope that
+  has not yet heard from the control plane must not reach production's broker. Its handoff keeps its
+  retry until a kick confirms. The one exception is a script that hands off on every commit with no
+  control plane to ask (`SUBSTRAT_DELIVERY_HANDOFF=always` in the supervisor's own env, which an
+  upload sets and the facet cannot): production's broker answers it from the start. An answer turning
+  the mode off confirms nothing and keeps the last environment, as the scope's own last handoff
+  outlives its mode. The record survives a reset of the object. A facet told its environment any other way (the scope's public
   `applyDeliveryMode`, which no platform caller uses today; only the wake applies a mode) hands off
   to a broker the supervisor refuses until the next kick agrees, and its handoff keeps its retry.
   Whether a later answer may move the environment at all, and whether a refused call is logged, are

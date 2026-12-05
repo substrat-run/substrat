@@ -161,8 +161,9 @@ export interface ScopePlatformHandle {
   kick(body: WakeKick, timeoutMs?: number): Promise<WakeAnswer | null>;
   /**
    * K-74: one call on this scope's own broker, `(tenant, app, environment)`. The environment is
-   * pinned too: only the one the control plane last named in its answer to the supervisor's own
-   * kick (production's until it names another), whatever the facet passes.
+   * pinned too: only the one the control plane last confirmed in its answer to the supervisor's own
+   * kick, whatever the facet passes, and none until a kick has confirmed one (production's from the
+   * start only in a script that hands off on every commit, `SUBSTRAT_DELIVERY_HANDOFF=always`).
    */
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
   /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */

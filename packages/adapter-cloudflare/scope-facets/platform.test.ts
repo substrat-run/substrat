@@ -11,8 +11,9 @@
  *   - purges due by event run through the sweeper the supervisor asks, behind its roster;
  *   - every request for another tenant's or scope's work is refused, and so is this scope's own
  *     until the platform's own call has pinned its tenant;
- *   - the broker's environment is pinned too: production's until the control plane names another in
- *     its answer to the supervisor's own kick, and a facet naming any other is refused.
+ *   - the broker's environment is pinned too: none until the control plane confirms one in its
+ *     answer to the supervisor's own kick (production's from the start only where the scope hands off
+ *     on every commit with no control plane), and a facet naming any other is refused.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
@@ -51,29 +52,33 @@ interface PlatformStub {
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
 }
-const stub = (s: ScopeId) => e.PLATFORM_SCOPE.get(e.PLATFORM_SCOPE.idFromName(s)) as DurableObjectStub & PlatformStub;
+const stubIn = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as DurableObjectStub & PlatformStub;
+const stub = (s: ScopeId) => stubIn(e.PLATFORM_SCOPE, s);
 const sweeper = () => e.FACET_SWEEPER.get(e.FACET_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
 const brokerMarks = (t: TenantId, s: ScopeId, environment?: string): Promise<HandoffMarks> =>
   (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP, environment))) as unknown as {
     marks(t: string, s: string): Promise<HandoffMarks>;
   }).marks(t, s);
 
-async function freshScope(): Promise<{ t: TenantId; s: ScopeId }> {
+async function freshScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
-  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  await on.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
   return { t, s };
 }
 
-const invoke = async (t: TenantId, s: ScopeId, op: string, input: unknown) =>
-  (await host.getScope(owner, t, s)).invoke(op, input);
+const invoke = async (t: TenantId, s: ScopeId, op: string, input: unknown, on = host) =>
+  (await on.getScope(owner, t, s)).invoke(op, input);
 
 /** A provisioned scope whose tenant the platform's own call has pinned: its first invoke. */
-async function pinnedScope(): Promise<{ t: TenantId; s: ScopeId }> {
-  const scope = await freshScope();
-  await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'first' });
+async function pinnedScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
+  const scope = await freshScope(on);
+  await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'first' }, on);
   return scope;
 }
+
+/** `UnconfirmedScopeDO`'s scopes: handing off only under a mode a kick gave them. */
+const unconfirmed = platformHost(e.UNCONFIRMED_SCOPE);
 
 async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -96,15 +101,16 @@ const reset = (s: ScopeId) =>
   }).catch(() => undefined);
 
 /**
- * A pinned scope the control plane has put in live delivery to `environment`'s broker, by its answer
- * to the scope's own wake kick, which the supervisor makes and the facet then applies.
+ * A pinned scope the control plane has put in live delivery to `environment`'s broker (undefined:
+ * production's), by its answer to the scope's own wake kick, which the supervisor makes and the facet
+ * then applies.
  */
-async function namedScope(environment: string): Promise<{ t: TenantId; s: ScopeId }> {
-  const scope = await pinnedScope();
-  kickAnswers.set(scope.s, { broker: 'live', brokerEnvironment: environment });
-  await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'second' });
-  expect(await stub(scope.s).wakeNow()).toBe(true);
-  await runDurableObjectAlarm(stub(scope.s) as DurableObjectStub);
+async function namedScope(environment: string | undefined, on = host, ns = e.PLATFORM_SCOPE): Promise<{ t: TenantId; s: ScopeId }> {
+  const scope = await pinnedScope(on);
+  kickAnswers.set(scope.s, { broker: 'live', ...(environment === undefined ? {} : { brokerEnvironment: environment }) });
+  await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'second' }, on);
+  expect(await stubIn(ns, scope.s).wakeNow()).toBe(true);
+  await runDurableObjectAlarm(stubIn(ns, scope.s) as DurableObjectStub);
   expect(kicks.filter((k) => k.body.scopeId === scope.s)).not.toEqual([]);
   return scope;
 }
@@ -204,11 +210,30 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     ]);
   });
 
-  it('refuses a broker call naming an environment the control plane never gave this scope', async () => {
+  it('refuses every broker call on a fresh scope, production\'s included, until a trusted kick confirms its environment', async () => {
+    const { t, s } = await pinnedScope(unconfirmed);
+    for (const environment of [null, 'prod', 'preview-a']) {
+      expect(await stubIn(e.UNCONFIRMED_SCOPE, s).brokerAt(environment, t, s), String(environment)).toEqual(
+        expect.stringMatching(/refused for now: no trusted kick has confirmed/),
+      );
+    }
+  });
+
+  it('admits only the broker a trusted kick confirmed: production\'s, or a named environment\'s', async () => {
+    const prod = await namedScope(undefined, unconfirmed, e.UNCONFIRMED_SCOPE);
+    const named = await namedScope('preview-a', unconfirmed, e.UNCONFIRMED_SCOPE);
+    const at = (scope: { t: TenantId; s: ScopeId }, environment: string | null) => stubIn(e.UNCONFIRMED_SCOPE, scope.s).brokerAt(environment, scope.t, scope.s);
+    expect(await at(prod, null)).toBeNull();
+    expect(await at(prod, 'prod')).toBeNull();
+    expect(await at(prod, 'preview-a')).toEqual(expect.stringMatching(/refused: it names another environment/));
+    expect(await at(named, 'preview-a')).toBeNull();
+    expect(await at(named, null)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  it('where the scope hands off on every commit with no control plane, production\'s broker answers from the start', async () => {
+    // `PlatformScopeDO` sets `SUBSTRAT_DELIVERY_HANDOFF=always` in the supervisor's own env.
     const { t, s } = await pinnedScope();
-    // Nothing recorded is production's, however the facet spells it.
     expect(await stub(s).brokerAt(null, t, s)).toBeNull();
-    expect(await stub(s).brokerAt('prod', t, s)).toBeNull();
     expect(await stub(s).brokerAt('preview-a', t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
   });
 

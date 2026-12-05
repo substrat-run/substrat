@@ -202,8 +202,10 @@ const FACET_ENTRY_MODULE = 'substrat-scope-facet.js';
 const KEY_SERVED_SINCE = 'served_since';
 const KEY_TENANT = 'tenant';
 /**
- * The named environment whose broker this scope hands off to, as the control plane last answered the
- * supervisor's own kick (#3466). No row is production's. Never written from a facet's word.
+ * The environment whose broker this scope hands off to, as the control plane last answered the
+ * supervisor's own kick (#3466): a named environment, or `prod` (`PRODUCTION_ENVIRONMENT`, which no
+ * environment may be named) once a kick has confirmed production. No row is no confirmation, never
+ * production's. Never written from a facet's word.
  */
 const KEY_BROKER_ENVIRONMENT = 'broker_environment';
 
@@ -284,9 +286,12 @@ interface PlatformPins {
   readonly scopeId: string | null;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
-  /** The named environment the control plane last gave this scope's broker, or undefined for production's. */
-  brokerEnvironment(): string | undefined;
-  /** Record what a kick's answer named (`KEY_BROKER_ENVIRONMENT`). */
+  /**
+   * The environment confirmed for this scope's broker (undefined inside for production's), or null
+   * while nothing trusted has confirmed one.
+   */
+  brokerEnvironment(): { readonly environment: string | undefined } | null;
+  /** Record what a kick's answer named, undefined for production's (`KEY_BROKER_ENVIRONMENT`). */
   recordBrokerEnvironment(environment: string | undefined): void;
 }
 
@@ -323,8 +328,9 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     const answer = await kickControlPlane({ controlPlaneUrl, secret }, body, signal);
     // The environment pin (#3466): the scope's broker environment comes from the control plane's own
     // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
-    // names it (absent is production's); an answer turning the mode off, or naming none, keeps the
-    // last one, as the scope's last handoff outlives its mode (`handoffEnvironment`).
+    // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
+    // naming none, confirms nothing and keeps the last one, as the scope's last handoff outlives its
+    // mode (`handoffEnvironment`).
     if (answer?.broker === 'shadow' || answer?.broker === 'live') {
       this.#pins.recordBrokerEnvironment(namedEnvironment(answer.brokerEnvironment));
     }
@@ -353,12 +359,16 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
       for (const m of messages) this.#pinned('a broker call', m?.tenantId, m?.scopeId);
       if (start !== undefined) this.#pinned('a broker call', start.tenantId, start.scopeId);
     }
-    // The environment pin (#3466): only the broker of the environment the control plane gave this
-    // scope, production's until it names another. A facet naming any other is refused here, before
-    // any broker is reached: a preview's copy must not hand off into production's broker, nor the
-    // reverse.
+    // The environment pin (#3466): only the broker of the environment a trusted kick confirmed for
+    // this scope. Until one has, every broker call is refused, production's included: a named
+    // environment's scope that has not heard from the control plane yet must not reach production's
+    // broker. A facet naming any other environment is refused here, before any broker is reached.
+    const pinned = this.#pins.brokerEnvironment();
+    if (pinned === null) {
+      throw new Error('scope supervisor: a broker call refused for now: no trusted kick has confirmed this scope\'s environment yet');
+    }
     const named = namedEnvironment(environment);
-    if (named !== this.#pins.brokerEnvironment()) {
+    if (named !== pinned.environment) {
       throw new Error('scope supervisor: a broker call refused: it names another environment than the one the control plane gave this scope');
     }
     const stub = ns.get(ns.idFromName(brokerName(tenant, this.#pins.app, named))) as unknown as Record<
@@ -511,8 +521,15 @@ export function defineScopeSupervisorDO(
           scopeId: this.ctx.id.name ?? null,
           app: this.#app(),
           env: this.env,
-          brokerEnvironment: () => this.#read(KEY_BROKER_ENVIRONMENT) ?? undefined,
-          recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? null),
+          brokerEnvironment: () => {
+            const recorded = this.#read(KEY_BROKER_ENVIRONMENT);
+            if (recorded !== null) return { environment: recorded === PRODUCTION_ENVIRONMENT ? undefined : recorded };
+            // No kick has confirmed one. A script that hands off on every commit with no control plane
+            // to ask (`SUBSTRAT_DELIVERY_HANDOFF=always`) is production's by the supervisor's own env,
+            // which an upload sets and the facet cannot.
+            return this.env.SUBSTRAT_DELIVERY_HANDOFF === 'always' ? { environment: undefined } : null;
+          },
+          recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? PRODUCTION_ENVIRONMENT),
         }),
       };
     }
