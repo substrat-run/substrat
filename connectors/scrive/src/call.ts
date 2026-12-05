@@ -1,10 +1,13 @@
 import {
   CONNECTOR_CALL_MAX_USES,
   connectorScriptCallRequest,
+  errorCodeOf,
   type ConnectionActivitySource,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
+  type ErrorCode,
+  type PlatformRequestFailureOrigin,
 } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, settleConnectionUse, type ConnectionContext, type FetchLike } from '@substrat-run/kernel';
 import type { ScriveAttachmentDoor, ScriveDeliveryContext, ScriveScopeDoor } from './connection.js';
@@ -49,6 +52,13 @@ import {
  * the ledger, live (a row holds its callback's capability token), and doors into the call's one scope
  * (`landing`). A reconcile without them is refused. What decides WHICH rows to reconcile (the sweep's
  * walk, the callback's token check) reads the ledger alone and opens nothing (`ScriveReturnDoor`).
+ *
+ * A call that failed answers `ok: false` with what the drain decides from (#3377): the HTTP status,
+ * who refused (#841) and the taxonomy code of a refusal that was the platform's
+ * ({@link scriveFailureOf}), so the control plane rebuilds the answer as the error the drain reads
+ * (`ConnectorCallFailed`) instead of having the throw handed back. A `reconcile` alone still throws
+ * when its in-process caller asks (`rethrow`): the return path's sweep steps over a record's failure
+ * and its callback answers one as a 5xx, both off the thrown error.
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -99,9 +109,10 @@ export interface ScriveCallDeps {
    */
   honourHeld?: boolean;
   /**
-   * In process only: throw what the connector threw instead of answering `ok: false`. The answer
-   * says only `refused` and a message, so the provider's status and who refused (#841) do not
-   * survive it, and the drain decides terminality and attribution from exactly those.
+   * In process only, and for a `reconcile` alone: throw what the connector threw instead of answering
+   * `ok: false`. The return path's callers read the throw (a sweep steps over the record, a callback
+   * answers a 5xx). Every other role answers its failure, carrying its status and who refused, and
+   * ignores this.
    */
   rethrow?: boolean;
 }
@@ -109,10 +120,37 @@ export interface ScriveCallDeps {
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
 
 /**
+ * What a failed call says beside its message (#3377): the status, who refused (#841), and the
+ * taxonomy code of a refusal that was the platform's. The drain decides a dispatch's terminality
+ * and attribution from exactly these, so a call answers them rather than throwing.
+ *
+ * Read by the rules the drain reads a throw by (control-plane-api's `attributeFailure`), so the
+ * answer settles as the throw would have: a `ControlPlaneError` (the vertical refusing a delivery
+ * door, the #841 case) or a taxonomy code is the platform's, a bare status is the provider's
+ * (`ScriveApiError`), anything else is `unknown`. Only an HTTP status is carried: a transport
+ * failure's status 0 was never terminal either.
+ *
+ * Declared here rather than read off the contract's type, because the oldest contracts this
+ * connector compiles against (`lint:peer-floor`) predates the fields; Bolagsverket's and
+ * WooCommerce's are the same rule.
+ */
+export function scriveFailureOf(e: unknown): { status?: number; origin: PlatformRequestFailureOrigin; code?: ErrorCode } {
+  const raw = (e as { status?: unknown } | null)?.status;
+  const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+  const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
+  const code = errorCodeOf(e);
+  if (code !== undefined) return { ...http, origin: 'platform', code };
+  if ((e as { name?: unknown } | null)?.name === 'ControlPlaneError') return { ...http, origin: 'platform' };
+  if (status !== undefined) return { ...http, origin: 'provider' };
+  return { origin: 'unknown' };
+}
+
+/**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role Scrive does
  * not serve here, no provider base) is a 400 the platform reports as its own failure, never as the
  * tenant's credential being refused. A call that ran answers 200: a probe's verdict is its result,
- * and a dispatch that failed is `ok: false` (or, with `rethrow`, its error thrown).
+ * and a call that failed is `ok: false`, carrying its status and who refused (or, for a `reconcile`
+ * with `rethrow`, its error thrown).
  */
 export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promise<ScriveCallAnswer> {
   const parsed = connectorScriptCallRequest.safeParse(body);
@@ -156,8 +194,10 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
     // A probe and an activity read write no state; a dispatch and a reconcile write the ledger through the live door they were handed.
     return { status: 200, body: { ok: true, result, state: [], uses } };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses } };
+    // Read structurally: the contracts at this package's peer floor carry no `reconcile` role.
+    const role: string = req.role;
+    if (deps.rethrow && role === 'reconcile') throw e;
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...scriveFailureOf(e) } };
   }
 }
 
