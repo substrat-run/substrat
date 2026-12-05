@@ -55,10 +55,11 @@ function permissionOf(error: unknown, message: string): string | null {
  *
  * A connector served over the one call contract answers `ok: false` instead of throwing, and the
  * answer carries what the drain decides from: the `status` (terminality), the `origin` and the
- * taxonomy `code` (who refused, #841), and `refused` (a `ConnectorRefusal`). This error holds each
- * where the drain's structural reads look for it — `status` for {@link isTerminalDispatchFailure},
- * `code` for `errorCodeOf`, `refused` for `isConnectorRefusal` — and {@link attributeFailure} takes
- * the `origin` as the answer says, so a dispatch that answered settles exactly as one that threw.
+ * taxonomy `code` (who refused, #841), the `permission` key a platform refusal names, and `refused`
+ * (a `ConnectorRefusal`). This error holds each where the drain's structural reads look for it —
+ * `status` for {@link isTerminalDispatchFailure}, `code` for `errorCodeOf`, `permission` for the
+ * attribution's key, `refused` for `isConnectorRefusal` — and {@link attributeFailure} takes the
+ * `origin` as the answer says, so a dispatch that answered settles exactly as one that threw.
  *
  * An answer that carries none of them (a connector written before they existed) rebuilds as a bare
  * message, which is what the platform made of it before.
@@ -67,6 +68,7 @@ export class ConnectorCallFailed extends Error {
   readonly status?: number;
   readonly code?: ErrorCode;
   readonly origin?: PlatformRequestFailureOrigin;
+  readonly permission?: string;
   readonly refused?: true;
   constructor(answer: ConnectorCallFailure) {
     super(answer.error);
@@ -74,6 +76,7 @@ export class ConnectorCallFailed extends Error {
     if (answer.status !== undefined) this.status = answer.status;
     if (answer.code !== undefined) this.code = answer.code;
     if (answer.origin !== undefined) this.origin = answer.origin;
+    if (answer.permission !== undefined) this.permission = answer.permission;
     if (answer.refused) this.refused = true;
   }
 }

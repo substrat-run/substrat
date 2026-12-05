@@ -1230,7 +1230,12 @@ for a warm isolate, `kv` for a cold one) and the time. `peerReadEvidence`
 (`packages/adapter-cloudflare/src/peer-read-evidence.ts`) judges a window of them. It reports
 parity only when something was compared, the read model answered warm and cold at least once each,
 nothing failed to read, the read model never refused a call the directory dispatched, and no key
-stayed wrong more than five minutes (D-77) after the directory's answer for it changed. The same
+stayed wrong more than five minutes (D-77) after the directory's answer for it changed. It also
+reads out each revocation, timed from the first comparison that saw the refusal, since no line says
+when the directory changed: how long its key was still seen wrong (a lower bound), and when a cold
+read first agreed (KV was right by then, which bounds nothing about how long it was wrong), against
+K-72's 240 s estimate and D-77's bound. A revocation no comparison saw wrong, or with no agreeing
+cold read inside the bound, is `not-established`, never passed. The same
 judge reads the workerd parity check (`packages/adapter-cloudflare/test/peer-read-model.test.ts`,
 `K-72 peer parity`), which stages what a live window cannot be told to contain: a warm and a cold
 cache, a promote, a moved binding, a suspended caller and a suspended tenant. A second check

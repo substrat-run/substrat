@@ -128,6 +128,11 @@ describe('a connector call that answered its failure instead of throwing (#3377)
     expect(attributeFailure(new ConnectorCallFailed({ ...answer, origin: 'unknown' }))).toEqual({ origin: 'unknown', code: null, permission: null });
   });
 
+  it("names the permission key a platform refusal carries, though its message does not spell it", () => {
+    const carried = new ConnectorCallFailed({ ...answer, error: 'the landing was refused', status: 403, origin: 'platform', code: 'permission_denied', permission: permissionKey.parse('protocol:write') });
+    expect(attributeFailure(carried)).toEqual({ origin: 'platform', code: 'permission_denied', permission: 'protocol:write' });
+  });
+
   it('keeps a refusal a refusal, and reads an answer carrying no facts as it always did', () => {
     expect(isConnectorRefusal(new ConnectorCallFailed({ ...answer, refused: true }))).toBe(true);
     const bare = new ConnectorCallFailed(answer);
