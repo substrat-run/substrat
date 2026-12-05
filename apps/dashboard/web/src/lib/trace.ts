@@ -96,13 +96,19 @@ export const hopLabel = (kind: string): string => HOP_LABEL[kind as KnownKind] ?
 
 type SourceKey = keyof TraceView['sources'];
 
-const SOURCE_NAME = { logs: 'Request and app lines', lake: 'Events from the lake', broker: 'Broker deliveries' } as const;
+const SOURCE_NAME: Record<SourceKey, string> = {
+  logs: 'Request and app lines',
+  lake: 'Events from the lake',
+  broker: 'Broker deliveries',
+  deliveries: 'Delivery events from the lake',
+};
 
 /** What each source puts on the list, so a source that was not read says what the list lacks. */
 const SOURCE_GIVES: Record<SourceKey, string> = {
   logs: 'the request, each app’s call and the calls it made',
   lake: 'the events',
   broker: 'the broker’s hand-offs and deliveries',
+  deliveries: 'the broker’s retries, dead letters and pauses kept in the lake',
 };
 
 const DAYS = `${OBSERVABILITY_RETENTION_DAYS} days`;
@@ -116,7 +122,12 @@ export function sourceLine(key: SourceKey, s: TraceSource): { name: string; text
     case 'not-configured':
       return {
         name,
-        text: key === 'lake' ? 'the lake is not set up on this platform' : key === 'broker' ? 'not recorded on this platform yet' : 'not available on this platform',
+        text:
+          key === 'lake'
+            ? 'the lake is not set up on this platform'
+            : key === 'broker' || key === 'deliveries'
+              ? 'not recorded on this platform yet'
+              : 'not available on this platform',
         tone: 'quiet',
       };
     case 'not-permitted':
@@ -126,7 +137,12 @@ export function sourceLine(key: SourceKey, s: TraceSource): { name: string; text
     case 'expired':
       return {
         name,
-        text: key === 'logs' ? `no longer kept: request and app lines are kept for ${DAYS}` : 'not read: the lake finds a trace’s events through its lines, and those are gone',
+        text:
+          key === 'logs'
+            ? `no longer kept: request and app lines are kept for ${DAYS}`
+            : key === 'deliveries'
+              ? 'no longer kept in the lake'
+              : 'not read: the lake finds a trace’s events through its lines, and those are gone',
         tone: 'quiet',
       };
     default:
@@ -159,6 +175,7 @@ export interface TraceCoverage {
   incompleteText: string | null;
 }
 
+const COUNT: Record<number, string> = { 3: 'three', 4: 'four' };
 const joinAnd = (xs: readonly string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The plane's reason as a sentence: capitalised, ending once. */
@@ -170,17 +187,29 @@ const utc = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 19)}`;
  * Pure; `nowMs` is the reader's clock, which decides whether part of the window is past retention.
  */
 export function traceCoverage(view: TraceView, nowMs: number): TraceCoverage {
-  const keys: SourceKey[] = ['logs', 'lake', 'broker'];
+  // The lake's delivery events (#3472) are listed only when the plane answered for them: an answer
+  // without the source is one from before it, and the panel reads exactly as it did then.
+  const keys: SourceKey[] = ['logs', 'lake', 'broker', ...(view.sources.deliveries ? (['deliveries'] as const) : [])];
+  // Every row that source returns becomes a delivery hop, so a trace with none means it found none.
+  // With some, they may be the broker's sampled points instead, so nothing is claimed either way.
+  const noDeliveryHop = !view.hops.some((h) => h.kind === 'delivery');
   const sources = keys.map((key): SourceCoverage => {
-    const s = view.sources[key];
-    const line = sourceLine(key, s);
+    const s = view.sources[key]!;
+    const line =
+      key === 'deliveries' && s.state === 'read' && noDeliveryHop
+        ? {
+            name: SOURCE_NAME[key],
+            text: 'read: no retry, dead letter or pause recorded. A delivery that succeeded first time leaves none, so this is no evidence that its messages arrived',
+            tone: 'ok' as const,
+          }
+        : sourceLine(key, s);
     return { key, ...line, read: s.state === 'read', gives: SOURCE_GIVES[key], detail: s.state === 'not-configured' && s.detail ? sentence(s.detail) : null };
   });
   const unread = sources.filter((s) => !s.read);
   const readNames = sources.filter((s) => s.read).map((s) => s.name.toLowerCase());
   const summary =
     unread.length === 0
-      ? 'Read from all three sources.'
+      ? `Read from all ${COUNT[sources.length] ?? sources.length} sources.`
       : unread.length === sources.length
         ? 'No source could be read, so nothing below is evidence that a hop did not happen.'
         : `Read from ${sources.length - unread.length} of ${sources.length} sources: ${joinAnd(unread.map((s) => s.gives))} are not on this list.`;
