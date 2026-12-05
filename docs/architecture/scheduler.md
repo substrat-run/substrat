@@ -356,8 +356,11 @@ and a receipt that fails to record is logged without failing the handoff or the 
 
 A handoff that never happened leaves no receipt either. So while a copy selector names a tenant
 (`SCOPE_COPY_OWNER_TENANTS`, or a probe pair that parses), the directory also writes one line per
-copy-ledger write for that tenant: `{"scopeCopyHandoff": "owned" | "probe" | "none", tenantId,
-scopeId, probe, named, dueAt}`.
+copy-ledger write that hands that tenant's copies over (a recorded copy, a confirmed move from an
+`eligible` source, a settle to `eligible`): `{"scopeCopyHandoff": "owned" | "probe" | "none",
+tenantId, scopeId, probe, named, dueAt}`. Every other copy-ledger write (a claim, a settle to `done`,
+`kept` or `failed`, an expired claim's settle, a confirm from any other source) writes no line on any
+version.
 - `probe` is the probe as that instance sees it: `unset`; `unusable` (missing wiring); `elsewhere`,
   for the tenant's other scopes; or `here`.
 - `named` counts the named tenants.
@@ -369,8 +372,9 @@ is written: an unconfigured fleet logs nothing new.
 
 Workers Logs stamps every line with the script version (`$workers.scriptVersion.id`). While the probe
 is set, therefore:
-- a copy-ledger write with no `scopeCopyHandoff` line is an instance that sees no selector, one
-  still on an earlier version;
+- a copy-ledger write that hands copies over (a recorded copy, a confirmed move from an `eligible`
+  source, a settle to `eligible`) with no `scopeCopyHandoff` line is an instance that sees no
+  selector, one still on an earlier version;
 - a line followed by no receipt points at the tenant's object, or at a handoff that threw
   (`directory could not arm tenant due work`).
 
