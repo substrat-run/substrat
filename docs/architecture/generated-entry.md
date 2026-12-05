@@ -221,6 +221,16 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   reconcile treats it, for a record the route has just linked to a person, and only for a
   signed-in caller. The reconcile tops a holder up but gives a shape to nobody who does not hold
   it yet, so meridian's routes give a new employee theirs when `hr/create-employee` links a login.
+- **A scope store, K-64's way.** A route that calls a store uses `door.storeCall(c, { mint, mintInput,
+  binding, operation, input })`, the common case of check, mint, call, record (#3378). `mint` is
+  the vertical's own operation that calls `ctx.storeProof(binding, operation)` and returns the
+  proof: it checks the key the vertical declared for the store operation and records a one-use
+  proof in its committed transaction. The door then calls the host's store door on the routed scope
+  as the same caller, which spends the proof before the store is reached, and answers what the store
+  answered. The call is the store-call line on the request. What the vertical records about the
+  answer is a second operation of its own, invoked on `stub(c)`. The routed scope only: a child's
+  store is reached through its parent, and a mint that answers anything but a proof for this binding
+  and operation is refused before the door.
 - **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
   and the module's signature is written against them, so a mismatch is a compile error at the
   entry's call. The module imports a type from the entry and the entry imports the module, which

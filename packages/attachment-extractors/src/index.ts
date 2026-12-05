@@ -451,11 +451,20 @@ function htmlTagEnd(s: string, from: number, pace: Pace, flags?: { selfClosing: 
  * The `>` that ends the comment opened at `lt`, or -1. As the tokenizer reads one: `-->` ends
  * it, so does `--!>`, and so do the abrupt `<!-->` and `<!--->` — which is why the search for
  * `-->` may overlap the opener's own dashes, and the one for `--!>` may not.
+ *
+ * A run of three or more dashes is crossed in one scan: every pair in it but the last is
+ * followed by a dash, so only the last can end the comment. A search per dash cost a call, a
+ * slice and an await per byte — ~3 s of CPU on a 16 MiB run.
  */
 async function commentEnd(s: string, lt: number, pace: Pace): Promise<number> {
   for (let p = lt + 2; ; ) {
-    const k = await pace.find(s, '--', p);
+    let k = await pace.find(s, '--', p);
     if (k < 0) return -1;
+    if (s.charCodeAt(k + 2) === 45) {
+      const after = await pace.scan(s, k + 2, (c) => c !== 45);
+      if (after < 0) return -1;
+      k = after - 2;
+    }
     if (s.charCodeAt(k + 2) === 62) return k + 2;
     if (k >= lt + 4 && s.charCodeAt(k + 2) === 33 && s.charCodeAt(k + 3) === 62) return k + 3;
     p = k + 1;
