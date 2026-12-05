@@ -27,6 +27,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import { ConnectorCallFailed, connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
+import { enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
@@ -43,6 +44,10 @@ import { contractBindingOf, type PlatformBindings } from './platform-bindings.js
  * go through the router's `ConnectorCalls.callScript` into `substrat-connector-<provider>`. A
  * dispatch is a scoped role, which phase 1 carries over no hop, so it runs in process wherever the
  * flag places the probes.
+ *
+ * D-81 (#3640): a provider whose credential binding this environment enforces
+ * (`CREDENTIAL_BINDING_ENFORCE`) has its probes served in process only, through its own guard,
+ * whatever `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, and none of its calls reaches the script.
  */
 
 /** The router's `ConnectorCalls` entrypoint, the half of it this module calls. */
@@ -50,7 +55,7 @@ export interface ConnectorScriptCallsBinding {
   callScript?(target: unknown, request: unknown): Promise<ConnectorCallTransportResult>;
 }
 
-export interface ConnectorScriptEnv {
+export interface ConnectorScriptEnv extends CredentialGuardEnv {
   /**
    * Providers whose calls go to their own script, comma-separated (`bolagsverket`). Unset or empty
    * runs every connector in-process. A provider with no script registration is ignored.
@@ -331,26 +336,54 @@ async function inProcess(spec: ConnectorScriptSpec, request: ConnectorScriptCall
   return response.result as ConnectionProbe;
 }
 
+/** The probes served in this process, through {@link egressOf}: the placement with no script in it. */
+function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
+  return {
+    probe: async (host, connection) => {
+      const opened = await openFor(host, connection, spec.provider);
+      if (!opened.ok) throw new Error(opened.refused);
+      return inProcess(spec, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)), async (uses) => {
+        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+      });
+    },
+    // Async, so a configuration that cannot be read (a missing provider base) rejects rather than throws.
+    probeCandidate: async (secret) => inProcess(spec, candidateRequest(spec, secret), async () => {}),
+  };
+}
+
+/**
+ * D-81 (#3640): the probes of a provider whose credential binding this environment ENFORCES. They are
+ * served in this process alone, through the spec's own guard, whatever `REMOTE_CONNECTORS` and
+ * `PROBE_CONNECTOR_HOP` say: this process cannot tell whether a deployed script holds the credential
+ * to its binding before the credential is sent to it, and a script's answer arrives only after. So no
+ * call of these reaches a script. A spec with no guard has no enforcement here either, and is refused
+ * before the credential is opened: an enforced binding is never answered by an unguarded `fetch`.
+ * Sending an enforced provider's probes to its script again is deferred (an owner's decision).
+ */
+function enforcedProbes(spec: ConnectorScriptSpec): ConnectorProbes {
+  if (spec.guard) return inProcessProbes(spec);
+  const refusal = () =>
+    new Error(`${spec.provider}'s credential binding is enforced here, and its connector has no credential guard in this process, so nothing is sent with the credential (D-81)`);
+  return {
+    probe: async () => {
+      throw refusal();
+    },
+    probeCandidate: async () => {
+      throw refusal();
+    },
+  };
+}
+
 /**
  * The probes a registration hands over for `spec.provider`: in-process, or through its script,
- * as {@link runsAsScript} says, and both ways at once under the hop probe.
+ * as {@link runsAsScript} says, and both ways at once under the hop probe. A provider whose
+ * credential binding is enforced is the exception: in-process only ({@link enforcedProbes}).
  */
 export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
+  if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(spec);
   const remote = runsAsScript(env, spec.provider);
   if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) {
-    if (!remote) {
-      return {
-        probe: async (host, connection) => {
-          const opened = await openFor(host, connection, spec.provider);
-          if (!opened.ok) throw new Error(opened.refused);
-          return inProcess(spec, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)), async (uses) => {
-            for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
-          });
-        },
-        // Async, so a configuration that cannot be read (a missing provider base) rejects rather than throws.
-        probeCandidate: async (secret) => inProcess(spec, candidateRequest(spec, secret), async () => {}),
-      };
-    }
+    if (!remote) return inProcessProbes(spec);
     return {
       probe: async (host, connection) => {
         try {

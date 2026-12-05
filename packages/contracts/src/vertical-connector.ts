@@ -4,8 +4,8 @@ import { connectionActivitySource, connectionId, connectionProvider } from './co
 import { connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
-import { errorCode } from './errors.js';
-import { platformRequestFailureOrigin } from './platform-request.js';
+import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
+import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
 
 /**
@@ -446,9 +446,12 @@ const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
  * - `origin` — who refused (#841): `platform` before anything reached the provider, `provider`
  *   when it answered and refused, `unknown` when the two could not be told apart.
  * - `code` — the taxonomy code of a `platform` refusal, so it can be said precisely.
+ * - `permission` — the permission key a `platform` refusal names (a landing or a delivery door the
+ *   vertical refused), so the drain need not recover it from the message.
  *
- * All three are optional and absent on an answer written before they existed, which the platform
- * reads as it always did: a failure with no status, attributed by no one.
+ * All are optional and absent on an answer written before they existed, which the platform reads
+ * as it always did: a failure with no status, attributed by no one. {@link connectorCallFailureOf}
+ * reads them off a throw by the drain's own rules.
  */
 export const connectorCallFailure = z
   .object({
@@ -459,13 +462,54 @@ export const connectorCallFailure = z
     status: z.number().int().min(100).max(599).optional(),
     origin: platformRequestFailureOrigin.optional(),
     code: errorCode.optional(),
+    permission: permissionKey.optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {
     path: ['code'],
     message: "a taxonomy code is carried only by a failure whose origin is 'platform'",
+  })
+  .refine((f) => f.permission === undefined || f.origin === 'platform', {
+    path: ['permission'],
+    message: "a permission key is carried only by a failure whose origin is 'platform'",
   });
 export type ConnectorCallFailure = z.infer<typeof connectorCallFailure>;
+
+/** What {@link connectorCallFailureOf} reads off a throw: the failure's fields beside its message. */
+export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission'> & { origin: PlatformRequestFailureOrigin };
+
+/** The permission key a throw carries as a field (`permission`, or a problem's `extensions.permission`). */
+function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
+  const own = permissionKey.safeParse((e as { permission?: unknown } | null)?.permission);
+  if (own.success) return own.data;
+  const ext = permissionKey.safeParse((e as { extensions?: { permission?: unknown } } | null)?.extensions?.permission);
+  return ext.success ? ext.data : undefined;
+}
+
+/**
+ * What a connector's failed call says beside its message (#3377): spread into its `ok: false` answer,
+ * so a connector that answers rather than throws loses nothing the drain decides from.
+ *
+ * Read by the rules the drain reads a throw by (control-plane-api's `attributeFailure`), so the
+ * answer settles as the throw would have: a taxonomy code or a `ControlPlaneError` (a call the
+ * platform made to the vertical, refused) is the platform's, a bare HTTP status is the provider's,
+ * anything else is `unknown`. Only an HTTP status (100–599) is carried: a transport failure's 0 was
+ * never terminal either. A platform refusal also carries the permission key it names, when the
+ * throw holds one as a field; one spelled only in its message is left for the drain to read there.
+ */
+export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
+  const raw = (e as { status?: unknown } | null)?.status;
+  const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+  const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
+  const code: ErrorCode | undefined = errorCodeOf(e);
+  const platform = code !== undefined || (e as { name?: unknown } | null)?.name === 'ControlPlaneError';
+  if (platform) {
+    const permission = permissionFieldOf(e);
+    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}) };
+  }
+  if (status !== undefined) return { ...http, origin: 'provider' };
+  return { origin: 'unknown' };
+}
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, uses }).strict(),
