@@ -111,6 +111,33 @@ export interface LocalVerticalBroker {
 }
 
 /**
+ * The caller of a local peer call or relay, re-read from ITS host's directory: a live, primary
+ * instance of the vertical it says it is, in the tenant it says, of a live tenant. Suspended,
+ * archived, forked, preview — all refused `forbidden`, before any target is looked up. The one
+ * copy of the gate the local peer broker and the local relay router share (the router's gates 3
+ * and 4 on the hosted path).
+ */
+export async function assertLiveCaller(callerHost: SqliteScopeHost | undefined, caller: LocalVerticalCallerRef): Promise<void> {
+  const record = await callerHost?.admin.getScopeRecord(LOCAL_BROKER_ACTOR, caller.tenantId, caller.scopeId);
+  if (!record || record.vertical !== caller.vertical) {
+    throw substratError(
+      'forbidden',
+      `scope ${caller.scopeId} is not an instance of '${caller.vertical}' in this tenant — a peer ` +
+        'call is made by a live instance of the calling vertical',
+    );
+  }
+  const tenant = await callerHost!.admin.getTenant(LOCAL_BROKER_ACTOR, caller.tenantId);
+  if (tenant?.status !== 'active' || record.status !== 'active' || !isPrimaryScope(record)) {
+    throw substratError(
+      'forbidden',
+      `scope ${caller.scopeId} of '${caller.vertical}' may not call other verticals: it is ` +
+        (tenant?.status !== 'active' ? `in a ${tenant?.status ?? 'missing'} tenant` : record.status !== 'active' ? `${record.status}` : 'a preview or a fork') +
+        ' — only a live primary instance acts as its vertical',
+    );
+  }
+}
+
+/**
  * Stand two (or more) verticals side by side on the pure host, each on its own `SqliteScopeHost`
  * — one vertical's code per host, as one script per vertical in production — keyed by registry
  * slug. Each host holds its own directory, so the tenant a test or dev harness provisions must be
@@ -171,28 +198,9 @@ export function createLocalVerticalBroker(
       return {
         async invoke<O>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O> {
           const { onBehalf, ...invokeOptions } = options ?? {};
-          // 1. The caller, re-read from ITS host's directory on every call: a live, primary
-          //    instance of the vertical it says it is, in the tenant it says. Suspended,
-          //    archived, forked, preview — all refused here, before any target is looked up.
+          // 1. The caller, re-read from ITS host's directory on every call (`assertLiveCaller`).
           //    This is the router's per-call gate; nothing downstream re-checks it.
-          const callerHost = hostOf(caller.vertical);
-          const record = await callerHost?.admin.getScopeRecord(LOCAL_BROKER_ACTOR, caller.tenantId, caller.scopeId);
-          if (!record || record.vertical !== caller.vertical) {
-            throw substratError(
-              'forbidden',
-              `scope ${caller.scopeId} is not an instance of '${caller.vertical}' in this tenant — a peer ` +
-                'call is made by a live instance of the calling vertical',
-            );
-          }
-          const tenant = await callerHost!.admin.getTenant(LOCAL_BROKER_ACTOR, caller.tenantId);
-          if (tenant?.status !== 'active' || record.status !== 'active' || !isPrimaryScope(record)) {
-            throw substratError(
-              'forbidden',
-              `scope ${caller.scopeId} of '${caller.vertical}' may not call other verticals: it is ` +
-                (tenant?.status !== 'active' ? `in a ${tenant?.status ?? 'missing'} tenant` : record.status !== 'active' ? `${record.status}` : 'a preview or a fork') +
-                ' — only a live primary instance acts as its vertical',
-            );
-          }
+          await assertLiveCaller(hostOf(caller.vertical), caller);
           // 2. The target, by slug, in the CALLER's tenant only — the kernel's one rule.
           const target_ = verticalSlug.parse(target);
           const targetHost = hostOf(target_);
@@ -276,3 +284,5 @@ export function createLocalVerticalBroker(
     },
   };
 }
+
+export { createLocalRelayRouter, type LocalRelayRouter, type LocalRelaySubscriber } from './local-relay-router.js';

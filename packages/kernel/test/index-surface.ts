@@ -1226,6 +1226,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeTypeRoleRefusal',
   'scopeTypeRuns',
   'scopesSwitchedOffFor',
+  // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
+  'screenRelayError',
   'scriptMajorOf',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
