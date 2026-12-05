@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONNECTOR_PROBE_PATH } from '@substrat-run/contracts';
-import { fetchLikeOf } from '@substrat-run/kernel';
+import { fetchLikeOf, type FetchLike } from '@substrat-run/kernel';
 import { bolagsverketCallConfig, bolagsverketEgressHosts, serveBolagsverketCall } from '../src/remote.js';
 import { API_BASE, CREDENTIAL, TOKEN, TOKEN_URL, fakeFetch } from './fixture.js';
 
@@ -56,6 +56,45 @@ describe('the Bolagsverket connector script', () => {
     expect(await serve(dispatch)).toEqual({ status: 400, body: { error: expect.stringMatching(/dispatch is not served/) } });
     expect((await serveBolagsverketCall('/internal/connector-call', 'POST', candidate, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(404);
     expect((await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'GET', null, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(405);
+  });
+
+  it('observes, never refuses, a client secret the runtime carried off its bound host (D-81), and a clean probe logs nothing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Durations are timing, not the answer.
+    const timeless = (answer: unknown) => JSON.parse(JSON.stringify(answer, (k, v) => (k === 'durationMs' ? 0 : v)));
+    try {
+      const clean = await serve(candidate);
+      expect(warn).not.toHaveBeenCalled();
+
+      // The token request (the client secret in its body) answered after the runtime followed a
+      // redirect to another host: what an enforcing guard would have refused to follow.
+      const fake = fakeFetch([{ status: 200, body: '' }], { status: 200, body: { ...TOKEN, scope: 'vardefulla-datamangder:read' } });
+      const base = fetchLikeOf(fake.fetch);
+      const redirecting: FetchLike = async (input, init) => {
+        const response = await base(input, init);
+        return String(input) === TOKEN_URL ? Object.assign(response, { redirected: true, url: 'https://elsewhere.invalid/oauth2/token' }) : response;
+      };
+      const answer = await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'POST', candidate, redirecting);
+
+      // Sent as before, and every call still a use: the answer is the clean probe's.
+      expect(timeless(answer)).toEqual(timeless(clean));
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0]![0]);
+      expect(JSON.parse(line)).toEqual({
+        connector: 'credential-binding',
+        provider: 'bolagsverket',
+        connectionId: null,
+        field: 'clientSecret',
+        host: 'elsewhere.invalid',
+        method: 'POST',
+        hop: 'redirect',
+        outcome: 'observed',
+        admits: ['token.invalid'],
+      });
+      expect(line).not.toContain(CREDENTIAL.clientSecret);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('names the token and API hosts of the environment, or of the overrides, as its egress', () => {
