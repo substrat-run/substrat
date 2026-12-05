@@ -2,4 +2,4 @@
 "@substrat-run/adapter-cloudflare": patch
 ---
 
-Refuse to seat the owner of a typed scope in a role belonging to a different scope type.
+Skip an owner seat whose role belongs to a different scope type while still provisioning the scope and reconciling its projections.

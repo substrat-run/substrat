@@ -117,30 +117,28 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     });
   });
 
-  it('refuses an owner role of another type before fixing the scope type or seating the owner', async () => {
+  it('provisions the scope type and skips an owner role that belongs to another type', async () => {
     const s = scopeId.parse(ulid());
-    await expect(provision(s, 'record', { ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE })).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining("does not exist on a 'record' scope"),
-    });
+    await expect(provision(s, 'record', { ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE })).resolves.toMatchObject({ scopeType: 'record' });
     expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(false);
-    await expect(provision(s, 'home')).resolves.toMatchObject({ scopeType: 'home' });
+    expect(await tablesOf(s)).toEqual(['st_note']);
+    await provision(s, 'record');
+    expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(true);
   });
 
-  it('refuses a reconcile whose owner role belongs to another type even when the caller omits scopeType', async () => {
+  it('reconciles projections and keeps the existing seat when the default owner role belongs to another type', async () => {
     const s = scopeId.parse(ulid());
     const candidate = principalId.parse(ulid());
     await provision(s, 'record');
-    await expect(hostFor().provisionScopeLocal({
+    await hostFor().provisionScopeLocal({
       tenantId: t,
       scopeId: s,
       owner: candidate,
       roles: ownerRoles,
       ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE,
-    })).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining("does not exist on a 'record' scope"),
+      identityLinks: [{ provider: 'test', externalId: 'owner-signed-in', principal: owner }],
     });
+    await expect(hostFor().resolveIdentityLocal(t, s, 'test', 'owner-signed-in')).resolves.toMatchObject({ principal: owner });
     expect(await hostFor().hasScopeRoleLocal(t, s, candidate)).toBe(false);
     expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(true);
   });
