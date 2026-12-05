@@ -363,6 +363,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   scopeMigrationBookmarks: FILTER,
   scopeStoreSizes: FILTER,
   sealSubjectPayloads: FILTER,
+  // #3464: its params are verdicts; the lake keeps the receipt's method, actor and count alone.
+  secretBoxCanaryPreflight: FILTER,
   shredSubject: FILTER,
   storeDriverApprovals: FILTER,
   storeDriverDeclarations: FILTER,

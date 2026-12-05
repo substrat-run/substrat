@@ -9,6 +9,7 @@ import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireWalkAudit } from './deployment-wire-auth.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
+import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type {
   OnBehalfOf,
   ExportReadInput,
@@ -4387,6 +4388,13 @@ export interface HostAdmin {
     scopeId: ScopeId,
     cursor?: string,
   ): Promise<{ subjects: string[]; nextCursor: string | null }>;
+  /**
+   * #3464: whether this host's SecretBox holds the directory's key, read without writing: the
+   * canary's state, and per canary mode whether a seal would go ahead (`secretBoxCanaryPreflight`).
+   * Seeds nothing, in any mode. Leaves one K-24 access receipt (`secretBoxCanaryReceipt`): it opens
+   * sealed material for a person. A host with no key answers `keyConfigured: false` and reads nothing.
+   */
+  secretBoxCanaryPreflight(actor: PlatformActorId): Promise<SecretBoxCanaryPreflightReport>;
   /** Monotone directory fence against a carry from before subject erasure. */
   scopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
   /**

@@ -11,7 +11,10 @@
  *   wrong key was refused for opens under the right key, so nothing was minted for them meanwhile;
  * - **seeding is the mode's**: `fresh-only` refuses a directory that already holds a sealed secret and
  *   seeds an empty one; `adopt-oldest` seeds a directory with sealed secrets only from a key that
- *   opens the oldest of them, a connection's credential or a subject's key alike.
+ *   opens the oldest of them, a connection's credential or a subject's key alike;
+ * - **the preflight seeds nothing** (`HostAdmin.secretBoxCanaryPreflight`), in a mode that would seed
+ *   on a seal, and leaves one K-24 access receipt per call, of verdicts only: what it opened (0 or 1),
+ *   no secret, no ciphertext, and no tenant, scope, subject or connection id.
  *
  * The fixture owns what differs: how a fresh, empty directory is made, and a host over it holding a
  * given box and mode.
@@ -26,7 +29,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ulid, webCryptoSecretBox, type ScopeHost, type SecretBox, type SecretBoxCanaryMode } from '@substrat-run/kernel';
+import { ulid, unconfiguredSecretBox, webCryptoSecretBox, type ScopeHost, type SecretBox, type SecretBoxCanaryMode } from '@substrat-run/kernel';
 
 export interface SecretBoxCanaryDirectory {
   /** A host over this directory, holding `box`, told `mode`. */
@@ -113,6 +116,55 @@ export function secretBoxCanaryContractSuite(adapterName: string, makeFixture: (
       const empty = await world();
       await connect(empty.dir.host(right, 'fresh-only'), empty.t, 'y');
       await expect(connect(empty.dir.host(wrong, 'fresh-only'), empty.t, 'z')).rejects.toMatchObject(refused);
+    });
+
+    it('the preflight seeds nothing, and leaves one access receipt of verdicts: one opened, or none', async () => {
+      // A directory whose sealed secrets are a connection's credential and a subject's key.
+      const { dir, setup, t, s } = await world();
+      await connect(setup, t, 'first');
+      await seal(setup, t, s, dataSubjectId.parse(ulid()));
+      const ask = async (box: SecretBox, mode: SecretBoxCanaryMode) => {
+        const asker = platformActorId.parse(ulid());
+        const report = await dir.host(box, mode).admin.secretBoxCanaryPreflight(asker);
+        const receipts = await setup.admin.accessLog(staff, { actor: asker, method: 'secretBoxCanaryPreflight' });
+        expect(receipts).toHaveLength(1);
+        const [receipt] = receipts;
+        expect({ tenantId: receipt!.tenantId, scopeId: receipt!.scopeId }).toEqual({ tenantId: null, scopeId: null });
+        return { report, params: JSON.parse(receipt!.params!) as unknown, resultCount: receipt!.resultCount };
+      };
+
+      // The right key, in the mode whose seal would seed: it opens the oldest secret, and seeds nothing.
+      expect(await ask(right, 'adopt-oldest')).toEqual({
+        report: {
+          mode: 'adopt-oldest',
+          keyConfigured: true,
+          canary: 'absent',
+          oldestSealedSecret: 'opens',
+          wouldSeal: { 'fresh-only': expect.stringMatching(/fresh-only/), 'adopt-oldest': true },
+        },
+        params: { mode: 'adopt-oldest', keyConfigured: true, canary: 'absent', oldestSealedSecret: 'opens' },
+        resultCount: 1,
+      });
+      // A wrong key: both modes would refuse, and it opened nothing.
+      expect(await ask(wrong, 'adopt-oldest')).toEqual({
+        report: {
+          mode: 'adopt-oldest',
+          keyConfigured: true,
+          canary: 'absent',
+          oldestSealedSecret: 'does-not-open',
+          wouldSeal: { 'fresh-only': expect.stringMatching(/fresh-only/), 'adopt-oldest': expect.stringMatching(/oldest/) },
+        },
+        params: { mode: 'adopt-oldest', keyConfigured: true, canary: 'absent', oldestSealedSecret: 'does-not-open' },
+        resultCount: 0,
+      });
+      // No key: nothing to open with, and still one receipt.
+      expect(await ask(unconfiguredSecretBox, 'off')).toEqual({
+        report: { mode: 'off', keyConfigured: false },
+        params: { mode: 'off', keyConfigured: false },
+        resultCount: 0,
+      });
+      // Still no canary after all three, so nothing was seeded.
+      expect((await ask(right, 'fresh-only')).report).toMatchObject({ canary: 'absent', oldestSealedSecret: 'opens' });
     });
   });
 }
