@@ -147,6 +147,9 @@ import {
   switchesOwedOf,
   SWITCH_KINDS,
   SYSTEM_SWITCHES_DDL,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
   forgetSwitchesOf,
   listSystemSwitchRecords,
   recordSwitchedOff,
@@ -1446,6 +1449,9 @@ const DIRECTORY_DDL = `
     shredded_at  TEXT,
     PRIMARY KEY (scope_id, subject_id)
   );
+  -- #3464: the canary every seal opens first when the host is told a mode (kernel secret-box-canary.ts).
+  -- One row, sealed by the coordinator's SecretBox; this object holds only its ciphertext.
+  ${SECRET_BOX_CANARY_DDL}
   ${IMPERSONATION_DDL}
   ${SYSTEM_SWITCHES_DDL}
   ${MEMBERSHIP_FENCES_DDL}
@@ -7936,6 +7942,35 @@ export class ControlPlaneDO extends DurableObject {
     return pruned > 0;
     }, audit ? () => ({ ...audit, after: { pruned } }) : undefined);
     return pruned;
+  }
+
+  // -- the SecretBox canary (#3464) ------------------------------------------
+  // The three row operations `guardSecretBox` needs, each one statement outside any transaction, as
+  // the subject keys' are. The crypto, and the decision, are the coordinator's.
+
+  readSecretBoxCanary(): { keyId: string; ciphertext: string } | undefined {
+    const row = (
+      this.sql
+        .exec('SELECT key_id, ciphertext FROM _substrat_secret_box_canary WHERE id = ?', SECRET_BOX_CANARY_ID)
+        .toArray() as unknown as { key_id: string; ciphertext: string }[]
+    )[0];
+    return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+  }
+
+  /** `OR IGNORE`: the first canary stays, and the coordinator reads back which one that is. */
+  insertSecretBoxCanary(row: { keyId: string; ciphertext: string; createdAt: string }): void {
+    this.sql.exec(
+      'INSERT OR IGNORE INTO _substrat_secret_box_canary (id, key_id, ciphertext, created_at) VALUES (?, ?, ?, ?)',
+      SECRET_BOX_CANARY_ID,
+      row.keyId,
+      row.ciphertext,
+      row.createdAt,
+    );
+  }
+
+  oldestWrappedSecret(): { keyId: string; ciphertext: string } | undefined {
+    const row = (this.sql.exec(OLDEST_WRAPPED_SECRET_SQL).toArray() as unknown as { key_id: string; ciphertext: string }[])[0];
+    return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
   }
 
   // -- per-subject keys (#37) -------------------------------------------------

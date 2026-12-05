@@ -8,6 +8,7 @@ import {
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceRecorded,
 } from './tenant-due-evidence.js';
+import type { ConnectionSweepRef } from './connection-sweep-do.js';
 
 /**
  * K-69 (no scheduled walk over tenants), the safety net's first half (#3540): which tenants' due-work
@@ -31,6 +32,12 @@ import {
  *   newer than any it sent before and replaces what the index held;
  * - a lost note leaves the index behind its object. The selection may then name a tenant with nothing
  *   overdue (its object answers that when asked), or miss one, which the pass's handoff still covers.
+ *
+ * The same object keeps the connections' rows (#3376, `connection_due`), apart from the tenants': each
+ * connection's sweep object (`connection-sweep-do.ts`) notes when its alarm is next due after every arm
+ * and check, and `null` when it clears, by the same stamp rule. `overdueConnections` is the same
+ * bounded selection over them, which the `*\/15` pass reads instead of walking every connection. A
+ * connection's row is its own, never the tenant's: the tenants' selection and nudge do not see it.
  *
  * One object per environment: `ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME))`.
  */
@@ -83,6 +90,33 @@ export interface TenantDueLag {
   oldestTenantId: string | null;
 }
 
+/** One connection the selection calls overdue: its address, and when its alarm was last noted due. */
+export interface ConnectionDueOverdue extends ConnectionSweepRef {
+  /** Epoch ms the connection's alarm was last noted due at. */
+  nextAt: number;
+  /** `now - nextAt`. */
+  lagMs: number;
+}
+
+export interface ConnectionDueOverduePage {
+  connections: ConnectionDueOverdue[];
+  /** Hand back as `after` for the next page; null when this page was the last. */
+  next: string | null;
+}
+
+/**
+ * The connections' rows (#3376), beside the tenants' and apart from them. A cleared connection keeps its
+ * row, `next_at` null, to hold the stamp a late note is judged by, as a cleared tenant's does.
+ */
+export const CONNECTION_DUE_DDL = [
+  `CREATE TABLE IF NOT EXISTS connection_due (
+     connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, vertical TEXT NOT NULL, provider TEXT NOT NULL,
+     next_at INTEGER, stamp INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS connection_due_next ON connection_due (next_at, connection_id) WHERE next_at IS NOT NULL`,
+] as const;
+
+const isRefPart = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
+
 /** One tenant's row as the index holds it. */
 export interface TenantDueIndexRow {
   tenantId: string;
@@ -109,6 +143,13 @@ export interface TenantDueIndexDo {
   record(entry: TenantDueEvidenceEntry): Promise<TenantDueEvidenceRecorded>;
   /** The evidence kept for a range of UTC days. */
   evidence(query: TenantDueEvidenceQuery): Promise<TenantDueEvidence>;
+  /**
+   * #3376: a connection's sweep object noting when its alarm is next due, or `null` once it cleared.
+   * The newer stamp wins, as for a tenant's note.
+   */
+  noteConnection(connection: ConnectionSweepRef, stamp: number, nextAt: number | null): Promise<TenantDueNote>;
+  /** #3376: the connections whose alarm was noted due more than the overdue bound ago, a page at a time. */
+  overdueConnections(query: TenantDueOverdueQuery): Promise<ConnectionDueOverduePage>;
 }
 
 const cursorOf = (earliestAt: number, tenantId: string) => `${earliestAt}:${tenantId}`;
@@ -131,6 +172,43 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
         `CREATE INDEX IF NOT EXISTS tenant_due_earliest ON tenant_due (earliest_at, tenant_id) WHERE earliest_at IS NOT NULL`,
       );
       for (const ddl of TENANT_DUE_EVIDENCE_DDL) ctx.storage.sql.exec(ddl);
+      for (const ddl of CONNECTION_DUE_DDL) ctx.storage.sql.exec(ddl);
+    }
+
+    async noteConnection(connection: ConnectionSweepRef, stamp: number, nextAt: number | null): Promise<TenantDueNote> {
+      const { id, tenantId, vertical, provider } = connection ?? ({} as ConnectionSweepRef);
+      if (![id, tenantId, vertical, provider].every(isRefPart) || !Number.isSafeInteger(stamp) || (nextAt !== null && !Number.isSafeInteger(nextAt))) {
+        throw new Error(`not a connection due note: ${JSON.stringify({ connection, stamp, nextAt })}`.slice(0, 500));
+      }
+      const changed = this.ctx.storage.sql.exec(
+        `INSERT INTO connection_due (connection_id, tenant_id, vertical, provider, next_at, stamp) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (connection_id) DO UPDATE SET tenant_id = excluded.tenant_id, vertical = excluded.vertical,
+           provider = excluded.provider, next_at = excluded.next_at, stamp = excluded.stamp
+         WHERE excluded.stamp >= connection_due.stamp`,
+        id, tenantId, vertical, provider, nextAt, stamp,
+      ).rowsWritten;
+      return changed > 0 ? 'kept' : 'stale';
+    }
+
+    async overdueConnections(query: TenantDueOverdueQuery): Promise<ConnectionDueOverduePage> {
+      const cutoff = query.now - (query.overdueAfterMs ?? TENANT_DUE_INDEX_OVERDUE_MS);
+      const limit = Math.max(1, Math.min(query.limit ?? TENANT_DUE_INDEX_PAGE, TENANT_DUE_INDEX_PAGE));
+      const [afterAt, afterId] = query.after === undefined ? [Number.MIN_SAFE_INTEGER, ''] : parseCursor(query.after);
+      const rows = this.ctx.storage.sql.exec<{ connection_id: string; tenant_id: string; vertical: string; provider: string; next_at: number }>(
+        `SELECT connection_id, tenant_id, vertical, provider, next_at FROM connection_due
+         WHERE next_at IS NOT NULL AND next_at <= ? AND (next_at, connection_id) > (?, ?)
+         ORDER BY next_at, connection_id LIMIT ?`,
+        cutoff, afterAt, afterId, limit + 1,
+      ).toArray();
+      const page = rows.slice(0, limit);
+      const last = page.at(-1);
+      return {
+        connections: page.map((r) => ({
+          id: r.connection_id, tenantId: r.tenant_id, vertical: r.vertical, provider: r.provider,
+          nextAt: r.next_at, lagMs: query.now - r.next_at,
+        })),
+        next: rows.length > limit && last ? cursorOf(last.next_at, last.connection_id) : null,
+      };
     }
 
     async record(entry: TenantDueEvidenceEntry): Promise<TenantDueEvidenceRecorded> {

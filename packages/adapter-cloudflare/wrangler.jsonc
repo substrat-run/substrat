@@ -14,6 +14,8 @@
     "bindings": [
       { "name": "SCOPE", "class_name": "ScopeDO" },
       { "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" },
+      // #3466: the directory behind its written RPC surface (listed-control-plane.test.ts).
+      { "name": "LISTED_CONTROL_PLANE", "class_name": "ListedControlPlaneDO" },
       // #1899: every directory binding below names its OWN ControlPlaneDO subclass, and its
       // scopes a class that reads it — a second binding to one class is the same directory
       // (test/worker.ts says why).
@@ -343,6 +345,10 @@
     {
       "tag": "v44",
       "new_sqlite_classes": ["ListedLiveScopeDO"]
+    },
+    {
+      "tag": "v45",
+      "new_sqlite_classes": ["ListedControlPlaneDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

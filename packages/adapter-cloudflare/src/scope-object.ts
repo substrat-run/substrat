@@ -13,7 +13,8 @@
  * scope it serves is the one the object form would serve. The facet doors (`supervisedCall`,
  * `liveAdmit`, `liveCatchUp`) are not on it: a scope run as an object has no supervisor.
  */
-import { DurableObject } from 'cloudflare:workers';
+import type { DurableObject } from 'cloudflare:workers';
+import { listedObject } from './listed-object.js';
 import { SCOPE_RPC_METHODS } from './scope-facets.js';
 import type { ScopeDoEnv } from './scope-do.js';
 
@@ -22,30 +23,11 @@ export const OBJECT_RUNTIME_HOOKS = ['fetch', 'alarm', 'webSocketMessage', 'webS
 
 type ScopeClass = new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv>;
 
-/** Each listed object's scope class instance. Not a field: nothing on the object names it. */
-const inner = new WeakMap<object, Record<string, unknown>>();
-
-/** The scope class `Scope`, behind a prototype holding only its listed surface. */
+/**
+ * The scope class `Scope`, behind a prototype holding only its listed surface (`listedObject`). Its
+ * constructor's work (the rollback fence among it) runs when the object's does, and throws out of
+ * it as it would.
+ */
 export function listedScopeObject(Scope: ScopeClass): ScopeClass {
-  class ListedScopeObject extends DurableObject<ScopeDoEnv> {
-    constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
-      super(ctx, env);
-      // Constructed here, once per object, so its constructor's work (the rollback fence among it)
-      // runs exactly when the object form's does, and throws out of this constructor as it would.
-      inner.set(this, new Scope(ctx, env) as unknown as Record<string, unknown>);
-    }
-  }
-  for (const name of [...SCOPE_RPC_METHODS, ...OBJECT_RUNTIME_HOOKS]) {
-    Object.defineProperty(ListedScopeObject.prototype, name, {
-      value: function (this: ListedScopeObject, ...args: unknown[]): unknown {
-        const scope = inner.get(this);
-        const fn = scope?.[name];
-        if (typeof fn !== 'function') throw new TypeError(`scope: no method '${name}'`);
-        return (fn as (...a: unknown[]) => unknown).apply(scope, args);
-      },
-      writable: true,
-      configurable: true,
-    });
-  }
-  return ListedScopeObject as unknown as ScopeClass;
+  return listedObject(Scope, [...SCOPE_RPC_METHODS, ...OBJECT_RUNTIME_HOOKS]);
 }
