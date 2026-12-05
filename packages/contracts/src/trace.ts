@@ -135,7 +135,18 @@ export const traceView = z.object({
   /** In order: by time, then by kind as a request runs (the router before the app's line). */
   hops: z.array(traceHop),
   awaiting: z.array(traceAwaiting),
-  sources: z.object({ logs: traceSource, lake: traceSource, broker: traceSource }),
+  sources: z.object({
+    logs: traceSource,
+    lake: traceSource,
+    broker: traceSource,
+    /**
+     * The broker's delivery events in the lake (#3472): each retry, dead letter and pause, by the
+     * trace id the row carries. Absent unless the control plane turns that optional source on, which
+     * no environment does. A delivery that succeeded first time leaves no row, so this source owes
+     * nothing, and an empty read is no evidence either way about whether its messages arrived.
+     */
+    deliveries: traceSource.optional(),
+  }),
   /** A store held more than was read, or the answer was cut at `TRACE_HOPS_MAX`. */
   incomplete: z.boolean(),
 });

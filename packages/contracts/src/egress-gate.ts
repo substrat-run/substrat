@@ -18,9 +18,10 @@ import { matchesOutboundHost } from './outbound-host.js';
  *    names an allow list, a host outside it is refused;
  * 4. a rate limit per (tenant, app, host), through a port the gate's host supplies.
  *
- * Not wired: the gate's home is an entrypoint in the broker's script that a facet's `fetch` points at
- * (Track B, #3466). Until a facet exists there is nothing to point at it, and a worker's calls reach
- * the fence directly, judged as they are today. Hosts use the outbound grammar (D-46).
+ * Not wired: the gate's entrypoint is adapter-cloudflare's `defineEgressGate`, which an app's script
+ * exports and a supervisor points a facet's `fetch` at (Track B, #3466). Nothing points at it yet, and
+ * a worker's calls reach the fence directly, judged as they are today. Hosts use the outbound grammar
+ * (D-46); the target is judged as its canonical name, lowercased with no trailing dot.
  */
 
 /** What the gate judges: where the call goes and how. Deliberately no headers, body or credential. */
@@ -71,7 +72,11 @@ export function judgeEgress(
   rules: EgressGateRules,
   limit?: { limiter: EgressRateLimiter; key: Omit<EgressRateKey, 'host'> },
 ): EgressGateVerdict {
-  const host = target.hostname.toLowerCase();
+  // The canonical DNS name, as `publicReadRefusal` takes it: `metadata.internal.` is the same host as
+  // `metadata.internal`, and every rule and the rate key below judge that one name. The shared
+  // `matchesOutboundHost` is deliberately left as it is: it also judges live declarations and
+  // credential bindings, and normalising there would widen them.
+  const host = target.hostname.toLowerCase().replace(/\.$/, '');
   if (matchesOutboundHost(host, rules.platformDeny)) {
     return { allowed: false, verdict: 'platform-denied', detail: `'${host}' is on the platform's deny list, and no app may call it` };
   }
