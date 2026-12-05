@@ -14127,9 +14127,18 @@ export class CloudflareScopeHost implements ScopeHost {
     skippedConnectionGrants?: SkippedConnectionGrant[];
   }> {
     const carry = recordedOffFromWire(input);
+    // #3962: an explicit provision can be judged before fixing the type; a reconcile with no
+    // explicit type must use the recorded one. The owner's seat may name only that type's roles.
+    const typeToSeat = input.scopeType ?? (await this.scopeTypeAt(input.scopeId));
+    if (this.scopeTypePlan.declared) {
+      provisionedScopeType(this.scopeTypePlan, typeToSeat, undefined, input.scopeId);
+      if (!this.scopeTypePlan.roles.get(typeToSeat)?.has(input.ownerRoleKey)) {
+        throw substratError('forbidden', `the owner's seat: role '${input.ownerRoleKey}' does not exist on a '${typeToSeat}' scope`);
+      }
+    }
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
-    const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
+    const scopeType = input.scopeType === undefined ? typeToSeat : await this.scopeTypeAt(input.scopeId, input.scopeType);
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
     const parentScopeId = input.parentScopeId === undefined
