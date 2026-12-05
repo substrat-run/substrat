@@ -10,11 +10,8 @@ Two changes, which can ship separately:
    Today it is a dark-only column of `tokens.css` panels inside `SideNav`.
 2. **Shape.** The console, its admin API and its log should follow Auth0's model: tenant →
    applications / APIs / connections → users. That model is the vocabulary every operator
-   who has run an identity provider already knows, and it is the one
-   [AuthHero](https://github.com/markusahlstrand/authhero) (`apps/admin`, `/api/v2`)
-   reproduces closely enough for go-auth0 and Terraform to drive it. AuthHero is the
-   reference throughout. We borrow its structure, not its code, and only where Better Auth
-   already holds the data.
+   who has run an identity provider already knows. The `/api/v2` interface follows
+   that model for go-auth0 and Terraform, where Better Auth holds the data.
 
 Untouched by either change: the hosted sign-in pages (`/login`, `/signup`, `/consent`,
 `/reset-password`). They answer a relying party, are themed per client, and carry no Substrat
@@ -140,7 +137,7 @@ what it is.
 
 ## 3. Information architecture
 
-Group order follows Auth0's dashboard (which AuthHero mirrors), trimmed to what exists:
+Group order follows Auth0's dashboard, trimmed to what exists:
 
 | Group | Item | Path | Replaces |
 |---|---|---|---|
@@ -173,8 +170,7 @@ so a tab survives a reload and can be pasted into a support conversation, the sa
 console-ia.md makes for detail URLs. The strict parsers in `paths.ts` grow one optional segment
 per screen, from a fixed list, and `returnTarget()` admits exactly those.
 
-Each screen ends with a **Raw** tab, the record as JSON with secrets elided. AuthHero puts one
-on every screen, and it is the cheapest way to answer "what is actually stored".
+Each detail screen ends with a **Raw** tab that shows the stored record as JSON with secrets elided.
 
 | Screen | Tabs |
 |---|---|
@@ -219,7 +215,7 @@ this issuer. A platform that provisions issuers (the dashboard binding verticals
 | `/keys/signing` | GET, POST `/rotate` | jwt plugin |
 | `/tenants/settings` | GET, PATCH | `settings.ts` |
 
-**Conventions:** AuthHero's, which are Auth0's.
+**Conventions:** follow the Auth0 management model.
 - **Paging.** `page` (0-based) + `per_page` (default 50). `include_totals=true` returns the
   envelope `{start, limit, length, total, <items>}`. Logs page by checkpoint instead:
   `from` / `take` returns `{logs, next}`.
@@ -276,8 +272,8 @@ id for these.
 - a per-client override on the Application's Branding tab, which is today's
   `metadata.theme` and its sanitiser, unchanged.
 
-A **live preview** renders the real `/login` component with the draft theme in an iframe,
-which AuthHero's `branding/preview.tsx` does. The public `client-options` read merges
+A **live preview** renders the real `/login` component with the draft theme in an iframe.
+The public `client-options` read merges
 issuer → client and keeps its rule: it answers nothing that could enumerate the registry.
 
 **Sign-in pages.** They keep their paths. Inside `/login`, the flow becomes **identifier-first**
@@ -287,9 +283,8 @@ when more than one connection could own the address:
 2. Offer what that address can actually use, filtered by the client's enabled connections.
 3. Then ask for a password, BankID or the upstream.
 
-A client enabled for exactly one connection skips step 1. These are the steps Auth0's `login-id` → `login-password` prompts take, and
-AuthHero's `/u2` screens. It is the only part of the redesign that touches the relying
-party's path, so it ships last and on its own.
+A client enabled for exactly one connection skips step 1. This follows Auth0's `login-id` →
+`login-password` prompts. The sign-in flow ships separately because it affects relying parties.
 
 ## 6. Decisions to make before Phase 3
 
@@ -304,7 +299,7 @@ party's path, so it ships last and on its own.
 3. **SDK compatibility as a gate.** Should CI run go-auth0 or the Terraform provider against
    `/api/v2`? *Recommendation:* not yet. Pin the shape with contract tests on our own
    OpenAPI document, and revisit once something outside the platform automates an issuer.
-4. **Actions / hooks.** AuthHero has them; this issuer has fixed before-hooks in code.
+4. **Actions / hooks.** This issuer uses fixed before-hooks in code.
    *Recommendation:* out of scope. Running tenant code on the sign-in path is a separate
    design.
 

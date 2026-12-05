@@ -291,10 +291,13 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   provisioned here, and the supervisor keeps its marker table (its pinned tenant included) and no
   alarm. A rewind's claim on the scope, held on the switch-holds object (in this script a
   supervisor too), is released by the delete, which swallows a failure to release it, so the suite
-  reads the claims back. Not run: a point-in-time rewind and the bookmarks taken before a migration, which
-  are the facet's storage and which local workerd refuses; the paged copy and its capture, the
-  kept-copy and carried-copy verbs, and a subject's erasure. Scope work is still to be run against
-  a supervised scope.
+  reads the claims back. A copy in pages holds its capture in the facet, so a write the pages never
+  read reaches the copy through the change batches, and the copy lands from its stage; a carried
+  copy unchanged since its export is wiped and takes a later restore, and one written since is kept
+  until a discard fenced on its load marker; a person's events are read in the facet and redacted
+  there. Not run: a point-in-time rewind and the bookmarks taken before a migration, which are the
+  facet's storage and which local workerd refuses. Scope work is still to be run against a
+  supervised scope.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)

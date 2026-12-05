@@ -39,7 +39,7 @@ OIDC round-trip (`AcceptInviteOidc`, `app/src/auth.tsx`).
 **Why it can't be replaced by dashboard-side projection.** A brand-new member's `sub`
 does not exist until they first authenticate at the app's issuer; `sub` is minted by that
 issuer (`sub = Better Auth user.id`, issuer-wide-stable — `auth-do.ts:211`). The dashboard
-authenticates against a *different* issuer (AuthHero) and has no admin path to resolve a
+authenticates against a *different* issuer and has no admin path to resolve a
 member's app-issuer `sub` ahead of first login. So a first-login binding step is
 unavoidable — and that step is exactly owner-claim / invites. They are the sub-capture, not
 credentials. (Full trace: earlier design iterations in git history of this file.)

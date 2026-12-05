@@ -2,8 +2,8 @@
 /**
  * The computed changeset bump, held in CI (#2364).
  *
- * For every vertical in `demos/`, classify the diff of its `model.json`, `openapi.json` and
- * `PERMISSIONS.md` against the merge-base, then hold the changesets in `.changeset/` to it:
+ * For every vertical in `demos/`, classify the diff of its `model.json`, `openapi.json`,
+ * `PERMISSIONS.md` and `asyncapi.json` against the merge-base, then hold the changesets in `.changeset/` to it:
  * a changeset that names the vertical and declares LESS than the computed bump is red. The
  * classifier and the check are `@substrat-run/cli`'s own (`substrat changeset --check` runs the
  * same code in a builder's repo), imported by path like `model-diff` imports contracts, so this

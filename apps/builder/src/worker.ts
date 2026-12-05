@@ -3,7 +3,7 @@
  *
  * AUTH IS THE POINT OF THIS FILE. Two gates, both fail closed:
  *
- * 1. OIDC (AuthHero, via @substrat-run/oidc-rp) + ACCESS: platform staff
+ * 1. OIDC (via @substrat-run/oidc-rp) + ACCESS: platform staff
  *    (`staff_actor` in the CP's auth D1, read-only here — builder-studio.md
  *    §1.1) or membership in ANY team (resolved by the identity-tenants lookup
  *    below). The studio is open to every team: the `builder` entitlement
@@ -49,6 +49,7 @@ import {
 	readStudioPersonas,
 	readStudioPreview,
 	followRelease,
+	followStudioPreview,
 	releaseRevision,
 	studioAsyncBuild,
 	runStudioDataPreview,
@@ -443,7 +444,19 @@ app.all('/api/*', async (c) => {
 		if (!projectResponse.ok) return projectResponse;
 		const project = await projectResponse.json() as StudioProject;
 		// The whole id, never a slice of it: (slug, version) is unique, and a suffix collides.
-		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`);
+		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a Run the plane accepted (202 above): the worker reads the build in the team's own
+	// tenant and binds what it published, only a version of the current project's vertical. A POST,
+	// since it binds; answered only while the switch is on.
+	const followingRun = /^\/api\/preview\/follow\/([^/]+)$/.exec(c.req.path);
+	if (followingRun && c.req.method === 'POST') {
+		const project = await currentProject();
+		if (project instanceof Response) return project;
+		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
+		// A body that is not JSON, or is JSON `null`, names no slug rather than throwing.
+		const body = (await c.req.json().catch(() => null)) as { slug?: unknown } | null;
+		return followStudioPreview(cp, project, team, typeof body?.slug === 'string' ? body.slug : null, followingRun[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
 	}
 	if (c.req.path === '/api/release' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('release');

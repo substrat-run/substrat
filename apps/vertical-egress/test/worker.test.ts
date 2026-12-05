@@ -51,7 +51,7 @@ describe('vertical egress worker', () => {
     vi.stubGlobal('fetch', internet);
 
     const res = await worker.fetch(
-      new Request('https://authhero-auth-core-authhero.global.substrat.run/.well-known/jwks.json'),
+      new Request('https://example-issuer.global.substrat.run/.well-known/jwks.json'),
       envWith({ ROUTER: r.fetcher }),
     );
 
@@ -59,7 +59,7 @@ describe('vertical egress worker', () => {
     expect(await res.text()).toBe('routed');
     expect(r.calls).toHaveLength(1);
     expect(new URL(r.calls[0]!.url).hostname).toBe(
-      'authhero-auth-core-authhero.global.substrat.run',
+      'example-issuer.global.substrat.run',
     );
     expect(internet).not.toHaveBeenCalled();
   });

@@ -94,7 +94,7 @@ is the foundation; 2 and 3 can proceed in parallel once it lands; 4 is the join.
   of the connect seam) and the demo's connected mode land the registration + remote-gating
   semantics; see the note under Slice 4.
 - **Slice 3 auth — built and verified locally.** Real staff sign-in (Better Auth, swappable
-  for AuthHero) with a `sessionPlatformAuth` seam + `staffAllowlist`; the console has a login
+  for OIDC) with a `sessionPlatformAuth` seam + `staffAllowlist`; the console has a login
   screen and session-based calls. What remains is the deployed composition root + Pages
   deploy; see the note under Slice 3.
 - **Bonus (not a slice): the local stack.** `pnpm dev` co-locates everything on one SQLite
@@ -169,7 +169,7 @@ dev-actor header). Verified end to end: the console refuses `/tenants` without a
 sign-in succeeds, and the fleet then loads. `pnpm dev:connected` runs this; the co-located
 `pnpm dev` still uses the header stub for the quick path (`VITE_DEV_ACTOR`).
 
-**Swap to AuthHero later:** by design, only `readSession` changes — the router, the
+**Use OIDC later:** by design, only `readSession` changes — the router, the
 allowlist, the console's login calls, and the `PlatformActorAuth` seam all stay. Better
 Auth is "for now."
 

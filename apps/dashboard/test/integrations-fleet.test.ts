@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { CONNECT_LINK_PURPOSE, verifyClaim } from '../src/signed-token.js';
@@ -148,9 +148,9 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
 
     owner = principalId.parse(ulid());
     const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'bureau', name: 'Bureau' });
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     await host.admin.linkIdentity(staff, {
-      provider: 'authhero', externalId: 'sub-owner', principal: owner, tenantId: tenant, scopeId: dashScope,
+      provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-owner', principal: owner, tenantId: tenant, scopeId: dashScope,
     });
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     await dash.invoke('dashboard/provision-app', { appScopeId: appScope, verticalSlug: VERTICAL, name: 'Books' });
@@ -253,7 +253,7 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
     const otherOwner = principalId.parse(ulid());
     await provisionDashboard(host, { tenantId: otherTeam, scopeId: otherScope, owner: otherOwner, slug: 'other-team', name: 'Other Team' });
     await host.admin.linkIdentity(staff, {
-      provider: 'authhero', externalId: 'sub-owner', principal: otherOwner, tenantId: otherTeam, scopeId: otherScope,
+      provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-owner', principal: otherOwner, tenantId: otherTeam, scopeId: otherScope,
     });
     const otherApp = scopeId.parse(ulid());
     const otherDash = await host.getScope(otherOwner, otherTeam, otherScope);
@@ -354,7 +354,7 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
     const viewer = principalId.parse(ulid());
     await host.admin.assignRole(staff, { principalId: viewer, roleKey: 'viewer', node: { tenantId: tenant, scopeId: null } });
     await host.admin.linkIdentity(staff, {
-      provider: 'authhero', externalId: 'sub-viewer', principal: viewer, tenantId: tenant, scopeId: dashScope,
+      provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-viewer', principal: viewer, tenantId: tenant, scopeId: dashScope,
     });
     const base = `/api/teams/${tenant}/apps/${appScope}/integrations`;
     const send = (path: string, method: string, body?: unknown) => app.request(`${base}${path}`, {
