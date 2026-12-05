@@ -237,7 +237,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
         const t = tenantId.parse(ulid());
         const s = scopeId.parse(ulid());
         const provision = await host
-          .provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: 'no-such-role' })
+          // A scope type the fixture's modules do not declare: the scope refuses it before any receipt.
+          .provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, scopeType: 'no-such-type' })
           .then(() => 'provisioned', () => 'refused');
         expect(provision).toBe('refused');
         const outcome = await invoke(t, s, 'facets/touch', { noteId: 'unprovisioned' }).then(() => 'committed', () => 'refused');
