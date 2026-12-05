@@ -496,7 +496,17 @@ import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WI
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
-import { LakeTenantMismatchError, queryLakeEvents, queryLakeTraceEvents, teamWindowRefusal, type LakeQueryEngine } from './lake-gateway.js';
+import {
+  LAKE_TRACE_DELIVERIES_MAX,
+  LakeDeliveryOutsideError,
+  LakeTenantMismatchError,
+  queryLakeEvents,
+  queryLakeTraceDeliveries,
+  queryLakeTraceEvents,
+  teamWindowRefusal,
+  type LakeQueryEngine,
+  type LakeTraceDelivery,
+} from './lake-gateway.js';
 import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } from './trace-view.js';
 import { OBSERVABILITY_RETENTION_DAYS, traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
@@ -1010,6 +1020,14 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * Target §11 (#3472): `'lake'` adds the broker's delivery events in the lake to a trace's answer
+   * (`GET /observability/trace`, `sources.deliveries`): each retry, dead letter and pause, found by
+   * the trace id its row carries. Off by default, and no host sets it today, so no answer carries
+   * the source. Needs `lakeQuery`, and is read under the lake's own gate: a caller who asked for the
+   * lake's events and is not a builder credential.
+   */
+  traceDeliveries?: 'lake';
   /**
    * Per-provider connection **inspectors** (#605), keyed by provider slug — what makes
    * an integration something an operator can interrogate rather than trust.
@@ -14530,6 +14548,56 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
 
+    // Target §11 (#3472), optional and off unless the host passes `traceDeliveries: 'lake'`: the
+    // broker's delivery events in the lake, under the lake's gate and the tenant's own apps. Found by
+    // the trace id the row carries, so neither the lines nor their retention decide it. A row of
+    // another tenant, trace or app fails this source whole and shows nothing of it; the other
+    // sources still answer. The read is recorded once the lake has answered (K-24), as the trace's
+    // event read is.
+    let deliveryRecords: LakeTraceDelivery[] | null = null;
+    let deliveries: TraceSource | undefined;
+    if (options.traceDeliveries === 'lake') {
+      deliveries = !options.lakeQuery
+        ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
+        : input.events !== 'lake' || c.get('principal').kind === 'builder'
+          ? { state: 'not-permitted', detail: 'the lake\'s delivery events were not asked for, or this credential may not read them' }
+          : { state: 'read', detail: null };
+      if (deliveries.state === 'read') {
+        const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];
+        let answered = 0;
+        let reached = false;
+        try {
+          const read = await queryLakeTraceDeliveries(options.lakeQuery!, input.tenantId, input.traceId, apps, window);
+          reached = read.queried;
+          deliveryRecords = read.deliveries;
+          answered = read.deliveries.length;
+          if (read.more) linesIncomplete = true;
+          deliveries = {
+            state: 'read',
+            detail:
+              'Retries, dead letters and pauses only: a delivery that succeeded on its first attempt leaves no row here.' +
+              (read.blank > 0 ? ` ${read.blank} row${read.blank === 1 ? '' : 's'} missing a trace, app, scope, receiver, step or time left out.` : '') +
+              (read.more ? ` Cut at ${LAKE_TRACE_DELIVERIES_MAX}.` : ''),
+          };
+        } catch (e) {
+          // The lake answered, with rows outside what was asked: that read reached it. A query that
+          // threw on its way there did not, and records nothing, as the event read's does not.
+          reached = e instanceof LakeTenantMismatchError || e instanceof LakeDeliveryOutsideError;
+          deliveryRecords = null;
+          deliveries = failed(e);
+        }
+        if (reached) {
+          await c.var.admin.recordDelegatedRead(c.get('actor'), {
+            method: 'lakeEvents',
+            tenantId: input.tenantId,
+            scopeId: null,
+            params: { source: 'trace-deliveries', traceId: input.traceId, since: window.since, until: window.until },
+            resultCount: answered,
+          });
+        }
+      }
+    }
+
     return c.json(assembleTrace({
       traceId: input.traceId,
       ...window,
@@ -14537,7 +14605,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       linesIncomplete,
       lakeEvents,
       brokerPoints,
-      sources: { logs, lake, broker },
+      ...(deliveries ? { deliveries: deliveryRecords } : {}),
+      sources: { logs, lake, broker, ...(deliveries ? { deliveries } : {}) },
       ...(scopeApps ? { scopeApps } : {}),
     }));
   });
