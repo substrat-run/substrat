@@ -813,6 +813,70 @@ describe('K-69 tenant due work', () => {
         expect.objectContaining({ source: 'copy-pass', verdict: 'done' }),
       ]));
     });
+
+    /** The JSON lines logged under `key` while `run` ran. */
+    async function linesOf<T>(key: string, run: () => Promise<T>): Promise<Record<string, unknown>[]> {
+      const log = vi.spyOn(console, 'log');
+      try {
+        await run();
+        return log.mock.calls
+          .map(([line]) => (typeof line === 'string' && line.startsWith(`{"${key}"`) ? (JSON.parse(line) as Record<string, unknown>) : null))
+          .filter((line): line is Record<string, unknown> => line !== null);
+      } finally {
+        log.mockRestore();
+      }
+    }
+
+    it('logs what the directory saw at each copy-ledger write while a selector names the tenant, and nothing otherwise', async () => {
+      const selected = await provision(false);
+      const s = scopeId.parse(ulid());
+      await selected.h.provisionScope(actor, { tenantId: selected.t, scopeId: s });
+      await selected.h.admin.activateScope(actor, selected.t, s);
+      const sibling = { ...selected, s };
+      const named = await provision(false);
+      const garbled = await provision(false);
+      const { DISPATCH } = wipeRecorder();
+      const wired = { PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const of = (lines: Record<string, unknown>[], scope: string) => lines.filter((l) => l['scopeId'] === scope);
+
+      // The records run in this pool's directory, which has no selector, and write nothing; the confirm
+      // runs in a directory that sees the probe, which names the tenant, so both its scopes get a line.
+      const probed = await linesOf('scopeCopyHandoff', () =>
+        moveAway({ ...wired, SCOPE_COPY_OWNER_PROBE: `${selected.t}:${selected.s}` }, [selected, sibling]));
+      expect(of(probed, selected.s)).toEqual([expect.objectContaining({ scopeCopyHandoff: 'probe', tenantId: selected.t, probe: 'here', named: 0 })]);
+      expect(of(probed, sibling.s)).toEqual([expect.objectContaining({ scopeCopyHandoff: 'none', probe: 'elsewhere' })]);
+
+      const owned = await linesOf('scopeCopyHandoff', () => moveAway({ ...wired, SCOPE_COPY_OWNER_TENANTS: named.t }, [named]));
+      expect(of(owned, named.s)).toEqual([expect.objectContaining({ scopeCopyHandoff: 'owned', probe: 'unset', named: 1 })]);
+
+      // A pair that does not parse names no tenant, so it writes nothing, its value least of all.
+      const bad = await linesOf('scopeCopyHandoff', () =>
+        moveAway({ ...wired, SCOPE_COPY_OWNER_PROBE: `${garbled.t.toLowerCase()}:${garbled.s}` }, [garbled]));
+      expect(bad).toEqual([]);
+    });
+
+    it("logs an unmatched line where the tenant's object is given copies its own selector names the tenant for but does not match", async () => {
+      const selected = await provision(false);
+      const { DISPATCH } = wipeRecorder();
+      const wired = { PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const item = { kind: 'copies' as const, unit: `scope:${selected.s}`, dueAt: Date.now() + 60_000 };
+      const ensureUnder = (bindings: object) => linesOf('scopeCopyReceipt', () =>
+        runInDurableObject(ownerOf(selected.t), async (_instance, state) => {
+          await new TenantDueWorkDO(state, { ...env, ...bindings } as never).ensure(selected.t, [item]);
+          await state.storage.deleteAlarm();
+        }));
+
+      // No selector: nothing, as across an unconfigured fleet.
+      expect(await ensureUnder(wired)).toEqual([]);
+      // The object's probe names the tenant's other scope: the two saw different settings.
+      const other = scopeId.parse(ulid());
+      expect(await ensureUnder({ ...wired, SCOPE_COPY_OWNER_PROBE: `${selected.t}:${other}` })).toEqual([
+        expect.objectContaining({ scopeCopyReceipt: 'unmatched', tenantId: selected.t, units: [item.unit], probe: 'elsewhere' }),
+      ]);
+      // The same selector the directory used: the receipt, and no unmatched line.
+      const matched = await ensureUnder({ ...wired, SCOPE_COPY_OWNER_PROBE: `${selected.t}:${selected.s}` });
+      expect(matched.map((l) => l['scopeCopyReceipt'])).toEqual(['handoff']);
+    });
   });
 
   it('runs both phases from the pass with their switches unset', async () => {
