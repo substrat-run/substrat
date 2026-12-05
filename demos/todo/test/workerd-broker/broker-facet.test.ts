@@ -69,19 +69,21 @@ describe("the packaged broker facet, from Todo's packages (Track B, #3466)", () 
   it('reads a published Text module when the var is absent, the var winning, and refuses when neither holds one', () => {
     const key = Symbol.for(BROKER_FACET_KEY);
     const published = globalThis as Record<symbol, unknown>;
-    const codeOf = (env: DeliveryBrokerSupervisorEnv) => brokerFacetCodeFrom(env).modules[BROKER_FACET_MODULE];
+    const { SUBSTRAT_BROKER_FACET: _var, ...noVar } = e;
+    // The suite's env with the var as given, or without it when given none.
+    const codeOf = (facet?: string) => brokerFacetCodeFrom(facet === undefined ? noVar : { ...noVar, SUBSTRAT_BROKER_FACET: facet }).modules[BROKER_FACET_MODULE];
     // The Text module carries the whole packaged broker, byte for byte what the var carries.
     expect(packagedText.length).toBeGreaterThan(500_000);
     expect(packagedText).toBe(e.SUBSTRAT_BROKER_FACET);
     try {
       published[key] = packagedText;
-      expect(codeOf({})).toBe(packagedText);
-      expect(codeOf({ SUBSTRAT_BROKER_FACET: '' })).toBe(packagedText);
-      expect(codeOf({ SUBSTRAT_BROKER_FACET: 'the var' })).toBe('the var');
+      expect(codeOf()).toBe(packagedText);
+      expect(codeOf('')).toBe(packagedText);
+      expect(codeOf('the var')).toBe('the var');
       published[key] = '';
-      expect(() => codeOf({})).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
+      expect(() => codeOf()).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
       delete published[key];
-      expect(() => codeOf({ SUBSTRAT_BROKER_FACET: '' })).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
+      expect(() => codeOf('')).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
     } finally {
       delete published[key];
     }
