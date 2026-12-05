@@ -100,7 +100,10 @@ bundles:
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
 - **event consumers** — handlers for event types other modules emit;
 - **schedules** — recurring work, fired by the deployment's own sweeper under a system actor
-  rather than by a cron the module holds.
+  rather than by a cron the module holds. A schedule may also declare that it is due by an
+  event (`due: 'event'`). The operation that creates its work then writes when it is due
+  (`ctx.scheduleDue`), and the scope's own alarm runs it then. That path is behind a platform
+  switch, off by default, and until it is on the schedule's cadence decides.
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
 handler completes without asking, the host writes a warning to the app's logs (finding
@@ -154,6 +157,12 @@ system beside the kernel. Instead, the platform says which app is calling:
 - **Same tenant only.** The target is found by slug, as the tenant's one primary, active
   instance of that vertical. It is never found by hostname or in another tenant, it is never a
   preview, and it is never guessed when a tenant runs two instances.
+- **An environment calls its own environment.** A synchronous call from a named
+  [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
+  target app, never its production instance, and it makes no outside effects there. If the target
+  app has no instance in that environment, the call is refused. The queued leg does the same only
+  behind a platform switch, off by default; until then a named environment's queued call is settled
+  without being delivered.
 - **Revocation takes effect on the next call.** A tenant can switch a peer off on a scope. That
   removes everything the peer held there, and no re-provision gives it back. The switch is
   recorded outside the scope too, so a restore or a point-in-time rewind to before it does not
@@ -246,7 +255,8 @@ not reactivate that choice until the admin binds it again.
 | `403` "switched off" | A tenant pulled the kill switch on this peer. Only restoring it gives access back. |
 | `409` "runs N instances … bind the instance first" | The tenant runs two live instances of the target. Choose one on the calling app's page. |
 | `409` "bound instance … unavailable" | The explicit choice no longer names a live target. Restore a suspended target, or clear or change the choice. |
-| `403` from a preview | A preview never makes peer calls. Run the two locally against the pure host instead. |
+| `403` from a preview | A preview never makes peer calls. Run the two locally against the pure host instead. A named environment is the exception: it calls the same environment of the target. |
+| A refusal from a named environment | The target app has no instance in that environment. Nothing falls back to production. |
 
 ### A complete local example
 
