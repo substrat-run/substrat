@@ -102,6 +102,31 @@ describe('a subscribing app’s own receiver policy, as its own subscription (K-
     }
   });
 
+  it('owes nothing to an edge whose app does not subscribe in the message’s tenant', async () => {
+    net.faults.pauseExports = 100;
+    const seams = net.seamsFor(RELAY_SENDER);
+    let forwarded = 0;
+    const elsewhere = new InProcessDeliveryBroker({
+      now: seams.now,
+      relay: {
+        ...seams,
+        router: { subscribers: seams.router.subscribers, forward: async (t, h) => (forwarded++, seams.router.forward(t, h)) },
+        retryMs: [0],
+        // The router answers no such subscriber in this tenant (not installed, or no longer importing).
+        edges: [{ app: 'relay-elsewhere', type: RELAY_EVENT, delivery: { attempts: 1 } }],
+      },
+    });
+    try {
+      const m = emitted();
+      await elsewhere.handOff([m]);
+      for (let i = 0; i < 2; i++) await elsewhere.deliverDue();
+      expect(forwarded).toBe(0);
+      expect(elsewhere.deadLetters().filter((d) => d.receiver === relayEdgeSubscription({ app: 'relay-elsewhere', type: RELAY_EVENT }))).toEqual([]);
+    } finally {
+      elsewhere.close();
+    }
+  });
+
   it('refuses two edges for one app and type', () => {
     expect(() => relayed(RELAY_SENDER, [edge, { ...edge, delivery: { attempts: 3 } }])).toThrow(/subscribes to 'relay.happened' twice/);
   });
