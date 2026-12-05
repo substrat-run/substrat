@@ -21,6 +21,14 @@
       "types": "./dist/public-read.d.ts",
       "default": "./dist/public-read.js"
     },
+    "./egress-gate": {
+      "types": "./dist/egress-gate.d.ts",
+      "default": "./dist/egress-gate.js"
+    },
+    "./outbound-match": {
+      "types": "./dist/outbound-match.d.ts",
+      "default": "./dist/outbound-match.js"
+    },
     "./connector-attachment-limits": {
       "types": "./dist/connector-attachment-limits.d.ts",
       "default": "./dist/connector-attachment-limits.js"

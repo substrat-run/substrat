@@ -58,7 +58,7 @@ import {
   LIVE_SUBSCRIBE_PATH,
   type LiveSubscription,
 } from './live-reads.js';
-import { defineScopeDO, switchSqlOver } from './scope-do.js';
+import { defineScopeFacet, switchSqlOver } from './scope-do.js';
 import {
   holdsScopeData,
   SCOPE_RPC_METHODS,
@@ -402,12 +402,13 @@ const FORWARD: unique symbol = Symbol('scope supervisor forward');
 /**
  * #3466: refuse a custom forward that names a member of the platform's own scope class. Listed RPC
  * methods are forwarded already; anything else there is a private helper or a door the supervisor
- * answers itself, and neither is a call to forward. Read off the class with no module, as the facet
- * runs it.
+ * answers itself, and neither is a call to forward. Read off the class the facet runs
+ * (`defineScopeFacet`), with no module: never off the object form `defineScopeDO` serves, which may
+ * hold only the listed surface and would let a private helper through.
  */
 function refusePlatformForwards(names: readonly string[]): void {
   if (names.length === 0) return;
-  const platform = defineScopeDO([], {}).prototype as object;
+  const platform = defineScopeFacet([], {}).prototype as object;
   for (const name of names) {
     if (Object.prototype.hasOwnProperty.call(platform, name) || name in Object.prototype) {
       throw new Error(

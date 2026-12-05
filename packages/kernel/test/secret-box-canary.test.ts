@@ -3,7 +3,7 @@
  * same rules through each adapter's real directory, for both writers, are `secret-box-canary-suite.ts`.
  */
 import { describe, expect, it } from 'vitest';
-import { guardSecretBox, type SecretBoxCanaryRecords } from '../src/secret-box-canary.js';
+import { guardSecretBox, secretBoxCanaryPreflight, type SecretBoxCanaryRecords } from '../src/secret-box-canary.js';
 import { webCryptoSecretBox, type SealedSecret, type SecretBox } from '../src/secret-box.js';
 
 const right = webCryptoSecretBox('k1', new Uint8Array(32).fill(1));
@@ -88,5 +88,35 @@ describe('guardSecretBox (#3464)', () => {
     await expect(later.seal('x')).rejects.toThrow('unreachable');
     dir.records.fail = false;
     expect(await right.open(await later.seal('y'))).toBe('y');
+  });
+
+  it('the preflight answers what the guard would decide, per mode, and writes nothing', async () => {
+    const dir = directory({ oldest: await right.seal('a credential') });
+    expect(await secretBoxCanaryPreflight(right, dir.records)).toEqual({
+      canary: 'absent',
+      oldestSealedSecret: 'opens',
+      wouldSeal: { 'fresh-only': expect.stringMatching(/fresh-only/), 'adopt-oldest': true },
+    });
+    expect(await secretBoxCanaryPreflight(wrong, dir.records)).toEqual({
+      canary: 'absent',
+      oldestSealedSecret: 'does-not-open',
+      wouldSeal: { 'fresh-only': expect.stringMatching(/fresh-only/), 'adopt-oldest': expect.stringMatching(/oldest/) },
+    });
+    expect(dir.calls.insert).toBe(0);
+
+    // Seeded by the guard: the canary decides, and the oldest secret is not read.
+    await guardSecretBox(right, dir.records, 'adopt-oldest').seal('x');
+    const oldestReads = dir.calls.oldest;
+    expect(await secretBoxCanaryPreflight(right, dir.records)).toEqual({
+      canary: 'opens',
+      oldestSealedSecret: 'not-read',
+      wouldSeal: { 'fresh-only': true, 'adopt-oldest': true },
+    });
+    expect(await secretBoxCanaryPreflight(wrong, dir.records)).toEqual({
+      canary: 'does-not-open',
+      oldestSealedSecret: 'not-read',
+      wouldSeal: { 'fresh-only': expect.stringMatching(/canary/), 'adopt-oldest': expect.stringMatching(/canary/) },
+    });
+    expect(dir.calls.oldest).toBe(oldestReads);
   });
 });

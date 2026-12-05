@@ -5,6 +5,8 @@ declare namespace Cloudflare {
     /** #1686: vertical-auth's identity directory — owner-claim.test.ts. */
     AUTH: DurableObjectNamespace<import('@substrat-run/vertical-auth').IdentityDO>;
     CONTROL_PLANE: DurableObjectNamespace;
+    /** #3466: the directory behind its written RPC surface — listed-control-plane.test.ts. */
+    LISTED_CONTROL_PLANE: DurableObjectNamespace;
     /** K-68 (directory split), step 3a: the registry and the per-tenant directory object. */
     DIRECTORY_REGISTRY: DurableObjectNamespace<import('../src/directory-objects.js').DirectoryRegistryDO>;
     TENANT_DIRECTORY: DurableObjectNamespace<import('../src/directory-objects.js').TenantDirectoryDO>;

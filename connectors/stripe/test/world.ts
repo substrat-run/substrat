@@ -184,6 +184,8 @@ export async function world(
 
   return {
     host,
+    /** The platform actor the world was built as. */
+    staff,
     connId,
     tenantId: t,
     scopeId: s,
@@ -197,6 +199,8 @@ export async function world(
     checkout: (over: Record<string, unknown> = {}) => via.checkout(connection, s, order(over)),
     sweep: () => via.sweep(connId),
     probe: () => via.probe(connection),
+    /** The stored connection's probe of another row this host holds, through the same door. */
+    probeRow: (row: Row) => via.probe(row),
     activity: () => stripeConnectionActivity(connectionStateOf(host.admin, connId)),
     /**
      * #3211: the tenant connects a second Stripe account to the same app, a connection of its own

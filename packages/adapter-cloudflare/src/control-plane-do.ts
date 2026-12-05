@@ -4051,12 +4051,14 @@ export class ControlPlaneDO extends DurableObject {
     holder: string;
     actor: string;
     at: string;
+    registrationDigest?: string;
   }, audit?: AdminEntryInput): StoreDriverRolloutRecord {
+    const { registrationDigest, ...rest } = input;
     let row!: StoreDriverRolloutRecord;
     this.writeAndAudit(() => {
-      row = beginStoreDriverRolloutIn(this.kernelSql, { ...input, nowMs: Date.now() });
+      row = beginStoreDriverRolloutIn(this.kernelSql, { ...rest, nowMs: Date.now() });
       return true;
-    }, audit ? () => ({ ...audit, after: row }) : undefined);
+    }, audit ? () => ({ ...audit, after: registrationDigest === undefined ? row : { ...row, registrationDigest } }) : undefined);
     return row;
   }
 
@@ -4068,12 +4070,14 @@ export class ControlPlaneDO extends DurableObject {
     detail: string | null;
     walked?: readonly StoreDriverRolloutTarget[];
     at: string;
+    registrationDigest?: string;
   }, audit?: AdminEntryInput): StoreDriverRolloutRecord {
+    const { registrationDigest, ...rest } = input;
     let row!: StoreDriverRolloutRecord;
     this.writeAndAudit(() => {
-      row = finishStoreDriverRolloutIn(this.kernelSql, { ...input, nowMs: Date.now() });
+      row = finishStoreDriverRolloutIn(this.kernelSql, { ...rest, nowMs: Date.now() });
       return true;
-    }, audit ? () => ({ ...audit, action: row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', after: row }) : undefined);
+    }, audit ? () => ({ ...audit, action: row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', after: registrationDigest === undefined ? row : { ...row, registrationDigest } }) : undefined);
     return row;
   }
 

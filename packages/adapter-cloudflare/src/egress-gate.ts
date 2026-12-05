@@ -27,7 +27,8 @@
  * nothing else.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { judgeEgress, type EgressGateVerdict, type EgressRateLimiter } from '@substrat-run/contracts';
+// The zod-free subpath, so the platform can bundle this file on its own (#3476 M3).
+import { judgeEgress, type EgressGateVerdict, type EgressRateLimiter } from '@substrat-run/contracts/egress-gate';
 
 /** The caller, as the loader names it in the entrypoint's props. */
 export interface EgressGateProps {
