@@ -7,11 +7,15 @@
  */
 import { ApiError } from './api.js';
 
-/** Where an accepted release has got to, as the plane's progress read answers it. */
-export type ReleaseProgress =
+/**
+ * Where an accepted build has got to, as the studio's follow routes answer it. `release` is what a
+ * published build became: the version, for **Build release**; the slot the worker bound it to, for
+ * Run (`POST /api/preview/follow/:buildId`).
+ */
+export type ReleaseProgress<T = { id: string; admission: string }> =
 	| { state: 'building'; buildId: string }
 	| { state: 'publishing'; buildId: string }
-	| { state: 'published'; buildId: string; release: { id: string; admission: string } }
+	| { state: 'published'; buildId: string; release: T }
 	| { state: 'failed'; buildId: string; detail: string };
 
 /** The waits before each read, the last repeating: a build refused at once is refused in seconds. */
@@ -21,14 +25,16 @@ export const RELEASE_FOLLOW_MS = 150 * 60_000;
 /** Reads in a row that may fail (the network, a 5xx, a 429) before the studio stops following. */
 export const RELEASE_READ_FAILURES = 10;
 
-export interface FollowReleaseOptions {
+export interface FollowReleaseOptions<T> {
 	/** One read of the build's progress; a refusal is an `ApiError`. */
-	read: () => Promise<ReleaseProgress>;
+	read: () => Promise<ReleaseProgress<T>>;
 	/** Told each time the build moves on, so the dialog can say where it is. */
 	onState?: (state: 'building' | 'publishing') => void;
 	now?: () => number;
 	sleep?: (ms: number) => Promise<void>;
 	followMs?: number;
+	/** Aborting it stops following before the next read: the build itself goes on, on the platform. */
+	signal?: AbortSignal;
 }
 
 /** A read worth trying again: the network, or a plane that is briefly down or busy. */
@@ -39,22 +45,23 @@ const transient = (e: unknown): boolean => !(e instanceof ApiError) || e.status 
  * build failed, with the refusal when a read is refused, and with a sentence of its own when the
  * build is not published within the bound or the plane cannot be read.
  */
-export async function followRelease(buildId: string, opts: FollowReleaseOptions): Promise<{ id: string; admission: string }> {
+export async function followRelease<T = { id: string; admission: string }>(buildId: string, opts: FollowReleaseOptions<T>): Promise<T> {
 	const now = opts.now ?? Date.now;
 	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 	const deadline = now() + (opts.followMs ?? RELEASE_FOLLOW_MS);
-	let seen: ReleaseProgress['state'] = 'building';
+	let seen: ReleaseProgress<T>['state'] = 'building';
 	let failures = 0;
 	opts.onState?.('building');
 	for (let read = 0; ; read++) {
 		await sleep(RELEASE_POLL_MS[Math.min(read, RELEASE_POLL_MS.length - 1)]!);
+		opts.signal?.throwIfAborted();
 		if (now() > deadline) {
 			throw new Error(
 				`build ${buildId} was not published within ${Math.round((opts.followMs ?? RELEASE_FOLLOW_MS) / 60_000)} minutes of being accepted; ` +
 					'the platform may still finish it, and the dashboard lists what it published',
 			);
 		}
-		let progress: ReleaseProgress;
+		let progress: ReleaseProgress<T>;
 		try {
 			progress = await opts.read();
 		} catch (e) {
