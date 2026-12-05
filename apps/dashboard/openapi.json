@@ -17956,6 +17956,29 @@
                             "detail"
                           ],
                           "additionalProperties": false
+                        },
+                        "deliveries": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "detail"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [

@@ -1,5 +1,12 @@
 # @substrat-run/contracts
 
+## 0.233.0
+
+### Minor Changes
+
+- afbf6a0: `substrat push` carries each import's declared receiver policy in the manifest's `importDelivery`, outside the permission registry, and `importDeliveryOfManifestJson` reads it back from a stored manifest.
+- 469e099: The directory answers a sending broker's `subscribers` (`ControlPlaneDO.relaySubscribers`): each install in the tenant that imports the type from the caller's app, with the receiver policy its running version declares. The router's supervisor entrypoint gains a `subscribers` method, held as `relay` is, so it answers nothing yet.
+
 ## 0.232.0
 
 ### Minor Changes

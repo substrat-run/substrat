@@ -92,6 +92,16 @@ describe('TraceSlideOver', () => {
     expect(text).toContain('The delivery broker\'s dataset setting is refused on this control plane: the dataset is already written by the router.');
   });
 
+  it('lists the lake’s delivery events as a source only when the plane answered for them', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue({ ...VIEW, sources: { ...VIEW.sources, deliveries: read } });
+    await act(async () => root.render(<TraceSlideOver teamId="team-a" traceId={TRACE} atMs={T0} onClose={vi.fn()} />));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect([...container.querySelectorAll('[data-source]')].map((e) => [e.getAttribute('data-source'), e.getAttribute('data-state')])).toEqual([
+      ['logs', 'read'], ['lake', 'unread'], ['broker', 'read'], ['deliveries', 'read'],
+    ]);
+    expect(container.textContent).toContain('mail');
+  });
+
   it('offers "Follow its trace" on a request whose line carries a trace id', async () => {
     const END = Date.now();
     vi.spyOn(api, 'appTenantLogs').mockResolvedValue([{
@@ -174,5 +184,30 @@ describe('trace helpers', () => {
     const old = traceCoverage({ ...VIEW, incomplete: true }, Date.parse(VIEW.since) + 7 * 86_400_000 + 1);
     expect(old.incompleteText).toContain('older than the 7 days request and app lines are kept');
     expect(traceCoverage({ ...VIEW, incomplete: true }, NOW).incompleteText).toContain('than one read takes; the list is its first part');
+  });
+
+  it('says the lake’s delivery events apart: listed only when present, an empty read unlike an unread one', () => {
+    const NOW = T0 + 60_000;
+    const line = (view: TraceView) => traceCoverage(view, NOW).sources.find((s) => s.key === 'deliveries');
+    const noDelivery = VIEW.hops.filter((h) => h.kind !== 'delivery');
+    // An answer from before the source: nothing listed for it, the panel as it was.
+    expect(traceCoverage(VIEW, NOW).sources.map((s) => s.key)).toEqual(['logs', 'lake', 'broker']);
+    // Read, with a delivery hop on the list: read, and nothing claimed about what it found.
+    expect(line({ ...VIEW, sources: { ...VIEW.sources, deliveries: read } })).toMatchObject({ read: true, text: 'read' });
+    // Read, and no delivery hop at all: it found none, which is said not to prove arrival.
+    expect(line({ ...VIEW, hops: noDelivery, sources: { ...VIEW.sources, deliveries: read } })).toMatchObject({
+      read: true,
+      text: expect.stringContaining('no retry, dead letter or pause recorded'),
+    });
+    expect(line({ ...VIEW, hops: noDelivery, sources: { ...VIEW.sources, deliveries: read } })!.text).toContain('no evidence that its messages arrived');
+    // A cut list may have dropped a delivery hop past the cut, so it claims nothing either.
+    expect(line({ ...VIEW, hops: noDelivery, incomplete: true, sources: { ...VIEW.sources, deliveries: read } })).toMatchObject({ read: true, text: 'read' });
+    // Not read: what the list lacks, never the empty-read sentence.
+    for (const [state, text] of [['failed', 'could not be read (the lake timed out)'], ['not-configured', 'not recorded on this platform yet']] as const) {
+      const unread = line({ ...VIEW, hops: noDelivery, sources: { ...VIEW.sources, deliveries: { state, detail: state === 'failed' ? 'the lake timed out' : null } } })!;
+      expect(unread).toMatchObject({ read: false, text, gives: 'the broker’s retries, dead letters and pauses kept in the lake' });
+    }
+    const all = { ...VIEW, sources: { logs: read, lake: read, broker: read, deliveries: read } };
+    expect(traceCoverage(all, NOW).summary).toBe('Read from all four sources.');
   });
 });
