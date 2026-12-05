@@ -15,10 +15,16 @@ import {
   SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
+  SCOPE_TYPE_RECORD_ROLE,
   scopeTypesContractSuite,
 } from '@substrat-run/contract-tests';
 import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
+
+const ownerRoles = [
+  { key: SCOPE_TYPE_CLINIC_ROLE, permissions: [permissionKey.parse('perm:scope-type')], source: 'vertical' as const },
+  { key: SCOPE_TYPE_RECORD_ROLE, permissions: [permissionKey.parse('scope-type:read-note')], source: 'vertical' as const },
+];
 
 scopeTypesContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
@@ -59,13 +65,16 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     if (scope === env.SCOPE_TYPES_SCOPE) for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
     return host;
   };
-  const provision = (s: ScopeId, scopeType?: string, scope = env.SCOPE_TYPES_SCOPE) =>
-    hostFor(scope).provisionScopeLocal({
+  const provision = (s: ScopeId, scopeType?: string, opts: {
+    scope?: typeof env.SCOPE_TYPES_SCOPE;
+    ownerRoleKey?: string;
+  } = {}) =>
+    hostFor(opts.scope).provisionScopeLocal({
       tenantId: t,
       scopeId: s,
       owner,
-      roles: [{ key: SCOPE_TYPE_CLINIC_ROLE, permissions: [permissionKey.parse('perm:scope-type')], source: 'vertical' }],
-      ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE,
+      roles: ownerRoles,
+      ownerRoleKey: opts.ownerRoleKey ?? (scopeType === 'record' ? SCOPE_TYPE_RECORD_ROLE : SCOPE_TYPE_CLINIC_ROLE),
       ...(scopeType === undefined ? {} : { scopeType }),
     });
   const tablesOf = async (s: ScopeId) =>
@@ -79,7 +88,7 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     await expect((await scope(s)).invoke('scope-type/note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
     await expect((await scope(s)).invoke('scope-type/book', { id: 'b1' })).rejects.toMatchObject({ code: 'not_found' });
     // A reconcile names no type and keeps the one held; naming another is refused.
-    await expect(provision(s)).resolves.not.toHaveProperty('scopeType');
+    await expect(provision(s, undefined, { ownerRoleKey: SCOPE_TYPE_RECORD_ROLE })).resolves.not.toHaveProperty('scopeType');
     await expect(provision(s, 'home')).rejects.toMatchObject({ code: 'conflict' });
     await expect((await scope(s)).invoke('scope-type/note', { id: 'n2' })).resolves.toEqual({ id: 'n2' });
   });
@@ -108,10 +117,36 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     });
   });
 
+  it('provisions the scope type and skips an owner role that belongs to another type', async () => {
+    const s = scopeId.parse(ulid());
+    await expect(provision(s, 'record', { ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE })).resolves.toMatchObject({ scopeType: 'record' });
+    expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(false);
+    expect(await tablesOf(s)).toEqual(['st_note']);
+    await provision(s, 'record');
+    expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(true);
+  });
+
+  it('reconciles projections and keeps the existing seat when the default owner role belongs to another type', async () => {
+    const s = scopeId.parse(ulid());
+    const candidate = principalId.parse(ulid());
+    await provision(s, 'record');
+    await hostFor().provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner: candidate,
+      roles: ownerRoles,
+      ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE,
+      identityLinks: [{ provider: 'test', externalId: 'owner-signed-in', principal: owner }],
+    });
+    await expect(hostFor().resolveIdentityLocal(t, s, 'test', 'owner-signed-in')).resolves.toMatchObject({ principal: owner });
+    expect(await hostFor().hasScopeRoleLocal(t, s, candidate)).toBe(false);
+    expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(true);
+  });
+
   it('on a class that declares no types, provisions as before and refuses any type but home', async () => {
     const s = scopeId.parse(ulid());
-    await expect(provision(s, 'record', env.SCOPE)).rejects.toMatchObject({ code: 'validation_failed' });
-    await expect(provision(s, undefined, env.SCOPE)).resolves.not.toHaveProperty('scopeType');
+    await expect(provision(s, 'record', { scope: env.SCOPE })).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(provision(s, undefined, { scope: env.SCOPE })).resolves.not.toHaveProperty('scopeType');
   });
 });
 
@@ -125,13 +160,18 @@ describe('a child through a CP-less provision (#2995)', () => {
     for (const mod of SCOPE_TYPE_MODULES) h.registerModule(mod);
     return h;
   };
-  const provision = (s: ScopeId, scopeType?: string, parentScopeId?: ScopeId) =>
+  const provision = (
+    s: ScopeId,
+    scopeType?: string,
+    parentScopeId?: ScopeId,
+    ownerRoleKey = scopeType === 'record' ? SCOPE_TYPE_RECORD_ROLE : SCOPE_TYPE_CLINIC_ROLE,
+  ) =>
     host().provisionScopeLocal({
       tenantId: t,
       scopeId: s,
       owner,
-      roles: [{ key: SCOPE_TYPE_CLINIC_ROLE, permissions: [permissionKey.parse('perm:scope-type')], source: 'vertical' }],
-      ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE,
+      roles: ownerRoles,
+      ownerRoleKey,
       ...(scopeType === undefined ? {} : { scopeType }),
       ...(parentScopeId === undefined ? {} : { parentScopeId }),
     });
@@ -152,8 +192,8 @@ describe('a child through a CP-less provision (#2995)', () => {
     // The link is fixed: restated or named by none it stays, another is refused, and a scope
     // provisioned without one is never given one.
     await expect(provision(child, 'record', parent)).resolves.toMatchObject({ parentScopeId: parent });
-    await expect(provision(child)).resolves.not.toHaveProperty('parentScopeId');
-    await expect(provision(child, undefined, sibling)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(provision(child, undefined, undefined, SCOPE_TYPE_RECORD_ROLE)).resolves.not.toHaveProperty('parentScopeId');
+    await expect(provision(child, undefined, sibling, SCOPE_TYPE_RECORD_ROLE)).rejects.toMatchObject({ code: 'conflict' });
     await expect(provision(parent, undefined, sibling)).rejects.toMatchObject({ code: 'conflict' });
     await expect((await door(parent, child)).invoke('scope-type/note', { id: 'n2' })).resolves.toEqual({ id: 'n2' });
   });
