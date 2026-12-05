@@ -122,6 +122,16 @@ describe('the tool list is derived, not declared', () => {
     expect(tools.find((t) => t.operation === 'todo/create-list')?.annotations.readOnlyHint).toBe(false);
   });
 
+  it('adds what a write declares, and nothing that would make it look safer than its method', () => {
+    const hints = (method: 'GET' | 'POST' | 'DELETE', mcp: object) =>
+      mcpToolsOf({ 'todo/op': { http: { method, path: '/op' }, mcp } })[0]?.annotations;
+    // A POST that archives asks first, and saying it again changes nothing.
+    expect(hints('POST', { destructive: true, idempotent: true })).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: true });
+    // What `defineOperations` refuses changes nothing here either: a GET stays a read, a DELETE destructive.
+    expect(hints('GET', { destructive: true, idempotent: false })).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(hints('DELETE', { destructive: false })?.destructiveHint).toBe(true);
+  });
+
   /**
    * The failure this prevents is silent: an agent pulls one page, sees no way to ask
    * for another, and reports the first 20 rows as the whole table.
@@ -146,6 +156,30 @@ describe('the handshake', () => {
     const { body } = await rpc(app, 'initialize', { protocolVersion: '2025-03-26' });
     expect(body.result.protocolVersion).toBe('2025-03-26');
     expect(body.result.capabilities.tools).toBeDefined();
+    // None given, none said: the key is absent rather than empty.
+    expect(body.result).not.toHaveProperty('instructions');
+  });
+
+  it('answers with the instructions it is given, resolved per request and only for a handshake', async () => {
+    const instructions = vi.fn(async (c: { req: { header(name: string): string | undefined } }) => `Work with ${c.req.header('x-who')}.`);
+    const app = new Hono();
+    mountOperations(app, operations, async () => ({ invoke: async () => ({ ok: true }) }) as any, {
+      mcp: { instructions, code: { instructions: 'Search before you call.' } },
+    });
+    const send = async (path: string, method: string) =>
+      (await (
+        await app.request(path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-who': 'one customer at a time' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }),
+        })
+      ).json()) as any;
+    expect((await send('/api/mcp', 'initialize')).result.instructions).toBe('Work with one customer at a time.');
+    await send('/api/mcp', 'tools/list');
+    expect(instructions).toHaveBeenCalledTimes(1);
+    // The code-mode endpoint lists other tools, so it says its own.
+    expect((await send('/api/mcp/code', 'initialize')).result.instructions).toBe('Search before you call.');
+    expect(instructions).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to its own latest rather than echoing a revision it does not speak', async () => {

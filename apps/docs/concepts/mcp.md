@@ -86,7 +86,9 @@ route. `vertical-auth` answers the read-only `/api/auth/mcp-authorization-server
 request from the same configuration as normal sign-in. The lookup stays inside the
 app and resolves per request, so one serving script can answer for many scopes and
 issuers. No per-vertical MCP wiring or manual client ID is needed with the team Auth
-Server, which supports anonymous dynamic client registration.
+Server, which supports anonymous dynamic client registration. Locally the dev issuer does the
+same, so `claude mcp add --transport http app http://localhost:<port>/api/mcp` signs in with
+its picker.
 
 Custom auth implementations can explicitly supply
 `mcp.protectedResource.authorizationServers`. An auth implementation without the
@@ -324,6 +326,26 @@ selection needs *when would I reach for this*. Say more only where the differenc
 A new vertical writes neither of these. The third thing `mcp` can say is which output fields
 are [images](#answering-with-a-picture).
 
+The last is what a write does that its method cannot say. Each tool carries hints a client
+reads to decide whether to ask before running it, and they come from the method: a `GET` is
+read-only, a `DELETE` is destructive, a `PUT` or `DELETE` can be repeated. A `POST` that
+cancels, empties or archives something therefore reads as harmless, and a client runs it
+without asking. Say what it does:
+
+```ts
+'todo/archive-list': {
+  summary: 'File a list away',
+  http: { method: 'POST', path: '/lists/{listId}/archive' },
+  mcp: { destructive: true, idempotent: true },   // ask first; a second call changes nothing more
+}
+```
+
+Both describe a write, so a `GET` declares neither, and `destructive: false` on a `DELETE` is
+refused: it would take away the confirmation the method earns. Read-only is the method's
+alone, so no declaration can make a write look like a read. `defineOperations` refuses these
+when the module loads, and `defineEngineRoutes` when a vertical binds an engine's operation to
+a method.
+
 ## Answering with a picture
 
 A tool that renders something, such as a drawing of a diagram, can answer with MCP image
@@ -485,6 +507,24 @@ mountOperations(app, myOperations, resolveStub, {
 
 The server name defaults to the module prefix your operations share (`ticket0/get-desk`,
 `ticket0/list-agents` ⇒ `ticket0`), so it cannot drift from what the tools are called.
+
+### Telling a client how the tools go together
+
+A tool description says what one tool is for. How they are meant to be used together — work
+on one record at a time, read before writing, confirm before deleting — belongs to the
+whole server, and the handshake has a field for it, `instructions`, which a client such as
+Claude reads as guidance for the session:
+
+```ts
+mountOperations(app, myOperations, resolveStub, {
+  mcp: { instructions: 'Work on one list at a time. Read it before you change it. Confirm before you delete.' },
+});
+```
+
+The text is sent as given and the platform reads none of it. A function is resolved per
+request, after the caller is, and only for a request that carries the handshake, so a hosted
+install can answer with its own text. The code-mode endpoint lists other tools, so it takes
+its own, `mcp.code.instructions`.
 
 ## What the endpoint speaks
 
