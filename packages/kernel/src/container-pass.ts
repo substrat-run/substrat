@@ -449,7 +449,7 @@ export function localContainerPasses(options: {
           if (!outside) throw new Error(`a local pass of '${launch.ticket.job}' reaches only its door, not ${hostOf(input)}`);
           return outside(input, init);
         }
-        return responseOf(await serveContainerPassDoor(doorRequestOf(input, init), door));
+        return responseOf(await serveContainerPassDoor(await doorRequestOf(input, init), door));
       };
       const run = job
         .entry({ door: `http://${CONTAINER_PASS_DOOR_HOST}`, fetch: doorFetch })
@@ -471,9 +471,9 @@ export function localContainerPasses(options: {
   };
 }
 
-function doorRequestOf(input: string, init: ConnectorRequestInit | undefined): PassDoorRequest {
+async function doorRequestOf(input: string, init: ConnectorRequestInit | undefined): Promise<PassDoorRequest> {
   const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
-  const raw = init?.body;
+  const raw = await sizedBodyOf(init?.body);
   const sized = isSizedByteStream(raw) ? raw : undefined;
   if (sized && headers['content-length'] === undefined) headers['content-length'] = String(sized.length);
   return {
@@ -510,6 +510,38 @@ function responseOf(reply: PassDoorReply): ConnectorResponse {
     body: body === null ? null : typeof body === 'string' ? bytesStream(new TextEncoder().encode(body)).stream : body.stream,
     headers: { get: (name: string) => reply.headers[name.toLowerCase()] ?? null },
   };
+}
+
+/**
+ * The body a pass's `fetch` handed the in-process door, with a plain stream made sized again. The
+ * pass SDK sends through `fetchLikeOf`, as a pass does hosted, which turns a `SizedByteStream` into
+ * the plain stream a runtime `fetch` takes, its length in `content-length` off workerd and on the
+ * wire alone on it. In process there is no wire, so the stream is read whole: the door then sees
+ * the body and the length it would have been sent.
+ */
+async function sizedBodyOf(body: unknown): Promise<ConnectorRequestInit['body']> {
+  if (typeof (body as { getReader?: unknown } | null | undefined)?.getReader !== 'function') return body as ConnectorRequestInit['body'];
+  const reader = (body as ByteStream).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytesStream(bytes);
 }
 
 /** A sized stream's bytes, read whole; for the in-process runner's buffered reads, held to its declared length. */

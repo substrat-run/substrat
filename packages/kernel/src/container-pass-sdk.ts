@@ -114,9 +114,8 @@ export function containerPass<Payload = unknown, Cursor = unknown>(handler: Cont
     // `SizedByteStream`: given one it sends `"[object Object]"` under the file's `content-length`, and
     // Node fails every `files.put` with `TypeError: fetch failed`. `fetchLikeOf` makes it a request.
     const envFetch = env.fetch ? fetchLikeOf(env.fetch) : globalFetch;
-    const doorFetch = envFetch;
     const door = async (path: string, init?: Parameters<FetchLike>[1]): Promise<ConnectorResponse> => {
-      const res = await doorFetch(`${env.door}${path}`, init);
+      const res = await envFetch(`${env.door}${path}`, init);
       if (res.status === 409) throw new LeaseLostError();
       if (!res.ok) throw new Error(`door ${path} answered ${res.status}: ${await res.text()}`);
       return res;
