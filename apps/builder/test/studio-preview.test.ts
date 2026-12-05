@@ -298,7 +298,7 @@ describe('a studio release that follows an accepted build (STUDIO_ASYNC_BUILD)',
 
 	it('is asked for by the release, Run, the production-data Run and both follows', () => {
 		const worker = readFileSync(new URL('../src/worker.ts', import.meta.url), 'utf8');
-		expect(worker.match(/\{ async: studioAsyncBuild\(c\.env\.STUDIO_ASYNC_BUILD\) \}/g)).toHaveLength(5);
+		expect(worker.match(/\{ async: studioAsyncBuild\(c\.env\.STUDIO_ASYNC_BUILD\)[ ,]/g)).toHaveLength(5);
 		expect(worker).toMatch(/releaseRevision\(cp, \{ \.\.\.project, revision: project\.baseRevision \}, team\.id, version, \{ async: studioAsyncBuild/);
 		expect(worker).toMatch(/runStudioPreview\(cp, project, team\.id, `0\.0\.0-studio\.\$\{ulid\(\)\.toLowerCase\(\)\}`, \{ async: studioAsyncBuild/);
 		expect(worker).toMatch(/runStudioDataPreview\(cp, person, project, team\.id, `0\.0\.0-studio\.\$\{ulid\(\)\.toLowerCase\(\)\}`, \{ async: studioAsyncBuild/);
