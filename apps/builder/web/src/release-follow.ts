@@ -10,7 +10,7 @@ import { ApiError } from './api.js';
 /**
  * Where an accepted build has got to, as the studio's follow routes answer it. `release` is what a
  * published build became: the version, for **Build release**; the slot the worker bound it to, for
- * Run (`GET /api/preview/follow/:buildId`).
+ * Run (`POST /api/preview/follow/:buildId`).
  */
 export type ReleaseProgress<T = { id: string; admission: string }> =
 	| { state: 'building'; buildId: string }
