@@ -132,9 +132,46 @@ export interface StoreDriverDeployAttestation {
   readonly registrationDigest: string;
 }
 
-/** How many `rebuildStoreDriver` rows the gate reads, newest first, before it stops looking. */
+/** How many audit rows of one kind the gate reads, newest first, before it stops looking. */
 export const STORE_DEPLOY_ATTESTATION_SCAN = 500;
 const ATTESTATION_PAGE = 100;
+
+type AdminRow = Awaited<ReturnType<HostAdmin['auditLog']>>[number];
+
+/**
+ * The first row, newest first, that `match` accepts, reading at most `max` rows of `action`, and
+ * stopping early once `stop` says the rest are too old. A log that cannot be read refuses (503).
+ */
+async function newestAdminRow<T>(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  action: AdminRow['action'] | AdminRow['action'][];
+  max: number;
+  unreadable: string;
+  match: (entry: AdminRow) => T | undefined;
+  stop?: (entry: AdminRow) => boolean;
+}): Promise<T | undefined> {
+  let read = 0;
+  let cursor: string | undefined;
+  while (read < input.max) {
+    const limit = Math.min(ATTESTATION_PAGE, input.max - read);
+    let page: AdminRow[];
+    try {
+      page = await input.admin.auditLog(input.actor, { action: input.action, order: 'desc', limit, ...(cursor ? { cursor } : {}) });
+    } catch {
+      throw new ControlPlaneError(503, input.unreadable);
+    }
+    for (const entry of page) {
+      if (input.stop?.(entry)) return undefined;
+      const found = input.match(entry);
+      if (found !== undefined) return found;
+    }
+    read += page.length;
+    if (page.length < limit) break;
+    cursor = page.at(-1)!.id;
+  }
+  return undefined;
+}
 
 /**
  * The newest attestation, under this registration, that the deploy registering the driver has
@@ -143,41 +180,101 @@ const ATTESTATION_PAGE = 100;
  * registers the driver, and only to a person's staff sign-in, so "no control-plane deploy is rolling
  * out" said there means the registering deploy has finished. A row counts only when it names this
  * registration's digest, so an attestation made under another isolation basis, or by a control
- * plane that recorded none, does not. The read is bounded ({@link STORE_DEPLOY_ATTESTATION_SCAN}
- * rows, newest first), so a fresh attestation is always found; a log that cannot be read refuses
- * (503), never counts as attested.
+ * plane that recorded none, does not. With `newerThan`, an audit row id, only a row written after it
+ * counts. The read is bounded ({@link STORE_DEPLOY_ATTESTATION_SCAN} rows, newest first), so a fresh
+ * attestation is always found; a log that cannot be read refuses (503), never counts as attested.
  */
 export async function findStoreDriverDeployAttestation(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   registration: StoreDriverRegistration;
+  newerThan?: string;
   /** For a test: fewer rows than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
   scan?: number;
 }): Promise<StoreDriverDeployAttestation | undefined> {
-  const { admin, actor, registration } = input;
+  const { registration, newerThan } = input;
   const registrationDigest = await storeDriverRegistrationDigest(registration);
-  const max = input.scan ?? STORE_DEPLOY_ATTESTATION_SCAN;
-  let read = 0;
-  let cursor: string | undefined;
-  while (read < max) {
-    const limit = Math.min(ATTESTATION_PAGE, max - read);
-    let page: Awaited<ReturnType<HostAdmin['auditLog']>>;
-    try {
-      page = await admin.auditLog(actor, { action: 'rebuildStoreDriver', order: 'desc', limit, ...(cursor ? { cursor } : {}) });
-    } catch {
-      throw new ControlPlaneError(503, `the attestations for scope store driver '${registration.driver}' could not be read; try again shortly`);
-    }
-    for (const entry of page) {
+  return newestAdminRow({
+    admin: input.admin,
+    actor: input.actor,
+    action: 'rebuildStoreDriver',
+    max: input.scan ?? STORE_DEPLOY_ATTESTATION_SCAN,
+    unreadable: `the attestations for scope store driver '${registration.driver}' could not be read; try again shortly`,
+    // Audit ids are ULIDs one writer mints in order, so a row at or before `newerThan` is not newer.
+    ...(newerThan === undefined ? {} : { stop: (entry: AdminRow) => entry.id <= newerThan }),
+    match: (entry) => {
       const after = entry.after as { driver?: unknown; deployFinished?: unknown; registrationDigest?: unknown } | null;
-      if (after?.driver === registration.driver && after.deployFinished === true && after.registrationDigest === registrationDigest) {
-        return { actor: entry.actor, at: entry.at, registrationDigest };
-      }
-    }
-    read += page.length;
-    if (page.length < limit) break;
-    cursor = page.at(-1)!.id;
+      return after?.driver === registration.driver && after.deployFinished === true && after.registrationDigest === registrationDigest
+        ? { actor: entry.actor, at: entry.at, registrationDigest }
+        : undefined;
+    },
+  });
+}
+
+/**
+ * The audit row on which rollout `seq` of `driver` ended good, and the registration digest it was
+ * moved under (null for a row from a control plane that recorded none). Undefined when it is not
+ * among the newest {@link STORE_DEPLOY_ATTESTATION_SCAN} rollout rows.
+ */
+async function goodRolloutRow(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  driver: string;
+  seq: number;
+  scan?: number;
+}): Promise<{ id: string; registrationDigest: string | null } | undefined> {
+  return newestAdminRow({
+    admin: input.admin,
+    actor: input.actor,
+    action: ['rollOutStoreDriver', 'rollBackStoreDriver'],
+    max: input.scan ?? STORE_DEPLOY_ATTESTATION_SCAN,
+    unreadable: `the rollouts of scope store driver '${input.driver}' could not be read; try again shortly`,
+    match: (entry) => {
+      const after = entry.after as { driver?: unknown; seq?: unknown; state?: unknown; registrationDigest?: unknown } | null;
+      if (after?.driver !== input.driver || after.seq !== input.seq || after.state !== 'good') return undefined;
+      return { id: entry.id, registrationDigest: typeof after.registrationDigest === 'string' ? after.registrationDigest : null };
+    },
+  });
+}
+
+/**
+ * The first-rollout attestation gate, with its re-arm (approval RFC §5 step 5). A rollout is judged
+ * when no rollout of the driver has ended good, or when the newest one that did was moved under
+ * another registration digest, or under none, or cannot be found within the bound. A rollback never
+ * makes a rollout unjudged: only a good rollout's digest is compared, so a rollback served after a
+ * deploy changed the basis does not stand in for the attestation. A judged rollout needs an
+ * attestation under this registration, written after that good rollout when there is one, so an
+ * attestation from an earlier time under the same basis does not count again. Refuses 409.
+ */
+async function assertStoreDriverDeployAttested(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  registration: StoreDriverRegistration;
+  registrationDigest: string;
+  rollouts: readonly StoreDriverRolloutRecord[];
+  scan?: number;
+}): Promise<void> {
+  const { registration } = input;
+  const driver = registration.driver;
+  const scan = input.scan === undefined ? {} : { scan: input.scan };
+  const lastGood = [...input.rollouts].reverse().find((r) => r.action === 'rollout' && r.state === 'good');
+  let newerThan: string | undefined;
+  let why = `the first rollout of '${driver}'`;
+  if (lastGood) {
+    const row = await goodRolloutRow({ admin: input.admin, actor: input.actor, driver, seq: lastGood.seq, ...scan });
+    if (row?.registrationDigest === input.registrationDigest) return;
+    // Not found within the bound: judged, with no lower bound on the attestation but a fresh one.
+    newerThan = row?.id;
+    why = `a rollout of '${driver}' after a control-plane deploy changed which of its releases it admits`;
   }
-  return undefined;
+  const attested = await findStoreDriverDeployAttestation({ admin: input.admin, actor: input.actor, registration, ...(newerThan === undefined ? {} : { newerThan }), ...scan });
+  if (!attested) {
+    throw new ControlPlaneError(
+      409,
+      `${why} waits for a person to attest that the control-plane deploy registering it has finished: ` +
+        `once no deploy is rolling out, run \`substrat store-driver rebuild --driver ${driver} --deploy-finished\`, then post the rollout again`,
+    );
+  }
 }
 
 export interface StoreDriverRevokeResult {
@@ -642,6 +739,9 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
   const { admin, actor, registration, sha256 } = deps;
   const driver = registration.driver;
   const holder = ulid();
+  // Written on every rollout's audit rows, whether or not the gate is on, so turning it on later
+  // can tell which registration the current release was moved under.
+  const registrationDigest = await storeDriverRegistrationDigest(registration);
   if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: ROLLOUT_HOLD_TTL_MS }))) {
     throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or a vertical declaring it is being pushed; try again shortly`);
   }
@@ -654,23 +754,18 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
     if (!approved) {
       throw new ControlPlaneError(422, `release ${sha256} of '${driver}' has no live approval; a person approves it first`);
     }
-    const { current } = await admin.storeDriverState(actor, driver);
-    // Judged under the hold, so a first rollout another request made good before it is seen. A
-    // rollback has a current release by definition, so only a rollout can be a first.
-    if (deps.deployAttestation === 'enforce' && deps.action === 'rollout' && !current) {
-      const attested = await findStoreDriverDeployAttestation({
+    const { current, rollouts } = await admin.storeDriverState(actor, driver);
+    // Judged under the hold, so a rollout another request made good before it is seen. A rollback
+    // is not judged: it is the way back, and an owner question (approval RFC §5 step 5).
+    if (deps.deployAttestation === 'enforce' && deps.action === 'rollout') {
+      await assertStoreDriverDeployAttested({
         admin,
         actor,
         registration,
+        registrationDigest,
+        rollouts,
         ...(deps.attestationScan === undefined ? {} : { scan: deps.attestationScan }),
       });
-      if (!attested) {
-        throw new ControlPlaneError(
-          409,
-          `the first rollout of '${driver}' waits for a person to attest that the control-plane deploy registering it has finished: ` +
-            `once no deploy is rolling out, run \`substrat store-driver rebuild --driver ${driver} --deploy-finished\`, then post the rollout again`,
-        );
-      }
     }
     if (current && current.sha256 !== sha256) {
       const leaving = approvalFactsOf(approvals, current.sha256);
@@ -692,9 +787,9 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
         `driver '${driver}' cannot be rolled out: ${page.unreadable.join(', ')} ha${page.unreadable.length === 1 ? 's a version' : 've versions'} whose stores cannot be named`,
       );
     }
-    const row = await admin.beginStoreDriverRollout(actor, { driver, sha256, action: deps.action, holder });
+    const row = await admin.beginStoreDriverRollout(actor, { driver, sha256, action: deps.action, holder, registrationDigest });
     const end = (state: 'good' | 'failed' | 'diverged', detail: string | null) =>
-      admin.finishStoreDriverRollout(actor, { driver, seq: row.seq, holder, state, detail });
+      admin.finishStoreDriverRollout(actor, { driver, seq: row.seq, holder, state, detail, registrationDigest });
     const renew = async () => {
       const held = await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: ROLLOUT_HOLD_TTL_MS, renew: true, rolloutSeq: row.seq });
       if (!held) throw new HoldLost(driver);
@@ -739,6 +834,7 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
         state: 'paused',
         detail: `this request walked ${reached.length} and moved ${moved.length}; ${remaining} vertical(s) not walked yet: post the same ${deps.action} again`,
         walked: reached,
+        registrationDigest,
       });
       return { rollout, moved, complete: false, remaining };
     }

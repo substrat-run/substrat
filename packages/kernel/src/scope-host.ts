@@ -3580,15 +3580,17 @@ export interface HostAdmin {
   /**
    * Begin a rollout (or a rollback) of a stored release, as the driver's exclusive holder; refused
    * (`conflict`) otherwise. A rollback must name `storeDriverState`'s `rollbackTarget`. Audited
-   * under `rollOutStoreDriver` / `rollBackStoreDriver`.
+   * under `rollOutStoreDriver` / `rollBackStoreDriver`. `registrationDigest`, the digest of the
+   * driver's registration the control plane moving it holds, is written on the audit row beside the
+   * record and nowhere else: the first-rollout gate re-arms when it changes (approval RFC §5 step 5).
    */
   beginStoreDriverRollout(
     actor: PlatformActorId,
-    input: { driver: string; sha256: string; action: StoreDriverRolloutAction; holder: string },
+    input: { driver: string; sha256: string; action: StoreDriverRolloutAction; holder: string; registrationDigest?: string },
   ): Promise<StoreDriverRolloutRecord>;
   /**
    * End a rollout as its exclusive holder; a `good` end makes its release current. Audited as its
-   * begin. A `paused` end records `walked`, what its request walked, in the attempt's ledger, in
+   * begin, `registrationDigest` included. A `paused` end records `walked`, what its request walked, in the attempt's ledger, in
    * the same transaction (#2312); any other end drops the ledger, and `walked` with it is refused.
    */
   finishStoreDriverRollout(
@@ -3600,6 +3602,7 @@ export interface HostAdmin {
       state: Exclude<StoreDriverRolloutState, 'rolling'>;
       detail: string | null;
       walked?: readonly StoreDriverRolloutTarget[];
+      registrationDigest?: string;
     },
   ): Promise<StoreDriverRolloutRecord>;
   /** The platform's rebuild of every script of a driver (#2309), or undefined before its first. */

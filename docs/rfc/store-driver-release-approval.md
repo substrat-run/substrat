@@ -399,8 +399,12 @@ this plan would be revisited.
    registering deploy has finished. Until the switch is on, the first approval and rollout wait by
    hand)*: during the overlap the older version answers 403 "is not registered", which fails closed
    but fails pushes it serves. Later deploys do not re-arm the gate unless they change which
-   releases a version admits *(not built: the gate judges only a driver's first rollout, so a basis
-   changed after it does not re-arm it)*.
+   releases a version admits *(built behind the same switch: every rollout's and rollback's audit
+   rows record the registration digest they were moved under, and a rollout is judged again when
+   the newest rollout that ended good was moved under another digest, or cannot be found among the
+   newest rows; it then needs an attestation written after that rollout, so one from an earlier
+   time under the same basis does not count again. A rollback is not judged, and does not stand in
+   for an attestation. Whether a basis change should hold a rollback too is an owner question)*.
 
 **Hazards for the runbook.**
 

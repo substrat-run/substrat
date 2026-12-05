@@ -13661,22 +13661,22 @@ export class SqliteScopeHost implements ScopeHost {
       releaseStoreDriverHold: async (_actor, input) => {
         releaseStoreDriverHoldIn(switchSqlOf(this.directory), input);
       },
-      beginStoreDriverRollout: async (actor, input) => {
+      beginStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
         let row!: ReturnType<typeof beginStoreDriverRolloutIn>;
         this.directoryWriteAndAudit(() => {
           row = beginStoreDriverRolloutIn(switchSqlOf(this.directory), { ...input, actor, at, nowMs: Date.parse(at) });
           return true;
-        }, () => this.recordAdmin(actor, input.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, row, at));
+        }, () => this.recordAdmin(actor, input.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, registrationDigest === undefined ? row : { ...row, registrationDigest }, at));
         return row;
       },
-      finishStoreDriverRollout: async (actor, input) => {
+      finishStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
         let row!: ReturnType<typeof finishStoreDriverRolloutIn>;
         this.directoryWriteAndAudit(() => {
           row = finishStoreDriverRolloutIn(switchSqlOf(this.directory), { ...input, at, nowMs: Date.parse(at) });
           return true;
-        }, () => this.recordAdmin(actor, row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, row, at));
+        }, () => this.recordAdmin(actor, row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, registrationDigest === undefined ? row : { ...row, registrationDigest }, at));
         return row;
       },
       storeDriverRebuild: async (actor, driver) => {
