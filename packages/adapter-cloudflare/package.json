@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/adapter-cloudflare",
-  "version": "0.238.0",
+  "version": "0.241.0",
   "description": "Cloudflare Durable-Object scope host (D-14): DO-per-scope, real kernel semantics on Workers",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -36,12 +36,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "vitest run && vitest run -c vitest.supplied-sweeper.config.ts && vitest run -c vitest.scope-facets.config.ts && vitest run -c vitest.broker-facets.config.ts",
+    "test": "vitest run && vitest run -c vitest.supplied-sweeper.config.ts && vitest run -c vitest.scope-facets.config.ts && vitest run -c vitest.broker-facets.config.ts && vitest run -c vitest.egress-gate.config.ts && vitest run -c vitest.store-entry.config.ts",
     "test:contract-hosts": "vitest run test/contract-hosts.test.ts",
     "test:contract-switch": "vitest run test/contract-switch.test.ts",
     "test:contract-data": "vitest run test/contract-data.test.ts",
     "test:rest-1": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=1/2",
-    "test:rest-2": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=2/2 && vitest run -c vitest.supplied-sweeper.config.ts && vitest run -c vitest.scope-facets.config.ts && vitest run -c vitest.broker-facets.config.ts",
+    "test:rest-2": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=2/2 && vitest run -c vitest.supplied-sweeper.config.ts && vitest run -c vitest.scope-facets.config.ts && vitest run -c vitest.broker-facets.config.ts && vitest run -c vitest.egress-gate.config.ts && vitest run -c vitest.store-entry.config.ts",
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "dependencies": {
@@ -56,6 +56,7 @@
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/control-plane-api": "workspace:^",
+    "@substrat-run/model-emit": "workspace:^",
     "@substrat-run/vertical-auth": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "hono": "catalog:",

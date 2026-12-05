@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { handleSupervisorRelay } from './supervisor-relay.js';
+import { handleSupervisorRelay, handleSupervisorSubscribers, type SupervisorSubscribersOutcome } from './supervisor-relay.js';
 import type { BrokerRelayOutcome, Env } from './worker.js';
 
 /**
@@ -12,5 +12,10 @@ import type { BrokerRelayOutcome, Env } from './worker.js';
 export class SupervisorRelayCalls extends WorkerEntrypoint<Env> {
   relay(sender: unknown, handoff: unknown): Promise<BrokerRelayOutcome> {
     return handleSupervisorRelay(this.env, this.ctx.props, sender, handoff, 'held', this.ctx);
+  }
+
+  /** Which apps of the tenant subscribe to one type from the calling app, each with its declared receiver policy (K-74). Held as `relay` is. */
+  subscribers(sender: unknown, query: unknown): Promise<SupervisorSubscribersOutcome> {
+    return handleSupervisorSubscribers(this.env, this.ctx.props, sender, query, 'held');
   }
 }

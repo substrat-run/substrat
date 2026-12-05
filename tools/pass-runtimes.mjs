@@ -10,6 +10,10 @@
  * `PASS_RUNTIME_IMAGES` entries to pin in `packages/control-plane-api/src/pass-runtimes.ts`; a push
  * to a second account yields the same digest, which is why only `<repository>@<digest>` is pinned.
  * Needs Docker, and for `--push` a wrangler that is signed in to the account.
+ *
+ * A push does not prepare the image for the Containers runtime, and no container of an unprepared
+ * image starts. The uploader prepares every pinned image before each upload that carries the pass
+ * box (`POST /containers/image-preparations`, #3995), so a new pin needs nothing more here.
  */
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';

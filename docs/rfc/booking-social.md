@@ -123,13 +123,13 @@ eventually consistent outside it.** The CQRS split lands on the locking boundary
 **Player and group DOs are plain DOs, not Substrat scopes.** Running millions of
 consumers as full kernel-managed scopes would balloon the directory (specified to
 inventory *tenants*, [kernel-design.md §3.2](../architecture/kernel-design.md)) and burden each with
-migrations/provisioning it doesn't need. The player DO is keyed by the authhero
+migrations/provisioning it doesn't need. The player DO is keyed by the issuer
 `sub` (§5). A "small group" is a player-tier coordination object (its own DO),
 **independent of any club** — it can book at any club.
 
-## 5. Identity (authhero)
+## 5. Identity (OIDC)
 
-- **One global authhero pool for players** — one identity across all clubs. This is
+- **One global OIDC pool for players** — one identity across all clubs. This is
   the *global* `(provider, externalId)` keying, which is what players *want*, and is
   distinct from the per-tenant white-label **staff** pools ([kernel-design.md §4.3](../architecture/kernel-design.md)).
   (Note: the design intends `(tenantId, provider, externalId)` keying for per-tenant
@@ -159,7 +159,7 @@ migrations/provisioning it doesn't need. The player DO is keyed by the authhero
 A match/open-game carries a **capacity-bounded, expiring join link** — a bearer
 capability. Posting it to WhatsApp uses the group's existing social graph as the
 discovery layer; the link *is* the authorization (up to capacity). It doubles as the
-**onboarding on-ramp**: tap → authhero signup/login → joined, then playing seeds the
+**onboarding on-ramp**: tap → issuer signup/login → joined, then playing seeds the
 connection graph. Discipline: capacity-bound, expire, revocable.
 
 ## 6. Why the social graph stays out of the kernel

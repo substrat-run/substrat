@@ -1,5 +1,53 @@
 # @substrat-run/demo-hr
 
+## 0.8.20
+
+### Patch Changes
+
+- Updated dependencies [dc779dc]
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [de4e1b6]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [227a670]
+- Updated dependencies [b317e75]
+- Updated dependencies [7c081e4]
+- Updated dependencies [fe47c84]
+  - @substrat-run/adapter-cloudflare@0.241.0
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/vertical-host@0.241.0
+  - @substrat-run/kernel@0.241.0
+  - @substrat-run/adapter-sqlite@0.241.0
+
+## 0.8.19
+
+### Patch Changes
+
+- Updated dependencies [5a824ef]
+  - @substrat-run/control-plane-api@0.240.0
+  - @substrat-run/adapter-cloudflare@0.240.0
+  - @substrat-run/kernel@0.240.0
+  - @substrat-run/adapter-sqlite@0.240.0
+  - @substrat-run/vertical-host@0.240.0
+
+## 0.8.18
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/adapter-cloudflare@0.239.0
+  - @substrat-run/adapter-sqlite@0.239.0
+  - @substrat-run/control-plane-api@0.239.0
+  - @substrat-run/kernel@0.239.0
+  - @substrat-run/vertical-host@0.239.0
+
 ## 0.8.17
 
 ### Patch Changes
@@ -5282,7 +5330,7 @@ resolveVertical` resolution provisioning uses reaches it; a co-located host fall
 
   - **`@substrat-run/vertical-auth`** (new): the `AuthProvider` contract (`handle` + `resolve`); an
     OIDC provider (`oidcAuthProvider` — verifies a bearer JWT against the issuer's JWKS, covering
-    Supabase, Auth0, AuthHero, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
+    Supabase, Auth0, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
     `drizzle-orm/durable-sqlite` (its own SQLite, one DO per tenant) plus the provider-agnostic
     `sub → principal` directory (`setPendingOwner` / `resolvePrincipal`). Source-exported (`.`,
     `./provider`, `./oidc`).

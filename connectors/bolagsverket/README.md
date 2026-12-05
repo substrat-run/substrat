@@ -96,7 +96,10 @@ behind the router, deployed by `wrangler.jsonc` into the dispatch namespace as
 `REMOTE_CONNECTORS` names `bolagsverket`, which no environment does; otherwise they run in the
 control plane's process. The script is handed no door into a scope, so it serves the probes only,
 and the lookup dispatch runs in process wherever the probes do. It declares no binding: the
-credential and the configuration arrive in each call. See
+credential and the configuration arrive in each call. The script observes its calls against where
+the client secret may go (D-81, `bolagsverketCredentialHosts`): a request carrying the secret
+anywhere else is one `credential-binding` log line, sent as before. It cannot refuse one, because
+the control plane's enforcement setting does not travel in the call. See
 [docs/rfc/connector-scripts.md](../../docs/rfc/connector-scripts.md), phase 1.
 
 ## What it is

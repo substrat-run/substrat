@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -72,13 +72,13 @@ describe('the Send test door on a mail connection (#2343)', () => {
     sends = [];
     planeCalls = [];
 
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     const owner = principalId.parse(ulid());
     const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'desk', name: 'Desk' });
     const viewer = principalId.parse(ulid());
     await host.admin.assignRole(staff, { principalId: viewer, roleKey: 'viewer', node: { tenantId: tenant, scopeId: null } });
     for (const [sub, principal] of [['owner', owner], ['owner-unverified', owner], ['viewer', viewer]] as const) {
-      await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: sub, principal, tenantId: tenant, scopeId: dashScope });
+      await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal, tenantId: tenant, scopeId: dashScope });
     }
     await (await host.getScope(node.principal, node.tenantId, node.scopeId)).invoke('dashboard/provision-app', {
       appScopeId: appScope, verticalSlug: VERTICAL, name: 'Desk',

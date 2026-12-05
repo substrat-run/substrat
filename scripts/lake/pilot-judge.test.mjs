@@ -94,6 +94,20 @@ test('a classified payload with a subject in clear text fails; an unclassified e
   assert.equal(judgePilot(none).outcome, 'inconclusive');
 });
 
+test('a malformed sealed cell cannot pass the pilot', () => {
+  for (const cell of [
+    { keyId: 'k', ciphertext: 'c', clear: 'exposes the original value' },
+    { keyId: '', ciphertext: 'c' },
+    { keyId: 'k', ciphertext: '' },
+  ]) {
+    const input = passing();
+    input.eventRows[0].payload = JSON.stringify({ __sealed: cell });
+    assert.equal(payloadShape(input.eventRows[0].payload), 'clear');
+    assert.equal(verdictOf(input, 'sealed'), 'fail');
+    assert.equal(judgePilot(input).outcome, 'fail');
+  }
+});
+
 test('latency is pending inside the grace, fails over the target, and a slow ship cannot be credited to the broker', () => {
   assert.equal(verdictOf({ ...passing(), now: T0 + SHADOW_GRACE_MS - 1 }, 'latency'), 'pending');
   const slow = passing();

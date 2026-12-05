@@ -62,8 +62,11 @@ const {
   PLATFORM_PASS_DOOR_ENTRYPOINT: PASS_DOOR,
   PLATFORM_PASS_EGRESS_ENTRYPOINT: PASS_EGRESS,
 } = await import('../packages/contracts/dist/manifest.js');
-/** It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when written); this refuses one that grew a dependency. */
-const PASS_BOX_CEILING_BYTES = 13_000;
+/**
+ * It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when
+ * written, 14 120 once it watched its container start, #3995); this refuses one that grew a dependency.
+ */
+const PASS_BOX_CEILING_BYTES = 16_000;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
 /** Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. */

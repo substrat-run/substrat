@@ -68,7 +68,7 @@ substrat login
 
 The default is a **browser loopback login**: the CLI starts a one-shot server on `127.0.0.1`,
 opens your browser to the control plane's CLI broker (`{cp}/auth/cli`), which signs you in
-through [AuthHero](/concepts/identity) and redirects back with a PKCE-bound `code`. The CLI
+through [the platform Auth Server](/concepts/identity) and redirects back with a PKCE-bound `code`. The CLI
 exchanges the code for a session token and stores it in `~/.substrat/config.json`. The token
 never transits a URL — only the code does — and the loopback server accepts exactly one callback,
 then closes.
