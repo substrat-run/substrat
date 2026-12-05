@@ -3,6 +3,8 @@ import {
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
+  SERVED_OUTBOUND_BINDING,
+  servedOutboundText,
   STORE_DRIVERS,
   storeNamesOfBindings,
   substratError,
@@ -294,6 +296,24 @@ export async function migrationsDigestBindings(
 ): Promise<{ type: 'plain_text'; name: string; text: string }[]> {
   if (migrations === null) return [];
   return [{ type: 'plain_text', name: MIGRATIONS_DIGEST_BINDING, text: await migrationSetDigest(migrations) }];
+}
+
+/**
+ * The platform binding that hands a script the outbound hosts of the version it deploys (#3476 M2,
+ * `SERVED_OUTBOUND_BINDING`), from that version's VALIDATED manifest: the one the push parsed and
+ * stores, or the one an in-place serve read back by version id and parsed, never the registry's
+ * serving pointer. None unless the control plane opts in (`servedOutboundBinding`), and none for a
+ * field that is not a valid list (a reader takes that as absent). `plain_text`, like
+ * `SUBSTRAT_VERSION_ID`, and so not in an in-place upload's `keep_bindings`: every serve replaces it
+ * with the served version's, or drops it.
+ */
+export function servedOutboundBindings(
+  manifest: { readonly outbound?: unknown } | null | undefined,
+  enabled: boolean | undefined,
+): { type: 'plain_text'; name: string; text: string }[] {
+  if (enabled !== true) return [];
+  const text = servedOutboundText(manifest);
+  return text === undefined ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text }];
 }
 
 /**

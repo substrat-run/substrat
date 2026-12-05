@@ -371,8 +371,14 @@ export function deployWorkflowYaml(opts: DeployWorkflowOptions): string {
   // `set -euo pipefail` means a failed push fails the step rather than letting a masked
   // non-zero exit reach them. ('|| true' on the grep so an unmatched pattern reaches the
   // explicit message instead of tripping pipefail.)
-  const readVid = `VID=$(grep -F '✓ pushed' push.out | grep -oE 'version [A-Za-z0-9]+' | head -1 | cut -d' ' -f2 || true)
+  const readVid = `PUSHED=$(grep -m1 '^✓ pushed ' push.out || true)
+          VID=$(printf '%s\\n' "$PUSHED" | grep -oE 'version [A-Za-z0-9]+' | head -1 | cut -d' ' -f2 || true)
           if [ -z "$VID" ]; then echo "could not read the pushed version id from:" >&2; cat push.out >&2; exit 1; fi`;
+  // A listed app's upload can succeed while the version awaits staff admission (#2949).
+  const skipPending = (step: string) => `if [[ "$PUSHED" == *" is pending;"* ]]; then
+            echo "::notice::pushed version $VID is pending staff admission; ${step} skipped."
+            exit 0
+          fi`;
   const release_ = release === 'changesets'
     ? `      - name: Release (only when package.json version moved)
 ${cpEnv}
@@ -388,6 +394,7 @@ ${cpEnv}
           echo "releasing $CUR (was \${PREV:-none})"
           ${cli} push ${dir} --slug ${slug} --version "$CUR" | tee push.out
           ${readVid}
+          ${skipPending('prod promotion')}
           # Promote only while $CUR is still the version the branch tip declares. Queued
           # runs resume in no guaranteed order, so the run releasing an older version can
           # get here after a newer release already promoted. The coordinate is the VERSION,
@@ -406,6 +413,7 @@ ${cpEnv}
           set -euo pipefail
           ${cli} push ${dir} --slug ${slug} | tee push.out
           ${readVid}
+          ${skipPending('prod promotion')}
           # Promote only while this commit is still the branch tip. Queued runs resume in
           # no guaranteed order, so a run holding an older commit can get here after a
           # newer one already promoted — and would point prod back at old code under a
@@ -438,10 +446,8 @@ ${cpEnv}
           set -euo pipefail
           BASE=$(node -p "require('${pkgRef}').version")
           ${cli} push ${dir} --slug ${slug} --version "$BASE-test.\${{ github.run_number }}" | tee push.out
-          # '|| true' so an unmatched grep does not trip pipefail before the message below —
-          # "could not read the pushed version id" beats a bare exit 1 from grep.
-          VID=$(grep -F '✓ pushed' push.out | grep -oE 'version [A-Za-z0-9]+' | head -1 | cut -d' ' -f2 || true)
-          if [ -z "$VID" ]; then echo "could not read the pushed version id from:" >&2; cat push.out >&2; exit 1; fi
+          ${readVid}
+          ${skipPending('test scope binding')}
           ${cli} scope bind "$SUBSTRAT_TEST_SCOPE_ID" --version "$VID" --snapshot`;
 
   // --- the PR previews -----------------------------------------------------------------
@@ -504,14 +510,19 @@ ${cpEnv}
             gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
           fi`;
 
+  // Preview and cleanup both use the repo's Actions secret, which Dependabot PRs cannot read.
+  const previewEvent = "github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'";
+  // GitHub queues across workflows in the repo, so each app and PR share only their own lane.
+  const previewGroup = `substrat-preview-${slug}-\${{ github.event.number }}`;
+
   // Close ⇒ reap both forks. The per-build tag is unknown at close time (it named a run id),
   // so the sticky one is deleted by tag and the rest are left to their 24h TTL — the GC sweep
   // is the backstop the short TTL exists for.
   const cleanup = `  preview_cleanup:
     # Reap only — no repo build needed, so skip checkout/install and just run the CLI.
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    if: ${previewEvent} && github.event.action == 'closed'
     runs-on: ubuntu-latest
-    concurrency: substrat-preview-\${{ github.event.number }}
+    concurrency: ${previewGroup}
     steps:
       - uses: actions/setup-node@v6
         with:
@@ -558,11 +569,11 @@ ${workflowPathFilters(path).map((p) => `      - '${p}'`).join('\n')}`
     # since only a \`closed\` event reaps. A job-level \`if:\` skips (grey, not red), so an
     # unlabelled PR reports as skipped.
     if: >-
-      github.event_name == 'pull_request' &&
+      ${previewEvent} &&
       github.event.action != 'closed' &&
       contains(github.event.pull_request.labels.*.name, '${PREVIEW_LABEL}') &&
       (github.event.action != 'labeled' || (github.event.label.name == '${PREVIEW_LABEL}' && github.event.pull_request.state == 'open'))`
-    : `    if: github.event_name == 'pull_request' && github.event.action != 'closed'`;
+    : `    if: ${previewEvent} && github.event.action != 'closed'`;
 
   const releaseNote = release === 'changesets'
     ? `    # Release train: the version lives in package.json and only a version PR moves it, so a
@@ -638,8 +649,8 @@ ${testEnv}
   preview:
 ${previewIf}
     runs-on: ubuntu-latest
-    # Never overlap two runs for the same PR — a rapid re-push waits for the first.
-    concurrency: substrat-preview-\${{ github.event.number }}
+    # Never overlap a preview and cleanup for the same app and PR.
+    concurrency: ${previewGroup}
     permissions:
       contents: read
       pull-requests: write
