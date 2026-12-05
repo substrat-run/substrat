@@ -551,18 +551,62 @@ describe("GET /observability/trace with the lake's delivery events (#3472, targe
     expect(JSON.parse(records.at(-1)!.params!)).toMatchObject({ source: 'trace-deliveries', traceId: TRACE });
   });
 
-  it('fails only its own source on a row of another tenant, still records that the lake answered, and shows none of it', async () => {
+  it('fails only its own source when the tenant\'s scopes cannot be listed, and records nothing it never asked the lake', async () => {
     const before = (await traceRecords()).length;
-    const view = await get(
-      apiWith({ lakeQuery: lakeWith([recent(), deliveryRow({ tenant_id: B, at: Date.now() - 9 * 60_000 })]), traceDeliveries: 'lake' }),
-      `tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
-      asTenant,
+    const failing = vi.spyOn(host.admin, 'listScopes').mockRejectedValue(new Error('directory unavailable'));
+    try {
+      const res = await apiWith({ lakeQuery: lakeWith([recent()]), traceDeliveries: 'lake' }).request(
+        `/observability/trace?tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
+        { headers: asStaff },
+      );
+      expect(res.status).toBe(200);
+      const view = (await res.json()) as TraceView;
+      expect(view.sources.deliveries).toEqual({ state: 'failed', detail: 'directory unavailable' });
+      // The log lines need the same list and fail with it; each source still says its own state.
+      expect(Object.keys(view.sources)).toEqual(['logs', 'lake', 'broker', 'deliveries']);
+    } finally {
+      failing.mockRestore();
+    }
+    expect((await traceRecords()).length).toBe(before);
+  });
+
+  it('fails the whole trace loudly on a row outside the tenant, trace or apps, records that the lake answered, and shows none of it', async () => {
+    const outside = [
+      deliveryRow({ tenant_id: B, at: Date.now() - 9 * 60_000 }),
+      deliveryRow({ app: 'shop', at: Date.now() - 9 * 60_000 }),
+      deliveryRow({ trace_id: 'f'.repeat(32), at: Date.now() - 9 * 60_000 }),
+    ];
+    for (const foreign of outside) {
+      const before = (await traceRecords()).length;
+      const res = await apiWith({ lakeQuery: lakeWith([recent(), foreign]), traceDeliveries: 'lake' }).request(
+        `/observability/trace?tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
+        { headers: asTenant },
+      );
+      // Not a trace with one source failed: no trace at all, and nothing of either row.
+      expect(res.status, JSON.stringify(foreign)).toBe(500);
+      const body = await res.text();
+      for (const leak of [B, 'shop', 'f'.repeat(32), '"hops"']) expect(body).not.toContain(leak);
+      const records = await traceRecords();
+      expect(records.length).toBe(before + 1);
+      expect(records.at(-1)!.resultCount).toBe(0);
+    }
+  });
+
+  it('answers a lake that could not be asked as this source failed, unlike a mismatch, and records nothing', async () => {
+    const before = (await traceRecords()).length;
+    const down: LakeQueryEngine = {
+      async query(sql) {
+        if (sql.includes('kernel.broker_deliveries')) throw new Error('lake query timed out');
+        return [];
+      },
+    };
+    const res = await apiWith({ lakeQuery: down, traceDeliveries: 'lake' }).request(
+      `/observability/trace?tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
+      { headers: asTenant },
     );
-    expect(view.sources).toMatchObject({ logs: { state: 'read' }, lake: { state: 'read' }, deliveries: { state: 'failed' } });
-    expect(view.hops.filter((h) => h.kind === 'delivery')).toEqual([]);
-    expect(JSON.stringify(view)).not.toContain(B);
-    const records = await traceRecords();
-    expect(records.length).toBe(before + 1);
-    expect(records.at(-1)!.resultCount).toBe(0);
+    expect(res.status).toBe(200);
+    const view = (await res.json()) as TraceView;
+    expect(view.sources).toMatchObject({ logs: { state: 'read' }, lake: { state: 'read' }, deliveries: { state: 'failed', detail: 'lake query timed out' } });
+    expect((await traceRecords()).length).toBe(before);
   });
 });

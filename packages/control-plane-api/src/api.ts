@@ -14550,10 +14550,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
     // Target §11 (#3472), optional and off unless the host passes `traceDeliveries: 'lake'`: the
     // broker's delivery events in the lake, under the lake's gate and the tenant's own apps. Found by
-    // the trace id the row carries, so neither the lines nor their retention decide it. A row of
-    // another tenant, trace or app fails this source whole and shows nothing of it; the other
-    // sources still answer. The read is recorded once the lake has answered (K-24), as the trace's
-    // event read is.
+    // the trace id the row carries, so neither the lines nor their retention decide it.
+    //
+    // Two failures, answered differently:
+    // - The read could not be made (the tenant's scopes could not be listed, the engine threw on its
+    //   way to the lake): only `sources.deliveries` says `failed`, the other sources still answer,
+    //   and nothing is recorded, since the lake was never asked.
+    // - The lake answered with a row of another tenant, trace or app: the predicate was not applied,
+    //   so the whole trace fails loudly, as the event read does on `LakeTenantMismatchError`, before
+    //   any row enters the answer. The read reached the lake, so it is recorded first (K-24).
     let deliveryRecords: LakeTraceDelivery[] | null = null;
     let deliveries: TraceSource | undefined;
     if (options.traceDeliveries === 'lake') {
@@ -14563,14 +14568,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ? { state: 'not-permitted', detail: 'the lake\'s delivery events were not asked for, or this credential may not read them' }
           : { state: 'read', detail: null };
       if (deliveries.state === 'read') {
-        const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];
-        let answered = 0;
-        let reached = false;
+        const recordRead = (resultCount: number) =>
+          c.var.admin.recordDelegatedRead(c.get('actor'), {
+            method: 'lakeEvents',
+            tenantId: input.tenantId,
+            scopeId: null,
+            params: { source: 'trace-deliveries', traceId: input.traceId, since: window.since, until: window.until },
+            resultCount,
+          });
+        let read: Awaited<ReturnType<typeof queryLakeTraceDeliveries>> | null = null;
         try {
-          const read = await queryLakeTraceDeliveries(options.lakeQuery!, input.tenantId, input.traceId, apps, window);
-          reached = read.queried;
+          // Inside the try, as the other two callers await it: the scope list is shared and memoised,
+          // so a directory read that failed stays failed for the request, and fails this source alone.
+          const apps = [...new Set((await tenantScopes()).flatMap((s) => (s.vertical ? [s.vertical] : [])))];
+          read = await queryLakeTraceDeliveries(options.lakeQuery!, input.tenantId, input.traceId, apps, window);
+        } catch (e) {
+          if (e instanceof LakeTenantMismatchError || e instanceof LakeDeliveryOutsideError) {
+            await recordRead(0);
+            throw e;
+          }
+          deliveries = failed(e);
+        }
+        if (read !== null) {
+          if (read.queried) await recordRead(read.deliveries.length);
           deliveryRecords = read.deliveries;
-          answered = read.deliveries.length;
           if (read.more) linesIncomplete = true;
           deliveries = {
             state: 'read',
@@ -14579,21 +14600,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               (read.blank > 0 ? ` ${read.blank} row${read.blank === 1 ? '' : 's'} missing a trace, app, scope, receiver, step or time left out.` : '') +
               (read.more ? ` Cut at ${LAKE_TRACE_DELIVERIES_MAX}.` : ''),
           };
-        } catch (e) {
-          // The lake answered, with rows outside what was asked: that read reached it. A query that
-          // threw on its way there did not, and records nothing, as the event read's does not.
-          reached = e instanceof LakeTenantMismatchError || e instanceof LakeDeliveryOutsideError;
-          deliveryRecords = null;
-          deliveries = failed(e);
-        }
-        if (reached) {
-          await c.var.admin.recordDelegatedRead(c.get('actor'), {
-            method: 'lakeEvents',
-            tenantId: input.tenantId,
-            scopeId: null,
-            params: { source: 'trace-deliveries', traceId: input.traceId, since: window.since, until: window.until },
-            resultCount: answered,
-          });
         }
       }
     }
