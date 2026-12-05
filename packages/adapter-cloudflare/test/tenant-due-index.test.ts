@@ -57,6 +57,27 @@ describe('the tenant due index (K-69 safety net)', () => {
     expect((await selectAll(index, NOW + HOUR)).tenants.map((t) => t.tenantId)).toEqual(['t-over-1', 't-over-2', 't-over-3', 't-over-4', 't-recent']);
   });
 
+  it("keeps each connection's next run apart from the tenants: overdue a page at a time, the newest stamp, a clear's tombstone", async () => {
+    const index = freshIndex();
+    const ref = (id: string) => ({ id, tenantId: 't-conn', vertical: 'crm', provider: 'acme' });
+    await index.noteConnection(ref('c-a'), 1, NOW - 3 * HOUR);
+    await index.noteConnection(ref('c-b'), 1, NOW - 2 * HOUR);
+    await index.noteConnection(ref('c-soon'), 1, NOW - HOUR / 2);
+    expect(await index.noteConnection(ref('c-b'), 0, NOW + HOUR)).toBe('stale');
+    await index.noteConnection(ref('c-gone'), 5, NOW - 4 * HOUR);
+    expect(await index.noteConnection(ref('c-gone'), 6, null)).toBe('kept');
+    expect(await index.noteConnection(ref('c-gone'), 5, NOW - 4 * HOUR)).toBe('stale');
+
+    const first = await index.overdueConnections({ now: NOW, limit: 1 });
+    const second = await index.overdueConnections({ now: NOW, after: first.next! });
+    expect([...first.connections, ...second.connections].map((c) => [c.id, c.lagMs])).toEqual([['c-a', 3 * HOUR], ['c-b', 2 * HOUR]]);
+    expect(first.connections[0]).toEqual({ ...ref('c-a'), nextAt: NOW - 3 * HOUR, lagMs: 3 * HOUR });
+    expect(second.next).toBeNull();
+    // The tenants' selection, and so the nudge, never names a connection.
+    expect((await index.overdue({ now: NOW })).tenants).toEqual([]);
+    await expect(() => index.noteConnection({ ...ref('c-x'), provider: '' }, 1, NOW)).rejects.toThrow(/not a connection due note/);
+  });
+
   it('keeps the newest note whatever order notes arrive in, and a reset object replaces what it held', async () => {
     const index = freshIndex();
     expect(await index.note('t', 20, NOW - 3 * HOUR)).toBe('kept');

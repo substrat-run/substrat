@@ -1488,6 +1488,8 @@ export const ConnectionSweepTestDO = defineConnectionSweepDO<KickEnv>({
   intervalMs: 10 * 60_000,
   firstDelayMs: () => 60_000,
   onError: () => undefined,
+  // #3376: notes when it is next due into the shared test index.
+  index: (env) => dueIndexOf(env as unknown as DueIndexEnv),
 });
 
 /** The same, where only one connection is selected. */

@@ -75,6 +75,15 @@ describe('createSubjectKeys under concurrency (#3464)', () => {
     expect(rows.get(subject)).toEqual({ keyId: null, wrappedDek: null, shreddedAt: '2026-11-27T00:00:00.000Z' });
   });
 
+  it('a host holding another wrapping key throws on open, rather than answering a living subject as erased', async () => {
+    // A restore writes what `openMany` answers (`openDump`): a null would restore their payload as erased.
+    const { records } = memoryRecords();
+    const subject = ulid();
+    const [cell] = await createSubjectKeys(box, records).sealMany([{ subjectId: subject, plaintext: 'theirs' }]);
+    const other = createSubjectKeys(webCryptoSecretBox('master', new Uint8Array(32).fill(8)), records);
+    await expect(other.openMany([{ subjectId: subject, sealed: cell! }])).rejects.toThrow();
+  });
+
   it('reads every subject of a batch in one directory call', async () => {
     const { calls, records } = memoryRecords();
     const keys = createSubjectKeys(box, records);
