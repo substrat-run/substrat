@@ -49,6 +49,7 @@ import {
 	readStudioPersonas,
 	readStudioPreview,
 	followRelease,
+	followStudioPreview,
 	releaseRevision,
 	studioAsyncBuild,
 	runStudioDataPreview,
@@ -443,7 +444,16 @@ app.all('/api/*', async (c) => {
 		if (!projectResponse.ok) return projectResponse;
 		const project = await projectResponse.json() as StudioProject;
 		// The whole id, never a slice of it: (slug, version) is unique, and a suffix collides.
-		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`);
+		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a Run the plane accepted (202 above): the worker reads the build in the team's own
+	// tenant and binds what it published, only a version of the current project's vertical.
+	const followingRun = /^\/api\/preview\/follow\/([^/]+)$/.exec(c.req.path);
+	if (followingRun && c.req.method === 'GET') {
+		const project = await currentProject();
+		if (project instanceof Response) return project;
+		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
+		return followStudioPreview(cp, project, team, c.req.query('slug') ?? null, followingRun[1]!);
 	}
 	if (c.req.path === '/api/release' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('release');
