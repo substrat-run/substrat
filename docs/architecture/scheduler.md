@@ -412,7 +412,9 @@ is set, therefore:
   source, a settle to `eligible`) with no `scopeCopyHandoff` line is an instance that sees no
   selector, one still on an earlier version;
 - a line followed by no receipt points at the tenant's object, or at a handoff that threw
-  (`directory could not arm tenant due work`).
+  (`directory could not arm tenant due work`);
+- a handoff the pass made (`copy-pass-handoff`) has no `scopeCopyHandoff` line on any version: it is
+  no copy-ledger write, so its receipts stand without one.
 
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 
