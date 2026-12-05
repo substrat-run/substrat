@@ -454,8 +454,9 @@ app.all('/api/*', async (c) => {
 		const project = await currentProject();
 		if (project instanceof Response) return project;
 		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
-		const { slug } = await c.req.json().catch(() => ({})) as { slug?: unknown };
-		return followStudioPreview(cp, project, team, typeof slug === 'string' ? slug : null, followingRun[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+		// A body that is not JSON, or is JSON `null`, names no slug rather than throwing.
+		const body = (await c.req.json().catch(() => null)) as { slug?: unknown } | null;
+		return followStudioPreview(cp, project, team, typeof body?.slug === 'string' ? body.slug : null, followingRun[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
 	}
 	if (c.req.path === '/api/release' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('release');
