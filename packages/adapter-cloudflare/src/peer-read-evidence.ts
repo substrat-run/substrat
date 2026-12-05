@@ -26,9 +26,10 @@
  *   answer to the last mismatch while it held. That is a lower bound on how long the read model was
  *   wrong (the change came before the first call that saw it), so a run over the bound is a defect.
  *
- * Each revocation is also read out (`revocations`, `PeerRevocation`): how long its key was still
- * seen wrong (a lower bound), and when a cold read first agreed (an upper bound on KV serving the old
- * answer), against K-72's 240 s estimate and D-77's bound. It informs a window; parity is the runs'.
+ * Each revocation is also read out (`revocations`, `PeerRevocation`), measured from the first
+ * comparison that saw the refusal, never from the change itself: how long its key was still seen
+ * wrong (a lower bound), and when a cold read first agreed (KV was right by then), against K-72's
+ * 240 s estimate and D-77's bound. It informs a window; parity is the runs'.
  *
  * `miss` (the directory dispatches, the read model has no entry yet) is not a gap. `on` would ask
  * the directory, which is correct and slower. Every key's first call is one.
@@ -58,14 +59,15 @@ export const PEER_REVOCATION_ESTIMATE_MS = ROUTE_MEMORY_TTL_MS + ROUTE_KV_CACHE_
  *
  * - `staleMs`: to the last mismatch while the refusal held (0 when none). The read model was wrong
  *   at least this long, so it is a LOWER bound.
- * - `coldAgreeMs`: to the first comparison read from KV (a cold isolate) that agreed. KV was right
- *   by then and may have been right sooner, since only traffic samples it, so it is an UPPER bound
- *   on how long KV served the old answer. `null` when no cold read agreed while the refusal held.
+ * - `coldAgreeMs`: to the first comparison read from KV (a cold isolate) that agreed: KV was right
+ *   by then. It bounds nothing about how long KV was wrong after the change, which came at an
+ *   unknown time before `at`. `null` when no cold read agreed while the refusal held.
  *
  * `verdict`: `over-bound` when the lower bound passes D-77's bound (the runs fail parity for the
- * same reason); `not-established` when KV was not seen right within the bound and nothing proves it
- * wrong past it (too little cold traffic); `within-bound` when either time passes the estimate;
- * `within-estimate` otherwise.
+ * same reason); `not-established` when no comparison saw the key wrong (the first call after the
+ * change already agreed, so nothing shows the delay), or when KV was not seen right within the
+ * bound and nothing proves it wrong past it (too little cold traffic); `within-bound` when either
+ * time passes the estimate; `within-estimate` otherwise.
  */
 export interface PeerRevocation {
   key: string;
@@ -271,7 +273,7 @@ export function peerReadEvidence(input: {
         verdict:
           staleMs > PEER_READ_EVIDENCE_BOUND_MS
             ? 'over-bound'
-            : coldAgreeMs === null || coldAgreeMs > PEER_READ_EVIDENCE_BOUND_MS
+            : stale.length === 0 || coldAgreeMs === null || coldAgreeMs > PEER_READ_EVIDENCE_BOUND_MS
               ? 'not-established'
               : Math.max(staleMs, coldAgreeMs) > PEER_REVOCATION_ESTIMATE_MS
                 ? 'within-bound'
