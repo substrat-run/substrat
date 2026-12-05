@@ -75,10 +75,10 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
     routes.store.delete(peerCallKvKey(key));
     now += ROUTE_MEMORY_TTL_MS - 1;
     expect(await resolve(caller, 'acme/crm')).toMatchObject({ outcome: 'dispatch' });
-    // …then misses, and the directory refuses, asked to publish.
+    // …then misses, and the directory refuses, asked to publish and to say why it answers (#3707).
     now += 1;
     expect(await resolve(caller, 'acme/crm')).toMatchObject({ outcome: 'refused', code: 'forbidden' });
-    expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true, environments: true }]]);
+    expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true, environments: true, explain: true }]]);
   });
 
   it('the depth and the declaration are refused before any read, the read model included', async () => {
@@ -98,6 +98,7 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
       kv: routes, cache: new RouteMemoryCache(), mode: 'compare', report: (c) => reports.push(c),
     });
     expect(await resolve(caller, 'acme/crm')).toMatchObject({ outcome: 'refused' });
+    // Exactly the ask a router before #3707 made: never `explain`, so the directory's answer is unchanged.
     expect(dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { publish: true, environments: true }]]);
     expect(reports).toEqual([
       expect.objectContaining({ key, outcome: 'mismatch', directory: expect.objectContaining({ outcome: 'refused' }), readModel: expect.objectContaining({ outcome: 'dispatch' }) }),

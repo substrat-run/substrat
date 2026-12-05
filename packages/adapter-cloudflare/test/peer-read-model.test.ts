@@ -24,7 +24,7 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 interface Directory {
-  peerCallTarget(t: string, s: string, cv: string, v: string, opts?: { publish?: boolean }): PeerCallTargetRowLike;
+  peerCallTarget(t: string, s: string, cv: string, v: string, opts?: { publish?: boolean; explain?: boolean }): PeerCallTargetRowLike;
   settleRouteReadModel(): Promise<void>;
 }
 
@@ -381,10 +381,13 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       const sql = state.storage.sql;
       const w = seed(sql);
       const pinned = seed(sql, { jurisdiction: 'eu' });
-      // Asked without `publish`, as `off` asks, the directory's answer is the row it always was.
-      expect(dir.peerCallTarget(pinned.tenant, pinned.caller, pinned.from, pinned.to)).not.toHaveProperty('pinned');
-      expect(dir.peerCallTarget(pinned.tenant, pinned.caller, pinned.from, pinned.to, { publish: true })).toHaveProperty('pinned', true);
-      expect(dir.peerCallTarget(w.tenant, w.caller, w.from, w.to, { publish: true })).not.toHaveProperty('pinned');
+      // Asked as `off` asks, and as `compare` asks (to publish), the answer is the row it always was;
+      // only `on`'s ask (`explain`) is told a pinned call is pinned.
+      const ask = (x: World, opts?: { publish?: boolean; explain?: boolean }) => dir.peerCallTarget(x.tenant, x.caller, x.from, x.to, opts);
+      expect(ask(pinned)).toEqual(ask(pinned, { publish: true }));
+      expect(ask(pinned, { publish: true })).not.toHaveProperty('pinned');
+      expect(ask(pinned, { publish: true, explain: true })).toEqual({ ...ask(pinned), pinned: true });
+      expect(ask(w, { publish: true, explain: true })).not.toHaveProperty('pinned');
       await dir.settleRouteReadModel();
       // A fresh key: the asks above published `w`'s answer, so a second world is the first ask.
       const v = seed(sql);

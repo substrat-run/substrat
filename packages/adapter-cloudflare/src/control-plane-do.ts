@@ -5141,15 +5141,16 @@ export class ControlPlaneDO extends DurableObject {
    * `environments` (D-83, #3530 step 5) is a router that dispatches a named environment's pair as a
    * scope that is no install: only it is answered with the pair (`readPeerCallTarget`).
    *
-   * Asked to publish, a residency-pinned call's answer says `pinned: true` (#3707, K-36): it will never
-   * be published, and `PEER_READ_MODEL=on` logs that as the reason it asked.
+   * `explain` (#3707) is `PEER_READ_MODEL=on`, the one router that logs why it asked: a residency-pinned
+   * call's answer then says `pinned: true` (K-36), since it will never be published. Without it the
+   * answer is the row it always was, so `off`'s and `compare`'s answers are unchanged.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
@@ -5163,9 +5164,9 @@ export class ControlPlaneDO extends DurableObject {
         console.error('route read model: could not queue a peer-call miss for publishing', err);
       }
     }
-    // #3707: a pinned answer is never published, and only this read knows it is pinned. Said only to
-    // a router asking to publish, so `off`'s answer is the row it always was.
-    if (opts?.publish === true && read.source.pinned) return { ...read.row, pinned: true };
+    // #3707: a pinned answer is never published, and only this read knows it is pinned. Said only to a
+    // router that asks (`on`), so every other router's answer is the row it always was.
+    if (opts?.explain === true && read.source.pinned) return { ...read.row, pinned: true };
     return read.row;
   }
 

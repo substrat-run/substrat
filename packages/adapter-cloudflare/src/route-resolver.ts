@@ -336,7 +336,7 @@ export interface PeerCallReader {
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean },
   ): Promise<PeerCallTargetRowLike>;
 }
 
@@ -361,7 +361,7 @@ export interface PeerCallTargetRowLike {
   } | null;
   /**
    * #3707: the call is residency-pinned (K-36), so the directory will never publish its answer. Said
-   * only when asked to publish, and only when true, so `on` can name why it asked the directory.
+   * only when `on` asks (`explain`), and only when true, so `on` can name why it asked the directory.
    */
   pinned?: true;
 }
@@ -535,13 +535,15 @@ export function createPeerCallResolver(
   readModel?: PeerReadModelOptions,
 ): (caller: PeerCaller, target: string) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
-  const directory = (publish: boolean) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
+  // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
+  const directory = (publish: boolean, explain = false) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
     // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
     // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
     return cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical, {
       ...(publish ? { publish: true } : {}),
       environments: true,
+      ...(explain ? { explain: true } : {}),
     });
   };
   const read = peerCallRead(directory, readModel);
@@ -563,13 +565,13 @@ export function createPeerCallResolver(
 
 /** The single read behind gates 3 to 6, by mode. `decide` is the gates, so `compare` compares decisions. */
 function peerCallRead(
-  directory: (publish: boolean) => (k: PeerCallKey) => Promise<PeerCallTargetRowLike>,
+  directory: (publish: boolean, explain?: boolean) => (k: PeerCallKey) => Promise<PeerCallTargetRowLike>,
   opts: PeerReadModelOptions | undefined,
 ): (key: PeerCallKey, decide: (row: PeerCallTargetRowLike) => PeerCallDecision) => Promise<PeerCallDecision> {
   if (!opts) return async (key, decide) => decide(await directory(false)(key));
   const base = { kv: opts.kv, cache: opts.cache, ...(opts.now ? { now: opts.now } : {}) };
   if (opts.mode === 'on') {
-    const read = readModelPeerCallRead({ ...base, directory: directory(true) });
+    const read = readModelPeerCallRead({ ...base, directory: directory(true, true) });
     const observe = opts.observe ?? logPeerOnRead;
     const now = opts.now ?? Date.now;
     return async (key, decide) => {

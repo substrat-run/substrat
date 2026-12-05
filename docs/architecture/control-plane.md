@@ -1258,7 +1258,7 @@ reaches the read (`router: 'peer-read-model'`, `mode: 'on'`): the key, the sourc
 `directory`), the decision's outcome alone (`dispatch` or `refused`) and the time. A `directory`
 answer carries the reason it was asked, the first that holds: `kv-error` (KV could not be read),
 `refusal` (never published), `environment` (a named environment's call, D-83), `pinned` (K-36: the
-directory says so to a router asking it to publish) or `unpublished` (a dispatch KV does not hold
+directory says so only to `on`, which asks it with `explain`) or `unpublished` (a dispatch KV does not hold
 yet: the key's first ask, or one before the flush). A call refused on its depth or its declared
 `calls` reads nothing and writes no line. `off` and `compare` write exactly what they wrote before.
 `peerOnReadEvidence` judges a window of them: **established** only when the window holds a read, a
