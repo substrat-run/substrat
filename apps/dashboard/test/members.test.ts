@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { orgId, platformActorId, principalId, scopeId, tenantId, type Page } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, orgId, platformActorId, principalId, scopeId, tenantId, type Page } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { MODULES, provisionDashboard, reconcileRoles, ensureRosterSeeded, type DashboardNode } from '../src/index.js';
@@ -37,7 +37,7 @@ describe('Dashboard teams — invite + accept', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const PROVIDER = 'authhero';
+  const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 
   /** Bootstrap a team the way the worker's createTeam does: provision + org + init. */
   const makeTeam = async (slug: string, ownerEmail: string): Promise<DashboardNode> => {

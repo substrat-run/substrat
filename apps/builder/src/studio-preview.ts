@@ -31,8 +31,10 @@
  * Not a PR either: a per-PR preview is a GitHub Actions flow and exists only for GitHub
  * projects. That stays the separate "Create preview PR" step.
  */
+import { RESPOND_ASYNC, verticalSlug } from '@substrat-run/contracts';
 import { FLOW_COOKIE } from '@substrat-run/oidc-rp';
 import { z } from 'zod';
+import { isBuildId } from './build-log.js';
 import { refuse } from './problem.js';
 
 /** The one tag the studio's slot lives under — never a `pr-<n>`, which CI owns. */
@@ -95,18 +97,44 @@ const json = (status: number, body: unknown): Response =>
  * Build `revision` into a version of the project's vertical — the one deploy call both
  * `/api/release` and Run make. The tenant pin is what proves the slug is this team's: deploy
  * refuses a vertical the pinned workspace does not own.
+ *
+ * With `async` (the release only, behind `STUDIO_ASYNC_BUILD`), the call asks for an accepted
+ * build (#2951, D-66): the plane answers 202 with the build's id and the registry slug at once, and
+ * the studio follows it (`followRelease`) instead of holding this request open for the whole build.
+ * A plane that cannot accept ignores the preference and answers once built, as without it.
  */
 export async function releaseRevision(
 	cp: ControlPlaneCall,
 	project: StudioProject & { revision: string },
 	tenantId: string,
 	version: string | undefined,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	return await cp(`/verticals/${encodeURIComponent(project.slug)}/deploy`, {
 		method: 'POST',
-		headers: { 'content-type': 'application/json' },
+		headers: { 'content-type': 'application/json', ...(opts.async ? { prefer: RESPOND_ASYNC } : {}) },
 		body: JSON.stringify({ version, revision: project.revision, tenant: tenantId }),
 	});
+}
+
+/** The builder's switch for the studio's release following an accepted build: on only at this value. */
+export const STUDIO_ASYNC_BUILD_ON = 'on';
+
+/** Whether the studio's release asks for an accepted build. Off by default. */
+export const studioAsyncBuild = (value: string | undefined): boolean => value === STUDIO_ASYNC_BUILD_ON;
+
+/**
+ * Where an accepted release has got to: the plane's progress read (`GET /verticals/:slug/deploy/
+ * :buildId`), answered as it comes. The tenant is the team the studio acts for and never the
+ * browser's: the plane looks the build up in that tenant's builder, so a build of another team
+ * reads as none whatever the browser names. The slug is the one the 202 answered, which only
+ * narrows the read: a build of another vertical of the team reads as none too.
+ */
+export async function followRelease(cp: ControlPlaneCall, tenantId: string, slug: string | null, buildId: string): Promise<Response> {
+	if (!slug || !verticalSlug.safeParse(slug).success) return refuse(400, 'slug names no vertical');
+	// A build id is a ulid (build-log.ts), so no path or query can ride in on one.
+	if (!isBuildId(buildId)) return refuse(400, 'build id is malformed');
+	return await cp(`/verticals/${encodeURIComponent(slug)}/deploy/${encodeURIComponent(buildId)}?tenantId=${encodeURIComponent(tenantId)}`);
 }
 
 /**

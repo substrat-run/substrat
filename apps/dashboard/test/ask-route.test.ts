@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { orgId, platformActorId, principalId, scopeId, tenantId, type EmittedModel, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, orgId, platformActorId, principalId, scopeId, tenantId, type EmittedModel, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
 import { manualClock, ulid, type ManualClock, type OperationHandler } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { EXPLANATION_LIMITS } from '../src/module.js';
@@ -59,7 +59,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
   default: { request(path: string, init: RequestInit, env: unknown, executionCtx?: unknown): Response | Promise<Response> };
 };
 
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 const staff = platformActorId.parse(ulid());
 const SLUG = 'acme/desk';
 const HOUR = 3_600_000;

@@ -2,7 +2,7 @@ import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSa
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
- * sign-in (OIDC against AuthHero), all from one origin (first-flow.md slices 1 + 3).
+ * OIDC sign-in, all from one origin (first-flow.md slices 1 + 3).
  *
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
@@ -127,6 +127,7 @@ import {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -797,9 +798,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PAYLOAD_SEAL?: string;
   /**
    * K-70 (tenants × time data leaves the objects): the stream that feeds the lake's directory
-   * table (`scripts/lake/directory-stream-schema.generated.json`). Not bound anywhere yet: binding
-   * it needs the stream provisioned first. Absent ⇒ the directory-lake phase and a real backfill
-   * are off, and capture is never switched on.
+   * table (`scripts/lake/directory-stream-schema.generated.json`). Bound only by the production
+   * deploy's bindings (`wrangler.deploy.json`), never on the test plane. Absent ⇒ the directory-lake
+   * phase and a real backfill are off, and capture is never switched on.
    */
   DIRECTORY_LAKE_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
@@ -1073,6 +1074,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_REBUILD_SETTLE_MINUTES?: string;
   /**
+   * D-65 (approval RFC §5 step 5): `enforce` refuses a store driver's first rollout until a person
+   * has attested, under the registration this control plane holds, that the deploy registering the
+   * driver has finished (`store-driver rebuild --deploy-finished`). Unset in every environment;
+   * any other value is unset.
+   */
+  STORE_ROLLOUT_ATTESTATION?: string;
+  /**
    * #1705: consumer scopes one cross-vertical pass visits, at most. Unset is the kernel's
    * default (`CROSS_VERTICAL_CONSUMERS_PER_PASS`), and `0` pauses the phase: nothing is read or
    * delivered, watermarks hold, and the producers' outboxes keep the backlog. A garbled value
@@ -1299,6 +1307,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BROKER_DELIVERY_LAKE_STREAM?: string;
   /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
   BROKER_DELIVERY_LAKE_APPS?: string;
+  /** `lake` lets the existing trace route read delivery events when asked under the lake's gate. */
+  BROKER_TRACE_DELIVERIES?: string;
   /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
@@ -1692,6 +1702,7 @@ function storeReleasesFor(env: Env) {
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
+    ...(env.STORE_ROLLOUT_ATTESTATION === 'enforce' ? { deployAttestation: 'enforce' as const } : {}),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
@@ -3351,7 +3362,18 @@ async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: reado
   const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
   const probe = scopeCopyProbeOf(env);
   const copies = items.filter((item) => item.kind === 'copies' && (named || (probe?.tenantId === tenantId && probe.unit === item.unit)));
-  if (copies.length === 0) return;
+  if (copies.length === 0) {
+    // #3540: the directory hands copies over only where its selector matched, so copies this object's
+    // selector names the tenant for yet does not match mean the two saw different settings. Written
+    // only while a selector names the tenant, so a fleet with none writes nothing.
+    const given = items.filter((item) => item.kind === 'copies');
+    const scoped = given.find((item) => item.unit.startsWith('scope:'))?.unit.slice('scope:'.length);
+    const seen = scopeCopySelectorSeen(env, tenantId, scoped);
+    if (given.length > 0 && seen.names && !scopeCopyOwnedByTenant(env, tenantId)) {
+      console.log(JSON.stringify({ scopeCopyReceipt: 'unmatched', tenantId, units: given.map((item) => item.unit), probe: seen.probe, named: seen.named }));
+    }
+    return;
+  }
   const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
   const dueAt = Math.min(...copies.map((item) => item.dueAt));
   const probedScope = probe && copies.some((item) => item.unit === probe.unit) ? probe.scopeId : undefined;
@@ -4408,7 +4430,7 @@ function memberEmail(v: unknown): string | null {
 }
 
 /**
- * The readers of a PERSON's staff sign-in: an OIDC session (AuthHero), gated by the D1 roster.
+ * The readers of a PERSON's staff sign-in: an OIDC session, gated by the D1 roster.
  * The roster is DATA, not config (#42): one actor per human, revocable by a timestamp rather than
  * by editing a secret (migrations/0002_staff_roster.sql). A browser presents the session as the
  * `sb_session` cookie; the CLI presents the SAME signed session as a bearer token (obtained via
@@ -5177,13 +5199,13 @@ export default {
       c.res = new Response(refusal.body, { status: refusal.status, headers });
     });
 
-    // Staff sign-in: OIDC relying party (AuthHero) — /api/auth/login → /callback →
+    // Staff sign-in: OIDC relying party — /api/auth/login → /callback →
     // /logout. Same-origin with the console, so the session cookie just carries.
     // Registered before the /api router so these paths win over it.
     mountOidcRoutes(app);
 
     // The CLI login broker (`substrat login`): /api/auth/cli + /api/auth/cli/token.
-    // A loopback OAuth flow that reuses the AuthHero round-trip above and hands the CLI
+    // A loopback OAuth flow that reuses the OIDC round-trip above and hands the CLI
     // the same signed session as a bearer. Also before the /api router.
     mountCliAuthRoutes(app);
 
@@ -5243,7 +5265,7 @@ export default {
     // reason the claim means anything.
     //
     // Deliberately NOT roster-gated. The roster decides who may ACT on the control
-    // plane, and someone AuthHero authenticated who is not on it sees an empty console
+    // plane, and someone the issuer authenticated who is not on it sees an empty console
     // and has the best reason of anyone to ask a question. What is gated is the
     // identity: this signs the session's own email and no other.
     app.get('/api/support/identity', async (c) => {
@@ -6257,6 +6279,7 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The

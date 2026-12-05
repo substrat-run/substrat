@@ -1,5 +1,26 @@
 # @substrat-run/control-plane-api
 
+## 0.241.0
+
+### Minor Changes
+
+- 6330a09: The reconcile parity read splits the batched pass's receipts by why it wrote them (K-69, #3540). Each version row of `GET /verticals/:slug/reconcile-parity` carries `passReceiptKinds`: the installs whose pass receipt was a first receipt, a follow-up, behind on a receipt, or unjudged, each judged from the admin-log row before it on the install, with at most 200 such reads a reading. For the app left to the wake, only `behind` is work the wake owns. The kernel exports `SWITCH_ACTIONS`.
+- 8ecf4d2: Under a copy selector, the scheduled pass hands a selected tenant's due copies to its alarm and leaves them to it. `sweepScopeScriptCopies` and `retryScopeScriptCopies` take an optional `skip`.
+- fe47c84: A trace can carry the broker's delivery events from the lake as an optional source (`sources.deliveries`), off unless the control plane passes `traceDeliveries: 'lake'`.
+
+### Patch Changes
+
+- dbb0db4: `connectorCallFailureOf` reads a connector's caught error as the drain does (status, who refused, code), and a failed call answer may carry the permission key a platform refusal names, which `ConnectorCallFailed` keeps for the attribution.
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.240.0
 
 ### Minor Changes
@@ -7320,7 +7341,7 @@ only`). Even relaxing that 403 wasn't enough, because `bindScopeVersion` hard-re
 
 - 17eec41: Platform intent handlers for the manager-vertical capability (#412): `provision-tenant`
   and `set-entitlements`. A manager vertical (a console whose job is to add tenants — the
-  AuthHero console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
+  an issuer console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
   executes both kinds with `HostAdmin` authority. `provision-tenant` creates a NEW customer
   tenant, grants its entitlements, and materializes its first scope running the PAYLOAD's
   vertical exactly as a first install would (serving-deployment resolution, per-tenant store
@@ -8774,7 +8795,7 @@ resolveVertical` resolution provisioning uses reaches it; a co-located host fall
     cascade included). `fetch` is injectable.
   - `sessionPlatformAuth(readSession, resolveActor)` + `staffAllowlist` — the real
     `PlatformActorAuth` for platform staff, split so the auth provider and the staff
-    roster are independent. Swapping the provider (e.g. to AuthHero) changes only the
+    roster are independent. Swapping the provider (e.g. to OIDC) changes only the
     session reader.
 
 ### Patch Changes

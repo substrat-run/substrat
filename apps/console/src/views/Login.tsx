@@ -3,7 +3,7 @@ import { signIn } from '../lib/auth';
 
 /**
  * The login-failed retry card. Signed-out visits normally redirect straight to the
- * OIDC flow (AuthHero) without rendering anything local (App.tsx hands off on load);
+ * OIDC flow without rendering anything local (App.tsx hands off on load);
  * this card only renders after a failed round-trip (`?error=auth`), where
  * auto-redirecting again could loop. Real auth still gates EXPOSING the console
  * (control-plane.md §6): the control plane refuses every request without a session.

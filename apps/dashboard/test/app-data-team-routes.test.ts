@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
@@ -53,12 +53,12 @@ describe('the app Data reads use the path team (#2170)', () => {
     host = new SqliteScopeHost({ dir });
     shared.host = host;
     for (const module of MODULES) host.registerModule(module);
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     for (const [index, team] of teams.entries()) {
       const owner = principalId.parse(ulid());
       const dashboardScope = scopeId.parse(ulid());
       const node = await provisionDashboard(host, { tenantId: team, scopeId: dashboardScope, owner, slug: `team-${index}`, name: `Team ${index}` });
-      await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'sub-owner', principal: owner, tenantId: team, scopeId: dashboardScope });
+      await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-owner', principal: owner, tenantId: team, scopeId: dashboardScope });
       const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
       await dash.invoke('dashboard/provision-app', { appScopeId: apps[index], verticalSlug: 'acme/widgets', name: `App ${index}` });
       await host.provisionScope(staff, { tenantId: team, scopeId: apps[index]! });

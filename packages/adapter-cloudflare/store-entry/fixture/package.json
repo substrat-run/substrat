@@ -1,0 +1,17 @@
+{
+  "name": "fixture-store-call-vertical",
+  "private": true,
+  "type": "module",
+  "substrat": {
+    "permissions": "perms.ts",
+    "runtimeNeeds": {
+      "entry": ".workerd-uploaded/worker.generated.ts",
+      "stores": [
+        { "binding": "SCOPE", "class": "ScopeDO" },
+        { "binding": "SWEEPER", "class": "SweeperDO" },
+        { "binding": "AUTH", "class": "IdentityDO" }
+      ],
+      "scopeStores": [{ "binding": "GRAPH", "driver": "graph" }]
+    }
+  }
+}

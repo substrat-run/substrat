@@ -73,7 +73,7 @@ export const TICKET0_ENV: EnvVarSpec[] = [
     key: 'OIDC_ISSUER',
     label: 'OIDC issuer',
     description:
-      "The issuer URL bearer tokens are verified against when the provider is 'oidc'. Covers Supabase, Auth0, AuthHero, Keycloak, …",
+      "The issuer URL bearer tokens are verified against when the provider is 'oidc'. Covers Supabase, Auth0, Keycloak, …",
     placeholder: 'https://auth.example.com',
     required: false,
     secret: false,

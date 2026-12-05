@@ -1,6 +1,6 @@
 /**
  * Console staff auth. Sign-in is an OIDC redirect to the control plane's relying
- * party (AuthHero); the session is a same-origin cookie the control plane sets, so
+ * party; the session is a same-origin cookie the control plane sets, so
  * `credentials: 'include'` carries it. `getSession` asks the control plane for the
  * current staff email; sign-in and sign-out are full-page redirects — the OIDC
  * round-trip needs a real navigation, not a fetch.
