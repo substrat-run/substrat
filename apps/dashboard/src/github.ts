@@ -147,9 +147,9 @@ export async function setupRepoCi(
  *
  * The dashboard commits the `trunk` release mode: a private vertical's push lands
  * admitted and its prod channel is self-serve, so merging IS the deploy. Rollback is the
- * dashboard's go-live history. The release step fails loudly in exactly two cases — the
- * vertical got LISTED (prod is a staff decision again), or the version changes the
- * permission/migration surface (promote from the dashboard, which shows the diff to
+ * dashboard's go-live history. A listed app's pending version is left for staff
+ * admission. A version that changes the permission/migration surface can still
+ * fail the promote (promote from the dashboard, which shows the diff to
  * acknowledge). A builder who wants the release-train shape instead runs
  * `substrat init --ci github --release changesets`.
  */
