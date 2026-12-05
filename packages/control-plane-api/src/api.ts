@@ -1,4 +1,4 @@
-import { addDecimal, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -11841,6 +11841,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     const registry = json ? (storedDeployManifest.parse(JSON.parse(json)).registry ?? null) : null;
     return c.json({ registry });
+  });
+
+  // What one version's STORED manifest declares about vertical-defined connectors (K-69, #3376):
+  // the top-level `connectors` the connector proxy reads for the running version on every call,
+  // which no other route returns (`/registry` is a different field, and the registry row's copy is
+  // the newest push's). It lets staff see whether a version declares `sweepsConnection` before the
+  // connection it serves is picked for the per-connection sweep pilot. `connectors` is
+  // `connectorsOfManifestJson`'s three answers: none, the rows, or unreadable. Staff-only by being
+  // absent from BUILDER_ROUTES. K-24: it reads through the audited `admin.versionManifest`, so
+  // each read leaves one access-log row naming the vertical and the version, never the proxy's
+  // unaudited `versionConnectors`. A version of another vertical is 404 (the host refuses it).
+  app.get('/verticals/:slug/versions/:id/connectors', async (c) => {
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
+    return c.json({ connectors: connectorsOfManifestJson(json) });
   });
 
   // The SQL migrations one version adds on top of another (#1677): what the promote dialog
