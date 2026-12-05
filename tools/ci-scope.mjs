@@ -567,10 +567,26 @@ export function mayReusePasses(event, head) {
   return event === 'pull_request' && !(head !== undefined && RELEASE_BRANCH.test(head));
 }
 
-/** The keys in a passed-list file (`<key> <date>` per line); none when it does not exist. */
-export function readPassed(path) {
+/**
+ * How long a recorded pass is good for. The workflow's `test` job prunes the list by the same
+ * number when it saves one, but a run that records nothing saves nothing, so the age is also
+ * judged here, where a pass is used.
+ */
+export const PASS_DAYS = 14;
+
+/**
+ * The keys in a passed-list file (`<key> <YYYY-MM-DD>` per line) recorded within PASS_DAYS of
+ * `today`; none when the file does not exist. A line without a readable date is not a pass.
+ */
+export function readPassed(path, today = new Date()) {
   if (path === undefined || !existsSync(path)) return new Set();
-  return new Set(readFileSync(path, 'utf8').split('\n').map((l) => l.split(' ')[0]).filter((k) => /^[0-9a-f]{64}$/.test(k)));
+  const cutoff = new Date(today.getTime() - PASS_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const keys = new Set();
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    const [key, date] = line.split(' ');
+    if (/^[0-9a-f]{64}$/.test(key) && /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') && date >= cutoff) keys.add(key);
+  }
+  return keys;
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────

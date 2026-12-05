@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { assertPartition, assignShards, buildNames, CHANGED_NAMES, enclosingNames, classify, splitNames, decide, lockfileScope, mayReusePasses, parseLockfile, parseUnit, PARTS, PINNED, READS, readersOf, unitKeys, unitsOf } from './ci-scope.mjs';
+import { assertPartition, assignShards, buildNames, CHANGED_NAMES, enclosingNames, classify, splitNames, decide, lockfileScope, mayReusePasses, parseLockfile, parseUnit, PARTS, PINNED, READS, readersOf, readPassed, unitKeys, unitsOf } from './ci-scope.mjs';
 
 // A lockfile in pnpm v9's shape: two workspace packages sharing one third-party
 // dependency, plus the root importer.
@@ -527,4 +527,14 @@ test('mayReusePasses: a push and a PR may skip what passed, the release PR and a
   assert.equal(mayReusePasses('pull_request', 'feature/x'), true);
   assert.equal(mayReusePasses('pull_request', 'changeset-release/main'), false);
   assert.equal(mayReusePasses('schedule', undefined), false);
+});
+
+test('readPassed: a pass older than PASS_DAYS, or without a date, is not reused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-scope-passed-'));
+  const [fresh, edge, old, undated] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(64));
+  const file = join(dir, 'passed.txt');
+  writeFileSync(file, `${fresh} 2026-12-05\n${edge} 2026-11-21\n${old} 2026-11-20\n${undated}\n`);
+  assert.deepEqual([...readPassed(file, new Date('2026-12-05T12:00:00Z'))].sort(), [fresh, edge]);
+  assert.equal(readPassed(join(dir, 'missing.txt')).size, 0);
+  rmSync(dir, { recursive: true, force: true });
 });

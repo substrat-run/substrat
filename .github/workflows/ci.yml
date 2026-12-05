@@ -930,7 +930,8 @@ jobs:
     timeout-minutes: 5
     steps:
       # The list of keys that passed (tools/ci-scope.mjs, "Passed units"): the newest one in scope,
-      # plus what each green shard recorded in this run, an entry older than 14 days dropped. Saved
+      # plus what each green shard recorded in this run, an entry older than 14 days dropped
+      # (PASS_DAYS in tools/ci-scope.mjs, which judges the same age when a shard reads the list). Saved
       # under this run's own key, so the next run's shards restore it; GitHub's cache scopes mean a
       # push to main only ever reads what main saved, and a PR what it or main saved. Whatever the
       # verdict below: a shard that recorded keys passed all of them. None of this can fail the
