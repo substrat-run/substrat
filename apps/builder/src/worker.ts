@@ -447,13 +447,15 @@ app.all('/api/*', async (c) => {
 		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
 	}
 	// Following a Run the plane accepted (202 above): the worker reads the build in the team's own
-	// tenant and binds what it published, only a version of the current project's vertical.
+	// tenant and binds what it published, only a version of the current project's vertical. A POST,
+	// since it binds; answered only while the switch is on.
 	const followingRun = /^\/api\/preview\/follow\/([^/]+)$/.exec(c.req.path);
-	if (followingRun && c.req.method === 'GET') {
+	if (followingRun && c.req.method === 'POST') {
 		const project = await currentProject();
 		if (project instanceof Response) return project;
 		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
-		return followStudioPreview(cp, project, team, c.req.query('slug') ?? null, followingRun[1]!);
+		const { slug } = await c.req.json().catch(() => ({})) as { slug?: unknown };
+		return followStudioPreview(cp, project, team, typeof slug === 'string' ? slug : null, followingRun[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
 	}
 	if (c.req.path === '/api/release' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('release');

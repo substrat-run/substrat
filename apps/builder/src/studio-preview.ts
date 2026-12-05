@@ -242,6 +242,9 @@ async function bindStudioPreview(cp: ControlPlaneCall, slug: string, versionId: 
  * slug as it stands, or under the team's prefix, which is how the deploy route registers a bare
  * slug the team does not already own.
  *
+ * A `POST` (`/api/preview/follow/:buildId`), since it binds: a repeat, or two at once, rebinds the
+ * same `studio` tag, which the plane's create converges on (#1920), so no second slot is made.
+ *
  * Answers the progress shape the page's follow loop reads (release-follow.ts): `building` and
  * `publishing` as they come, `failed` with the platform's sentence, and `published` with the bound
  * slot as its `release`.
@@ -252,7 +255,35 @@ export async function followStudioPreview(
 	team: { id: string; slug: string },
 	slug: string | null,
 	buildId: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const bound = await bindStudioPreview(cp, project.slug, published.versionId, true);
+	if (!bound.ok) return bound;
+	return json(200, { state: 'published', buildId, release: await bound.json() });
+}
+
+/**
+ * Following a Run binds or copies, so it answers only while the studio asks for accepted builds:
+ * with `STUDIO_ASYNC_BUILD` off, no Run is ever answered with a build to follow, and a published
+ * build reached another way is not bound through this door.
+ */
+const FOLLOW_OFF = 'following an accepted build is switched off in this studio';
+
+/**
+ * The pinned read both follows stand on: the version a published build of the project's own
+ * vertical became, or the answer to give instead (the build still running or failed, as the plane
+ * answers it; a refusal; a release of another vertical, refused with nothing bound).
+ */
+async function publishedVersion(
+	cp: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+): Promise<{ versionId: string } | Response> {
 	const read = await followRelease(cp, team.id, slug, buildId);
 	if (!read.ok) return read;
 	const progress = sourceDeployProgress.safeParse(await read.json().catch(() => null));
@@ -263,9 +294,7 @@ export async function followStudioPreview(
 	if (released !== project.slug && released !== `${team.slug}/${project.slug}`) {
 		return refuse(409, `build ${buildId} published a version of '${released}', not of this project's '${project.slug}', so nothing was bound`);
 	}
-	const bound = await bindStudioPreview(cp, project.slug, now.release.id, true);
-	if (!bound.ok) return bound;
-	return json(200, { state: 'published', buildId, release: await bound.json() });
+	return { versionId: now.release.id };
 }
 
 /**

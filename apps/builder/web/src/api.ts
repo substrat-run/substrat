@@ -336,7 +336,9 @@ export const api = {
 	runStudioPreview: () => f('/api/preview', { method: 'POST' }).then((r) => j<StudioPreview | StudioPreviewBuilding>(r)),
 	/** Where a Run's accepted build has got to; once published, the slot the worker bound it to. */
 	followStudioPreview: (buildId: string, slug: string) =>
-		f(`/api/preview/follow/${encodeURIComponent(buildId)}?slug=${encodeURIComponent(slug)}`).then((r) => j<ReleaseProgress<StudioPreview>>(r)),
+		f(`/api/preview/follow/${encodeURIComponent(buildId)}`, {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug }),
+		}).then((r) => j<ReleaseProgress<StudioPreview>>(r)),
 	/** A preview over a copy of the installed app's data, as the signed-in person (#3108). */
 	studioDataPreview: () => f('/api/preview/data').then((r) => j<StudioDataPreview>(r)),
 	runStudioDataPreview: () => f('/api/preview/data', { method: 'POST' }).then((r) => j<StudioPreview>(r)),
