@@ -376,7 +376,11 @@ waits for that reason:
 3. Adopt or rebind the scope, so the copy-ledger write happens while the selector is live: the
    directory hands over only on such a write, never for a copy that was already due.
 4. Read `GET /tenant-due/evidence` for the UTC day. A pass is `copy-handoff` for the tenant, then
-   `copy-alarm` `done`, and no `copy-pass` for it.
+   `copy-alarm` `done`, and neither `copy-pass` nor `copy-pass-handoff` for it. A `copy-pass-handoff`
+   means the pass, not the directory, made the handoff: the object writes its own `copy-handoff` for
+   that one too, and the pass then leaves the copy to the alarm, so a lost direct handoff would read as
+   a passing run on the first three alone. A run with one proves nothing about the direct path. (The
+   2026-12-04 proof predates the pass's handoff, so no such row could be written then.)
 5. Remove the selector and confirm the serving version no longer carries it.
 
 So "which path delivered" is a read of the completion verdicts: `copy-alarm` `done` is the alarm's
