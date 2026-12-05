@@ -361,6 +361,13 @@ export interface BrokerSubscriptionSpec {
    * receivers the handoff's mode names. Only the pure host's relay edges set it.
    */
   eventTypes?: readonly string[];
+  /**
+   * K-74: its ordered lanes are per (tenant, key), not per key. A hosted broker is one per (tenant,
+   * app, environment), so its lanes never span tenants; a pure host's broker is handed whatever
+   * tenants its harness gives it, so a relay edge sets this to keep one tenant's head from holding
+   * another tenant's key. Unset: per key, as before. Only the pure host's relay edges set it.
+   */
+  tenantLanes?: boolean;
 }
 
 export interface BrokerStoreOptions {
@@ -379,6 +386,19 @@ export interface BrokerStoreOptions {
    */
   deliveryEvents?: boolean;
 }
+
+/**
+ * K-74: a (receiver, tenant) group whose eligibility could not be read (`BrokerStore.holdEligibility`):
+ * how many reads in a row came back unknown, and the one time it is asked again.
+ */
+export interface EligibilityHold {
+  receiver: string;
+  tenantId: string;
+  unknownReads: number;
+  retryAt: number;
+}
+
+const holdKey = (receiver: string, tenantId: string): string => JSON.stringify([receiver, tenantId]);
 
 /** One delivery due: a message, and the receiver it is for. */
 export interface DueDelivery {
@@ -600,6 +620,14 @@ export class BrokerStore {
   private readonly policies: ReadonlyMap<string, DeliveryPolicy>;
   /** K-74: the subscriptions that carry only some event types (`eventTypes`), and those types. */
   private readonly eventTypes: ReadonlyMap<string, ReadonlySet<string>>;
+  /** K-74: the subscriptions whose ordered lanes are per (tenant, key) (`tenantLanes`). */
+  private readonly tenantLanes: ReadonlySet<string>;
+  /**
+   * K-74: the (receiver, tenant) groups whose eligibility is unknown (`holdEligibility`), each with
+   * the one time it is asked again. In memory: only the pure host's broker fills it, and that broker
+   * is in memory whenever it has relay edges, so the map lives exactly as long as the rows it holds.
+   */
+  private readonly eligibilityHolds = new Map<string, EligibilityHold>();
   private readonly receivers: string;
   private readonly timing: BrokerTiming;
   private readonly random: () => number;
@@ -614,6 +642,7 @@ export class BrokerStore {
   ) {
     this.policies = new Map(opts.subscriptions.map((s) => [s.name, resolvePolicy(s.policy)]));
     this.eventTypes = new Map(opts.subscriptions.flatMap((s) => (s.eventTypes ? [[s.name, new Set(s.eventTypes)] as const] : [])));
+    this.tenantLanes = new Set(opts.subscriptions.filter((s) => s.tenantLanes === true).map((s) => s.name));
     if (this.policies.size !== opts.subscriptions.length) throw new Error('BrokerStore: two subscriptions share a name');
     this.receivers = JSON.stringify([...this.policies.keys()]);
     this.timing = { ...BROKER_TIMING, ...opts.timing };
@@ -627,12 +656,20 @@ export class BrokerStore {
       const now = (opts.now ?? Date.now)();
       sql.transaction(() => {
         this.pruneHeld(now);
-        const held = sql.all<{ id: string; kind: BrokerMessageKind; type: string; ordering_key: string | null; received_at: number; handoff_mode: string | null }>(
-          `SELECT id, kind, type, ordering_key, received_at, handoff_mode FROM broker_messages m
+        const held = sql.all<{
+          id: string;
+          kind: BrokerMessageKind;
+          type: string;
+          ordering_key: string | null;
+          tenant_id: string;
+          received_at: number;
+          handoff_mode: string | null;
+        }>(
+          `SELECT id, kind, type, ordering_key, tenant_id, received_at, handoff_mode FROM broker_messages m
             WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)`,
         );
         // A5: only the receivers its handoff's mode named, so a message held in shadow never reaches a real one.
-        for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.received_at, receiversFor(m.handoff_mode, m.kind));
+        for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.tenant_id, m.received_at, receiversFor(m.handoff_mode, m.kind));
       });
     }
   }
@@ -640,17 +677,27 @@ export class BrokerStore {
   /**
    * The deliveries a new message is owed: one per receiver (of `only`, when given), due at `at`. A
    * receiver that carries only some event types (`eventTypes`) is owed only an event of one of them.
+   * A receiver with `tenantLanes` orders each key within its tenant.
    */
-  private owe(id: string, kind: BrokerMessageKind, type: string, key: string | null, at: number, only?: readonly string[]): void {
+  private owe(
+    id: string,
+    kind: BrokerMessageKind,
+    type: string,
+    key: string | null,
+    tenantId: string,
+    at: number,
+    only?: readonly string[],
+  ): void {
     for (const [receiver, policy] of this.policies) {
       if (only && !only.includes(receiver)) continue;
       const types = this.eventTypes.get(receiver);
       if (types && (kind !== 'event' || !types.has(type))) continue;
+      const lane = !policy.ordered || key === null ? null : this.tenantLanes.has(receiver) ? JSON.stringify([tenantId, key]) : key;
       this.sql.run(
         `INSERT OR IGNORE INTO broker_deliveries (message_id, receiver, lane, state, next_at) VALUES (?, ?, ?, 'pending', ?)`,
         id,
         receiver,
-        policy.ordered ? key : null,
+        lane,
         at,
       );
     }
@@ -679,7 +726,7 @@ export class BrokerStore {
             typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
             m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
           );
-          this.owe(m.id, m.kind, m.type, m.key ?? null, now, receiversFor(mode, m.kind));
+          this.owe(m.id, m.kind, m.type, m.key ?? null, m.tenantId, now, receiversFor(mode, m.kind));
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
         }
         this.sql.run(
@@ -715,12 +762,107 @@ export class BrokerStore {
     return Object.fromEntries(rows.map((r) => [r.kind, r.mark])) as HandoffMarks;
   }
 
+  // -- K-74: a relay edge's eligibility, on the pure host ------------------------------------------
+  //
+  // A relay edge is owed every event of its type, and only its receiver asks whether the app
+  // subscribes in the message's tenant. The prune runs before any receiver, so an event of a tenant
+  // the app does not subscribe in could reach its time to live first and stop its lane as a dead
+  // letter. The pure host's broker asks before each pass instead (`InProcessDeliveryBroker`): it
+  // settles what is owed to nobody (`settleIneligible`), and holds a (receiver, tenant) group whose
+  // answer is unknown (`holdEligibility`) — nothing in it is sent, expires or wakes the store, until
+  // its one retry time, when it is asked again. Nothing else calls these, and a store that holds
+  // nothing runs the SQL it ran before.
+
+  /** The tenants with a delivery at `receiver` still pending and not started, and those whose group is held. */
+  eligibilityTenants(receiver: string): string[] {
+    const pending = this.sql
+      .all<{ tenant_id: string }>(
+        `SELECT DISTINCT m.tenant_id FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+          WHERE d.receiver = ? AND d.state = 'pending' AND d.attempt_started = 0`,
+        receiver,
+      )
+      .map((r) => r.tenant_id);
+    const held = [...this.eligibilityHolds.values()].filter((h) => h.receiver === receiver).map((h) => h.tenantId);
+    return [...new Set([...pending, ...held])];
+  }
+
+  /** The hold on a (receiver, tenant) group, or null when its eligibility is not held. */
+  eligibilityHold(receiver: string, tenantId: string): EligibilityHold | null {
+    return this.eligibilityHolds.get(holdKey(receiver, tenantId)) ?? null;
+  }
+
+  /**
+   * Hold a (receiver, tenant) group whose eligibility could not be read at `now`: one unknown read
+   * more, asked again after the receiver's own backoff for that many. A group already held whose retry
+   * time has not come keeps it, so other traffic never moves it forward or resets its backoff.
+   */
+  holdEligibility(receiver: string, tenantId: string, now: number): EligibilityHold {
+    const policy = this.policies.get(receiver);
+    if (!policy) throw new Error(`BrokerStore: no receiver '${receiver}' to hold`);
+    const key = holdKey(receiver, tenantId);
+    const prior = this.eligibilityHolds.get(key);
+    if (prior && prior.retryAt > now) return prior;
+    const unknownReads = (prior?.unknownReads ?? 0) + 1;
+    const hold = { receiver, tenantId, unknownReads, retryAt: now + backoffMs(policy, unknownReads, this.random) };
+    this.eligibilityHolds.set(key, hold);
+    return hold;
+  }
+
+  /** The group's eligibility is known: what it holds is sent, and expires, as any delivery. */
+  releaseEligibility(receiver: string, tenantId: string): void {
+    this.eligibilityHolds.delete(holdKey(receiver, tenantId));
+  }
+
+  /**
+   * Settle what `receiver` is owed in `tenantId` that is pending and not started: its app does not
+   * subscribe there, so it is owed nothing, as when the receiver finds so itself (counted delivered).
+   * The receiver's pause is left as it is: nothing reached it. Returns how many settled.
+   */
+  settleIneligible(receiver: string, tenantId: string, now: number): number {
+    return this.sql.transaction(() => {
+      const where = `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+        WHERE d.receiver = ? AND m.tenant_id = ? AND d.state = 'pending' AND d.attempt_started = 0`;
+      const rows = this.sql.all<{ scope_id: string; kind: BrokerMessageKind; n: number }>(
+        `SELECT m.scope_id, m.kind, COUNT(*) AS n ${where} GROUP BY m.scope_id, m.kind`,
+        receiver,
+        tenantId,
+      );
+      if (!rows.length) return 0;
+      addBrokerCounts(this.sql, rows.map((r) => ({ tenantId, scopeId: r.scope_id, channel: r.kind, receiver, outcome: 'delivered', n: Number(r.n) })), now);
+      this.sql.run(
+        `UPDATE broker_deliveries SET state = 'delivered', next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
+          WHERE receiver = ? AND state = 'pending' AND attempt_started = 0
+            AND message_id IN (SELECT id FROM broker_messages WHERE tenant_id = ?)`,
+        now,
+        receiver,
+        tenantId,
+      );
+      return rows.reduce((n, r) => n + Number(r.n), 0);
+    });
+  }
+
+  /**
+   * The clause that leaves every held group out, given the SQL naming a row's receiver and tenant, and
+   * its one parameter. Empty when nothing is held, so the SQL is unchanged.
+   */
+  private unheld(receiver: string, tenant: string): { sql: string; params: unknown[] } {
+    if (this.eligibilityHolds.size === 0) return { sql: '', params: [] };
+    return {
+      sql: `
+            AND NOT EXISTS (SELECT 1 FROM json_each(?) h
+                             WHERE json_extract(h.value, '$[0]') = ${receiver} AND json_extract(h.value, '$[1]') = ${tenant})`,
+      params: [JSON.stringify([...this.eligibilityHolds.values()].map((h) => [h.receiver, h.tenantId]))],
+    };
+  }
+
   /**
    * The deliveries due at `now`, oldest due first: pending, at a receiver this store has and that is
    * neither paused nor slowed, and the head of their lane. `skip` names deliveries already attempted
    * this pass (`deliveryKey`), so a wait of zero is not attempted twice in one pass.
    */
   due(now: number, limit = BROKER_DELIVERY_BATCH, skip: readonly string[] = []): DueDelivery[] {
+    // K-74: a group whose eligibility is unknown sends nothing, so it spends no attempt.
+    const unheld = this.unheld('d.receiver', 'm.tenant_id');
     return this.sql
       .all<DueRow>(
         `SELECT d.message_id, d.receiver, d.attempts, ${MESSAGE_COLUMNS}
@@ -731,13 +873,14 @@ export class BrokerStore {
             AND d.receiver IN (SELECT value FROM json_each(?))
             AND (r.blocked_until IS NULL OR r.blocked_until <= ?)
             AND (m.expires_at IS NULL OR m.expires_at > ?)
-            AND ${LANE_HEAD}
+            AND ${LANE_HEAD}${unheld.sql}
             AND (d.message_id || ' ' || d.receiver) NOT IN (SELECT value FROM json_each(?))
           ORDER BY d.next_at, d.message_id LIMIT ?`,
         now,
         this.receivers,
         now,
         now,
+        ...unheld.params,
         JSON.stringify(skip),
         limit,
       )
@@ -1118,20 +1261,26 @@ export class BrokerStore {
    * lane's head is not work: the head's settling is what wakes it.
    */
   nextWakeAt(): number | null {
+    // K-74: a held group wakes the store once, at its retry time; neither its rows' own due times nor
+    // their time to live do, or a passed time to live would wake every pass and spin past its backoff.
+    const dueUnheld = this.unheld('d.receiver', '(SELECT tenant_id FROM broker_messages WHERE id = d.message_id)');
+    const ttlUnheld = this.unheld('d.receiver', 'm.tenant_id');
     const row = this.sql.all<{ due: number | null; settled: number | null; dead: number | null; held: number | null; ttl: number | null }>(
       `SELECT
          (SELECT MIN(MAX(d.next_at, COALESCE(r.blocked_until, 0)))
             FROM broker_deliveries d LEFT JOIN broker_receivers r ON r.receiver = d.receiver
-           WHERE d.state = 'pending' AND d.receiver IN (SELECT value FROM json_each(?)) AND ${LANE_HEAD}) AS due,
+           WHERE d.state = 'pending' AND d.receiver IN (SELECT value FROM json_each(?)) AND ${LANE_HEAD}${dueUnheld.sql}) AS due,
          (SELECT MIN(last) FROM (SELECT MAX(settled_at) AS last FROM broker_deliveries
             GROUP BY message_id HAVING SUM(state IN ${OPEN}) = 0)) AS settled,
          (SELECT MIN(dead_at) FROM broker_deliveries WHERE state = 'dead') AS dead,
          (SELECT MIN(received_at) FROM broker_messages m
            WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)) AS held,
          (SELECT MIN(m.expires_at) FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-           WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND d.receiver IN (SELECT value FROM json_each(?))) AS ttl`,
+           WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND d.receiver IN (SELECT value FROM json_each(?))${ttlUnheld.sql}) AS ttl`,
       this.receivers,
+      ...dueUnheld.params,
       this.receivers,
+      ...ttlUnheld.params,
     )[0];
     const times = [
       row?.due ?? null,
@@ -1139,6 +1288,7 @@ export class BrokerStore {
       row?.dead == null ? null : row.dead + this.timing.deadLetterRetentionMs,
       row?.held == null ? null : row.held + this.timing.heldRetentionMs,
       row?.ttl ?? null,
+      ...[...this.eligibilityHolds.values()].map((h) => h.retryAt),
       // The prune drops an event strictly older than the bound, so the wake is one ms past it.
       ((oldest) => (oldest === null ? null : oldest + BROKER_DELIVERY_EVENT_MAX_MS + 1))(nextDeliveryEventShipAt(this.sql)),
     ].filter((t): t is number => t !== null);
@@ -1201,14 +1351,20 @@ export class BrokerStore {
    * counted as a dead delivery. Whether it was waiting on a retry, a pause or its lane's head, the
    * sender said it is no longer worth delivering. Its lane, if ordered, stays stopped behind it as
    * behind any dead head, until it is discarded or expires.
+   *
+   * K-74: except in a held group (`holdEligibility`), judged here, as the prune runs: whether its app
+   * is owed anything at all is unknown, so it stays pending, a row that joined the group after the
+   * hold included, until the answer is known.
    */
   private expireTtl(now: number): void {
+    const unheld = this.unheld('d.receiver', 'm.tenant_id');
     const expiring = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; receiver: string; n: number }>(
       `SELECT m.tenant_id, m.scope_id, m.kind, d.receiver, COUNT(*) AS n
          FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-        WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?
+        WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?${unheld.sql}
         GROUP BY m.tenant_id, m.scope_id, m.kind, d.receiver`,
       now,
+      ...unheld.params,
     );
     if (!expiring.length) return;
     addBrokerCounts(
@@ -1221,17 +1377,20 @@ export class BrokerStore {
         this.sql,
         { step: 'dead-letter', outcome: 'dead', receiver: { column: 'd.receiver' }, attempts: { column: 'd.attempts' }, now },
         `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-          WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?`,
+          WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?${unheld.sql}`,
         now,
+        ...unheld.params,
       );
     }
+    const unheldRow = this.unheld('broker_deliveries.receiver', '(SELECT tenant_id FROM broker_messages WHERE id = broker_deliveries.message_id)');
     this.sql.run(
       `UPDATE broker_deliveries SET state = 'dead', next_at = NULL, dead_at = ?, last_error = ?, last_status = NULL
         WHERE state = 'pending' AND attempt_started = 0
-          AND message_id IN (SELECT id FROM broker_messages WHERE expires_at IS NOT NULL AND expires_at <= ?)`,
+          AND message_id IN (SELECT id FROM broker_messages WHERE expires_at IS NOT NULL AND expires_at <= ?)${unheldRow.sql}`,
       now,
       TTL_PASSED,
       now,
+      ...unheldRow.params,
     );
   }
 

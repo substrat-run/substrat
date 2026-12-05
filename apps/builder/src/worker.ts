@@ -48,7 +48,9 @@ import {
 	readStudioDataPreview,
 	readStudioPersonas,
 	readStudioPreview,
+	followRelease,
 	releaseRevision,
+	studioAsyncBuild,
 	runStudioDataPreview,
 	runStudioPreview,
 	studioSignIn,
@@ -88,6 +90,11 @@ export interface Env extends OidcEnv, StaffEnv {
 	/** The control plane's SERVICE_TOKEN, under the studio's name for it (the
 	 * dashboard precedent: CP_SERVICE_TOKEN in secrets.mjs). */
 	CP_SERVICE_TOKEN?: string;
+	/**
+	 * `on` has the studio's **Build release** ask for an accepted build and follow it (#2951,
+	 * D-66) instead of holding its request open for the whole build. Off by default.
+	 */
+	STUDIO_ASYNC_BUILD?: string;
 }
 
 /**
@@ -446,7 +453,13 @@ app.all('/api/*', async (c) => {
 		const base = project.repository?.branch ?? 'main';
 		if (!project.baseRevision) return refuse(409, `nothing is on ${base} yet; merge a chat into ${base} first`);
 		const { version } = await c.req.json() as { version?: string };
-		return releaseRevision(cp, { ...project, revision: project.baseRevision }, team.id, version);
+		return releaseRevision(cp, { ...project, revision: project.baseRevision }, team.id, version, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a release the plane accepted (202 above): for this team's builds only, whatever the
+	// browser names, since the tenant is the selected team's.
+	const following = /^\/api\/release\/([^/]+)$/.exec(c.req.path);
+	if (following && c.req.method === 'GET') {
+		return followRelease(cp, team.id, c.req.query('slug') ?? null, following[1]!);
 	}
 	if (c.req.path === '/api/verticals' && c.req.method === 'GET') {
 		return cp(`/verticals?ownerTenant=${encodeURIComponent(team.id)}&limit=200`);

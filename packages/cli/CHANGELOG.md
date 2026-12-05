@@ -1,5 +1,20 @@
 # @substrat-run/cli
 
+## 0.77.0
+
+### Minor Changes
+
+- dc779dc: Package the delivery broker's facet: `bundleBrokerFacet` in the CLI bundles the platform's broker from the packages a vertical pins into one module, and `brokerFacetCodeFrom` in adapter-cloudflare reads it for the broker supervisor. Nothing carries it in a push or a local run yet.
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [6330a09]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+
 ## 0.76.0
 
 ### Minor Changes
