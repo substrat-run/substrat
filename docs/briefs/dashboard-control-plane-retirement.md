@@ -87,7 +87,7 @@ Exit check: every active dashboard scope reads locally, the matrix passes, and n
 
 ### Phase 2 — guards before any shared write
 
-Code only, no data: fan-out and projection address only scopes of the verticals the host serves; every shared-plane `scopes` enumerator skips the dashboard's own scopes (a backstop: no dashboard scope row is ever written there); `ensureCatalog` writes nothing to a directory. Tests cover each (see below). Rollback: revert the PR.
+Code only, no data: fan-out and projection address only scopes of the verticals the host serves (the host's `projectsVerticals`, which the dashboard sets to its own vertical); every shared-plane `scopes` enumerator skips the dashboard's own scopes (a backstop: no dashboard scope row is ever written there); `ensureCatalog` writes nothing to a directory. Tests cover each (see below). Rollback: revert the PR.
 
 ### Phase 3 — shadow read
 
