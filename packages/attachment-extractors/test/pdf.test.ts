@@ -582,7 +582,15 @@ describe('pdf: hostile files end failed or empty, promptly, and never throw', ()
     // what a parsed object is charged. Uncharged, all 2 000 copies were parsed and kept. The
     // bound is the peak, not the clock: parsing to the budget is ~5 M tokens, which takes time.
     const file = sharedObject(`[${'1 '.repeat(100 * 1024)}]`);
-    expect(await peakMemory(file)).toBeLessThan(PEAK_MIB * MIB);
+    // Judged on what is KEPT, live: allocated memory also counts garbage a loaded machine's
+    // collector has not reached yet, and read 139 MB here under load with ~55 MB kept.
+    const kept = await livePeak(file);
+    expect(kept.samples, 'nothing was charged, so nothing was sampled').toBeGreaterThan(0);
+    expect(kept.bytes, 'memory kept at the bound').toBeLessThan(PEAK_MIB * MIB);
+    // And allocated, loosely, as the backstop for a DROPPED per-object charge: the live sample is
+    // taken only at a take, so copies kept without one are never sampled above. Keeping all 2 000
+    // is gigabytes, so 4 x the bound catches it with room for the garbage a loaded machine holds.
+    expect(await peakMemory(file), 'memory allocated at the peak').toBeLessThan(4 * PEAK_MIB * MIB);
     expect(await run(file)).toMatchObject({ status: 'empty' });
   }, 30_000);
 
@@ -1157,6 +1165,41 @@ async function peakMemory(body: Uint8Array, extractor: AttachmentExtractor = pdf
     clearInterval(tick);
   }
   return peak - base;
+}
+
+/**
+ * The most memory a PDF extraction of `body` KEEPS, over a collected baseline: sampled after a full
+ * collection at each 4 MiB its `Retained` charge climbs, and at the take that would pass the limit,
+ * where every object it kept is still reachable. Garbage not yet collected is not counted, so the
+ * reading does not move with how busy the machine is (a major collection marks on helper threads,
+ * which a loaded machine starves). `samples` is how many takes were sampled.
+ */
+async function livePeak(body: Uint8Array): Promise<{ bytes: number; samples: number }> {
+  const held = () => {
+    const m = process.memoryUsage();
+    return m.heapUsed + m.external;
+  };
+  collect();
+  const base = held();
+  let bytes = 0;
+  let samples = 0;
+  let mark = 0;
+  const take = Retained.prototype.take;
+  Retained.prototype.take = function (this: Retained, n: number) {
+    if (this.bytes + n > this.limit || this.bytes >= mark) {
+      collect();
+      bytes = Math.max(bytes, held() - base);
+      samples += 1;
+      mark = this.bytes + 4 * MIB;
+    }
+    take.call(this, n);
+  };
+  try {
+    await pdf.extract({ body, contentType: 'application/pdf', filename: 'f.pdf', maxTextBytes: 512 * 1024, signal: { aborted: false } });
+  } finally {
+    Retained.prototype.take = take;
+  }
+  return { bytes, samples };
 }
 
 /**
