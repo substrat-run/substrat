@@ -1,5 +1,21 @@
 # @substrat-run/console
 
+## 0.14.158
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.14.157
 
 ### Patch Changes

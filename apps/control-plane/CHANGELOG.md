@@ -1,5 +1,29 @@
 # @substrat-run/control-plane
 
+## 0.19.44
+
+### Patch Changes
+
+- 8ecf4d2: Under a copy selector, the scheduled pass hands a selected tenant's due copies to its alarm and leaves them to it. `sweepScopeScriptCopies` and `retryScopeScriptCopies` take an optional `skip`.
+- Updated dependencies [dc779dc]
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [de4e1b6]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [227a670]
+- Updated dependencies [b317e75]
+- Updated dependencies [7c081e4]
+- Updated dependencies [fe47c84]
+  - @substrat-run/adapter-cloudflare@0.241.0
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/vertical-host@0.241.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.19.43
 
 ### Patch Changes

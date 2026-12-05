@@ -824,6 +824,7 @@ export type {
   DeliveryPass,
   DeliveryReceiver,
   DueDelivery,
+  EligibilityHold,
   FailureOutcome,
   HandOffAnswer,
   HandoffMarks,
@@ -976,6 +977,7 @@ export type {
 } from './system-switch.js';
 export {
   PEER_SWITCHES_DDL,
+  SWITCH_ACTIONS,
   SWITCH_KINDS,
   SWITCH_OWED_DDL,
   SYSTEM_SWITCHES_DDL,
