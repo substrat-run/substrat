@@ -2,7 +2,7 @@ import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSa
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
- * sign-in (OIDC against AuthHero), all from one origin (first-flow.md slices 1 + 3).
+ * OIDC sign-in, all from one origin (first-flow.md slices 1 + 3).
  *
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
@@ -798,9 +798,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PAYLOAD_SEAL?: string;
   /**
    * K-70 (tenants × time data leaves the objects): the stream that feeds the lake's directory
-   * table (`scripts/lake/directory-stream-schema.generated.json`). Not bound anywhere yet: binding
-   * it needs the stream provisioned first. Absent ⇒ the directory-lake phase and a real backfill
-   * are off, and capture is never switched on.
+   * table (`scripts/lake/directory-stream-schema.generated.json`). Bound only by the production
+   * deploy's bindings (`wrangler.deploy.json`), never on the test plane. Absent ⇒ the directory-lake
+   * phase and a real backfill are off, and capture is never switched on.
    */
   DIRECTORY_LAKE_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
@@ -4430,7 +4430,7 @@ function memberEmail(v: unknown): string | null {
 }
 
 /**
- * The readers of a PERSON's staff sign-in: an OIDC session (AuthHero), gated by the D1 roster.
+ * The readers of a PERSON's staff sign-in: an OIDC session, gated by the D1 roster.
  * The roster is DATA, not config (#42): one actor per human, revocable by a timestamp rather than
  * by editing a secret (migrations/0002_staff_roster.sql). A browser presents the session as the
  * `sb_session` cookie; the CLI presents the SAME signed session as a bearer token (obtained via
@@ -5199,13 +5199,13 @@ export default {
       c.res = new Response(refusal.body, { status: refusal.status, headers });
     });
 
-    // Staff sign-in: OIDC relying party (AuthHero) — /api/auth/login → /callback →
+    // Staff sign-in: OIDC relying party — /api/auth/login → /callback →
     // /logout. Same-origin with the console, so the session cookie just carries.
     // Registered before the /api router so these paths win over it.
     mountOidcRoutes(app);
 
     // The CLI login broker (`substrat login`): /api/auth/cli + /api/auth/cli/token.
-    // A loopback OAuth flow that reuses the AuthHero round-trip above and hands the CLI
+    // A loopback OAuth flow that reuses the OIDC round-trip above and hands the CLI
     // the same signed session as a bearer. Also before the /api router.
     mountCliAuthRoutes(app);
 
@@ -5265,7 +5265,7 @@ export default {
     // reason the claim means anything.
     //
     // Deliberately NOT roster-gated. The roster decides who may ACT on the control
-    // plane, and someone AuthHero authenticated who is not on it sees an empty console
+    // plane, and someone the issuer authenticated who is not on it sees an empty console
     // and has the best reason of anyone to ask a question. What is gated is the
     // identity: this signs the session's own email and no other.
     app.get('/api/support/identity', async (c) => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { principalId, scopeId, substratError, tenantId, toProblem } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, principalId, scopeId, substratError, tenantId, toProblem } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { TenantNarrowedControlPlane, ControlPlaneError } from '../src/authority.js';
 import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api';
@@ -416,12 +416,12 @@ describe('TenantNarrowedControlPlane — the tenant-narrowed authority seam', ()
 
   it('mirrors identity links under the pinned tenant, idempotently', async () => {
     const { cp, calls } = harness();
-    await cp.linkIdentity({ provider: 'authhero', externalId: 'auth0|u1', principal: owner, scopeId: S });
+    await cp.linkIdentity({ provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'auth0|u1', principal: owner, scopeId: S });
     await cp.unlinkIdentity(owner);
 
     expect(calls[0]!.url).toBe(`https://cp/api/tenants/${T}/identities`);
     expect(calls[0]!.method).toBe('PUT');
-    expect(calls[0]!.body).toEqual({ provider: 'authhero', externalId: 'auth0|u1', principal: owner, scopeId: S });
+    expect(calls[0]!.body).toEqual({ provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'auth0|u1', principal: owner, scopeId: S });
 
     expect(calls[1]!.url).toBe(`https://cp/api/tenants/${T}/identities/${owner}`);
     expect(calls[1]!.method).toBe('DELETE');
@@ -429,7 +429,7 @@ describe('TenantNarrowedControlPlane — the tenant-narrowed authority seam', ()
     // Re-mirroring an existing link (the /api/me self-heal) tolerates a conflict.
     const conflicted = harness(409, { error: 'already linked' });
     await expect(
-      conflicted.cp.linkIdentity({ provider: 'authhero', externalId: 'auth0|u1', principal: owner }),
+      conflicted.cp.linkIdentity({ provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'auth0|u1', principal: owner }),
     ).resolves.toBeUndefined();
   });
 

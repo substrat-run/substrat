@@ -133,9 +133,9 @@
 		// without `issuerConfig`. Off until a dashboard that mints with it is live; then:
 		//   "CONFIGURE_REQUIRE_ISSUER_CLAIM": "true"
 	},
-	// Staff sign-in is OIDC against AuthHero (jose + Web Crypto) — no Node built-ins.
+	// Staff sign-in uses OIDC (jose + Web Crypto) — no Node built-ins.
 	// OIDC config is entirely secrets, nothing checked in (locally: .dev.vars):
-	//   wrangler secret put OIDC_ISSUER          # e.g. https://auth.substrat.run
+	//   wrangler secret put OIDC_ISSUER          # e.g. https://auth.substrat.net
 	//   wrangler secret put OIDC_CLIENT_ID
 	//   wrangler secret put OIDC_CLIENT_SECRET
 	//   wrangler secret put SESSION_SECRET       # random 32+ bytes; signs the cookies
@@ -144,7 +144,7 @@
 	// issuer that does not send the claim, is a var; it logs a warning on every isolate and
 	// every address it admits while it is on:
 	//   "OIDC_ALLOW_UNVERIFIED_EMAIL": "true"
-	// The AuthHero client must allow the redirect URI  https://console.substrat.net/api/auth/callback
+	// The OIDC client must allow the redirect URI  https://console.substrat.net/api/auth/callback
 	// (and http://localhost:8787/api/auth/callback for dev).
 	// Serve the console + control-plane API on console.substrat.net. A Custom Domain
 	// (not a route): the worker fully owns this hostname, so wrangler provisions the
@@ -299,7 +299,7 @@
 
 	// The staff roster's store (staff_actor, #42) — who has platform access and under
 	// which actor id, separate from the directory DO. No longer a credential store:
-	// identity is AuthHero now, this D1 holds only the roster. Apply migrations before
+	// identity is handled by the OIDC issuer, this D1 holds only the roster. Apply migrations before
 	// deploy (the deploy script gates on it). Production account's D1 (region WEUR).
 	"d1_databases": [
 		{

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -48,7 +48,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
 };
 
 const staff = platformActorId.parse(ulid());
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 
 describe("an app's mail-in address in the dashboard (#2611)", () => {
   let dir: string;

@@ -3,7 +3,7 @@
  *
  * AUTH IS THE POINT OF THIS FILE. Two gates, both fail closed:
  *
- * 1. OIDC (AuthHero, via @substrat-run/oidc-rp) + ACCESS: platform staff
+ * 1. OIDC (via @substrat-run/oidc-rp) + ACCESS: platform staff
  *    (`staff_actor` in the CP's auth D1, read-only here — builder-studio.md
  *    §1.1) or membership in ANY team (resolved by the identity-tenants lookup
  *    below). The studio is open to every team: the `builder` entitlement
