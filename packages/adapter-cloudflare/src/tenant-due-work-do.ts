@@ -159,6 +159,33 @@ export function scopeCopyProbeOf(env: ScopeCopyOwnerEnv): { tenantId: TenantId; 
   return tenant.success && scope.success ? { tenantId: tenant.data, scopeId: scope.data, unit: `scope:${scope.data}` } : undefined;
 }
 
+/**
+ * What one object makes of the copy selectors for a tenant's copy (#3540), for the line a copy handoff
+ * writes:
+ * - `names`: whether a selector names this tenant (`SCOPE_COPY_OWNER_TENANTS`, or a probe pair
+ *   that parses). The lines are written only then, so a fleet with no selector writes nothing.
+ * - `via`: whose the copy is.
+ * - `probe`: the probe as this object sees it (`unset`; `unusable`, a pair that does not parse or
+ *   wiring that is missing; `elsewhere`; `here`).
+ * - `named`: how many tenants are named.
+ * It describes the setting's shape and never its value. `scope` absent judges the tenant alone, as a
+ * tenant-wide unit does.
+ */
+export function scopeCopySelectorSeen(env: ScopeCopyOwnerEnv, tenant: string, scope?: string): {
+  names: boolean;
+  via: 'owned' | 'probe' | 'none';
+  probe: 'unset' | 'unusable' | 'elsewhere' | 'here';
+  named: number;
+} {
+  const pair = scopeCopyProbeOf(env);
+  const tenants = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
+  const probe = !env.SCOPE_COPY_OWNER_PROBE?.trim() ? 'unset'
+    : !pair ? 'unusable'
+      : pair.tenantId === tenant && (scope === undefined || pair.scopeId === scope) ? 'here' : 'elsewhere';
+  const via = scopeCopyOwnedByTenant(env, tenant) ? 'owned' : probe === 'here' ? 'probe' : 'none';
+  return { names: tenants.has(tenant) || pair?.tenantId === tenant, via, probe, named: tenants.size };
+}
+
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */
 export const TENANT_DUE_OVERDUE_MS = 60 * 60_000;
 
