@@ -3637,12 +3637,13 @@ export interface HostAdmin {
   /**
    * Audit a staff-run pass of a driver's fleet rebuild (#2309) as `rebuildStoreDriver`: the driver,
    * how the pass ended and what it walked, and `deployFinished` when the person attested that no
-   * control-plane deploy was rolling out. The scheduled pass writes no admin row; its failures are
-   * ops-failure rows.
+   * control-plane deploy was rolling out, with `registrationDigest`, the digest of the driver's
+   * registration the attesting control plane held, which the first-rollout gate matches (approval
+   * RFC §5 step 5). The scheduled pass writes no admin row; its failures are ops-failure rows.
    */
   recordStoreDriverRebuildRun(
     actor: PlatformActorId,
-    entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true },
+    entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true; registrationDigest?: string },
   ): Promise<void>;
   /**
    * One scope's directory record. Cross-checks the (tenantId, scopeId) pair and

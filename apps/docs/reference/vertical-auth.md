@@ -126,7 +126,7 @@ The composition is OIDC-only; `provider()` selects one of these two providers.
 | Export | Login happens | Selected when |
 |---|---|---|
 | `oidcRpAuthProvider` | server-side, in your worker | a `substrat:auth` choice was delivered with `mode: 'oidc'` and both an `issuer` and a `clientId` — the hosted path, one script and many issuers |
-| `oidcAuthProvider` | at the issuer; the app verifies a presented JWT | nothing usable was delivered and `AUTH_PROVIDER=oidc` names a fixed `OIDC_ISSUER` — standalone deploys, or an SPA already holding a token from Supabase, Auth0, AuthHero, Keycloak, Zitadel |
+| `oidcAuthProvider` | at the issuer; the app verifies a presented JWT | nothing usable was delivered and `AUTH_PROVIDER=oidc` names a fixed `OIDC_ISSUER` — standalone deploys, or an SPA already holding a token from Supabase, Auth0, Keycloak, Zitadel |
 
 `oidcAuthProvider` is discovery-driven: the issuer URL is the only wired-in value, and the ID
 token is signature-verified against the issuer's JWKS. `oidcRpAuthProvider` runs

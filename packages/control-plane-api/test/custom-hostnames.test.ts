@@ -400,10 +400,10 @@ describe('reconcilePendingHostnames', () => {
     const admin = adminOver(
       [
         binding({
-          hostname: 'authhero.global.substrat.run',
+          hostname: 'example-issuer.global.substrat.run',
           customHostnameId: 'ch_relic',
           validationRecords: [
-            { type: 'hostname', name: 'authhero.global.substrat.run', value: 'cname.substrat.run', status: 'active' },
+            { type: 'hostname', name: 'example-issuer.global.substrat.run', value: 'cname.substrat.run', status: 'active' },
           ],
         }),
       ],
@@ -432,7 +432,7 @@ describe('reconcilePendingHostnames', () => {
     // tell the user to publish DNS on the platform's own zone for this row.
     expect(writes).toEqual([
       {
-        hostname: 'authhero.global.substrat.run',
+        hostname: 'example-issuer.global.substrat.run',
         fields: { status: 'active', note: null, customHostnameId: null, validationRecords: [] },
       },
     ]);

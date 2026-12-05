@@ -143,8 +143,8 @@ buys the choice.
 The neutral seam is not hypothetical — the codebase exercises both ends of it deliberately:
 
 - **The platform's own apps** — the [Dashboard](/platform/dashboard) and the
-  [control-plane Console](/platform/console) — authenticate against **AuthHero OIDC**
-  (Authorization-Code + PKCE) through the shared
+  [control-plane Console](/platform/console) — sign in to the **Auth Server** over OIDC
+  (Authorization-Code + PKCE) using the shared
   [`@substrat-run/oidc-rp`](/reference/oidc-rp) relying party. One IdP, one session model,
   across every platform surface — including the `substrat login` CLI, which brokers the same
   flow. This is the "log in with SSO" corner, chosen because platform staff and tenant admins
@@ -168,7 +168,7 @@ the [auth server](#the-auth-server-a-full-oidc-provider-you-can-run) below.
 ## The issuers: bring your own, or use ours
 
 A vertical is a relying party, so **any OIDC server works** — Okta, Entra, Keycloak,
-AuthHero, your own. Pointing a deployment at it is a change of `OIDC_ISSUER` (or of the
+or one you run. Pointing a deployment at it is a change of `OIDC_ISSUER` (or of the
 delivered `substrat:auth` connection), never a code change. Two issuers ship with the
 platform so you never have to bring one just to start:
 
@@ -285,7 +285,7 @@ for my users to log in" has a stock answer; it stops being special the moment yo
   platform registered for it, and the issuer keeps an addition only for an account it has
   itself signed in to that app. Removing someone from an app removes the entry, and a
   platform reconcile sends each app's whole membership, so a report that went missing is
-  repaired. It is not available for external issuers (Supabase, Auth0, AuthHero, any OIDC
+  repaired. It is not available for external issuers (Supabase, Auth0, any OIDC
   provider the platform does not host): the list lives with a pool the platform hosts, so an
   app signing in elsewhere reports nothing and its users have no places page. A tenant your
   manager app creates with `provision-tenant` and `instance.signIn` is listed: the platform

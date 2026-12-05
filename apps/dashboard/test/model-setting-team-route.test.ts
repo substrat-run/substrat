@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId, toProblem } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId, toProblem } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { walkAll } from '../src/walk-all.js';
@@ -55,7 +55,7 @@ it('holds every write of a model setting to the catalog, with one problem docume
     const appScopeId = scopeId.parse(ulid());
     const vertical = 'acme/widgets';
     const sub = 'sub-owner';
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     await host.admin.registerVertical(staff, {
       slug: vertical, name: 'Widgets', source: 'cli',
       envSpec: [{ key: 'MODEL', kind: 'model', description: 'Assistant model', required: false, secret: false }],
@@ -63,7 +63,7 @@ it('holds every write of a model setting to the catalog, with one problem docume
     const node = await provisionDashboard(host, {
       tenantId: team, scopeId: scopeId.parse(ulid()), owner: principalId.parse(ulid()), slug: 'team', name: 'Team',
     });
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: sub, principal: node.principal, tenantId: team, scopeId: node.scopeId });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal: node.principal, tenantId: team, scopeId: node.scopeId });
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     await dash.invoke('dashboard/provision-app', { appScopeId, verticalSlug: vertical, name: 'App' });
     const env = {

@@ -2,7 +2,7 @@ import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSa
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
- * sign-in (OIDC against AuthHero), all from one origin (first-flow.md slices 1 + 3).
+ * OIDC sign-in, all from one origin (first-flow.md slices 1 + 3).
  *
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
@@ -127,6 +127,7 @@ import {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -364,11 +365,16 @@ import {
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
+  checkOverdueConnectionSweeps,
+  connectorIndexEvidenceOf,
+  connectorSweepCheckOf,
   connectorSweepOwnerOf,
   connectorSweepReceiptOf,
   connectorWakeEvidenceOf,
+  walksConnectionsThisPass,
   ownsConnectionSweep,
   sweepOwnConnection,
+  type ConnectorIndexCheck,
   type ConnectorSweepOwner,
 } from './connection-sweep.js';
 import {
@@ -507,7 +513,26 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle() }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
+  // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
+  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : boundTenantDueIndex(env)),
 });
+
+/**
+ * #3376: a tenant just stored a credential for (vertical, provider). Under `CONNECTOR_SWEEP_CHECK`,
+ * each selected live connection of it is armed now, so its object's first note reaches the index
+ * without waiting for a walk. Never throws: the walk still finds a connection this missed.
+ */
+export async function armUpsertedConnections(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  const owner = connectorSweepOwnerFor(env);
+  if (owner === 'pass' || !env.CONNECTION_SWEEP || connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk') return;
+  try {
+    const rows = await hostFor(env).admin.listConnections(SWEEP_ACTOR, upserted);
+    const { check } = await checkConnectionSweeps(env.CONNECTION_SWEEP, rows, owner);
+    console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
+  } catch (err) {
+    console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
 
 /** K-69, step 4.2: who sweeps the connections here (`CONNECTOR_SWEEP_OWNER`). */
 function connectorSweepOwnerFor(env: Env) {
@@ -805,9 +830,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BOX_CANARY?: string;
   /**
    * K-70 (tenants × time data leaves the objects): the stream that feeds the lake's directory
-   * table (`scripts/lake/directory-stream-schema.generated.json`). Not bound anywhere yet: binding
-   * it needs the stream provisioned first. Absent ⇒ the directory-lake phase and a real backfill
-   * are off, and capture is never switched on.
+   * table (`scripts/lake/directory-stream-schema.generated.json`). Bound only by the production
+   * deploy's bindings (`wrangler.deploy.json`), never on the test plane. Absent ⇒ the directory-lake
+   * phase and a real backfill are off, and capture is never switched on.
    */
   DIRECTORY_LAKE_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
@@ -1056,6 +1081,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_SWEEP_OWNER?: string;
   /**
+   * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
+   * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
+   * connection at the write that stores it, and read the index's overdue connections first on every
+   * pass; `compare` still walks every connection after that read, `index` walks only once an hour.
+   * Unset, the default, or `walk`: the pass walks every connection as before, and nothing notes.
+   */
+  CONNECTOR_SWEEP_CHECK?: string;
+  /**
    * #3316: the daily Cloudflare cost rollup. `on` reads each closed day of the account's billed
    * Workers and Durable Objects analytics into the directory, attributed through it; anything else
    * (the default) skips it. Opt-in per environment because the analytics are the ACCOUNT's: only
@@ -1080,6 +1113,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * serve only the new version. A garbled value is the default.
    */
   STORE_REBUILD_SETTLE_MINUTES?: string;
+  /**
+   * D-65 (approval RFC §5 step 5): `enforce` refuses a store driver's first rollout until a person
+   * has attested, under the registration this control plane holds, that the deploy registering the
+   * driver has finished (`store-driver rebuild --deploy-finished`). Unset in every environment;
+   * any other value is unset.
+   */
+  STORE_ROLLOUT_ATTESTATION?: string;
   /**
    * #1705: consumer scopes one cross-vertical pass visits, at most. Unset is the kernel's
    * default (`CROSS_VERTICAL_CONSUMERS_PER_PASS`), and `0` pauses the phase: nothing is read or
@@ -1307,6 +1347,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BROKER_DELIVERY_LAKE_STREAM?: string;
   /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
   BROKER_DELIVERY_LAKE_APPS?: string;
+  /** `lake` lets the existing trace route read delivery events when asked under the lake's gate. */
+  BROKER_TRACE_DELIVERIES?: string;
   /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
@@ -1700,6 +1742,7 @@ function storeReleasesFor(env: Env) {
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
+    ...(env.STORE_ROLLOUT_ATTESTATION === 'enforce' ? { deployAttestation: 'enforce' as const } : {}),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
@@ -3361,7 +3404,18 @@ async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: reado
   const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
   const probe = scopeCopyProbeOf(env);
   const copies = items.filter((item) => item.kind === 'copies' && (named || (probe?.tenantId === tenantId && probe.unit === item.unit)));
-  if (copies.length === 0) return;
+  if (copies.length === 0) {
+    // #3540: the directory hands copies over only where its selector matched, so copies this object's
+    // selector names the tenant for yet does not match mean the two saw different settings. Written
+    // only while a selector names the tenant, so a fleet with none writes nothing.
+    const given = items.filter((item) => item.kind === 'copies');
+    const scoped = given.find((item) => item.unit.startsWith('scope:'))?.unit.slice('scope:'.length);
+    const seen = scopeCopySelectorSeen(env, tenantId, scoped);
+    if (given.length > 0 && seen.names && !scopeCopyOwnedByTenant(env, tenantId)) {
+      console.log(JSON.stringify({ scopeCopyReceipt: 'unmatched', tenantId, units: given.map((item) => item.unit), probe: seen.probe, named: seen.named }));
+    }
+    return;
+  }
   const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
   const dueAt = Math.min(...copies.map((item) => item.dueAt));
   const probedScope = probe && copies.some((item) => item.unit === probe.unit) ? probe.scopeId : undefined;
@@ -4418,7 +4472,7 @@ function memberEmail(v: unknown): string | null {
 }
 
 /**
- * The readers of a PERSON's staff sign-in: an OIDC session (AuthHero), gated by the D1 roster.
+ * The readers of a PERSON's staff sign-in: an OIDC session, gated by the D1 roster.
  * The roster is DATA, not config (#42): one actor per human, revocable by a timestamp rather than
  * by editing a secret (migrations/0002_staff_roster.sql). A browser presents the session as the
  * `sb_session` cookie; the CLI presents the SAME signed session as a bearer token (obtained via
@@ -5124,11 +5178,28 @@ export default {
         // others, and falls back for a selected connection whose object it could not reach.
         let only: Connection[] | undefined;
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
-          const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
-          console.log('connector-wake-check', check);
           const index = boundTenantDueIndex(env);
-          if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
-          only = sweepInPass;
+          // #3376: the index's overdue connections first, then the walk: on every pass under `compare`,
+          // once an hour under `index` (the fallback). Without an index, the walk is the only check.
+          const checkMode = connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK);
+          let found: ConnectorIndexCheck | undefined;
+          if (index && checkMode !== 'walk') {
+            found = await checkOverdueConnectionSweeps(index, env.CONNECTION_SWEEP, Date.now());
+            console.log('connector-index-check', found);
+            await recordTenantDueEvidence(index, connectorIndexEvidenceOf(found, Date.now()));
+          }
+          // A read of the index that failed leaves the walk as this pass's only check, whatever the hour.
+          if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime, found)) {
+            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
+            console.log('connector-wake-check', check);
+            if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
+            only = sweepInPass;
+          } else {
+            // The selection's connections are their objects'; with one pilot, every other one is still the pass's.
+            only = connectorOwner === 'connection'
+              ? []
+              : (await host.admin.listConnections(SWEEP_ACTOR, {})).filter((c) => c.revokedAt === null && !ownsConnectionSweep(connectorOwner, c.id));
+          }
         }
         if (only === undefined || only.length > 0) {
           const connectors = await runConnectorSweep(host, only ? { ...connectorSweep, connections: only } : connectorSweep);
@@ -5187,13 +5258,13 @@ export default {
       c.res = new Response(refusal.body, { status: refusal.status, headers });
     });
 
-    // Staff sign-in: OIDC relying party (AuthHero) — /api/auth/login → /callback →
+    // Staff sign-in: OIDC relying party — /api/auth/login → /callback →
     // /logout. Same-origin with the console, so the session cookie just carries.
     // Registered before the /api router so these paths win over it.
     mountOidcRoutes(app);
 
     // The CLI login broker (`substrat login`): /api/auth/cli + /api/auth/cli/token.
-    // A loopback OAuth flow that reuses the AuthHero round-trip above and hands the CLI
+    // A loopback OAuth flow that reuses the OIDC round-trip above and hands the CLI
     // the same signed session as a bearer. Also before the /api router.
     mountCliAuthRoutes(app);
 
@@ -5253,7 +5324,7 @@ export default {
     // reason the claim means anything.
     //
     // Deliberately NOT roster-gated. The roster decides who may ACT on the control
-    // plane, and someone AuthHero authenticated who is not on it sees an empty console
+    // plane, and someone the issuer authenticated who is not on it sees an empty console
     // and has the best reason of anyone to ask a question. What is gated is the
     // identity: this signs the session's own email and no other.
     app.get('/api/support/identity', async (c) => {
@@ -5701,11 +5772,12 @@ export default {
             },
             // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
             // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
-            onUpserted: ({ tenantId: t, vertical, ownerScopeId }) =>
+            onUpserted: ({ tenantId: t, vertical, provider, ownerScopeId }) =>
               c.executionCtx.waitUntil(
                 Promise.all([
                   kickConnectionDrains(c.env, t, vertical).catch(() => undefined),
                   reconcileOwnConnectionScope(c.env, { tenantId: t, ownerScopeId }),
+                  armUpsertedConnections(c.env, { tenantId: t, vertical, provider }),
                 ]),
               ),
           },
@@ -6280,6 +6352,7 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
@@ -6308,8 +6381,12 @@ export default {
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
         // #3530 step 6: and a named environment's own connection, made by a consent round, reaches its scope now.
-        onConnectionUpserted: async ({ tenantId: t, vertical, ownerScopeId }) => {
-          await Promise.all([kickConnectionDrains(env, t, vertical), reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId })]);
+        onConnectionUpserted: async ({ tenantId: t, vertical, provider, ownerScopeId }) => {
+          await Promise.all([
+            kickConnectionDrains(env, t, vertical),
+            reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
+            armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          ]);
         },
         // #3365: a re-driven delivery is the scope's drain's to run now.
         onDeliveryRedriven: async (scope) => {

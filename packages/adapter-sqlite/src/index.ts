@@ -3627,8 +3627,10 @@ export class SqliteScopeHost implements ScopeHost {
       -- #2501: who owned each vertical slug, period by period — kernel-owned DDL.
       ${VERTICAL_OWNERS_DDL}
       CREATE INDEX IF NOT EXISTS scopes_tenant ON scopes (tenant_id, scope_id);
-    `);
+    `, DIRECTORY_HELD_UNTIL_COLUMNS);
     this.ensureDirectoryColumns();
+    // Held back above: each names a column `ensureDirectoryColumns` has just added.
+    for (const statement of DIRECTORY_HELD_UNTIL_COLUMNS) this.directory.exec(statement);
     // K-70: a capture trigger held to its table as this code built it (a column added above ships).
     ensureDirectoryLakeTriggers(redactionSqlOf(this.directory));
   }
@@ -7342,6 +7344,11 @@ export class SqliteScopeHost implements ScopeHost {
    */
   registeredImports(): ReturnType<CrossVerticalRegistry['consumes']> {
     return this.crossVertical.consumes();
+  }
+
+  /** #1705: the event types this deployment exports to other verticals, which the local relay mesh relays (K-74). */
+  registeredExportTypes(): readonly string[] {
+    return this.crossVertical.exportTypes();
   }
 
   registeredSchedules(): ScheduleRegistration[] {
@@ -16312,7 +16319,10 @@ export class SqliteScopeHost implements ScopeHost {
     const row = this.directory
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
       .get('_substrat_sweep_runs_intent') as { sql: string } | undefined;
-    if (row && sweepRunsIntentHasKind(row.sql)) return;
+    // None at all (a fresh directory, or one whose index never got built): `applyDirectorySchema`
+    // creates it from `DIRECTORY_HELD_UNTIL_COLUMNS` right after the columns.
+    if (!row) return;
+    if (sweepRunsIntentHasKind(row.sql)) return;
     this.rebuildAtomically(`
       DROP INDEX IF EXISTS _substrat_sweep_runs_intent;
       ${SWEEP_RUNS_INTENT_INDEX}
@@ -16328,7 +16338,9 @@ export class SqliteScopeHost implements ScopeHost {
     const row = this.directory
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
       .get('_substrat_connections_live_account') as { sql: string } | undefined;
-    if (row && connectionsLiveIndexHasOwner(row.sql)) return;
+    // None at all: created from `DIRECTORY_HELD_UNTIL_COLUMNS` right after the columns, as above.
+    if (!row) return;
+    if (connectionsLiveIndexHasOwner(row.sql)) return;
     this.rebuildAtomically(`
       DROP INDEX IF EXISTS _substrat_connections_live_account;
       ${CONNECTIONS_LIVE_INDEX}
@@ -17800,9 +17812,28 @@ function redactionSqlOf(db: Database.Database): RedactionSql {
  * the same statements and the same text the Durable Object executes, so both hosts store the
  * same DDL in `sqlite_master` and a later `ALTER TABLE … DROP COLUMN` rewrites the same thing.
  */
-function execSqlStatements(db: Database.Database, sql: string): void {
-  for (const statement of executableSqlStatements(sql)) db.exec(statement);
+function execSqlStatements(db: Database.Database, sql: string, hold: readonly string[] = []): void {
+  const statements = executableSqlStatements(sql);
+  // A held statement the DDL does not carry would mean the two had parted company: refused, never
+  // silently run twice or not at all.
+  const missing = hold.filter((stmt) => !statements.includes(stmt));
+  if (missing.length > 0) {
+    throw new Error(`the DDL does not carry ${missing.length} statement(s) it holds back until the columns exist: ${missing[0]}`);
+  }
+  for (const statement of statements) if (!hold.includes(statement)) db.exec(statement);
 }
+
+/**
+ * The directory bootstrap's statements that name a column `ensureDirectoryColumns` adds, held back
+ * by EXACT statement until it has (#3993 is the Durable Object's twin, `planDirectoryDdl`). On a
+ * directory whose table predates the column and has no copy of the index, `IF NOT EXISTS` does not
+ * skip, and the bootstrap threw "no such column" on every open: the sweep-runs dedupe index names
+ * `request_id` (#1232), the live-connection index `owner_scope_id` (#2732).
+ */
+const DIRECTORY_HELD_UNTIL_COLUMNS: readonly string[] = [
+  ...executableSqlStatements(SWEEP_RUNS_INTENT_INDEX),
+  ...executableSqlStatements(CONNECTIONS_LIVE_INDEX),
+];
 
 /**
  * The kernel's OWN spine access (#1672) — the same seam as `scopedSql` without `guardSpine`,

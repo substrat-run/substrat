@@ -27,6 +27,8 @@ import {
   createControlPlaneApi,
   createScopeStoreEnsurer,
   createStoreCanaryEnsurer,
+  findStoreDriverDeployAttestation,
+  storeDriverRegistrationDigest,
   STORE_RELEASE_VAR,
   storedReleaseLoader,
   DEV_ACTOR_HEADER,
@@ -997,7 +999,7 @@ describe('the release routes: a person stores, approves and rolls out a release 
   /** The foundation each release's code reports in its selfcheck (#3175), by sha256; none when absent. */
   const foundations = new Map<string, number>();
 
-  const appWith = (humanStaffActor?: (r: Request) => Promise<PlatformActorId | null>) =>
+  const appWith = (humanStaffActor?: (r: Request) => Promise<PlatformActorId | null>, gate?: { deployAttestation: 'enforce' }) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -1013,6 +1015,7 @@ describe('the release routes: a person stores, approves and rolls out a release 
         moves.push(move);
       },
       storeReleases: {
+        ...gate,
         bytes: storedBytes(bytes),
         ensureCanary: async ({ to }) => {
           scripts.set('substrat-store-graph--canary', to);
@@ -1502,6 +1505,48 @@ describe('the release routes: a person stores, approves and rolls out a release 
     expect(unapproved.status).toBe(422);
     expect(await unapproved.text()).toMatch(/no live approval/);
     expect(moves).toEqual([]);
+  });
+
+  it('refuses a first rollout, while the gate is on, until a person attested the registering deploy under this registration (RFC §5 step 5)', async () => {
+    const app = appWith(asPerson, { deployAttestation: 'enforce' });
+    await publish(app, 1);
+    const attest = (after: Record<string, unknown>) =>
+      host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], ...after });
+    const roll = (n: number) => call(app, 'POST', '/store-drivers/graph/rollouts', person, { sha256: shas[n - 1] });
+    const digest = await storeDriverRegistrationDigest(registration);
+    // None of these is this registration's attestation: a plain run, one from a control plane that
+    // recorded no digest, one made under another isolation basis, and one for another driver.
+    await attest({});
+    await attest({ deployFinished: true });
+    await attest({ deployFinished: true, registrationDigest: await storeDriverRegistrationDigest({ driver: 'graph', isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' } }) });
+    await attest({ driver: 'other', deployFinished: true, registrationDigest: digest });
+    const refused = await roll(1);
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toMatch(/store-driver rebuild --driver graph --deploy-finished/);
+    expect(moves).toEqual([]);
+    expect((await host.admin.storeDriverState(person, 'graph')).rollouts).toEqual([]);
+    // The attestation itself opens it; a later rollout, with a release current, is not judged again.
+    await attest({ deployFinished: true, registrationDigest: digest });
+    expect((await roll(1)).status).toBe(200);
+    expect(moves).toEqual(['va:1']);
+    await publish(app, 2);
+    // Were it judged, a log it cannot read would refuse (503).
+    const unreadable = vi.spyOn(host.admin, 'auditLog').mockRejectedValue(new Error('directory unavailable'));
+    expect((await roll(2)).status).toBe(200);
+    expect(unreadable).not.toHaveBeenCalled();
+    unreadable.mockRestore();
+  });
+
+  it('reads attestations newest first within its bound, and refuses (503) a log it cannot read', async () => {
+    const find = (scan?: number) => findStoreDriverDeployAttestation({ admin: host.admin, actor: person, registration, ...(scan === undefined ? {} : { scan }) });
+    const registrationDigest = await storeDriverRegistrationDigest(registration);
+    await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest });
+    for (let i = 0; i < 3; i++) await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [] });
+    expect(await find(3)).toBeUndefined();
+    expect(await find(4)).toMatchObject({ actor: person, registrationDigest });
+    expect(await find()).toMatchObject({ actor: person });
+    const broken = { ...host.admin, auditLog: async () => { throw new Error('directory unavailable'); } } as typeof host.admin;
+    await expect(findStoreDriverDeployAttestation({ admin: broken, actor: person, registration })).rejects.toMatchObject({ status: 503 });
   });
 
   it('never moves below the stored foundation, at an unchanged schema (#3175)', async () => {

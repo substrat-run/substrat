@@ -56,9 +56,10 @@ the list.
 
 ## Rollout of this change
 
-- **The first-rollout attestation gate is deferred.** The approval RFC's step 5 refuses the
+- **The first-rollout attestation gate is off.** The approval RFC's step 5 refuses the
   first rollout after the registering deploy until a person attests that the deploy has
-  finished. It is not built. During the deploy's overlap an older control plane, whose
+  finished. It is built behind a switch that is off (`deployAttestation`), so until it is on it
+  holds nothing. During the deploy's overlap an older control plane, whose
   registry is empty, answers 403 "is not registered" to graph's routes and pushes, and its
   `mayHoldScopeStores` answers that no scope holds a store, so its backup, wipe and erasure
   skip stores. The first approval and rollout of a graph release therefore wait until the

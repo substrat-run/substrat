@@ -2,7 +2,7 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
-import { connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
@@ -214,7 +214,7 @@ describe('staff roster', () => {
 });
 
 describe('no public account surface (OIDC)', () => {
-  // Identity is AuthHero now (an OIDC relying party), so the control plane has no
+  // Identity is resolved by an OIDC relying party, so the control plane has no
   // signup or password endpoint at all — the old "Better Auth public signup, gated
   // by the roster" hole (#47) cannot exist because there is nothing to gate.
   // Authorization is still the roster (see 'staff roster' above); this guards that
@@ -242,7 +242,7 @@ describe('no public account surface (OIDC)', () => {
  */
 describe('builder auth — live self-serve path', () => {
   const oidcEnv = { SESSION_SECRET: env.SESSION_SECRET } as unknown as OidcEnv;
-  const PROVIDER = 'authhero';
+  const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
   // The same fixed resolver actor builder-auth.ts uses to read the directory.
   const RESOLVER = platformActorId.parse('01JZ000000000000000000BDR1');
   const userId = ulid();
@@ -319,7 +319,7 @@ describe('builder auth — live self-serve path', () => {
     const mirror = await SELF.fetch(`https://cp.test/api/tenants/${ulid()}/identities`, {
       method: 'PUT',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ provider: 'authhero', externalId: 'auth0|self', principal: ulid() }),
+      body: JSON.stringify({ provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'auth0|self', principal: ulid() }),
     });
     expect(mirror.status).toBe(403);
   });
