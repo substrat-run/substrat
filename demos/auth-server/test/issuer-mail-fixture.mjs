@@ -10,7 +10,8 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint {
   }
 
   status(scope) {
-    return scopes.get(scope);
+    const { held: _held, release: _release, ...state } = scopes.get(scope) ?? {};
+    return state;
   }
 
   async drain(tenant, scope, path) {
@@ -33,8 +34,26 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint {
     }
   }
 
+  /** Every later kick waits inside the receiver until `release`; `status(scope).waiting` counts them. */
+  hold(scope) {
+    const state = scopes.get(scope);
+    let release;
+    const held = new Promise((r) => (release = r));
+    scopes.set(scope, { ...state, held, release, waiting: 0 });
+  }
+
+  release(scope) {
+    const state = scopes.get(scope);
+    state.release?.();
+    scopes.set(scope, { ...state, held: undefined, release: undefined });
+  }
+
   async kick(tenant, scope) {
     const state = scopes.get(scope);
+    if (state?.held) {
+      state.waiting++;
+      await state.held;
+    }
     if (!state || state.mode === 'off') return 'not-live';
     state.kicks++;
     if (state.kicks === 1) throw new Error('test fixture lost the kick before execution');

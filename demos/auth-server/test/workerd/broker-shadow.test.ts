@@ -175,10 +175,15 @@ it('retries live mail without another send after settlement and gives pending ma
   expect(await sender.status(scope)).toMatchObject({ kicks: 2 });
   expect((await sender.status(scope)).sent.slice(bootstrap)).toEqual([first]);
 
+  await sender.hold(scope);
   const second = await queueReset();
   await sender.configure(scope, 'off');
+  // The handoff armed the broker's own alarm for now: hold its pass inside the receiver, as a slow
+  // kick on a loaded runner does, and make the attempt the test owns while it is there.
+  await until(async () => (await sender.status(scope)).waiting, (n) => n === 1);
   await brokerAttempt(second);
   expect(await liveDeliveryState(second)).toBe('delivered');
+  await sender.release(scope);
   expect(await statusOf(second)).toMatchObject({ status: 'pending' });
   await sender.drain(tenant, scope, 'drain');
   expect(await statusOf(second)).toMatchObject({ status: 'done', result: { deliveryPath: 'drain' } });
