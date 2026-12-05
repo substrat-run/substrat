@@ -53,6 +53,21 @@ Operations run *inside* the scope's execution domain: one hop to reach the scope
 local, synchronous SQL. This is what makes engine invariants enforceable — the handler
 sees `sql`, `emit`, and `check`; the caller sees only `invoke()`.
 
+A vertical may declare **scope types** (`scopeTypes` on `definePermissions`). A scope's type is
+named when it is provisioned and fixed for the scope's life: a re-provision naming another type is
+refused. The scope runs only its type's modules and holds only its type's roles, and it answers
+another type's operation `not_found`. A vertical that declares no types has one, `home`, which
+runs every module.
+
+A type may name **child** types, one level deep. A child scope has a parent of the same tenant and
+app. The link is written only by the platform's `provision-child` intent, never from a request, and
+it is fixed once written. The host refuses a parent in another tenant or app, a parent that is not
+active, a copy, a child of a child, and a type the parent's type does not name as a child. A child
+keeps its own database and its own serialization. Host code reaches it through its parent
+(`getChildScope`), as a person whose own grants in the child are checked. A child type that accepts
+only its parent refuses a direct request, and its store is reached through the parent's door too.
+See [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes).
+
 See [Tenants & scopes](/concepts/tenancy) and
 [Operations & the scope host](/concepts/scope-host).
 
@@ -103,7 +118,15 @@ bundles:
   rather than by a cron the module holds. A schedule may also declare that it is due by an
   event (`due: 'event'`). The operation that creates its work then writes when it is due
   (`ctx.scheduleDue`), and the scope's own alarm runs it then. That path is behind a platform
-  switch, off by default, and until it is on the schedule's cadence decides.
+  switch, off by default, and until it is on the schedule's cadence decides;
+- **jobs** — work longer than one operation, such as an import or an encode. A module declares
+  each job with the key that starts it and the schema of its payload. An operation starts a run with
+  `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
+  checked against that key as the caller, so the run commits with the operation or not at all. A job
+  can be started only in a scope whose type runs its module. The scope drives the run's passes (on a
+  Durable Object, from the scope's own alarm), and the run's end is a `job.run-ended` event. A pass
+  that needs more than a worker runs in a container the platform supplies. See
+  [Heavy work in a container](/concepts/platform#container-passes).
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
 handler completes without asking, the host writes a warning to the app's logs (finding
