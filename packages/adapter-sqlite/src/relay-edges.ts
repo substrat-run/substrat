@@ -24,7 +24,7 @@
  * Not the hosted path: a Durable Object broker is given no edges, and nothing here is read there.
  */
 import type { ReceiverDelivery, RelayMessage } from '@substrat-run/contracts';
-import { REDACTED_FAILURE_NOTE, type BrokerRelayOptions, type BrokerSql, type DeliveryReceiver, type RelayRouter } from '@substrat-run/kernel';
+import { screenRelayError, type BrokerRelayOptions, type BrokerSql, type DeliveryReceiver, type RelayRouter } from '@substrat-run/kernel';
 
 /** One subscribing app's subscription to one type, with the receiver policy it declares. */
 export interface RelayEdge {
@@ -54,23 +54,6 @@ export function routerWithout(router: RelayRouter, edges: readonly RelayEdge[]):
     subscribers: async (input) => (await router.subscribers(input)).filter((app) => !covered.has(relayEdgeSubscription({ app, type: input.type }))),
     forward: (tenantId, handoff) => router.forward(tenantId, handoff),
   };
-}
-
-/**
- * A failure's text, screened against the scope's erasure tombstones as the relay screens its own
- * (`screenRelayError` in the kernel's `broker-relay-erasure.ts`): an erasure that landed while the
- * call was out must not come back through the text of its failure. A local copy until the kernel
- * exports it; switching is replacing this function with that import.
- */
-function screenRelayError(sql: BrokerSql, tenantId: string, scopeId: string, text: string): string {
-  for (const t of sql.all<{ subject_id: string }>(
-    'SELECT subject_id FROM broker_erased_subjects WHERE tenant_id = ? AND scope_id = ?',
-    tenantId,
-    scopeId,
-  )) {
-    if (text.includes(t.subject_id)) return REDACTED_FAILURE_NOTE;
-  }
-  return text;
 }
 
 /** The receiver registered under {@link relayEdgeSubscription}: one hop of the relay, for one app and one type. */
@@ -104,6 +87,8 @@ export function relayEdgeReceiver(
           log({ event: 'relay-refused', reason: answer.reason, messageId: message.id, to: edge.app, tenantId: message.tenantId });
         }
       } catch (err) {
+        // Screened as the relay screens its own: an erasure that landed while the call was out must
+        // not come back through the text of its failure.
         throw new Error(screenRelayError(sql, message.tenantId, message.scopeId, err instanceof Error ? err.message : String(err)));
       }
     },

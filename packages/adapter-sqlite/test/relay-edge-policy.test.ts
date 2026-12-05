@@ -10,7 +10,7 @@ import {
   RELAY_SENDER,
   RELAY_UNBROKERED,
 } from '@substrat-run/contract-tests';
-import { ulid, type BrokerMessage } from '@substrat-run/kernel';
+import { REDACTED_FAILURE_NOTE, ulid, type BrokerMessage } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, relayEdgeSubscription, type RelayEdge } from '../src/index.js';
 
 describe('a subscribing app’s own receiver policy, as its own subscription (K-74)', () => {
@@ -72,6 +72,34 @@ describe('a subscribing app’s own receiver policy, as its own subscription (K-
       [relayEdgeSubscription(edge), 2],
     ]);
     expect((await sender.relayHops(m.id)).map((h) => [h.app, h.state])).toEqual([[RELAY_UNBROKERED, 'owed']]);
+  });
+
+  it('a failing edge is not carried by the relay in its place, and its failure keeps no erased subject', async () => {
+    const subject = `subject-${ulid()}`;
+    const seams = net.seamsFor(RELAY_SENDER);
+    const failing = new InProcessDeliveryBroker({
+      now: seams.now,
+      relay: {
+        ...seams,
+        // The producer's export read fails, naming a subject erased while the call was out.
+        exports: { exportOne: async () => Promise.reject(new Error(`export of ${subject} failed`)) },
+        retryMs: [0],
+        edges: [{ ...edge, delivery: { attempts: 1 } }],
+      },
+    });
+    try {
+      await failing.eraseSubject({ tenantId: net.tenantId, scopeId: net.scopes[RELAY_SENDER]!, subjectId: subject, at: new Date(net.now).toISOString() });
+      const m = emitted();
+      await failing.handOff([m]);
+      for (let i = 0; i < 2; i++) await failing.deliverDue();
+
+      expect(net.forwards.filter((f) => f.target.app === RELAY_RECEIVER)).toEqual([]);
+      expect(failing.deadLetters().filter((d) => d.messageId === m.id).map((d) => [d.receiver, d.lastError])).toEqual([
+        [relayEdgeSubscription(edge), REDACTED_FAILURE_NOTE],
+      ]);
+    } finally {
+      failing.close();
+    }
   });
 
   it('refuses two edges for one app and type', () => {
