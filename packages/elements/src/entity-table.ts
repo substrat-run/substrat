@@ -771,10 +771,13 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     return (selected ?? focusable[0])?.id ?? null;
   }
 
-  /** The cursor came to rest on a row by keyboard: say so, and select it if selection follows. */
-  #cursorTo(entry: RowEntry<T>, modified: boolean) {
+  /**
+   * A key put the cursor on a row: select it if selection follows, and say so if it moved. Home on
+   * the first row still selects it, so the first row can be picked by keyboard alone.
+   */
+  #cursorTo(entry: RowEntry<T>, modified: boolean, moved: boolean) {
     if (this.selectFollowsCursor && this.rowSelect && !modified) this.#model!.selectOnly(entry.key);
-    this.#emit('sub-cursor-move', { key: entry.key, row: entry.row });
+    if (moved) this.#emit('sub-cursor-move', { key: entry.key, row: entry.row });
   }
 
   #focus(id: string, options?: FocusOptions) {
@@ -952,13 +955,13 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     const mod = e.metaKey || e.ctrlKey;
     const go = (to: number) => {
       const next = list[to];
-      if (!next || next === entry) return;
+      if (!next) return;
       if (next.kind === 'row') {
         if (e.shiftKey && picks) model.extendTo(next.key, entry.kind === 'row' ? { from: entry.key } : {});
         else model.setAnchor(next.key);
       }
       this.#focus(next.id);
-      if (next.kind === 'row') this.#cursorTo(next, e.shiftKey || mod);
+      if (next.kind === 'row') this.#cursorTo(next, e.shiftKey || mod, next !== entry);
     };
     switch (e.key) {
       case 'ArrowDown':
@@ -1017,13 +1020,14 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   /** Down on the last row reads the next page, then steps onto the first row it brought. */
   async #loadOnThenFocus(index: number, modified: boolean) {
     const model = this.#model!;
-    if (this.paging === 'pages' || !model.state.next || model.state.mode === 'search') return;
+    // A held key repeats: the read already out moves the cursor once, not once per repeat.
+    if (this.paging === 'pages' || !model.state.next || model.state.mode === 'search' || model.state.loadingMore) return;
     await model.more();
     await this.updateComplete;
     const next = this.#focusable[index];
     if (!next) return;
     this.#focus(next.id);
-    if (next.kind === 'row') this.#cursorTo(next, modified);
+    if (next.kind === 'row') this.#cursorTo(next, modified, true);
   }
 
   /** The "Load more" line goes when its level is walked, so focus lands where it stood. */

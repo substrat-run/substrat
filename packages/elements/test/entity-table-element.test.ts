@@ -251,9 +251,14 @@ describe('<sub-entity-table> keyboard', () => {
     expect(of('sub-cursor-move').map((e) => e.detail)).toEqual([{ key: 'b', row: { id: 'b' } }]);
     expect(table.selection).toEqual(['b']);
     key(row(table, 'b'), 'End', { ctrlKey: true });
+    expect(of('sub-cursor-move').at(-1)!.detail['key']).toBe('c');
     expect(table.selection).toEqual(['b']);
     key(row(table, 'c'), 'ArrowDown');
     expect(of('sub-cursor-move')).toHaveLength(2);
+    // Standing still is no move, but selection still follows: the last row can be picked by keyboard.
+    key(row(table, 'c'), 'End');
+    expect(of('sub-cursor-move')).toHaveLength(2);
+    expect(table.selection).toEqual(['c']);
   });
 
   it('Tab lands on the selected row the first time in', async () => {

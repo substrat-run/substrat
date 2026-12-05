@@ -434,6 +434,8 @@ export class EntityTableModel<T, S extends string = string> {
    */
   async load(keep: Problem | null = null): Promise<void> {
     const generation = ++this.#generation;
+    // A problem a re-read sets or keeps is its own, even the one a failed "Load more" left.
+    this.#moreFailed = null;
     const { query, page } = this.state;
     const link = this.#trail[page] ?? null;
     const shown = this.state.phase === 'ready';
