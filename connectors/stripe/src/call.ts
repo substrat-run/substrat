@@ -1,4 +1,11 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import {
+  connectorScriptCallRequest,
+  errorCodeOf,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+  type ErrorCode,
+  type PlatformRequestFailureOrigin,
+} from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import type { StripeScopeDoor, StripeState } from './connection.js';
 import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type StripeCallOptions } from './index.js';
@@ -44,6 +51,13 @@ import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type S
  * - both write that ledger by compare and swap as they run (a reference's claim, a checkout's landed
  *   status), which a hop's state snapshot cannot carry. So they run in the control plane's process,
  *   against the live state.
+ *
+ * A probe, a bind or a reconcile that fails answers `ok: false` with what the drain decides from
+ * beside its message: the status, who refused (#841) and the taxonomy code of a refusal that was the
+ * platform's ({@link stripeFailureOf}), as WooCommerce's and Bolagsverket's do. The platform rebuilds
+ * such an answer as the error it reads (`ConnectorCallFailed`), with the status and attribution the
+ * thrown error had. Only a `reconcile` still has its throw handed back in process (`rethrow`): its
+ * caller is the sweep's pass door, which reads the throw.
  */
 
 /** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
@@ -60,7 +74,10 @@ export interface StripeCallDeps {
   fetch: FetchLike;
   /** The configuration for a call that carries none. */
   options?: StripeCallOptions;
-  /** Throw what the connector threw instead of answering `ok: false`. */
+  /**
+   * In process only: a `reconcile` throws what the connector threw instead of answering `ok: false`.
+   * Every other role answers its failure with the facts the drain reads, whatever this says.
+   */
   rethrow?: boolean;
   /**
    * In process only: what a `reconcile` is served with, and without which it is refused: this
@@ -77,6 +94,30 @@ export interface StripeCallLanding {
 
 const ERROR_MAX = 600;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+
+/**
+ * What a failed call says beside its message (#3377): the status, who refused (#841), and the
+ * taxonomy code of a refusal that was the platform's. The drain decides terminality and attribution
+ * from exactly these, so a call answers them rather than throwing.
+ *
+ * Read by the rules the drain reads a throw by (control-plane-api's `attributeFailure`), so the
+ * answer settles as the throw would have: a `ControlPlaneError` or a taxonomy code is the platform's
+ * (a landing the scope refused), a bare status is the provider's (`StripeApiError`, whose own `code`
+ * is Stripe's and no taxonomy code), anything else is `unknown`. Only an HTTP status is carried.
+ *
+ * Declared here rather than read off the contract's type, because the oldest contracts this
+ * connector compiles against (`lint:peer-floor`) predates the fields; WooCommerce's is the same rule.
+ */
+export function stripeFailureOf(e: unknown): { status?: number; origin: PlatformRequestFailureOrigin; code?: ErrorCode } {
+  const raw = (e as { status?: unknown } | null)?.status;
+  const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+  const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
+  const code = errorCodeOf(e);
+  if (code !== undefined) return { ...http, origin: 'platform', code };
+  if ((e as { name?: unknown } | null)?.name === 'ControlPlaneError') return { ...http, origin: 'platform' };
+  if (status !== undefined) return { ...http, origin: 'provider' };
+  return { origin: 'unknown' };
+}
 
 /** The options a call's configuration names: the API base, for a deployment pointed at a stub. */
 export function stripeCallOptionsOf(config: Record<string, string> | undefined): StripeCallOptions {
@@ -110,8 +151,10 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
     // handed; every provider call went through the platform's recorded `fetch`.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+    // Read structurally: the contracts at this package's peer floor carry no `reconcile` role.
+    const role: string = req.role;
+    if (deps.rethrow && role === 'reconcile') throw e;
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...stripeFailureOf(e) };
   }
 }
 
