@@ -167,7 +167,13 @@ describe('GitHub App client', () => {
     }
 
     /** A fake GitHub for the CI-setup flow. `existingSha` simulates an already-present workflow. */
-    function fakeCiGithub(opts: { existingSha?: string; secretStatus?: number; keyStatus?: number } = {}) {
+    function fakeCiGithub(opts: {
+      existingSha?: string;
+      existingContent?: string;
+      rootStatus?: number;
+      secretStatus?: number;
+      keyStatus?: number;
+    } = {}) {
       const writes: WriteCall[] = [];
       const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
         const u = String(url);
@@ -181,9 +187,16 @@ describe('GitHub App client', () => {
         }
         if (u.includes('/actions/secrets/')) return json({}, opts.secretStatus ?? 201);
         if (u.includes('/contents/') && method === 'GET') {
-          return json(opts.existingSha ? { sha: opts.existingSha } : { message: 'Not Found' }, opts.existingSha ? 200 : 404);
+          const existing = opts.existingSha
+            ? {
+              type: 'file', sha: opts.existingSha, encoding: 'base64',
+              content: opts.existingContent === undefined ? undefined : Buffer.from(opts.existingContent).toString('base64'),
+            }
+            : { message: 'Not Found' };
+          return json(existing, opts.existingSha ? 200 : 404);
         }
         if (u.includes('/contents/') && method === 'PUT') return json({ content: {} }, 201);
+        if (u.includes('/contents?ref=')) return json([], opts.rootStatus ?? 200);
         return json({});
       }) as unknown as typeof globalThis.fetch;
       return { writes, fetchImpl };
@@ -195,6 +208,7 @@ describe('GitHub App client', () => {
     const input = {
       repoFullName: 'acme-inc/hr-portal',
       branch: 'main',
+      slug: 'hr-portal',
       workflowPath: '.github/workflows/substrat-deploy.yml',
       workflowContent: 'name: Deploy\n',
       secretName: 'SUBSTRAT_SERVICE_TOKEN',
@@ -232,11 +246,33 @@ describe('GitHub App client', () => {
     });
 
     it('updates an existing workflow via its blob sha', async () => {
-      const { writes, fetchImpl } = fakeCiGithub({ existingSha: 'abc123' });
+      const { writes, fetchImpl } = fakeCiGithub({
+        existingSha: 'abc123',
+        existingContent: deployWorkflowYaml({ branch: 'main', slug: input.slug, cpUrl: 'https://console.example/api', release: 'changesets' }),
+      });
       const result = await setupRepoCi(cfgFor(fetchImpl), '987', input);
       expect(result).toEqual({ workflowUpdated: true });
       const wf = writes[1]!.body as { sha?: string };
       expect(wf.sha).toBe('abc123');
+    });
+
+    it.each([
+      ['another app', deployWorkflowYaml({ branch: 'main', slug: 'inventory', cpUrl: 'https://console.example/api' })],
+      ['a workflow it did not generate', 'name: Deploy manually\n'],
+      ['an unreadable workflow', undefined],
+    ])('refuses to replace %s before it writes either the secret or the workflow', async (_label, existingContent) => {
+      const { writes, fetchImpl } = fakeCiGithub({
+        existingSha: 'abc123',
+        ...(existingContent === undefined ? {} : { existingContent }),
+      });
+      expect(await setupRepoCi(cfgFor(fetchImpl), '987', input)).toEqual({ workflowConflict: true });
+      expect(writes).toEqual([]);
+    });
+
+    it('treats a 404 with unreadable branch contents as missing permissions, before setting the secret', async () => {
+      const { writes, fetchImpl } = fakeCiGithub({ rootStatus: 404 });
+      expect(await setupRepoCi(cfgFor(fetchImpl), '987', input)).toEqual({ needsPermissions: true });
+      expect(writes).toEqual([]);
     });
 
     const wf = (release?: 'trunk' | 'changesets') =>
@@ -350,6 +386,19 @@ describe('GitHub App client', () => {
       expect(cs).toContain('fetch-depth: 2');
     });
 
+    it.each(['trunk', 'changesets'] as const)('leaves a pending version for staff in %s mode', (release) => {
+      const deploy = wf(release).split('\n  preview:\n')[0]!;
+      const [prod = '', testScope = ''] = deploy.split('- name: Update the test environment');
+      const pending = 'if [[ "$PUSHED" == *" is pending;"* ]]; then';
+      expect(prod).toContain('PUSHED=$(grep -m1 \'^✓ pushed \' push.out || true)');
+      expect(prod).toContain(pending);
+      expect(prod.indexOf(pending)).toBeLessThan(prod.indexOf('gh api'));
+      expect(prod).toContain('prod promotion skipped.');
+      expect(testScope).toContain(pending);
+      expect(testScope.indexOf(pending)).toBeLessThan(testScope.indexOf('cli scope bind'));
+      expect(testScope).toContain('test scope binding skipped.');
+    });
+
     it('promotes only while the run still owns the release coordinate (#1216)', () => {
       // The concurrency group serializes the queue but does NOT order it — GitHub says so
       // outright — so a run holding an older commit can resume after a newer one already
@@ -416,20 +465,20 @@ describe('GitHub App client', () => {
       expect(yaml).toContain('types: [opened, synchronize, reopened, closed]');
       // Create/update on any non-close PR event; reap on close. Tag is the PR number, so
       // successive pushes rebind the same preview and closing reaps exactly it.
-      expect(yaml).toContain(
-        "if: github.event_name == 'pull_request' && github.event.action != 'closed'",
-      );
-      expect(yaml).toContain(
-        "if: github.event_name == 'pull_request' && github.event.action == 'closed'",
-      );
+      const prWithCredentials = "if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'";
+      expect(yaml).toContain(`${prWithCredentials} && github.event.action != 'closed'`);
+      expect(yaml).toContain(`${prWithCredentials} && github.event.action == 'closed'`);
       expect(yaml).toContain(
         'preview create . --slug hr-portal --tag pr-${{ github.event.number }}',
       );
       expect(yaml).toContain(
         'preview delete --slug hr-portal --tag pr-${{ github.event.number }}',
       );
-      // One run per PR at a time, and the create job can comment the URL back.
-      expect(yaml).toContain('concurrency: substrat-preview-${{ github.event.number }}');
+      // The create and cleanup jobs serialize for this app and PR. Another app keeps its own queue.
+      expect(yaml.match(/concurrency: substrat-preview-[^\n]+/g)).toEqual([
+        'concurrency: substrat-preview-hr-portal-${{ github.event.number }}',
+        'concurrency: substrat-preview-hr-portal-${{ github.event.number }}',
+      ]);
       expect(yaml).toContain('pull-requests: write');
       // A failed preview push must fail the step (pipefail) rather than let a masked
       // non-zero exit fall through to a comment pointing at a garbage URL.
@@ -467,8 +516,9 @@ describe('GitHub App client', () => {
         "(github.event.action != 'labeled' || (github.event.label.name == 'preview' && github.event.pull_request.state == 'open'))",
       );
       expect(previewJob).toContain("github.event.action != 'closed' &&");
+      expect(previewJob).toContain("github.event.pull_request.user.login != 'dependabot[bot]' &&");
       // Closing still reaps, labelled or not: a PR whose label was removed may hold a preview.
-      expect(yaml).toContain("if: github.event_name == 'pull_request' && github.event.action == 'closed'");
+      expect(yaml).toContain("if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.action == 'closed'");
       expect(yaml).not.toContain('unlabeled');
     });
 

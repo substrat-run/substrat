@@ -1,0 +1,133 @@
+/**
+ * #3995: the supplied pass box fails a pass whose container never reaches its door, naming why, instead
+ * of leaving it to wait out its lease. workerd's test pool runs no containers, so the box is built
+ * over a fake `ctx`: its storage, its alarm and a container whose `monitor()` the test settles.
+ */
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { SubstratPassBox } from '../src/supplied-pass-box.js';
+
+const HOST_KEY = Symbol.for('substrat.scope-due-host');
+const globals = globalThis as unknown as Record<symbol, unknown>;
+const failed: { runId: string; error: string }[] = [];
+
+globals[HOST_KEY] = () => ({
+  serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
+    failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
+    return new Response('{}');
+  },
+});
+afterAll(() => {
+  delete globals[HOST_KEY];
+  delete globals[Symbol.for('substrat.container-passes')];
+});
+beforeEach(() => {
+  failed.length = 0;
+});
+
+const ticket = (runId: string) => ({ runId, moduleId: 'acme', job: 'encode', instance: 'i-1' });
+const launch = (runId: string, passDeadlineMs = 3_600_000) => ({
+  tenantId: 't',
+  scopeId: 's',
+  ticket: ticket(runId),
+  placement: { runtime: 'node24-ffmpeg', instance: 'standard-1', passDeadlineMs },
+});
+
+function box(opts: { startThrows?: Error } = {}) {
+  const data = new Map<string, unknown>();
+  const state = { alarm: null as number | null, monitors: [] as { resolve(): void; reject(err: unknown): void }[] };
+  const container = {
+    running: false,
+    images: { 'node24-ffmpeg': 'registry.cloudflare.com/a/substrat-pass-node24-ffmpeg@sha256:1' },
+    start() {
+      if (opts.startThrows) throw opts.startThrows;
+      container.running = true;
+    },
+    monitor: () => new Promise<void>((resolve, reject) => state.monitors.push({ resolve, reject })),
+    destroy: async () => {
+      container.running = false;
+    },
+    interceptOutboundHttp: async () => {},
+    interceptOutboundHttps: async () => {},
+    interceptAllOutboundHttp: async () => {},
+  };
+  const storage = {
+    get: async (key: string) => structuredClone(data.get(key)),
+    put: async (key: string | Record<string, unknown>, value?: unknown) => {
+      for (const [k, v] of typeof key === 'string' ? [[key, value] as const] : Object.entries(key)) data.set(k, structuredClone(v));
+    },
+    delete: async (keys: string | string[]) => {
+      for (const k of [keys].flat()) data.delete(k);
+    },
+    deleteAll: async () => data.clear(),
+    setAlarm: async (at: number) => {
+      state.alarm = at;
+    },
+    deleteAlarm: async () => {
+      state.alarm = null;
+    },
+  };
+  const ctx = { storage, container, exports: { SubstratPassDoor: () => ({}), SubstratPassEgress: () => ({}) } };
+  // workerd's base constructor refuses any state but its own, so the box is made from its prototype.
+  const passBox = Object.create(SubstratPassBox.prototype) as SubstratPassBox;
+  Object.defineProperties(passBox, { ctx: { value: ctx }, env: { value: {} } });
+  const startedAt = () => (data.get('started') as { at: number }).at;
+  return { passBox, data, state, startedAt };
+}
+
+/** Let the box's monitor callbacks run to their end. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('the pass box watches its container start (#3995)', () => {
+  it('fails the pass at once, naming why, when its container stops before it reaches its door', async () => {
+    const { passBox, data, state } = box();
+    await passBox.start(launch('r1'));
+    state.monitors[0]!.reject(new Error('the image has not been prepared'));
+    await settled();
+    expect(failed).toEqual([
+      { runId: 'r1', error: "the container could not start (runtime 'node24-ffmpeg', instance 'standard-1'): the image has not been prepared" },
+    ]);
+    expect([...data.keys()]).toEqual([]);
+    expect(state.alarm).toBeNull();
+  });
+
+  it('fails it when the start window passes, and holds the deadline instead once it reaches its door', async () => {
+    const silent = box();
+    await silent.passBox.start(launch('r2'));
+    expect(silent.state.alarm).toBe(silent.startedAt() + 120_000);
+    await silent.passBox.alarm();
+    expect(failed).toEqual([{ runId: 'r2', error: expect.stringMatching(/^the container could not start .*: it did not reach its door within \d+ s$/) }]);
+
+    failed.length = 0;
+    const live = box();
+    await live.passBox.start(launch('r3'));
+    await live.passBox.reached(ticket('another-run'));
+    expect(live.state.alarm).toBe(live.startedAt() + 120_000);
+    await live.passBox.reached(ticket('r3'));
+    expect(live.state.alarm).toBe(live.startedAt() + 3_600_000);
+    // Reached, and stopped with its pass still open: that is the pass's end too.
+    live.state.monitors[0]!.resolve();
+    await settled();
+    expect(failed).toEqual([{ runId: 'r3', error: 'the container stopped before its pass ended' }]);
+  });
+
+  it("never reads an earlier container's exit, or one after the pass ended, as the pass's failure", async () => {
+    const { passBox, state } = box();
+    await passBox.start(launch('r4'));
+    await passBox.start(launch('r4'));
+    state.monitors[0]!.reject(new Error('a later pass of this run took over'));
+    await settled();
+    await passBox.reached(ticket('r4'));
+    await passBox.ended();
+    state.monitors[1]!.resolve();
+    await settled();
+    expect(failed).toEqual([]);
+  });
+
+  it('turns a start the runtime refuses into a launch error naming the runtime and image', async () => {
+    const { passBox, data } = box({ startThrows: new Error('There is no container application assigned to this Durable Object namespace') });
+    await expect(passBox.start(launch('r5'))).rejects.toThrow(
+      /^the container could not start \(runtime 'node24-ffmpeg', instance 'standard-1', image '.*substrat-pass-node24-ffmpeg@sha256:1'\): There is no container application/,
+    );
+    expect([...data.keys()]).toEqual([]);
+  });
+});
