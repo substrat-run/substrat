@@ -441,16 +441,57 @@ export function advanceDirectoryLakeBackfill(
 export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'queued-before-window';
 
 /**
+ * What a prune of one data set to `before` would rest on, read without writing. Each fact is one of
+ * the prune's own guards, and `refused` is the first that fails (or `null`: the lake provably holds
+ * every row older than the cut). `pruneDirectoryLakeWindow` decides from this and nothing else, so
+ * the verdict and the prune cannot disagree.
+ *
+ * What it cannot see, because the directory does not hold it: which lake a finished backfill went
+ * into (a lake table recreated without the capture reset still reads as backfilled here), and
+ * whether the stream committed what it confirmed into the lake's table.
+ */
+export interface DirectoryLakePruneVerdict {
+  dataset: DirectoryLakeDataset;
+  /** The cut as the data set compares it: the instant, or its UTC day for a day-keyed data set. */
+  cut: string;
+  /** Whether the data set captures (`_substrat_directory_capture`). */
+  capturing: boolean;
+  /** When its backfill reached the end, while it captures; null until then. */
+  backfilledAt: string | null;
+  /** Whether any of its rows older than the cut is still queued, so not yet confirmed by the sink. */
+  queuedBeforeCut: boolean;
+  refused: DirectoryLakePruneRefusal | null;
+}
+
+export function directoryLakePruneVerdict(sql: RedactionSql, dataset: DirectoryLakeDataset, before: string): DirectoryLakePruneVerdict {
+  if (!isDirectoryLakeDataset(dataset)) throw new Error(`directory lake: no data set named ${String(dataset)}`);
+  const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
+  const cut = spec.at === 'day' ? before.slice(0, 10) : before;
+  const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset);
+  const queuedBeforeCut = sql(`SELECT 1 AS q FROM _substrat_directory_outbox WHERE dataset = ? AND at < ? LIMIT 1`, [dataset, cut]).length > 0;
+  const refused: DirectoryLakePruneRefusal | null = !held
+    ? 'not-capturing'
+    : held.backfilledAt === null
+      ? 'not-backfilled'
+      : queuedBeforeCut
+        ? 'queued-before-window'
+        : null;
+  return { dataset, cut, capturing: held !== undefined, backfilledAt: held?.backfilledAt ?? null, queuedBeforeCut, refused };
+}
+
+/**
  * K-70's window, applied: delete up to `limit` of a data set's rows older than `before`, oldest
  * first, **only rows the lake already holds.** That is provable for a data set, not per row:
  *
  * - it captures, and its backfill reached the end (`backfilledAt`), so every row written before
  *   capture began was shipped by the backfill and every row since was queued by its trigger;
  * - and none of its queued rows is older than `before`, so every such row has been confirmed by
- *   the sink and acknowledged out of the outbox.
+ *   the sink and acknowledged out of the outbox. A row changed after it shipped (an erasure's
+ *   in-place redaction) is queued again with its own time, so it holds the prune until it ships.
  *
- * Otherwise it deletes nothing and says why. A delete queues nothing (no delete trigger), so the
- * lake keeps every pruned row. Day-keyed data sets compare the day with `before`'s UTC day.
+ * Otherwise it deletes nothing and says why (`directoryLakePruneVerdict`, the same reads). A delete
+ * queues nothing (no delete trigger), so the lake keeps every pruned row. Day-keyed data sets
+ * compare the day with `before`'s UTC day.
  */
 export function pruneDirectoryLakeWindow(
   sql: RedactionSql,
@@ -459,18 +500,13 @@ export function pruneDirectoryLakeWindow(
   limit: number,
 ): { pruned: number; refused: DirectoryLakePruneRefusal | null } {
   assertRowLimit('limit', limit);
-  if (!isDirectoryLakeDataset(dataset)) throw new Error(`directory lake: no data set named ${String(dataset)}`);
-  const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset);
-  if (!held) return { pruned: 0, refused: 'not-capturing' };
-  if (held.backfilledAt === null) return { pruned: 0, refused: 'not-backfilled' };
-  const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
-  const cut = spec.at === 'day' ? before.slice(0, 10) : before;
-  const queued = sql(`SELECT 1 AS q FROM _substrat_directory_outbox WHERE dataset = ? AND at < ? LIMIT 1`, [dataset, cut]);
-  if (queued.length > 0) return { pruned: 0, refused: 'queued-before-window' };
-  const table = quoteIdent(spec.table);
-  const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${quoteIdent(spec.at)} < ? ORDER BY rowid LIMIT ?`, [cut, limit]) as { rid: number }[];
+  const verdict = directoryLakePruneVerdict(sql, dataset, before);
+  if (verdict.refused !== null) return { pruned: 0, refused: verdict.refused };
+  const { at } = DIRECTORY_LAKE_DATASETS[dataset];
+  const table = quoteIdent(DIRECTORY_LAKE_DATASETS[dataset].table);
+  const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${quoteIdent(at)} < ? ORDER BY rowid LIMIT ?`, [verdict.cut, limit]) as { rid: number }[];
   if (doomed.length === 0) return { pruned: 0, refused: null };
-  sql(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${quoteIdent(spec.at)} < ? ORDER BY rowid LIMIT ?)`, [cut, limit]);
+  sql(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${quoteIdent(at)} < ? ORDER BY rowid LIMIT ?)`, [verdict.cut, limit]);
   return { pruned: doomed.length, refused: null };
 }
 
