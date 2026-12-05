@@ -267,8 +267,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   hands the same proof on beside the call (`verticalInvokeLocal`'s `signedPeer`, a trailing argument
   of the scope's `invoke` that the scope itself never reads). Before the call reaches the facet, the
   supervisor verifies it with the same keys, audience and nonce store (`admitSignedPeer`). It admits
-  only a version 2 envelope the router signed, naming exactly its pinned tenant, its app, its own
-  scope and production, with the body's caller the signed one, and the call the script made (tenant,
+  only a version 2 envelope the router signed, naming exactly its pinned tenant, its app and its own
+  scope, with the body's caller the signed one, and the call the script made (tenant,
   scope, caller, operation, idempotency key) the signed call. The caller may arrive in the spelling
   this app's `peers` declare (`peerCallerAt`). The facet then runs the signed body's operation and
   input, whatever input the script passed, and is never handed the proof. A refusal is the invoke's
@@ -278,6 +278,25 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
   scope served as an object, which ignores the proof. Every other path, the control plane's calls
   included, is still forwarded unchecked.
+
+  What this covers is production's synchronous peer call. Peer calls run in a matching named
+  environment too (D-83: a named environment's scope reaches the same environment's scope of the
+  target app, `environmentPeerResolutionIn`), and the control plane places the queued leg of one
+  through the router's peer transport. Neither is in this check's scope, and the switch changes
+  them as follows, which the suite pins. Off, the default, a named environment's call runs at its
+  pair as before. On, its envelope names no environment and the supervisor knows none of its own, so
+  it is judged by the same pins as production's: admitted only at the scope the router signed it
+  for, never at production's install, and on the router's key alone; the control plane's queued
+  leg, signed by the platform, is refused for now as `unavailable`. The switch widens no signer's
+  trust. A proof is admitted once, whatever happens to its call. When the facet answers a signed
+  call as moved (the scope restarted after the door's gate read it, and nothing ran), the door gates
+  again and sends the identical proof. Its nonce stays spent and nothing is admitted on it, but the
+  supervisor, which keeps a digest of that proof in memory until the proof expires (at most 64),
+  refuses the first such send as `unavailable` ("make the call again") rather than as a replay. Any
+  other send of it, and every send after a reset, is refused as a replay. The supervisor cannot re-run
+  the door's gate itself: the gate's hold half is the host's read of the deployment's hold store, not
+  the scope's. The switch stays off in every environment
+  until the app pair, the signers' coverage and the owner's choices are verified.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

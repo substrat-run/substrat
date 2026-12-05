@@ -209,13 +209,15 @@ interface PeerSigning extends Omit<Signing, 'body'> {
   readonly actor?: 'app' | `person:${string}`;
   /** What the body says, where it should differ from what is signed. */
   readonly body?: (body: PeerBody) => PeerBody;
+  /** The bin the call adds: a fresh one unless a test re-signs the same work. */
+  readonly binId?: string;
 }
 
 /** A peer call from `PEER_APP` to scope `s` of tenant `t` adding one bin, signed as the router signs one. */
 async function peerCallTo(t: string, s: string, change: PeerSigning = {}): Promise<{ proof: SignedRelayProof; call: PeerBody; binId: string }> {
   const callerScope = scopeId.parse(ulid());
   const signed = { tenantId: change.tenantId ?? t, scopeId: change.scopeId ?? s, vertical: change.vertical ?? PLATFORM_APP };
-  const binId = ulid();
+  const binId = change.binId ?? ulid();
   const call: PeerBody = {
     caller: { vertical: PEER_APP, scope: callerScope },
     tenantId: signed.tenantId,
@@ -295,6 +297,68 @@ describe('the supervisor checks a peer call’s signed identity (#3466)', () => 
     const early = await peerCallTo(t, fresh);
     await expect(() => peerInvoke(host, early.call, early.proof)).rejects.toThrow(/refused for now: no tenant is pinned/);
     for (const { binId } of [unsigned, v1, platform]) expect(await binExists(host, t, s, binId)).toBe(false);
+  });
+
+  it('keeps a moved call\'s proof spent: the re-gated send is told to call again, once, nothing runs, and a freshly signed call runs once', async () => {
+    const { t, s } = await pinnedScope();
+    const { proof, call, binId } = await peerCallTo(t, s);
+    // The door's send with an instance the facet no longer has, as after a restart between the gate
+    // and the call: answered as moved before any operation, and nothing runs.
+    const scope = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      invoke(...args: unknown[]): Promise<{ systemDoorMoved?: boolean }>;
+    };
+    const caller = { vertical: call.caller.vertical, scope: call.caller.scope };
+    const stale = [call.operation, call.input, principalId.parse(ulid()), t, s, undefined, undefined, undefined, true, undefined, undefined, undefined, caller, 'a-stale-instance', undefined, undefined, proof];
+    expect(await scope.invoke(...stale)).toMatchObject({ systemDoorMoved: true });
+    // Two re-gated sends of the same proof at once: one is told to make the call again, the other is a
+    // replay, and the proof admits neither.
+    const outcomes = await Promise.allSettled([peerInvoke(host, call, proof), peerInvoke(host, call, proof)]);
+    const reasons = outcomes.map((o) => (o.status === 'rejected' ? String((o.reason as Error).message) : 'ran'));
+    expect(reasons.filter((r) => /the scope restarted after its door read it, and nothing ran/.test(r))).toHaveLength(1);
+    expect(reasons.filter((r) => NOT_SIGNED_HERE.test(r))).toHaveLength(1);
+    // A further send is a replay too, and nothing ever ran.
+    await expect(() => peerInvoke(host, call, proof)).rejects.toThrow(NOT_SIGNED_HERE);
+    expect(await binExists(host, t, s, binId)).toBe(false);
+    // Making the call again is a fresh signature from the router (its retry re-signs, with a fresh
+    // nonce: apps/router/test/wire-sign.test.ts): the same work runs once, and its proof is spent.
+    const again = await peerCallTo(t, s, { binId });
+    expect(await peerInvoke(host, again.call, again.proof)).toEqual({ binId });
+    expect(await binExists(host, t, s, binId)).toBe(true);
+    await expect(() => peerInvoke(host, again.call, again.proof)).rejects.toThrow(NOT_SIGNED_HERE);
+  });
+
+  /** Two scopes of one tenant: production's install of the target app, and a named environment's pair of it (D-83). */
+  async function installAndPair(on: CloudflareScopeHost): Promise<{ t: TenantId; install: ScopeId; pair: ScopeId }> {
+    const { t, s: install } = await pinnedScope(on);
+    const pair = scopeId.parse(ulid());
+    await on.provisionScopeLocal({ tenantId: t, scopeId: pair, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await (await on.getScope(owner, t, pair)).invoke('facets/touch', { noteId: 'first' });
+    return { t, install, pair };
+  }
+
+  it('with the switch off, a named environment\'s peer call to its pair runs at the pair, as before', async () => {
+    const unswitched = platformHost(e.PLATFORM_SCOPE);
+    const { t, install, pair } = await installAndPair(unswitched);
+    const toPair = await peerCallTo(t, pair);
+    expect(await peerInvoke(unswitched, toPair.call)).toEqual({ binId: toPair.binId });
+    expect(await binExists(unswitched, t, pair, toPair.binId)).toBe(true);
+    expect(await binExists(unswitched, t, install, toPair.binId)).toBe(false);
+  });
+
+  it('with the switch on, a named environment\'s peer call is admitted only at the pair it was signed for, never production\'s install, and only on the router\'s key', async () => {
+    const { t, install, pair } = await installAndPair(host);
+    // The router signs the pair's call as it signs production's: its own scope, the router's key.
+    const toPair = await peerCallTo(t, pair);
+    expect(await peerInvoke(host, toPair.call, toPair.proof)).toEqual({ binId: toPair.binId });
+    expect(await binExists(host, t, install, toPair.binId)).toBe(false);
+    // That envelope, handed to production's install instead, is refused there, and nothing runs.
+    const moved = await peerCallTo(t, pair);
+    await expect(() => peerInvoke(host, { ...moved.call, scopeId: install }, moved.proof)).rejects.toThrow(NOT_SIGNED_HERE);
+    expect(await binExists(host, t, install, moved.binId)).toBe(false);
+    // The queued leg, which the control plane signs: no trust beyond the router's key, refused for now.
+    const queued = await peerCallTo(t, pair, { iss: 'platform' });
+    await expect(() => peerInvoke(host, queued.call, queued.proof)).rejects.toThrow(/one the platform signed/);
+    expect(await binExists(host, t, pair, queued.binId)).toBe(false);
   });
 
   it('with the switch off, runs a peer call as before, whatever proof it carries', async () => {
