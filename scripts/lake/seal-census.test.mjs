@@ -201,6 +201,10 @@ test('on a SQLite stand-in, the census and calibration queries compute what the 
     row(AFTER, null, { id: 'fx-json-null' }),
     row(AFTER, { __sealed: { keyId: 'k', ciphertext: 'c' }, extra: 1 }, { id: 'fx-not-sealed' }),
     row(AFTER, { __sealed: { keyId: 'k', ciphertext: 'c' }, extra: { a: 'b' } }, { id: 'fx-starts-sealed' }),
+    row(AFTER, { __sealed: { keyId: 'k', ciphertext: 'c', clear: 'exposes the original value' } }, { id: 'fx-inner-extra' }),
+    row(AFTER, { __sealed: { keyId: '', ciphertext: 'c' } }, { id: 'fx-empty-key' }),
+    row(AFTER, { __sealed: { keyId: 'k', ciphertext: '' } }, { id: 'fx-empty-ciphertext' }),
+    row(AFTER, { __sealed: { ciphertext: 'c', keyId: '' } }, { id: 'fx-empty-reordered' }),
     row(BEFORE, clear, { tenant: 'tenant-b' }),
     row('2026-11-30T00:00:00.000Z', clear), // outside the window
   ];

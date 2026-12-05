@@ -16,7 +16,7 @@ import {
  * `substrat changeset` — the filesystem and git half of the computed bump (#2364).
  *
  * `bump.ts` judges two sets of artifact texts. This reads them: the vertical's `model.json`,
- * `openapi.json` and `PERMISSIONS.md` at the merge-base of the base branch and HEAD, against
+ * `openapi.json`, `PERMISSIONS.md` and `asyncapi.json` at the merge-base of the base branch and HEAD, against
  * the working tree. Then it either WRITES a changeset carrying the computed bump, or CHECKS the
  * changesets already there and refuses one that declares less.
  *
@@ -28,8 +28,13 @@ import {
 
 export class CannotRun extends Error {}
 
-/** The three files `bump.ts` reads, at a vertical's package root. */
-export const ARTIFACT_FILES = { model: 'model.json', openapi: 'openapi.json', permissions: 'PERMISSIONS.md' } as const;
+/** The files `bump.ts` reads, at a vertical's package root. */
+export const ARTIFACT_FILES = {
+  model: 'model.json',
+  openapi: 'openapi.json',
+  permissions: 'PERMISSIONS.md',
+  asyncapi: 'asyncapi.json',
+} as const;
 
 function git(args: string[], cwd: string): { status: number | null; stdout: string; stderr: string } {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -93,10 +98,13 @@ const repoPath = (root: string, abs: string): string => relative(realPath(root),
 export function readArtifacts(pkgDir: string, commit: string, root: string): { base: Artifacts; head: Artifacts } {
   const read = (file: string) => (existsSync(join(pkgDir, file)) ? readFileSync(join(pkgDir, file), 'utf8') : null);
   const at = (file: string) => atCommit(commit, `${repoPath(root, pkgDir)}/${file}`.replace(/^\//, ''), root);
-  return {
-    base: { model: at(ARTIFACT_FILES.model), openapi: at(ARTIFACT_FILES.openapi), permissions: at(ARTIFACT_FILES.permissions) },
-    head: { model: read(ARTIFACT_FILES.model), openapi: read(ARTIFACT_FILES.openapi), permissions: read(ARTIFACT_FILES.permissions) },
-  };
+  const each = (get: (file: string) => string | null): Artifacts => ({
+    model: get(ARTIFACT_FILES.model),
+    openapi: get(ARTIFACT_FILES.openapi),
+    permissions: get(ARTIFACT_FILES.permissions),
+    asyncapi: get(ARTIFACT_FILES.asyncapi),
+  });
+  return { base: each(at), head: each(read) };
 }
 
 export function packageNameOf(pkgDir: string): string {
@@ -407,7 +415,7 @@ export function changesetCommand(
   if (opts.json) return { out: [JSON.stringify({ package: pkg, base, ...result }, null, 2)], err: [], code: 0 };
   if (result.bump === 'none') {
     return {
-      out: [`${pkg}: model.json, openapi.json and PERMISSIONS.md are unchanged against ${base} — no changeset to write`],
+      out: [`${pkg}: model.json, openapi.json, PERMISSIONS.md and asyncapi.json are unchanged against ${base} — no changeset to write`],
       err: [],
       code: 0,
     };
