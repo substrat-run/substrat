@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as rules from './peer-test-preflight.mjs';
 import { judgePeerTestPreflight, peerPreflightExitCode } from './peer-test-preflight.mjs';
 
 const T = '01JZ0000000000000000TENANT';
@@ -26,6 +27,7 @@ const judge = (change = {}) =>
     scopes: [scope('S-TODO', 'todo'), scope('S-NOTES', 'notes')],
     hostnames: [host('S-TODO', 'todo.acme.example'), host('S-NOTES', 'notes.acme.example')],
     versions: { todo: [version('todo', ['notes'])], notes: [version('notes', ['todo'])] },
+    verticals: { todo: { servingVersionId: 'todo-v1' }, notes: { servingVersionId: 'notes-v1' } },
     ...change,
   });
 const stateOf = (v, id) => v.items.find((i) => i.id === id)?.state;
@@ -152,4 +154,51 @@ test('an option given with no value is refused (exit 3), never read as absent an
   }
   // Absent, the default still holds: it gets as far as asking for a session.
   assert.match(run('--tenant', 'acme').stderr, /no staff session/);
+});
+
+test('a hostname read that failed leaves each install unread, never met', () => {
+  const v = judge({ hostnames: undefined });
+  assert.equal(stateOf(v, 'todo: install'), 'unread');
+  assert.equal(stateOf(v, 'notes: install'), 'unread');
+  assert.equal(v.outcome, 'unread');
+  // The declared calls are still judged, and a residency pin, which needs no hostname, still owed.
+  assert.equal(stateOf(v, 'notes: declares'), 'met');
+  const pinnedScope = judge({ hostnames: undefined, scopes: [scope('S-TODO', 'todo'), scope('S-NOTES', 'notes', { jurisdiction: 'eu' })] });
+  assert.equal(stateOf(pinnedScope, 'notes: install'), 'owed');
+});
+
+test('a declared call reaches the other install by the router’s spellings: bare reaches both, a pinned name only itself', () => {
+  const pinnedNotes = [scope('S-TODO', 'todo'), scope('S-NOTES', 'acme/notes', { verticalVersionId: 'notes-v1' })];
+  for (const [name, scopes, calls, state] of [
+    ['bare, to a pinned install', pinnedNotes, ['notes'], 'met'],
+    ['pinned, to that pinned install', pinnedNotes, ['acme/notes'], 'met'],
+    ['pinned, to a bare install', undefined, ['acme/notes'], 'owed'],
+    ['another team’s pin', pinnedNotes, ['other/notes'], 'owed'],
+  ]) {
+    const v = judge({ ...(scopes ? { scopes } : {}), versions: { todo: [version('todo', calls)], notes: [version('notes', ['todo'])] } });
+    assert.equal(stateOf(v, 'todo: declares'), state, name);
+  }
+});
+
+test('the calls judged are the ones its serving script runs: the serving version, or the earlier major it is on', () => {
+  // Bound to v1, which declares the call; the vertical now serves v2, which does not.
+  const versions = { todo: [version('todo', ['notes'])], notes: [version('notes', ['todo']), version('notes', ['crm'], { id: 'notes-v2' })] };
+  const served = (notes, scopes) => judge({ versions, verticals: { todo: { servingVersionId: 'todo-v1' }, notes }, ...(scopes ? { scopes } : {}) });
+  const v2 = served({ servingVersionId: 'notes-v2' });
+  assert.equal(stateOf(v2, 'notes: declares'), 'owed');
+  assert.match(v2.items.find((i) => i.id === 'notes: declares').says, /notes-v2/);
+  // The install's script is an earlier major's, whose version declares it.
+  assert.equal(stateOf(served({ servingVersionId: 'notes-v2', earlierMajors: [{ ref: 'notes-serving', versionId: 'notes-v1' }] }), 'notes: declares'), 'met');
+  // No serving pointer: dispatched per version, so the bound version is the one judged.
+  const perVersion = [scope('S-TODO', 'todo'), scope('S-NOTES', 'notes', { servingRef: null })];
+  assert.equal(stateOf(served({ servingVersionId: 'notes-v2' }, perVersion), 'notes: declares'), 'met');
+  // The vertical unread: unread, never met.
+  assert.equal(stateOf(served(undefined), 'notes: declares'), 'unread');
+});
+
+test('an app’s versions are read under its live primary install’s name, never an archived one’s', () => {
+  const archivedFirst = [scope('S-OLD', 'acme/notes', { status: 'archived' }), scope('S-NOTES', 'notes')];
+  assert.equal(rules.registeredNameOf?.(archivedFirst, 'notes', 'acme'), 'notes');
+  assert.equal(rules.registeredNameOf?.([scope('S-NOTES', 'acme/notes')], 'notes', 'acme'), 'acme/notes');
+  assert.equal(rules.registeredNameOf?.(undefined, 'notes', 'acme'), 'notes');
 });

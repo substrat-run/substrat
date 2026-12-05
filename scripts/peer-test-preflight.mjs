@@ -16,7 +16,7 @@
  *     [--json]               print the verdict as JSON
  *
  * **Read-only.** GETs of existing staff reads with the `substrat login` session (the tenant, its
- * scopes and hostnames, each app's versions), and the routing read model's status through its
+ * scopes and hostnames, the app registry and each app's versions), and the routing read model's status through its
  * existing dry run (`POST /api/route-read-model/publish` with no body: it publishes nothing, marks
  * nothing and writes no admin-log entry; the control plane logs the read). It changes no switch,
  * calls no app and reads no Cloudflare credential. The session is sent only to the control plane it
@@ -30,7 +30,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { judgePeerTestPreflight, peerPreflightExitCode } from './routing/peer-test-preflight.mjs';
+import { judgePeerTestPreflight, peerPreflightExitCode, registeredNameOf } from './routing/peer-test-preflight.mjs';
 
 const CONSOLES = { prod: 'https://console.substrat.net', test: 'https://console-test.substrat.net' };
 const APPS = ['todo', 'notes'];
@@ -121,14 +121,18 @@ if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(tenantArg)) {
 const status = await attempt('the read model status', async () => (await call('POST', '/route-read-model/publish')).status);
 const scopes = await attempt('the tenant’s scopes', () => all('/scopes', { tenantId }));
 const hostnames = await attempt('the tenant’s hostnames', () => all('/hostnames', { tenantId }));
-// Each app's versions, under the name its install is registered as (bare, or pinned to the team).
+// The registry, as staff read it (whoever owns each app, listed or not): each app's serving version.
+const catalog = await attempt('the apps', () => all('/verticals', {}));
+// Each app's versions, under the name its live install is registered as (bare, or pinned to the team).
 const versions = {};
+const verticals = {};
 for (const app of APPS) {
-  const registered = scopes?.find((s) => s.vertical === app || s.vertical === `${tenant?.slug}/${app}`)?.vertical ?? app;
+  const registered = registeredNameOf(scopes, app, tenant?.slug ?? null);
   versions[app] = await attempt(`${app}'s versions`, async () => (await all(`/verticals/${encodeURIComponent(registered)}/versions`, {})) ?? []);
+  verticals[app] = catalog ? (catalog.find((v) => v.slug === registered) ?? null) : undefined;
 }
 
-const verdict = judgePeerTestPreflight({ env, cpUrl, tenantId, apps: APPS, tenant, status, scopes, hostnames, versions });
+const verdict = judgePeerTestPreflight({ env, cpUrl, tenantId, apps: APPS, tenant, status, scopes, hostnames, versions, verticals });
 
 if (has('json')) {
   console.log(JSON.stringify({ ...verdict, errors }, null, 2));
