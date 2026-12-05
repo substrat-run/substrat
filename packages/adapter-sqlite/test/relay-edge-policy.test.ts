@@ -1,0 +1,80 @@
+/**
+ * K-74's receiver's half on the pure host: a subscribing app's declared policy, applied by the
+ * sending broker as that app's own subscription (`relay.edges`), beside the relay for the rest.
+ */
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  createRelayTestNetwork,
+  RELAY_EVENT,
+  RELAY_RECEIVER,
+  RELAY_SENDER,
+  RELAY_UNBROKERED,
+} from '@substrat-run/contract-tests';
+import { ulid, type BrokerMessage } from '@substrat-run/kernel';
+import { InProcessDeliveryBroker, relayEdgeSubscription, type RelayEdge } from '../src/index.js';
+
+describe('a subscribing app’s own receiver policy, as its own subscription (K-74)', () => {
+  const net = createRelayTestNetwork();
+  const edge: RelayEdge = { app: RELAY_RECEIVER, type: RELAY_EVENT, delivery: { attempts: 2 } };
+  // The relay keeps the platform's eight attempts, every retry due at once.
+  const relayed = (app: string, edges: RelayEdge[] = []) => {
+    const seams = net.seamsFor(app);
+    return new InProcessDeliveryBroker({
+      now: seams.now,
+      random: () => 0,
+      relay: { ...seams, retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, edges },
+    });
+  };
+  const sender = relayed(RELAY_SENDER, [edge]);
+  const receiver = relayed(RELAY_RECEIVER);
+  net.attach(RELAY_RECEIVER, (envelope) => receiver.acceptRelayed(envelope));
+  net.attach(RELAY_UNBROKERED, null);
+  beforeEach(() => net.reset());
+  afterAll(() => {
+    sender.close();
+    receiver.close();
+  });
+
+  const emitted = (): BrokerMessage => {
+    const id = ulid();
+    return {
+      id,
+      kind: 'event',
+      tenantId: net.tenantId,
+      scopeId: net.scopes[RELAY_SENDER]!,
+      type: RELAY_EVENT,
+      body: JSON.stringify({ id, type: RELAY_EVENT, schema_version: 1, entity_type: 'thing', entity_id: id, pii_class: 'none' }),
+      committedAt: new Date(net.now).toISOString(),
+    };
+  };
+
+  it('carries the event to the covered app once, through its edge, and the relay carries the rest', async () => {
+    const m = emitted();
+    await sender.handOff([m]);
+    for (let i = 0; i < 2; i++) await sender.deliverDue();
+    for (let i = 0; i < 2; i++) await receiver.deliverDue();
+
+    expect(net.forwards.filter((f) => f.message.id === m.id).map((f) => f.target.app).sort()).toEqual([RELAY_RECEIVER]);
+    expect(net.delivered.filter((d) => d.envelope.message.id === m.id).map((d) => d.app)).toEqual([RELAY_RECEIVER]);
+    // The relay resolved the unbrokered app alone: the covered one is the edge's.
+    expect((await sender.relayHops(m.id)).map((h) => [h.app, h.state])).toEqual([[RELAY_UNBROKERED, 'no-broker']]);
+  });
+
+  it('dead-letters at the attempts the app declares, while the relay keeps retrying under its own', async () => {
+    net.faults.pauseExports = 100;
+    const m = emitted();
+    await sender.handOff([m]);
+    for (let i = 0; i < 3; i++) {
+      await sender.deliverDue();
+      net.now += 60 * 60_000;
+    }
+    expect(sender.deadLetters().filter((d) => d.messageId === m.id).map((d) => [d.receiver, d.attempts])).toEqual([
+      [relayEdgeSubscription(edge), 2],
+    ]);
+    expect((await sender.relayHops(m.id)).map((h) => [h.app, h.state])).toEqual([[RELAY_UNBROKERED, 'owed']]);
+  });
+
+  it('refuses two edges for one app and type', () => {
+    expect(() => relayed(RELAY_SENDER, [edge, { ...edge, delivery: { attempts: 3 } }])).toThrow(/subscribes to 'relay.happened' twice/);
+  });
+});
