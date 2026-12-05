@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import type { TenantDueIndexDo } from './tenant-due-index-do.js';
 
 /**
  * K-69 (no scheduled walk over tenants), step 4.2 (rfc/tenant-scale.md §7.4, §8.8, §12; #3376): a
@@ -17,6 +18,11 @@ import { DurableObject } from 'cloudflare:workers';
  * Nothing is kept at rest (D-79): an object whose connection is revoked or gone clears its storage
  * and arms nothing, and so does one whose deployment has handed the sweep back to the pass (`owned`
  * false). A handed-back object is woken again only by `ensure`.
+ *
+ * Where its deployment gives it an index (`index`, #3376), it notes there when its alarm is next due
+ * after every check and every arm, and `null` when it clears, so the pass can read which connections
+ * are overdue instead of asking every one. It arms first and notes second; a note that fails is only
+ * reported. The index is a hint: the alarm decides when the sweep runs.
  */
 
 /** Which connection an object sweeps: what the deployment needs to read it back. */
@@ -102,6 +108,12 @@ export interface ConnectionSweepConfig<Env> {
   /** Delay before a connection's first run. Default: spread over {@link CONNECTION_SWEEP_FIRST_SPREAD_MS} by id. */
   firstDelayMs?(connectionId: string): number;
   onError?(err: unknown, env: Env): void;
+  /**
+   * #3376: where this object notes when its alarm is next due (`tenant-due-index-do.ts`). Read on every
+   * note, so a deployment turns it on and off without a call to the object. Absent, or answering
+   * undefined, notes nothing.
+   */
+  index?(env: Env): Pick<TenantDueIndexDo, 'noteConnection'> | undefined;
 }
 
 const KEY = 'connection';
@@ -116,6 +128,21 @@ export function defineConnectionSweepDO<Env>(
   const overdueAfterMs = config.overdueAfterMs ?? CONNECTION_SWEEP_OVERDUE_MS;
   const firstDelayMs = config.firstDelayMs ?? ((id: string) => spreadOf(id, CONNECTION_SWEEP_FIRST_SPREAD_MS));
   return class ConnectionSweepDO extends DurableObject<Env> {
+    /** The last stamp this instance noted, so its stamps never go backwards. */
+    #stamp = 0;
+
+    /** Tell the index when this connection is next due, or `null` once cleared. Never throws. */
+    async #note(connection: ConnectionSweepRef, nextAt: number | null): Promise<void> {
+      const index = config.index?.(this.env);
+      if (!index) return;
+      this.#stamp = Math.max(Date.now(), this.#stamp + 1);
+      try {
+        await index.noteConnection(connection, this.#stamp, nextAt);
+      } catch (err) {
+        console.error('connection sweep: the due index note failed; the alarm stands', { connectionId: connection.id, err });
+      }
+    }
+
     /**
      * The pass's check (K-69): make sure this connection's alarm is armed, and say what was found.
      * Never runs the sweep itself, so the pass is never held by a connection's provider.
@@ -129,20 +156,24 @@ export function defineConnectionSweepDO<Env>(
       const at = await this.ctx.storage.getAlarm();
       const now = Date.now();
       if (at === null) {
-        await this.ctx.storage.setAlarm(now + Math.max(0, firstDelayMs(connection.id)));
+        const first = now + Math.max(0, firstDelayMs(connection.id));
+        await this.ctx.storage.setAlarm(first);
+        await this.#note(connection, first);
         return 'started';
       }
       if (at < now - overdueAfterMs) {
         await this.ctx.storage.setAlarm(now);
+        await this.#note(connection, now);
         return 'overdue';
       }
+      await this.#note(connection, at);
       return 'held';
     }
 
     async alarm(): Promise<void> {
       const connection = await this.ctx.storage.get<ConnectionSweepRef>(KEY);
       if (!connection || !config.owned(this.env, connection)) {
-        await this.#clear();
+        await this.#clear(connection);
         return;
       }
       let run: ConnectionSweepRun = {};
@@ -153,18 +184,20 @@ export function defineConnectionSweepDO<Env>(
         else console.error('connection sweep: the run failed; the next is armed at the interval', { connectionId: connection.id, err });
       }
       if (run.gone) {
-        await this.#clear();
+        await this.#clear(connection);
         return;
       }
       // From the run's end: a provider's poll interval is judged against the outcome row its sweep
       // writes as it ends, so an interval from the start would wake the object only to wait it out.
-      const next = run.notBefore ?? Date.now() + (run.intervalMs ?? intervalMs);
-      await this.ctx.storage.setAlarm(Math.max(next, Date.now() + MIN_GAP_MS));
+      const next = Math.max(run.notBefore ?? Date.now() + (run.intervalMs ?? intervalMs), Date.now() + MIN_GAP_MS);
+      await this.ctx.storage.setAlarm(next);
+      await this.#note(connection, next);
     }
 
-    async #clear(): Promise<void> {
+    async #clear(connection: ConnectionSweepRef | undefined): Promise<void> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
+      if (connection) await this.#note(connection, null);
     }
   };
 }

@@ -804,6 +804,11 @@ import {
   isSecretBoxConfigured,
   unconfiguredSecretBox,
   createSubjectKeys,
+  guardSecretBox,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
+  type SecretBoxCanaryMode,
   generateSealingKeyPair,
   noSealingKeyMessage,
   openSealed,
@@ -1173,7 +1178,17 @@ export { scopeStoreRunnersFor } from './scope-store-runners.js';
 export { InProcessDeliveryBroker, type InProcessDeliveryBrokerOptions, type InProcessSubscription } from './delivery-broker.js';
 export { relayEdgeSubscription, type RelayEdge } from './relay-edges.js';
 export { devMailOutbox, MAIL_OUTBOX_ENV, type DevMailOutbox, type DevMailOutboxOptions, type OutboxNode } from './dev-mail-outbox.js';
-export { devConnectorNetwork, DEV_RECORDING_FILE, type DevConnectorNetwork, type DevConnectorNetworkOptions } from './dev-connector-network.js';
+export {
+  devConnectorNetwork,
+  devConnectorProfiles,
+  DEV_PROFILE_ENVIRONMENT,
+  DEV_RECORDING_FILE,
+  type DevConnectorNetwork,
+  type DevConnectorNetworkOptions,
+  type DevConnectorProfile,
+  type DevConnectorProfiles,
+  type DevConnectorProfileTarget,
+} from './dev-connector-network.js';
 
 /**
  * A fault in the database itself (full, corrupt, I/O), as opposed to one statement failing.
@@ -1510,6 +1525,12 @@ export interface SqliteScopeHostOptions {
    * keeps working, so a deployment that uses no connectors needs no key.
    */
   secretBox?: SecretBox;
+  /**
+   * #3464: whether every seal first proves `secretBox` holds the directory's key, against a canary
+   * kept in the directory (`guardSecretBox`), and how a directory with none is seeded. Omitted or
+   * `off`: no canary, as before. Ignored without a `secretBox`, which already refuses every seal.
+   */
+  secretBoxCanary?: SecretBoxCanaryMode;
   /**
    * Egress for connectors. Defaults to the runtime's `fetch`.
    *
@@ -2833,7 +2854,9 @@ export class SqliteScopeHost implements ScopeHost {
   // process-wide `ulid()` that every other id here still uses.
 
   constructor(options: SqliteScopeHostOptions) {
-    this.secretBox = options.secretBox ?? unconfiguredSecretBox;
+    this.secretBox = options.secretBox
+      ? guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), options.secretBoxCanary ?? 'off')
+      : unconfiguredSecretBox;
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
@@ -3419,6 +3442,8 @@ export class SqliteScopeHost implements ScopeHost {
         shredded_at  TEXT,
         PRIMARY KEY (scope_id, subject_id)
       );
+      -- #3464: the canary every seal opens first when the host is told a mode (secret-box-canary.ts).
+      ${SECRET_BOX_CANARY_DDL}
       ${IMPERSONATION_DDL}
       ${SYSTEM_SWITCHES_DDL}
       ${MEMBERSHIP_FENCES_DDL}
@@ -9683,6 +9708,27 @@ export class SqliteScopeHost implements ScopeHost {
     if (!rec || rec.tenant_id !== tenantId) {
       throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     }
+  }
+
+  /** #3464: the directory's SecretBox canary, for `guardSecretBox`. Read at seal time, never before. */
+  private secretBoxCanaryRecords() {
+    return {
+      read: () => {
+        const row = this.directory
+          .prepare('SELECT key_id, ciphertext FROM _substrat_secret_box_canary WHERE id = ?')
+          .get(SECRET_BOX_CANARY_ID) as { key_id: string; ciphertext: string } | undefined;
+        return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+      },
+      insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => {
+        this.directory
+          .prepare('INSERT OR IGNORE INTO _substrat_secret_box_canary (id, key_id, ciphertext, created_at) VALUES (?, ?, ?, ?)')
+          .run(SECRET_BOX_CANARY_ID, row.keyId, row.ciphertext, row.createdAt);
+      },
+      oldestWrapped: () => {
+        const row = this.directory.prepare(OLDEST_WRAPPED_SECRET_SQL).get() as { key_id: string; ciphertext: string } | undefined;
+        return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+      },
+    };
   }
 
   /**
