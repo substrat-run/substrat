@@ -416,20 +416,20 @@ describe('GitHub App client', () => {
       expect(yaml).toContain('types: [opened, synchronize, reopened, closed]');
       // Create/update on any non-close PR event; reap on close. Tag is the PR number, so
       // successive pushes rebind the same preview and closing reaps exactly it.
-      expect(yaml).toContain(
-        "if: github.event_name == 'pull_request' && github.event.action != 'closed'",
-      );
-      expect(yaml).toContain(
-        "if: github.event_name == 'pull_request' && github.event.action == 'closed'",
-      );
+      const prWithCredentials = "if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'";
+      expect(yaml).toContain(`${prWithCredentials} && github.event.action != 'closed'`);
+      expect(yaml).toContain(`${prWithCredentials} && github.event.action == 'closed'`);
       expect(yaml).toContain(
         'preview create . --slug hr-portal --tag pr-${{ github.event.number }}',
       );
       expect(yaml).toContain(
         'preview delete --slug hr-portal --tag pr-${{ github.event.number }}',
       );
-      // One run per PR at a time, and the create job can comment the URL back.
-      expect(yaml).toContain('concurrency: substrat-preview-${{ github.event.number }}');
+      // The create and cleanup jobs serialize for this app and PR. Another app keeps its own queue.
+      expect(yaml.match(/concurrency: substrat-preview-[^\n]+/g)).toEqual([
+        'concurrency: substrat-preview-hr-portal-${{ github.event.number }}',
+        'concurrency: substrat-preview-hr-portal-${{ github.event.number }}',
+      ]);
       expect(yaml).toContain('pull-requests: write');
       // A failed preview push must fail the step (pipefail) rather than let a masked
       // non-zero exit fall through to a comment pointing at a garbage URL.
@@ -467,8 +467,9 @@ describe('GitHub App client', () => {
         "(github.event.action != 'labeled' || (github.event.label.name == 'preview' && github.event.pull_request.state == 'open'))",
       );
       expect(previewJob).toContain("github.event.action != 'closed' &&");
+      expect(previewJob).toContain("github.event.pull_request.user.login != 'dependabot[bot]' &&");
       // Closing still reaps, labelled or not: a PR whose label was removed may hold a preview.
-      expect(yaml).toContain("if: github.event_name == 'pull_request' && github.event.action == 'closed'");
+      expect(yaml).toContain("if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.action == 'closed'");
       expect(yaml).not.toContain('unlabeled');
     });
 
