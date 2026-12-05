@@ -3129,6 +3129,17 @@ export interface CloudflareScopeHostOptions {
    */
   scopeLocalPermissions?: boolean;
   /**
+   * The verticals whose scopes this host's `scope` namespace serves (#1343, phase 2 of
+   * `docs/briefs/dashboard-control-plane-retirement.md`). A projection (`fanOut`, and the one
+   * `provisionScope` and `unarchiveScope` push) writes through `this.scopeStub`, so a scope of
+   * any other vertical would be addressed in THIS namespace under its id: a Durable Object
+   * nothing serves, created by a membership change. With the list set, a scope whose directory
+   * row names another vertical (or none) is skipped. Skipping is the safe side: a scope never
+   * projected keeps reading its permissions from the directory, so it answers correctly, only
+   * not locally. Unset: every scope the directory lists, as before.
+   */
+  projectsVerticals?: readonly string[];
+  /**
    * The live R2 client for per-tenant blob stores (#473) — `createR2BlobStores` with the
    * platform's Cloudflare credential. Same split as `tenantStores`: the ControlPlaneDO
    * keeps the ledger, this client mints. Omitted, `provisionBlobStore` refuses loudly.
@@ -3716,6 +3727,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
+  /** `projectsVerticals`, or undefined for every scope. */
+  private readonly projectsVerticals: ReadonlySet<string> | undefined;
 
   // Registration-mechanics bookkeeping (validation only — the DO executes).
   // Code-time, derived from the bundled modules, NOT durable directory state.
@@ -3868,6 +3881,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.holdSettleMs = switchHoldSettleMs(this.holdSnapshotMs);
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.scopeLocalPermissions = options.scopeLocalPermissions ?? false;
+    this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
@@ -13933,6 +13947,11 @@ export class CloudflareScopeHost implements ScopeHost {
     }));
   }
 
+  /** Whether a scope of `vertical` is this host's to project into (`projectsVerticals`). */
+  private projectsInto(vertical: string | null): boolean {
+    return this.projectsVerticals === undefined || (vertical !== null && this.projectsVerticals.has(vertical));
+  }
+
   /** Project the tenant's current state into ONE scope + flip it to local. */
   private async projectScope(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
@@ -13942,6 +13961,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // good. Read first, so a pair the directory does not hold writes nothing.
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
+    if (!this.projectsInto(scope.vertical)) return;
     const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
     const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
     unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
@@ -13985,10 +14005,12 @@ export class CloudflareScopeHost implements ScopeHost {
     // at creation, and including it costs one idempotent write while excluding it
     // could race that pull. `suspended` is included because suspension is reversible
     // and a suspended scope must not come back with a stale projection.
-    const scopes = await this.cp.listScopes({
-      tenantId,
-      status: ['provisioning', 'active', 'suspended'],
-    });
+    const scopes = (
+      await this.cp.listScopes({
+        tenantId,
+        status: ['provisioning', 'active', 'suspended'],
+      })
+    ).filter((s) => this.projectsInto(s.vertical));
     // #687: connection keys are per (tenant, vertical), so they are resolved per scope
     // rather than once for the tenant — memoized, because a fan-out over twenty scopes
     // of one vertical must not mint or re-read twenty times.
