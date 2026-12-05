@@ -10,8 +10,8 @@
  * has the one intent, delivered on both paths, and the recipient got exactly one mail.
  */
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
-import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COMPARISON_PATH, ISSUER_MAIL_BROKER_AFTER_HEADER, type PlatformRequest } from '@substrat-run/contracts';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COMPARISON_PATH, ISSUER_MAIL_BROKER_AFTER_HEADER, PLATFORM_DELIVERY_BROKER_KEY, type PlatformRequest } from '@substrat-run/contracts';
 import { LIVE_RECEIVER, ulid, type DeliveryComparison, type HandoffMarks } from '@substrat-run/kernel';
 
 const t = tenantId.parse(ulid());
@@ -33,13 +33,61 @@ const brokerNs = () => env.SUBSTRAT_DELIVERY_BROKER;
 const brokerFor = (tenant: string) => brokerNs().get(brokerNs().idFromName(`${tenant}/vertical`));
 
 /** Until `read` answers what `done` accepts: the issuer's handoff runs after its response. */
-async function until<T>(read: () => Promise<T>, done: (v: T) => boolean): Promise<T> {
-  for (let i = 0; i < 50; i++) {
+async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, what = 'the handoff', tries = 50): Promise<T> {
+  for (let i = 0; i < tries; i++) {
     const v = await read();
     if (done(v)) return v;
     await new Promise((r) => setTimeout(r, 20));
   }
-  throw new Error('timed out waiting for the handoff');
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * The test runs every broker pass, and the runtime runs none. A handoff owes its deliveries at once and
+ * arms the broker's alarm for now, so the runtime would run a pass beside the test's that nothing awaits:
+ * one still inside the live receiver when the test reads leaves the read 'pending', and
+ * `runDurableObjectAlarm` runs nothing while it lasts, since an alarm that is running is no longer set.
+ *
+ * The runtime's alarm still fires; on the class `worker.ts` registers, which the supplied broker forwards
+ * every call to, it runs no pass until `restore`. Each one it absorbs is counted by the broker's name
+ * (`runtimeAlarms`), so a test can wait for the race it used to lose instead of hoping it does not
+ * happen. The count is read, not awaited: a promise settled from inside the broker would run the test on
+ * in that object's I/O context. `pass` runs the real pass, awaited, and throws if it missed the broker.
+ */
+function ownBrokerPasses() {
+  type Alarm = (this: unknown) => Promise<void>;
+  const slot = globalThis as unknown as Record<symbol, (() => { prototype: { alarm: Alarm } }) | undefined>;
+  const make = slot[Symbol.for(PLATFORM_DELIVERY_BROKER_KEY)];
+  if (!make) throw new Error('worker.ts registered no delivery broker');
+  const proto = make().prototype;
+  const runtime = proto.alarm;
+  const absorbed = new Map<string, number>();
+  let ours = false;
+  proto.alarm = function () {
+    if (ours) {
+      ours = false;
+      return runtime.call(this);
+    }
+    const name = String((this as { ctx?: DurableObjectState }).ctx?.id.name);
+    absorbed.set(name, (absorbed.get(name) ?? 0) + 1);
+    return Promise.resolve();
+  };
+  return {
+    runtimeAlarms: (name: string) => absorbed.get(name) ?? 0,
+    pass: (stub: DurableObjectStub) =>
+      runInDurableObject(stub, async (instance) => {
+        // Synchronous up to the forwarded call, so no runtime alarm can take the flag in between.
+        ours = true;
+        const ran = (instance as unknown as { alarm(): Promise<void> }).alarm();
+        const reached = !ours;
+        ours = false;
+        await ran;
+        if (!reached) throw new Error('the broker pass never reached the registered broker');
+      }),
+    restore: () => {
+      proto.alarm = runtime;
+    },
+  };
 }
 
 describe("the issuer's mail journal beside the broker, in shadow (#3695)", () => {
@@ -124,6 +172,8 @@ it('retries live mail without another send after settlement and gives pending ma
   const tenant = tenantId.parse(ulid());
   const scope = scopeId.parse(ulid());
   const sender = env.SUBSTRAT_ISSUER_MAIL_BROKER;
+  const passes = ownBrokerPasses();
+  onTestFinished(passes.restore);
   expect((await platform('/internal/provision', {
     method: 'POST',
     body: JSON.stringify({ tenantId: tenant, scopeId: scope, owner: ulid(), slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: RECIPIENT, ADMIN_PASSWORD: PASSWORD } }),
@@ -142,7 +192,15 @@ it('retries live mail without another send after settlement and gives pending ma
     const rows = (await response.json() as unknown[]).map((row) => platformRequestEntry.parse(row) as PlatformRequest);
     return rows.find((row) => row.id === id);
   };
+  const brokerName = `${tenant}/vertical`;
+  const liveDelivery = (id: string) => runInDurableObject(broker, async (_instance, state) =>
+    state.storage.sql.exec('SELECT state, attempts FROM broker_deliveries WHERE message_id = ? AND receiver = ?', id, LIVE_RECEIVER).toArray()[0],
+  );
+  // Each handoff arms the broker's own alarm for now. Wait for it to fire, so every attempt below is
+  // made with that alarm already run, the order CI lost (#3473), and show it attempted nothing.
   const queueReset = async (): Promise<string> => {
+    const kicks = (await sender.status(scope)).kicks;
+    const alarms = passes.runtimeAlarms(brokerName);
     const before = (await (broker as unknown as BrokerStub).marks(tenant, scope)).intent;
     const response = await SELF.fetch('https://auth.acme.test/api/auth/request-password-reset', {
       method: 'POST',
@@ -151,17 +209,19 @@ it('retries live mail without another send after settlement and gives pending ma
     });
     expect(response.status).toBe(200);
     const after = await until(() => (broker as unknown as BrokerStub).marks(tenant, scope), (m) => !!m.intent && m.intent !== before);
+    // A bound, not a wait: it returns once the alarm has fired, and one that never fires fails here.
+    await until(async () => passes.runtimeAlarms(brokerName), (n) => n > alarms, "the broker's own alarm", 250);
+    expect(await liveDelivery(after.intent!)).toEqual({ state: 'pending', attempts: 0 });
+    expect((await sender.status(scope)).kicks).toBe(kicks);
     return after.intent!;
   };
   const brokerAttempt = async (id: string) => {
     await runInDurableObject(broker, async (_instance, state) => {
       state.storage.sql.exec("UPDATE broker_deliveries SET next_at = 0 WHERE message_id = ? AND receiver = ? AND state = 'pending'", id, LIVE_RECEIVER);
     });
-    await runDurableObjectAlarm(broker);
+    await passes.pass(broker);
   };
-  const liveDeliveryState = (id: string) => runInDurableObject(broker, async (_instance, state) =>
-    state.storage.sql.exec('SELECT state FROM broker_deliveries WHERE message_id = ? AND receiver = ?', id, LIVE_RECEIVER).toArray()[0]?.state,
-  );
+  const liveDeliveryState = async (id: string) => (await liveDelivery(id))?.state;
 
   const first = await queueReset();
   await brokerAttempt(first);
@@ -175,15 +235,10 @@ it('retries live mail without another send after settlement and gives pending ma
   expect(await sender.status(scope)).toMatchObject({ kicks: 2 });
   expect((await sender.status(scope)).sent.slice(bootstrap)).toEqual([first]);
 
-  await sender.hold(scope);
   const second = await queueReset();
   await sender.configure(scope, 'off');
-  // The handoff armed the broker's own alarm for now: hold its pass inside the receiver, as a slow
-  // kick on a loaded runner does, and make the attempt the test owns while it is there.
-  await until(async () => (await sender.status(scope)).waiting, (n) => n === 1);
   await brokerAttempt(second);
   expect(await liveDeliveryState(second)).toBe('delivered');
-  await sender.release(scope);
   expect(await statusOf(second)).toMatchObject({ status: 'pending' });
   await sender.drain(tenant, scope, 'drain');
   expect(await statusOf(second)).toMatchObject({ status: 'done', result: { deliveryPath: 'drain' } });
