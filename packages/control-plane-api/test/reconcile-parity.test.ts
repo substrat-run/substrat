@@ -108,6 +108,7 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
       receipts: { onWake: 1, pass: 2, other: 0 },
       observedReceiptPaths: { onWake: 1, pass: 2, other: 0 },
       settledBy: { onWake: 1, pass: 1, other: 0, before: 1 },
+      passReceiptKinds: { first: 2, followUp: 0, behind: 0, unjudged: 0 },
     });
     // v1 keeps the receipt written for it on an install that runs v2 now, and nothing of v2's.
     expect(row(body, v1)).toEqual({
@@ -118,6 +119,7 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
       receipts: { onWake: 1, pass: 1, other: 0 },
       observedReceiptPaths: { onWake: 1, pass: 1, other: 0 },
       settledBy: { onWake: 0, pass: 1, other: 0, before: 0 },
+      passReceiptKinds: { first: 1, followUp: 0, behind: 0, unjudged: 0 },
     });
     expect((await read(`since=${encodeURIComponent(since)}&version=${v1}`)).versions).toEqual([row(body, v1)]);
   });
@@ -196,6 +198,96 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     const perTenant = await readReconcileParity(admin, staff, wide, { since }, { pages: 3 });
     expect(calls).toEqual([...tenants].sort());
     expect(perTenant).toMatchObject({ receiptsRead: 3, truncated: false, versions: [{ versionId: version, ...settled }] });
+  });
+
+  it('splits the pass receipts by why the pass wrote them, judged from the row before each on its install (#3540)', async () => {
+    // Its own tenant and app, so the other cases' counts stay as they are.
+    const K = tenantId.parse(ulid());
+    const app = 'kinds';
+    await host.admin.createTenant(staff, { id: K, slug: 'kinds-co', name: 'Kinds Co' });
+    await host.admin.registerVertical(staff, { slug: app, name: 'Kinds', source: 'cli', ownerTenant: K });
+    const k1 = await publish('1.0.0', app);
+    const k2 = await publish('2.0.0', app);
+    const at: Record<string, ScopeId> = {};
+    const put = async (name: string, version: string) => {
+      const id = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: K, scopeId: id, vertical: app });
+      await host.admin.activateScope(staff, K, id);
+      await host.admin.bindScopeVersion(staff, K, id, version);
+      at[name] = id;
+    };
+    for (const name of ['fresh', 'again', 'switched', 'unsure', 'capped']) await put(name, k2);
+    for (const name of ['lagged', 'woke']) await put(name, k1);
+    // Behind on a receipt: it names the version the install ran before its promote.
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, K, at['lagged']!, k1, DONE);
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['woke']!, k1, DONE);
+    for (const name of ['switched', 'unsure']) await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at[name]!, k2, DONE);
+    for (const name of ['lagged', 'woke']) await host.admin.bindScopeVersion(staff, K, at[name]!, k2);
+    const opened = Date.now();
+    while (Date.now() <= opened);
+    const from = new Date().toISOString();
+
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['fresh']!, k2, DONE); // no receipt before it: first
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['again']!, k2); // first…
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['again']!, k2, DONE); // …then a follow-up
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['lagged']!, k2, DONE); // behind on a receipt
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, K, at['woke']!, k2, DONE); // the wake's: not split
+    // A kill switch cleared these two receipts between their earlier one and the pass's (stood in below).
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['switched']!, k2, DONE);
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['unsure']!, k2, DONE);
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, K, at['capped']!, k2, DONE);
+
+    // The switch rows stand in through the read: an applied one cleared the receipt, so the pass's
+    // next is a first receipt; one whose outcome never landed may or may not have, so it is unjudged.
+    const lookups: string[] = [];
+    const admin: Parameters<typeof readReconcileParity>[0] = {
+      listScopes: (...a) => host.admin.listScopes(...a),
+      verticalServing: (...a) => host.admin.verticalServing(...a),
+      auditLog: async (a, q) => {
+        const switched = q?.scopeId === at['switched'] ? 'applied' : q?.scopeId === at['unsure'] ? 'intent' : null;
+        if (q?.scopeId !== undefined) lookups.push(q.scopeId);
+        if (switched && q?.cursor !== undefined) {
+          return [{ id: ulid(), at: new Date().toISOString(), actor: staff, action: 'revokeFromSystem' as const, tenantId: K, scopeId: q.scopeId!, before: null, after: { phase: switched } }];
+        }
+        return host.admin.auditLog(a, q);
+      },
+    };
+    const kinds = async (opts?: Parameters<typeof readReconcileParity>[4]) =>
+      (await readReconcileParity(admin, staff, app, { since: from }, opts)).versions.find((r) => r.versionId === k2)?.passReceiptKinds;
+    // `again` counts once, under the later of its two kinds; `capped`'s first receipt has none before it.
+    expect(await kinds()).toEqual({ first: 3, followUp: 1, behind: 1, unjudged: 1 });
+    // One lookup per pass receipt in the window, never one for the wake's.
+    expect(lookups).toHaveLength(7);
+    expect(lookups).not.toContain(at['woke']);
+    // Past its cap, a receipt is unjudged rather than guessed.
+    expect(await kinds({ lookups: 0 })).toEqual({ first: 0, followUp: 0, behind: 0, unjudged: 6 });
+  });
+
+  it('spends its lookups on the version asked for, whichever version the walk meets first (#3540)', async () => {
+    const V = tenantId.parse(ulid());
+    const app = 'one-version';
+    await host.admin.createTenant(staff, { id: V, slug: 'one-version-co', name: 'One Version Co' });
+    await host.admin.registerVertical(staff, { slug: app, name: 'One version', source: 'cli', ownerTenant: V });
+    const p1 = await publish('1.0.0', app);
+    const p2 = await publish('2.0.0', app);
+    const at: ScopeId[] = [];
+    for (const version of [p2, p2, p1]) {
+      const id = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: V, scopeId: id, vertical: app });
+      await host.admin.activateScope(staff, V, id);
+      await host.admin.bindScopeVersion(staff, V, id, version);
+      at.push(id);
+    }
+    const opened = Date.now();
+    while (Date.now() <= opened);
+    const from = new Date().toISOString();
+    // The newest receipt is the earlier version's, so the walk, newest first, meets that version first.
+    for (const [i, version] of [p2, p2, p1].entries()) await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, V, at[i]!, version, DONE);
+
+    const reading = await readReconcileParity(host.admin, staff, app, { since: from, version: p2 }, { lookups: 2 });
+    expect(reading.versions.map((r) => [r.versionId, r.passReceiptKinds])).toEqual([
+      [p2, { first: 2, followUp: 0, behind: 0, unjudged: 0 }],
+    ]);
   });
 
   it('is staff-only, and refuses a reading with no window or one that ends before it starts', async () => {

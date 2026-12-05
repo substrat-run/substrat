@@ -25,6 +25,12 @@ describe('judgeEgress', () => {
     ['a declared host outside the tenant allow list', get('eu.crm.example'), rules({ tenant: { allow: ['api.example.com'] } }), 'tenant-denied'],
     ['a tenant allow list never widens the app surface', get('evil.example.net'), rules({ tenant: { allow: ['evil.example.net'] } }), 'undeclared'],
     ['a tenant allow list narrows an undeclared version too', get('x.example'), rules({ appHosts: null, tenant: { allow: ['api.example.com'] } }), 'tenant-denied'],
+    // A trailing dot names the same host (#3956): judged as its canonical name by every rule.
+    ['a platform-denied host with a trailing dot, from a version with no declaration', get('metadata.internal.'), rules({ appHosts: null }), 'platform-denied'],
+    ['a platform-denied wildcard host with a trailing dot', get('A.blocked.example.'), rules({ appHosts: null }), 'platform-denied'],
+    ['a declared host with a trailing dot', get('api.example.com.'), rules(), 'allowed'],
+    ['a declared apex is not its wildcard, trailing dot or not', get('crm.example.'), rules(), 'undeclared'],
+    ['a tenant-denied host with a trailing dot', get('api.example.com.'), rules({ tenant: { deny: ['api.example.com'] } }), 'tenant-denied'],
   ])('%s', (_name, target, r, verdict) => {
     expect(judgeEgress(target, r).verdict).toBe(verdict);
   });
@@ -38,7 +44,8 @@ describe('judgeEgress', () => {
     expect(judgeEgress(get('evil.example.net'), rules(), { limiter, key }).verdict).toBe('undeclared');
     expect(taken).toEqual([]);
     expect(judgeEgress(get('API.example.com'), rules(), { limiter, key }).verdict).toBe('allowed');
-    expect(judgeEgress(get('api.example.com'), rules(), { limiter, key })).toMatchObject({ allowed: false, verdict: 'rate-limited' });
+    // The trailing-dot spelling counts against the same key, so it cannot reset the limit.
+    expect(judgeEgress(get('api.example.com.'), rules(), { limiter, key })).toMatchObject({ allowed: false, verdict: 'rate-limited' });
     expect(taken).toEqual([
       { tenant: 't1', app: 'acme', host: 'api.example.com' },
       { tenant: 't1', app: 'acme', host: 'api.example.com' },
