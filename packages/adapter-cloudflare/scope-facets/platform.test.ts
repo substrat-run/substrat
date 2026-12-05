@@ -22,12 +22,21 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  DEV_NODE_SCOPE_ID,
+  DEV_NODE_TENANT_ID,
+  LOCAL_SERVE_MARKER,
+  principalId,
+  scopeId,
+  tenantId,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, ulid, type BrokerCountDay, type HandoffMarks } from '@substrat-run/kernel';
 import type { HandoffState } from '../src/delivery-handoff.js';
 import { SCOPE_RPC_METHODS } from '../src/scope-facets.js';
-import { BROKER_GUARD_CLEARED_BY } from '../src/scope-supervisor-do.js';
+import { BROKER_GUARD_CLEARED_BY, localServeStandalone, type ScopeSupervisorEnv } from '../src/scope-supervisor-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import type { WakeKick } from '../src/scope-wake.js';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
@@ -97,6 +106,10 @@ async function pinnedScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
 const unconfirmed = platformHost(e.UNCONFIRMED_SCOPE);
 /** `StandaloneScopeDO`'s: handing off on every commit, with no control plane configured. */
 const standalone = platformHost(e.STANDALONE_SCOPE);
+/** `CredentialOnlyScopeDO`'s: every commit handed off, the platform credential bound, nothing else. */
+const credentialOnly = platformHost(e.CREDENTIAL_ONLY_SCOPE);
+/** `LocalServeScopeDO`'s: the same, with a local serve's marker. */
+const localServe = platformHost(e.LOCAL_SERVE_SCOPE);
 
 async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -405,6 +418,49 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     const { t, s } = await pinnedScope(standalone);
     expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt(null, t, s)).toBeNull();
     expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt('preview-a', t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  it('the platform credential alone, with no control plane, is an incomplete managed configuration: it waits for a trusted kick', async () => {
+    const { t, s } = await pinnedScope(credentialOnly);
+    expect(await stubIn(e.CREDENTIAL_ONLY_SCOPE, s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused for now: no trusted kick has confirmed/));
+  });
+
+  it("a local serve's marker admits production's broker beside the credential only at the dev node, and a recorded pin still wins", async () => {
+    const at = (scope: { t: TenantId; s: ScopeId }, environment: string | null) =>
+      stubIn(e.LOCAL_SERVE_SCOPE, scope.s).brokerAt(environment, scope.t, scope.s);
+    // Away from the dev node, the marker is no evidence.
+    const away = await pinnedScope(localServe);
+    expect(await at(away, null)).toEqual(expect.stringMatching(/refused for now: no trusted kick has confirmed/));
+
+    // The dev node, pinned by the platform's own call: production's broker answers it, and takes its commits.
+    const dev = { t: tenantId.parse(DEV_NODE_TENANT_ID), s: scopeId.parse(DEV_NODE_SCOPE_ID) };
+    await localServe.provisionScopeLocal({ tenantId: dev.t, scopeId: dev.s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await invoke(dev.t, dev.s, 'facets/touch', { noteId: 'dev-first' }, localServe);
+    expect(await at(dev, null)).toBeNull();
+    expect(await at(dev, 'preview-a')).toEqual(expect.stringMatching(/refused: it names another environment/));
+    await invoke(dev.t, dev.s, 'facets/touch', { noteId: 'dev-second' }, localServe);
+    expect((await brokerMarks(dev.t, dev.s)).event).toEqual(expect.any(String));
+
+    // An environment a trusted kick recorded prevails over the marker.
+    await runInDurableObject(stubIn(e.LOCAL_SERVE_SCOPE, dev.s) as DurableObjectStub, (_instance, state) => {
+      state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('broker_environment', 'preview-a')`);
+    });
+    expect(await at(dev, 'preview-a')).toBeNull();
+    expect(await at(dev, null)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  it.each<[string, Partial<ScopeSupervisorEnv>, string | null, string]>([
+    ['no marker beside the credential', { SUBSTRAT_LOCAL_SERVE: undefined }, DEV_NODE_TENANT_ID, DEV_NODE_SCOPE_ID],
+    ['a control plane configured beside it, as a hosted script', { CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL }, DEV_NODE_TENANT_ID, DEV_NODE_SCOPE_ID],
+    ['a marker naming anything else', { SUBSTRAT_LOCAL_SERVE: `${DEV_NODE_TENANT_ID}/${ulid()}` }, DEV_NODE_TENANT_ID, DEV_NODE_SCOPE_ID],
+    ['not every commit handed off', { SUBSTRAT_DELIVERY_HANDOFF: undefined }, DEV_NODE_TENANT_ID, DEV_NODE_SCOPE_ID],
+    ['another tenant pinned', {}, ulid(), DEV_NODE_SCOPE_ID],
+    ['no tenant pinned yet', {}, null, DEV_NODE_SCOPE_ID],
+    ['another scope', {}, DEV_NODE_TENANT_ID, ulid()],
+  ])("a local serve's marker is no evidence with %s", (_name, change, pinned, scope) => {
+    const env = { SUBSTRAT_DELIVERY_HANDOFF: 'always', PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET, SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } as ScopeSupervisorEnv;
+    expect(localServeStandalone(env, DEV_NODE_TENANT_ID, DEV_NODE_SCOPE_ID)).toBe(true);
+    expect(localServeStandalone({ ...env, ...change } as ScopeSupervisorEnv, pinned, scope)).toBe(false);
   });
 
   it('handing off on every commit with a control plane configured still waits for a trusted kick', async () => {
