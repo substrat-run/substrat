@@ -7325,6 +7325,11 @@ export class SqliteScopeHost implements ScopeHost {
     return this.crossVertical.consumes();
   }
 
+  /** #1705: the event types this deployment exports to other verticals, which the local relay mesh relays (K-74). */
+  registeredExportTypes(): readonly string[] {
+    return this.crossVertical.exportTypes();
+  }
+
   registeredSchedules(): ScheduleRegistration[] {
     const out: ScheduleRegistration[] = [];
     for (const mod of this.modules.values()) {
