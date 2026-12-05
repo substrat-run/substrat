@@ -14,8 +14,9 @@
  *   - the broker's environment is pinned too: none until the control plane confirms one in its
  *     answer to the supervisor's own kick (production's from the start only where the scope hands off
  *     on every commit with no control plane), and a facet naming any other is refused;
- *   - a commit whose handoff ran before that pin (the pinning call's own) is handed off once by the
- *     existing durable alarm after it, across a reset, and never where the pin cannot be established.
+ *   - in a standalone script, a commit whose handoff ran before that pin (the pinning call's own) is
+ *     handed off once by the existing durable alarm after it, across a reset, and never where the pin
+ *     cannot be established.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
@@ -113,8 +114,8 @@ type KickAnswer = { broker: 'off' | 'shadow' | 'live'; brokerEnvironment?: strin
 const kickAnswers = new Map<string, KickAnswer>();
 
 /** Reset the whole object, facet included, as a crash or an eviction would. */
-const reset = (s: ScopeId) =>
-  runInDurableObject(stub(s) as DurableObjectStub, (_instance, state) => {
+const reset = (s: ScopeId, ns: DurableObjectNamespace = e.PLATFORM_SCOPE) =>
+  runInDurableObject(stubIn(ns, s) as DurableObjectStub, (_instance, state) => {
     state.abort('scope-facets test: reset');
   }).catch(() => undefined);
 
@@ -433,26 +434,29 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
 
   // The pinning call's own commit hands off inside the call, before the supervisor reads the reply
   // that pins the tenant, so that handoff is refused. What carries it is the existing durable retry:
-  // the facet keeps it in storage and arms its wake by it, and the supervisor's alarm runs it.
+  // the facet keeps it in storage and arms its wake by it, and the supervisor's alarm runs it. Shown on
+  // a standalone script, the one that hands off before any kick: with a control plane bound, nothing is
+  // handed off until a kick confirms the broker's environment, and that kick's mode starts its window.
   it("hands a commit made before the tenant's pin off once, by the alarm after the pin, across a reset", async () => {
-    const { t, s } = await freshScope();
-    await invoke(t, s, 'facets/touch', { noteId: 'first' });
+    const ns = e.STANDALONE_SCOPE;
+    const { t, s } = await freshScope(standalone);
+    await invoke(t, s, 'facets/touch', { noteId: 'first' }, standalone);
     // Refused before the pin: the broker has nothing, and the retry waits under the facet's own ids.
     expect((await brokerMarks(t, s)).event).toBeUndefined();
-    const waiting = await stub(s).handoffNow();
+    const waiting = await stubIn(ns, s).handoffNow();
     expect(waiting.state).toEqual(expect.objectContaining({ tenantId: t, scopeId: s, retries: 1, due: expect.any(Number) }));
     expect(waiting.events).toBeGreaterThan(0);
 
     // The object resets; the pin, the retry and the alarm armed for it are all durable.
-    await reset(s);
-    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    await reset(s, ns);
+    await runDurableObjectAlarm(stubIn(ns, s) as DurableObjectStub);
     expect((await until(() => brokerMarks(t, s), (m) => m.event !== undefined)).event).toEqual(expect.any(String));
     expect(await brokerReceived(t, s)).toBe(waiting.events);
 
     // Once: the retry is cleared, and another alarm hands nothing off again, to this tenant's broker or any other.
-    const after = await stub(s).handoffNow();
+    const after = await stubIn(ns, s).handoffNow();
     expect(after.state?.due).toBeUndefined();
-    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    await runDurableObjectAlarm(stubIn(ns, s) as DurableObjectStub);
     expect(await brokerReceived(t, s)).toBe(waiting.events);
     expect((await brokerMarks(tenantId.parse(ulid()), s)).event).toBeUndefined();
   });
