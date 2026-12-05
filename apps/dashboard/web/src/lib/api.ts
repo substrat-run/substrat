@@ -49,7 +49,7 @@ type Out<K extends keyof DashboardClient> = Awaited<ReturnType<DashboardClient[K
  * The worker serves everything under `/api`: the team-less routes (`/api/me` — who am I and
  * which teams, read-only — team create, switch and invite accept; `accountApi`), and the
  * team-scoped surface under `/api/teams/:teamId` (`teamApi`). Auth is an OIDC
- * redirect to the platform's AuthHero instance — there is no password here, so
+ * redirect to the configured OIDC issuer — there is no password here, so
  * sign-in/out are full-page navigations, not fetches. `credentials: 'include'`
  * carries the same-origin session cookie the worker sets.
  *

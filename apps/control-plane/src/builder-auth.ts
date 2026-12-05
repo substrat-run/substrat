@@ -1,6 +1,6 @@
 import { TENANT_HEADER } from '@substrat-run/control-plane-api';
 import type { BuilderAuth, BuilderIdentity } from '@substrat-run/control-plane-api';
-import { platformActorId, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 
@@ -21,7 +21,7 @@ import { sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } fro
 
 // The same central identity pool the dashboard registers (worker.ts): links created at
 // dashboard sign-up live in the shared ControlPlaneDO, and this reads the same ones.
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 
 // A platform actor used ONLY to read the identity directory while resolving a builder —
 // the directory reads are HostAdmin calls and want a subject for their access log. It is
