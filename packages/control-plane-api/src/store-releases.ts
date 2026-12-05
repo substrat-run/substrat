@@ -739,13 +739,14 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
   const { admin, actor, registration, sha256 } = deps;
   const driver = registration.driver;
   const holder = ulid();
-  // Written on every rollout's audit rows, whether or not the gate is on, so turning it on later
-  // can tell which registration the current release was moved under.
-  const registrationDigest = await storeDriverRegistrationDigest(registration);
   if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: ROLLOUT_HOLD_TTL_MS }))) {
     throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or a vertical declaring it is being pushed; try again shortly`);
   }
   try {
+    // Written on every rollout's audit rows, whether or not the gate is on, so turning it on later
+    // can tell which registration the current release was moved under. Taken after the hold, so
+    // nothing comes between a request and its claim on the driver.
+    const registrationDigest = await storeDriverRegistrationDigest(registration);
     if (!(await admin.getStoreDriverRelease(actor, driver, sha256))) {
       throw new ControlPlaneError(404, `release ${sha256} of '${driver}' is not stored`);
     }
