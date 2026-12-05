@@ -6,7 +6,9 @@ import {
   ROUTE_MEMORY_TTL_MS,
   servingPolicyKvKey,
   type PeerCallEntry,
+  type PeerCallTargetRowLike,
   type PeerReadModelComparison,
+  type PeerReadModelOnRead,
 } from '@substrat-run/adapter-cloudflare/routing';
 import { PEER_CALL_DEPTH_MAX, peerCaller } from '@substrat-run/contracts';
 import { handlePeerCall, type Env } from '../src/worker.js';
@@ -120,5 +122,86 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
     const on = await run({ PEER_READ_MODEL: 'on' });
     expect(on.outcome).toEqual({ ok: true, result: { ok: 1 } });
     expect(on.dir.asked).toEqual([]);
+  });
+});
+
+/** A directory answering `row` to every call. */
+function answering(row: PeerCallTargetRowLike) {
+  const ns = { idFromName: () => 'id', get: () => ({ peerCallTarget: async () => row }) };
+  return ns as unknown as DurableObjectNamespace;
+}
+const resolved = (over: Partial<PeerCallTargetRowLike> = {}): PeerCallTargetRowLike => ({
+  caller: { state: 'ok', status: 'active', tenantSlug: 'acme' },
+  outcome: 'resolved',
+  count: 0,
+  target: { scope_id: TARGET, tenant_id: T, vertical: 'acme/crm', deployment_ref: 'crm-serving', outbound_json: '[]', calls_json: '[]' },
+  ...over,
+});
+
+describe('#3707: under PEER_READ_MODEL=on, each read says where its answer came from', () => {
+  const AT = Date.parse('2026-12-05T10:00:00.000Z');
+
+  it('names the source, and why the directory was asked, one read per call', async () => {
+    const throwing = { get: vi.fn(async () => { throw new Error('KV unavailable'); }) };
+    const cases: Array<[string, DurableObjectNamespace, { get: unknown }, Partial<PeerReadModelOnRead>]> = [
+      ['KV holds the answer', answering(resolved()), kv({ [peerCallKvKey(key)]: entry, [servingPolicyKvKey('acme/crm')]: policy }), { source: 'kv', outcome: 'dispatch' }],
+      ['KV could not be read', answering(resolved()), throwing, { source: 'directory', outcome: 'dispatch', reason: 'kv-error' }],
+      ['the directory refuses', directory('inactive'), kv(), { source: 'directory', outcome: 'refused', reason: 'refusal' }],
+      ['a named environment’s call (D-83)', answering(resolved({ caller: { state: 'ok', status: 'active', tenantSlug: 'acme', environment: 'staging' } })), kv(), { source: 'directory', outcome: 'dispatch', reason: 'environment' }],
+      ['a pinned call (K-36)', answering(resolved({ pinned: true })), kv(), { source: 'directory', outcome: 'dispatch', reason: 'pinned' }],
+      ['an answer not published yet', answering(resolved()), kv(), { source: 'directory', outcome: 'dispatch', reason: 'unpublished' }],
+    ];
+    for (const [name, dir, routes, expected] of cases) {
+      const reads: PeerReadModelOnRead[] = [];
+      const resolve = createPeerCallResolver(dir, {
+        kv: routes as never, cache: new RouteMemoryCache(), mode: 'on', observe: (r) => reads.push(r), now: () => AT,
+      });
+      await resolve(caller, 'acme/crm');
+      expect(reads, name).toEqual([{ mode: 'on', key, at: '2026-12-05T10:00:00.000Z', ...expected }]);
+    }
+  });
+
+  it('an entry this isolate already read from KV is answered from memory; a refusal before the read logs nothing', async () => {
+    const reads: PeerReadModelOnRead[] = [];
+    const routes = kv({ [peerCallKvKey(key)]: entry, [servingPolicyKvKey('acme/crm')]: policy });
+    const resolve = createPeerCallResolver(directory(), { kv: routes, cache: new RouteMemoryCache(), mode: 'on', observe: (r) => reads.push(r) });
+    await resolve(caller, 'acme/crm');
+    await resolve(caller, 'acme/crm');
+    await resolve({ ...caller, depth: PEER_CALL_DEPTH_MAX }, 'acme/crm');
+    await resolve(caller, 'acme/ledger');
+    expect(reads.map((r) => r.source)).toEqual(['kv', 'memory']);
+  });
+
+  it('off and compare log exactly what they logged before; on writes its line through the worker', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(AT);
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const dispatch = { get: () => ({ fetch: async () => Response.json({ result: { ok: 1 } }) }) };
+      // The worker's memory is module-wide, so each run calls from its own scope: every key is fresh.
+      const run = async (mode: string | undefined, scopeId: string) => {
+        logged.mockClear();
+        const routes = kv({ [peerCallKvKey({ ...key, callerScopeId: scopeId })]: entry, [servingPolicyKvKey('acme/crm')]: policy });
+        const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: directory(), ROUTES: routes, DISPATCH: dispatch, ...(mode ? { PEER_READ_MODEL: mode } : {}) } as unknown as Env;
+        await handlePeerCall(env, { ...caller, scopeId }, { vertical: 'acme/crm', operation: 'customer/list' });
+        return logged.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('peer-read-model'));
+      };
+      const [A, B, C, D] = ['01JZ0000000000000000CA11R3', '01JZ0000000000000000CA11R4', '01JZ0000000000000000CA11R5', '01JZ0000000000000000CA11R6'];
+      expect(await run(undefined, A)).toEqual([]);
+      expect(await run('off', B)).toEqual([]);
+      // The compare line, byte for byte as a router before #3707 wrote it.
+      expect(await run('compare', C)).toEqual([
+        `{"router":"peer-read-model","key":{"tenantId":"${T}","callerScopeId":"${C}","callerVertical":"acme/board-room","vertical":"acme/crm"},` +
+          '"outcome":"agree","path":"kv","at":"2026-12-05T10:00:00.000Z",' +
+          `"directory":{"outcome":"dispatch","tenantId":"${T}","scopeId":"${TARGET}","vertical":"acme/crm","callerTenantSlug":"acme","deploymentRef":"crm-serving","outboundHosts":["api.example"],"calls":[],"depth":1,"environment":null},` +
+          `"readModel":{"outcome":"dispatch","tenantId":"${T}","scopeId":"${TARGET}","vertical":"acme/crm","callerTenantSlug":"acme","deploymentRef":"crm-serving","outboundHosts":["api.example"],"calls":[],"depth":1,"environment":null}}`,
+      ]);
+      expect((await run('on', D)).map((l) => JSON.parse(l))).toEqual([
+        { router: 'peer-read-model', mode: 'on', key: { ...key, callerScopeId: D }, source: 'kv', outcome: 'dispatch', at: '2026-12-05T10:00:00.000Z' },
+      ]);
+    } finally {
+      logged.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
