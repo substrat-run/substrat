@@ -80,8 +80,17 @@ Ratified 2026-12-03 as written, built first where nothing else could reach: a co
 network of its own, so its public read is the only way its job can fetch what a user points at. The
 declaration is the job's (`publicRead` on its placement in `substrat.jobs`, with an optional
 `maxBytes`), and the pass box judges every request the container makes that is not its door, HTTP and
-HTTPS alike. Each hop of a redirect comes back to the box and is judged again; the box does not yet
-count hops, so the five-hop limit is the container's own client's until it does. A worker's public
+HTTPS alike. Each hop of a redirect comes back to the box as a request of its own and is judged
+again, on its own: the box fetches with `redirect: 'manual'` and hands the 3xx back to the client. The
+box counts no hops, so the five-hop cap is not built; the limit stands as decided. Until it is built,
+the container's client decides how many hops a chain follows. On both curated runtimes (`node24` on
+`cloudflare/debian-trixie`, `node24-ffmpeg` from `node:24-trixie-slim`) the box hands the pass Node's
+own `fetch`, which follows at most 20, the Fetch standard's limit (observed on Node 24.13.1); a pass
+that makes its requests with another client follows that client's rule. A cap the box enforces needs
+two things first: a trusted contract that tells it which requests are hops of one chain, since neither
+the redirect mode nor the count crosses the wire and a followed hop looks like any fresh request; and a
+decision on keeping `Request.redirect` and `response.url` the client's, which a box that followed
+redirects itself, or marked the `Location` it hands back, would change. A worker's public
 read needs the router to carry the declaration in the outbound policy it already passes to
 `apps/vertical-egress`, and lands with the budget, which needs state per (tenant, app).
 
