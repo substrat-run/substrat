@@ -1,5 +1,15 @@
 # @substrat-run/control-plane
 
+## 0.19.43
+
+### Patch Changes
+
+- Updated dependencies [5a824ef]
+  - @substrat-run/control-plane-api@0.240.0
+  - @substrat-run/adapter-cloudflare@0.240.0
+  - @substrat-run/kernel@0.240.0
+  - @substrat-run/vertical-host@0.240.0
+
 ## 0.19.42
 
 ### Patch Changes
