@@ -350,6 +350,10 @@ A first-party connector deployed as its own platform script (`firstPartyConnecto
 plain slug) takes the same call as `connectorScriptCallRequest`, with the deployment's
 `connectorScriptConfig` and never a configuration of its own, dispatched by
 `connectorScriptCallTarget` with the connector's declared egress as the outbound policy.
+A failed answer (`connectorCallFailure`) may say what the platform reads off a throw: the HTTP
+status, who refused, and for the platform's own refusal its error code and the permission key it
+names. `connectorCallFailureOf` reads those off a caught error, so a connector spreads its result
+into the `ok: false` answer rather than throwing.
 
 ## Inbound mail (`mail-in.ts`)
 

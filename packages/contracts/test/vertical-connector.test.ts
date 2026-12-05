@@ -3,6 +3,7 @@
  * carries, the call into a vertical's worker, and the push-boundary grant check.
  */
 import { describe, expect, it } from 'vitest';
+import { substratError } from '../src/index.js';
 import {
   CONNECTOR_CALL_STATE_MAX_BYTES,
   CONNECTOR_CALL_STATE_MAX_KEYS,
@@ -10,6 +11,7 @@ import {
   connectionProvider,
   connectorConnectionSweepResult,
   connectorCallRequest,
+  connectorCallFailureOf,
   connectorCallResponse,
   connectorCallTarget,
   connectorCallState,
@@ -373,5 +375,38 @@ describe('a failed call answer (#3377)', () => {
     expect(connectorCallResponse.safeParse({ ...failed, status: 0 }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...failed, origin: 'tenant' }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...failed, origin: 'platform', code: 'refused' }).success).toBe(false);
+  });
+
+  it('carries the permission key of a platform refusal, and of nothing else', () => {
+    expect(connectorCallResponse.safeParse({ ...failed, status: 403, origin: 'platform', code: 'permission_denied', permission: 'protocol:read' }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, origin: 'provider', permission: 'protocol:read' }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...failed, origin: 'platform', permission: 'not a key' }).success).toBe(false);
+  });
+});
+
+describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', () => {
+  const providerError = Object.assign(new Error('Scrive answered 409'), { name: 'ScriveApiError', status: 409, code: 'invalid_invitation_delivery_info' });
+  const verticalRefusal = Object.assign(new Error('permission denied: protocol:read'), { name: 'ControlPlaneError', status: 403 });
+  const coded = Object.assign(new Error('permission denied: organisation:record'), { name: 'PermissionDenied', status: 403, permission: 'organisation:record' });
+
+  it.each([
+    ["a provider's status, its own code no taxonomy code", providerError, { status: 409, origin: 'provider' }],
+    ["the vertical's refusal of a platform call, its key left in the message", verticalRefusal, { status: 403, origin: 'platform' }],
+    ["a coded refusal, with the permission key it holds", coded, { status: 403, origin: 'platform', code: 'permission_denied', permission: 'organisation:record' }],
+    ['a transport failure (status 0), told apart by no one', Object.assign(new Error('socket hang up'), { status: 0 }), { origin: 'unknown' }],
+    ['a thrown string', 'no', { origin: 'unknown' }],
+  ])('reads %s', (_, thrown, facts) => {
+    expect(connectorCallFailureOf(thrown)).toEqual(facts);
+    // Spread into a failed answer, it is one the contract admits.
+    expect(connectorCallResponse.safeParse({ ok: false, refused: false, error: 'failed', uses: [], ...connectorCallFailureOf(thrown) }).success).toBe(true);
+  });
+
+  it("reads a typed refusal's code, and the permission key its problem extensions name", () => {
+    expect(connectorCallFailureOf(substratError('permission_denied', 'permission denied: protocol:read', { permission: 'protocol:read' }))).toEqual({
+      status: 403,
+      origin: 'platform',
+      code: 'permission_denied',
+      permission: 'protocol:read',
+    });
   });
 });
