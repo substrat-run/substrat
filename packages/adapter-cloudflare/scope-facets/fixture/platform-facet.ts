@@ -85,6 +85,26 @@ export class ScopeFacet extends Base {
     return (await refusal('broker marks', () => handle.broker(environment ?? undefined, 'marks', [tenantId, scopeId]))).error;
   }
 
+  /**
+   * One broker call on this scope's own work, production's environment named, as the facet's own
+   * handoff and erasure make it: what the supervisor answered, or what it refused.
+   */
+  async brokerAsk(method: 'marks' | 'handOff' | 'eraseSubject', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    const args =
+      method === 'marks'
+        ? [tenantId, scopeId]
+        : method === 'handOff'
+          ? [[{ tenantId, scopeId, id: crypto.randomUUID(), kind: 'event' }], {}]
+          : [{ tenantId, scopeId, subjectId: 'subject-a', at: new Date().toISOString() }];
+    try {
+      return { value: await handle.broker(undefined, method, args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
   async wakeNow(): Promise<boolean> {
     const wake = await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY);

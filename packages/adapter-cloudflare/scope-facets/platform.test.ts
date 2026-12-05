@@ -51,6 +51,7 @@ interface PlatformStub {
   backdate(binId: string, days: number): Promise<boolean>;
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
+  brokerAsk(method: 'marks' | 'handOff' | 'eraseSubject', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }>;
 }
 const stubIn = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as DurableObjectStub & PlatformStub;
 const stub = (s: ScopeId) => stubIn(e.PLATFORM_SCOPE, s);
@@ -220,6 +221,16 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       expect(await stubIn(e.UNCONFIRMED_SCOPE, s).brokerAt(environment, t, s), String(environment)).toEqual(
         expect.stringMatching(/refused for now: no trusted kick has confirmed/),
       );
+    }
+  });
+
+  it('answers a person\'s erasure, empty, before any kick, while a handoff and a marks read stay refused', async () => {
+    const { t, s } = await pinnedScope(unconfirmed);
+    const ask = (method: 'marks' | 'handOff' | 'eraseSubject') => stubIn(e.UNCONFIRMED_SCOPE, s).brokerAsk(method, t, s);
+    // Every handoff was refused, so no broker holds this scope's messages: nothing to erase, and no refusal.
+    expect(await ask('eraseSubject')).toEqual({ value: { messages: 0 }, error: null });
+    for (const method of ['marks', 'handOff'] as const) {
+      expect(await ask(method), method).toEqual({ value: null, error: expect.stringMatching(/refused for now: no trusted kick has confirmed/) });
     }
   });
 

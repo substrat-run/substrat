@@ -232,7 +232,9 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   environment is refused before any broker is reached. With nothing recorded nothing is confirmed,
   and every broker call is refused for now, production's included: a named environment's scope that
   has not yet heard from the control plane must not reach production's broker. Its handoff keeps its
-  retry until a kick confirms. The one exception is a standalone script: one that hands off on every
+  retry until a kick confirms. A person's erasure is the one call answered then, empty and reaching
+  no broker: with every handoff refused, no broker holds the scope's messages, and a refusal would
+  fail the erasure before it reaches the key. The one exception is a standalone script: one that hands off on every
   commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane configured, neither its origin
   nor the platform secret, all read from the supervisor's own env, which an upload sets and the facet
   cannot. Production's broker answers it from the start. Any part of a managed config, even an

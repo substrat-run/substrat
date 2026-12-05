@@ -47,7 +47,7 @@ import {
   type RelayAnswer,
 } from '@substrat-run/contracts';
 import type { WireNonceCache } from '@substrat-run/contracts/wire-signing';
-import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type WireNonceClaim } from '@substrat-run/kernel';
+import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceClaim } from '@substrat-run/kernel';
 import {
   isUpgradeRequest,
   readSubscription,
@@ -365,6 +365,10 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     // broker. A facet naming any other environment is refused here, before any broker is reached.
     const pinned = this.#pins.brokerEnvironment();
     if (pinned === null) {
+      // A person's erasure is answered, empty, reaching no broker: while nothing is confirmed every
+      // handoff is refused here, so no broker in any environment holds this scope's messages, and a
+      // refusal would fail the erasure before it reaches the key.
+      if (method === 'eraseSubject') return { messages: 0 } satisfies BrokerErasure;
       throw new Error('scope supervisor: a broker call refused for now: no trusted kick has confirmed this scope\'s environment yet');
     }
     const named = namedEnvironment(environment);
