@@ -2,10 +2,19 @@
  * K-69, step 4.2 (#3376): the switch that hands each connection's sweep to its own object, the pass's
  * check, and one run of one connection's sweep (`src/connection-sweep.ts`).
  */
+import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+import { TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
 import { connectionId, platformActorId, tenantId, type Connection } from '@substrat-run/contracts';
 import type { ScopeHost, SweepRunInput } from '@substrat-run/kernel';
-import { checkConnectionSweeps, connectorSweepOwnerOf, ownsConnectionSweep, sweepOwnConnection } from '../src/connection-sweep.js';
+import {
+  checkConnectionSweeps,
+  connectorSweepOwnerOf,
+  connectorSweepReceiptOf,
+  connectorWakeEvidenceOf,
+  ownsConnectionSweep,
+  sweepOwnConnection,
+} from '../src/connection-sweep.js';
 
 const ACTOR = platformActorId.parse('01JZ00000000000000000000SV');
 const T = tenantId.parse('01JZ00000000000000000000TN');
@@ -131,5 +140,43 @@ describe("one run of a connection's own sweep", () => {
     expect(await sweepOwnConnection({ ...deps, host: hostWith([revoked]).host }, refOf(c))).toEqual({ gone: true });
     expect(await sweepOwnConnection({ ...deps, host: hostWith([]).host }, refOf(c))).toEqual({ gone: true });
     expect(swept).toHaveLength(1);
+  });
+});
+
+describe("the pilot's receipts in the tenant due index's evidence (#3376)", () => {
+  it('keeps a selected connection\'s outcomes under the path that ran them, and the pass\'s wake counts, apart from the reserve', async () => {
+    const [pilot, other] = [conn(), conn()];
+    const owner = { connectionId: pilot.id };
+    const at = Date.parse('2026-01-07T10:00:00.000Z');
+    const run = (c: Connection, outcome: SweepRunInput['outcome'], kind: SweepRunInput['kind'] = 'connector') =>
+      ({ kind, connectionId: c.id, outcome, tenantId: T });
+    // Nothing while the pass owns every sweep, for a connection the switch leaves with the pass, or for another kind of row.
+    expect(connectorSweepReceiptOf('pass', run(pilot, 'ok'), 'pass', at)).toBeUndefined();
+    expect(connectorSweepReceiptOf(owner, run(other, 'ok'), 'pass', at)).toBeUndefined();
+    expect(connectorSweepReceiptOf(owner, run(pilot, 'ok', 'schedule'), 'alarm', at)).toBeUndefined();
+
+    const entries = [
+      connectorSweepReceiptOf(owner, run(pilot, 'ok'), 'alarm', at)!,
+      connectorSweepReceiptOf(owner, run(pilot, 'failed'), 'alarm', at + 1)!,
+      // The pass sweeping a selected connection is its fallback.
+      connectorSweepReceiptOf('connection', run(pilot, 'ok'), 'pass', at + 2)!,
+      connectorWakeEvidenceOf({ held: 1, started: 0, overdue: 0, fallback: 0 }, at + 3),
+      connectorWakeEvidenceOf({ held: 0, started: 0, overdue: 0, fallback: 1 }, at + 4),
+    ];
+    const ns = Reflect.get(env, 'TENANT_DUE_INDEX') as DurableObjectNamespace;
+    const index = ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+    for (const e of entries) await index.record(e);
+
+    const read = await index.evidence({ since: '2026-01-07' });
+    expect(read.totals).toEqual({
+      'connector-alarm': { ok: 1, failed: 1 },
+      'connector-pass': { ok: 1 },
+      'connector-wake': { checks: 2, held: 1, fallback: 1 },
+    });
+    expect(Object.values(read.reserve).every((n) => n === 0)).toBe(true);
+    expect(read.named).toEqual([
+      expect.objectContaining({ source: 'connector-alarm', tenantId: T, verdict: 'failed', times: 2, firstAt: at, lastAt: at + 1 }),
+      expect.objectContaining({ source: 'connector-pass', tenantId: T, verdict: 'ok', times: 1 }),
+    ]);
   });
 });
