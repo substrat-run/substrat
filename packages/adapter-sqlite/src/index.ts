@@ -804,6 +804,14 @@ import {
   isSecretBoxConfigured,
   unconfiguredSecretBox,
   createSubjectKeys,
+  guardSecretBox,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
+  secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
+  type SecretBoxCanaryMode,
+  type SecretBoxCanaryPreflightReport,
   generateSealingKeyPair,
   noSealingKeyMessage,
   openSealed,
@@ -1173,7 +1181,17 @@ export { scopeStoreRunnersFor } from './scope-store-runners.js';
 export { InProcessDeliveryBroker, type InProcessDeliveryBrokerOptions, type InProcessSubscription } from './delivery-broker.js';
 export { relayEdgeSubscription, type RelayEdge } from './relay-edges.js';
 export { devMailOutbox, MAIL_OUTBOX_ENV, type DevMailOutbox, type DevMailOutboxOptions, type OutboxNode } from './dev-mail-outbox.js';
-export { devConnectorNetwork, DEV_RECORDING_FILE, type DevConnectorNetwork, type DevConnectorNetworkOptions } from './dev-connector-network.js';
+export {
+  devConnectorNetwork,
+  devConnectorProfiles,
+  DEV_PROFILE_ENVIRONMENT,
+  DEV_RECORDING_FILE,
+  type DevConnectorNetwork,
+  type DevConnectorNetworkOptions,
+  type DevConnectorProfile,
+  type DevConnectorProfiles,
+  type DevConnectorProfileTarget,
+} from './dev-connector-network.js';
 
 /**
  * A fault in the database itself (full, corrupt, I/O), as opposed to one statement failing.
@@ -1510,6 +1528,12 @@ export interface SqliteScopeHostOptions {
    * keeps working, so a deployment that uses no connectors needs no key.
    */
   secretBox?: SecretBox;
+  /**
+   * #3464: whether every seal first proves `secretBox` holds the directory's key, against a canary
+   * kept in the directory (`guardSecretBox`), and how a directory with none is seeded. Omitted or
+   * `off`: no canary, as before. Ignored without a `secretBox`, which already refuses every seal.
+   */
+  secretBoxCanary?: SecretBoxCanaryMode;
   /**
    * Egress for connectors. Defaults to the runtime's `fetch`.
    *
@@ -2789,6 +2813,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly accessSummary: { current: AccessSummary | null } = { current: null };
   private readonly systemPrincipal: PrincipalId = principalId.parse(ulid());
   private readonly secretBox: SecretBox;
+  /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
+  private readonly secretBoxCanaryMode: SecretBoxCanaryMode;
   /** The parsers attachment text is extracted with (K-43); the host's own, never imported here. */
   private readonly attachmentExtractors: readonly AttachmentExtractor[];
   /** D-85 (#3752): `SqliteScopeHostOptions.containerPasses`. */
@@ -2833,7 +2859,10 @@ export class SqliteScopeHost implements ScopeHost {
   // process-wide `ulid()` that every other id here still uses.
 
   constructor(options: SqliteScopeHostOptions) {
-    this.secretBox = options.secretBox ?? unconfiguredSecretBox;
+    this.secretBoxCanaryMode = options.secretBoxCanary ?? 'off';
+    this.secretBox = options.secretBox
+      ? guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), this.secretBoxCanaryMode)
+      : unconfiguredSecretBox;
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
@@ -3419,6 +3448,8 @@ export class SqliteScopeHost implements ScopeHost {
         shredded_at  TEXT,
         PRIMARY KEY (scope_id, subject_id)
       );
+      -- #3464: the canary every seal opens first when the host is told a mode (secret-box-canary.ts).
+      ${SECRET_BOX_CANARY_DDL}
       ${IMPERSONATION_DDL}
       ${SYSTEM_SWITCHES_DDL}
       ${MEMBERSHIP_FENCES_DDL}
@@ -9685,6 +9716,27 @@ export class SqliteScopeHost implements ScopeHost {
     }
   }
 
+  /** #3464: the directory's SecretBox canary, for `guardSecretBox`. Read at seal time, never before. */
+  private secretBoxCanaryRecords() {
+    return {
+      read: () => {
+        const row = this.directory
+          .prepare('SELECT key_id, ciphertext FROM _substrat_secret_box_canary WHERE id = ?')
+          .get(SECRET_BOX_CANARY_ID) as { key_id: string; ciphertext: string } | undefined;
+        return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+      },
+      insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => {
+        this.directory
+          .prepare('INSERT OR IGNORE INTO _substrat_secret_box_canary (id, key_id, ciphertext, created_at) VALUES (?, ?, ?, ?)')
+          .run(SECRET_BOX_CANARY_ID, row.keyId, row.ciphertext, row.createdAt);
+      },
+      oldestWrapped: () => {
+        const row = this.directory.prepare(OLDEST_WRAPPED_SECRET_SQL).get() as { key_id: string; ciphertext: string } | undefined;
+        return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+      },
+    };
+  }
+
   /**
    * This scope's per-subject keys (#37). The crypto lives in the kernel
    * (`createSubjectKeys`); what the adapter supplies is the three row operations against
@@ -13677,22 +13729,22 @@ export class SqliteScopeHost implements ScopeHost {
       releaseStoreDriverHold: async (_actor, input) => {
         releaseStoreDriverHoldIn(switchSqlOf(this.directory), input);
       },
-      beginStoreDriverRollout: async (actor, input) => {
+      beginStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
         let row!: ReturnType<typeof beginStoreDriverRolloutIn>;
         this.directoryWriteAndAudit(() => {
           row = beginStoreDriverRolloutIn(switchSqlOf(this.directory), { ...input, actor, at, nowMs: Date.parse(at) });
           return true;
-        }, () => this.recordAdmin(actor, input.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, row, at));
+        }, () => this.recordAdmin(actor, input.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, registrationDigest === undefined ? row : { ...row, registrationDigest }, at));
         return row;
       },
-      finishStoreDriverRollout: async (actor, input) => {
+      finishStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
         let row!: ReturnType<typeof finishStoreDriverRolloutIn>;
         this.directoryWriteAndAudit(() => {
           row = finishStoreDriverRolloutIn(switchSqlOf(this.directory), { ...input, at, nowMs: Date.parse(at) });
           return true;
-        }, () => this.recordAdmin(actor, row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, row, at));
+        }, () => this.recordAdmin(actor, row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, registrationDigest === undefined ? row : { ...row, registrationDigest }, at));
         return row;
       },
       storeDriverRebuild: async (actor, driver) => {
@@ -13982,6 +14034,15 @@ export class SqliteScopeHost implements ScopeHost {
           opened.filter((o) => o !== null).length,
         );
         return opened;
+      },
+      // #3464: read-only; the guard's `open` is the box's own, so nothing here can seed the canary.
+      secretBoxCanaryPreflight: async (actor) => {
+        const report: SecretBoxCanaryPreflightReport = isSecretBoxConfigured(this.secretBox)
+          ? { mode: this.secretBoxCanaryMode, keyConfigured: true, ...(await secretBoxCanaryPreflight(this.secretBox, this.secretBoxCanaryRecords())) }
+          : { mode: this.secretBoxCanaryMode, keyConfigured: false };
+        const receipt = secretBoxCanaryReceipt(report);
+        this.recordAccess(actor, 'secretBoxCanaryPreflight', {}, receipt.params, receipt.resultCount);
+        return report;
       },
       // `stamp` is the erasure epoch an orchestrated erasure's claim compared (#1722). A direct shred
       // claims nothing and records the epoch it ran under: the backfill orders erasures by them.

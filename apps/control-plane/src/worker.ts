@@ -365,11 +365,16 @@ import {
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
+  checkOverdueConnectionSweeps,
+  connectorIndexEvidenceOf,
+  connectorSweepCheckOf,
   connectorSweepOwnerOf,
   connectorSweepReceiptOf,
   connectorWakeEvidenceOf,
+  walksConnectionsThisPass,
   ownsConnectionSweep,
   sweepOwnConnection,
+  type ConnectorIndexCheck,
   type ConnectorSweepOwner,
 } from './connection-sweep.js';
 import {
@@ -383,6 +388,7 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
+import { boxCanaryOf } from './box-canary.js';
 import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
@@ -507,7 +513,26 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle() }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
+  // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
+  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : boundTenantDueIndex(env)),
 });
+
+/**
+ * #3376: a tenant just stored a credential for (vertical, provider). Under `CONNECTOR_SWEEP_CHECK`,
+ * each selected live connection of it is armed now, so its object's first note reaches the index
+ * without waiting for a walk. Never throws: the walk still finds a connection this missed.
+ */
+export async function armUpsertedConnections(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  const owner = connectorSweepOwnerFor(env);
+  if (owner === 'pass' || !env.CONNECTION_SWEEP || connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk') return;
+  try {
+    const rows = await hostFor(env).admin.listConnections(SWEEP_ACTOR, upserted);
+    const { check } = await checkConnectionSweeps(env.CONNECTION_SWEEP, rows, owner);
+    console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
+  } catch (err) {
+    console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
 
 /** K-69, step 4.2: who sweeps the connections here (`CONNECTOR_SWEEP_OWNER`). */
 function connectorSweepOwnerFor(env: Env) {
@@ -797,6 +822,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   LAKE_PAYLOAD_SEAL?: string;
   /**
+   * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
+   * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
+   * writing what the right key cannot open (`box-canary.ts`). The value names how a directory with no
+   * canary is seeded. Unset or `off`: no canary, as before.
+   */
+  BOX_CANARY?: string;
+  /**
    * K-70 (tenants × time data leaves the objects): the stream that feeds the lake's directory
    * table (`scripts/lake/directory-stream-schema.generated.json`). Bound only by the production
    * deploy's bindings (`wrangler.deploy.json`), never on the test plane. Absent ⇒ the directory-lake
@@ -1048,6 +1080,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * each is armed. Unset, the default, or `pass`: the pass sweeps them as before.
    */
   CONNECTOR_SWEEP_OWNER?: string;
+  /**
+   * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
+   * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
+   * connection at the write that stores it, and read the index's overdue connections first on every
+   * pass; `compare` still walks every connection after that read, `index` walks only once an hour.
+   * Unset, the default, or `walk`: the pass walks every connection as before, and nothing notes.
+   */
+  CONNECTOR_SWEEP_CHECK?: string;
   /**
    * #3316: the daily Cloudflare cost rollup. `on` reads each closed day of the account's billed
    * Workers and Durable Objects analytics into the directory, attributed through it; anything else
@@ -2860,6 +2900,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     // write-backs to the vertical deployment serving the scope — this worker's own
     // SCOPE namespace is the module-less placeholder and must never receive one.
     secretBox: secretBoxFor(env),
+    // #3464: every seal first proves the box holds the directory's key (`BOX_CANARY`, off unset).
+    secretBoxCanary: boxCanaryOf(env.BOX_CANARY),
     connectorDelegation: connectorDelegationFor(env),
     // The Tier-2 drain (#1334): read and stamp in the deployment serving the scope, for
     // the same reason as the line above.
@@ -5136,11 +5178,28 @@ export default {
         // others, and falls back for a selected connection whose object it could not reach.
         let only: Connection[] | undefined;
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
-          const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
-          console.log('connector-wake-check', check);
           const index = boundTenantDueIndex(env);
-          if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
-          only = sweepInPass;
+          // #3376: the index's overdue connections first, then the walk: on every pass under `compare`,
+          // once an hour under `index` (the fallback). Without an index, the walk is the only check.
+          const checkMode = connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK);
+          let found: ConnectorIndexCheck | undefined;
+          if (index && checkMode !== 'walk') {
+            found = await checkOverdueConnectionSweeps(index, env.CONNECTION_SWEEP, Date.now());
+            console.log('connector-index-check', found);
+            await recordTenantDueEvidence(index, connectorIndexEvidenceOf(found, Date.now()));
+          }
+          // A read of the index that failed leaves the walk as this pass's only check, whatever the hour.
+          if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime, found)) {
+            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
+            console.log('connector-wake-check', check);
+            if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
+            only = sweepInPass;
+          } else {
+            // The selection's connections are their objects'; with one pilot, every other one is still the pass's.
+            only = connectorOwner === 'connection'
+              ? []
+              : (await host.admin.listConnections(SWEEP_ACTOR, {})).filter((c) => c.revokedAt === null && !ownsConnectionSweep(connectorOwner, c.id));
+          }
         }
         if (only === undefined || only.length > 0) {
           const connectors = await runConnectorSweep(host, only ? { ...connectorSweep, connections: only } : connectorSweep);
@@ -5713,11 +5772,12 @@ export default {
             },
             // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
             // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
-            onUpserted: ({ tenantId: t, vertical, ownerScopeId }) =>
+            onUpserted: ({ tenantId: t, vertical, provider, ownerScopeId }) =>
               c.executionCtx.waitUntil(
                 Promise.all([
                   kickConnectionDrains(c.env, t, vertical).catch(() => undefined),
                   reconcileOwnConnectionScope(c.env, { tenantId: t, ownerScopeId }),
+                  armUpsertedConnections(c.env, { tenantId: t, vertical, provider }),
                 ]),
               ),
           },
@@ -6172,6 +6232,19 @@ export default {
       return c.json(result.row);
     });
 
+    // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on
+    // this directory: whether the canary is there and opens, and if not, whether the oldest sealed secret
+    // opens. Seeds nothing in any mode, and answers no secret, only whether each opened. Its one write
+    // is the K-24 access receipt (K-24 accepted). Staff only, as the cut-over preflight beside it.
+    app.get('/api/secret-box/canary/preflight', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      // The host's own verb: its box and mode are the ones every seal is guarded with, and the receipt
+      // carries verdicts only, since it opens sealed material for a person.
+      return c.json(await hostFor(c.env).admin.secretBoxCanaryPreflight(actor));
+    });
+
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and
     // the reach its edge-health read uses (#1705 PR 3), not one each.
     const apiHost = hostFor(env);
@@ -6308,8 +6381,12 @@ export default {
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
         // #3530 step 6: and a named environment's own connection, made by a consent round, reaches its scope now.
-        onConnectionUpserted: async ({ tenantId: t, vertical, ownerScopeId }) => {
-          await Promise.all([kickConnectionDrains(env, t, vertical), reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId })]);
+        onConnectionUpserted: async ({ tenantId: t, vertical, provider, ownerScopeId }) => {
+          await Promise.all([
+            kickConnectionDrains(env, t, vertical),
+            reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
+            armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          ]);
         },
         // #3365: a re-driven delivery is the scope's drain's to run now.
         onDeliveryRedriven: async (scope) => {

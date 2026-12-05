@@ -999,11 +999,15 @@ describe('the release routes: a person stores, approves and rolls out a release 
   /** The foundation each release's code reports in its selfcheck (#3175), by sha256; none when absent. */
   const foundations = new Map<string, number>();
 
-  const appWith = (humanStaffActor?: (r: Request) => Promise<PlatformActorId | null>, gate?: { deployAttestation: 'enforce' }) =>
+  const appWith = (
+    humanStaffActor?: (r: Request) => Promise<PlatformActorId | null>,
+    gate?: { deployAttestation: 'enforce' },
+    drivers: StoreDriverRegistration[] = [registration],
+  ) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      storeDrivers: [registration],
+      storeDrivers: drivers,
       ...(humanStaffActor ? { humanStaffActor } : {}),
       // The fleet: each move loads the release through the API's own loader, so the stored bytes
       // are what is checked against the sha256 asked for.
@@ -1530,11 +1534,69 @@ describe('the release routes: a person stores, approves and rolls out a release 
     expect((await roll(1)).status).toBe(200);
     expect(moves).toEqual(['va:1']);
     await publish(app, 2);
-    // Were it judged, a log it cannot read would refuse (503).
-    const unreadable = vi.spyOn(host.admin, 'auditLog').mockRejectedValue(new Error('directory unavailable'));
+    // It reads the registration the current release was rolled out under, finds this one, and
+    // reads no attestation: with attestations unreadable, it still moves.
+    const read = host.admin.auditLog.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
+      if (filter?.action === 'rebuildStoreDriver') throw new Error('directory unavailable');
+      return read(actor, filter);
+    });
     expect((await roll(2)).status).toBe(200);
-    expect(unreadable).not.toHaveBeenCalled();
-    unreadable.mockRestore();
+    expect(spy.mock.calls.map(([, filter]) => filter?.action)).not.toContain('rebuildStoreDriver');
+    spy.mockRestore();
+  });
+
+  /** The same driver registered on a decision record that lifts D-63's isolation sentence: another basis. */
+  const LIFTED: StoreDriverRegistration = { ...GRAPH, isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' }, verticals: ['va'] };
+  const ENFORCE = { deployAttestation: 'enforce' } as const;
+  const attestUnder = async (r: StoreDriverRegistration) =>
+    host.admin.recordStoreDriverRebuildRun(person, {
+      driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest: await storeDriverRegistrationDigest(r),
+    });
+  const rollTo = (app: ReturnType<typeof createControlPlaneApi>, n: number) => call(app, 'POST', '/store-drivers/graph/rollouts', person, { sha256: shas[n - 1] });
+
+  it('re-arms after a deploy changes the isolation basis; a rollback does not stand in, and an earlier attestation does not count again', async () => {
+    const onA = appWith(asPerson, ENFORCE);
+    const onB = appWith(asPerson, ENFORCE, [LIFTED]);
+    await publish(onA, 2);
+    await publish(onA, 3);
+    await attestUnder(registration);
+    expect((await rollTo(onA, 2)).status).toBe(200);
+    expect((await rollTo(onA, 3)).status).toBe(200);
+    // Under the other basis: a rollback is not judged, and its good end does not open rollouts.
+    expect((await call(onB, 'POST', '/store-drivers/graph/rollback', person)).status).toBe(200);
+    const rearmed = await rollTo(onB, 3);
+    expect(rearmed.status).toBe(409);
+    expect(await rearmed.text()).toMatch(/changed which of its releases it admits.*--deploy-finished/);
+    await attestUnder(LIFTED);
+    expect((await rollTo(onB, 3)).status).toBe(200);
+    // Back under the first basis: its attestation predates the rollout made under the other one.
+    expect((await rollTo(onA, 2)).status).toBe(409);
+    await attestUnder(registration);
+    expect((await rollTo(onA, 2)).status).toBe(200);
+    expect(moves).toEqual(['va:2', 'va:3', 'va:2', 'va:3', 'va:2']);
+  });
+
+  it('judges a rollout whose last good rollout is not among the rows it reads (fails closed)', async () => {
+    const app = appWith(asPerson, ENFORCE);
+    await publish(app, 2);
+    await attestUnder(registration);
+    expect((await rollTo(app, 2)).status).toBe(200);
+    await publish(app, 3);
+    const read = host.admin.auditLog.bind(host.admin);
+    const hide = (actions: string[]) =>
+      vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
+        const asked = [filter?.action ?? []].flat();
+        return asked.some((a) => actions.includes(a)) ? [] : read(actor, filter);
+      });
+    // Attestations hidden, the rollout row found: not judged.
+    let spy = hide(['rebuildStoreDriver']);
+    expect((await rollTo(app, 3)).status).toBe(200);
+    spy.mockRestore();
+    // The rollout rows hidden too: judged, and with no attestation in sight, refused.
+    spy = hide(['rebuildStoreDriver', 'rollOutStoreDriver']);
+    expect((await rollTo(app, 2)).status).toBe(409);
+    spy.mockRestore();
   });
 
   it('reads attestations newest first within its bound, and refuses (503) a log it cannot read', async () => {

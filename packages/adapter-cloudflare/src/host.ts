@@ -469,6 +469,11 @@ import {
   isSecretBoxConfigured,
   unconfiguredSecretBox,
   createSubjectKeys,
+  guardSecretBox,
+  secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
+  type SecretBoxCanaryMode,
+  type SecretBoxCanaryPreflightReport,
   generateSealingKeyPair,
   openSealed,
   ImpersonationRefused,
@@ -840,7 +845,7 @@ const toConnection = (r: ConnectionDoRow): Connection =>
     ownerScopeId: r.owner_scope_id,
   });
 
-interface ControlPlaneStub {
+export interface ControlPlaneStub {
   /** #113: one of `REPLIED_METHODS`, its refusal answered as data (`ControlPlaneDO.reply`). */
   reply<M extends RepliedMethod>(
     method: M,
@@ -1542,6 +1547,10 @@ interface ControlPlaneStub {
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
+  /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */
+  readSecretBoxCanary(): Promise<{ keyId: string; ciphertext: string } | undefined>;
+  insertSecretBoxCanary(row: { keyId: string; ciphertext: string; createdAt: string }): Promise<void>;
+  oldestWrappedSecret(): Promise<{ keyId: string; ciphertext: string } | undefined>;
   readSubjectKey(
     scopeId: string,
     subjectId: string,
@@ -3121,6 +3130,13 @@ export interface CloudflareScopeHostOptions {
    */
   secretBox?: SecretBox;
   /**
+   * #3464: whether every seal first proves `secretBox` holds the directory's key, against a canary
+   * the ControlPlaneDO keeps (`guardSecretBox`), and how a directory with none is seeded. Omitted or
+   * `off`: no canary, as before. Ignored without a `secretBox` (which refuses every seal already) and
+   * on a host with no control plane, which has no directory to keep one in.
+   */
+  secretBoxCanary?: SecretBoxCanaryMode;
+  /**
    * Egress for connectors. Defaults to the runtime's `fetch`. Injectable so a
    * provider can be stood up in memory for tests and dev.
    */
@@ -3155,6 +3171,22 @@ export interface CloudflareScopeHostOptions {
    * it for existing scopes wants a one-time `reconcileTenantProjection` back-fill.
    */
   scopeLocalPermissions?: boolean;
+  /**
+   * The verticals whose scopes this host's `scope` namespace serves (#1343, phase 2 of
+   * `docs/briefs/dashboard-control-plane-retirement.md`). A projection (`fanOut`, and the one
+   * `provisionScope` and `unarchiveScope` push) writes through `this.scopeStub`, so a scope of
+   * any other vertical would be addressed in THIS namespace under its id: a Durable Object
+   * nothing serves, created by a membership change. With the list set, a scope whose directory
+   * row names another vertical (or none) is skipped: the vertical is always the one the
+   * directory records, never one a caller or the scope supplies. Skipping is safe only for a
+   * scope never projected, which keeps reading its permissions from the directory. A scope
+   * already on its local projection (`permission_source = 'local'`) has no path back to the
+   * directory, so skipping it would withhold every later revocation from it. Before a host
+   * sets this, every scope it would exclude that is already projected needs its projection kept
+   * current by whichever host serves it, or an explicit reconciliation. Unset: every scope the
+   * directory lists, as before.
+   */
+  projectsVerticals?: readonly string[];
   /**
    * The live R2 client for per-tenant blob stores (#473) — `createR2BlobStores` with the
    * platform's Cloudflare credential. Same split as `tenantStores`: the ControlPlaneDO
@@ -3743,6 +3775,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
+  /** `projectsVerticals`, or undefined for every scope. */
+  private readonly projectsVerticals: ReadonlySet<string> | undefined;
 
   // Registration-mechanics bookkeeping (validation only — the DO executes).
   // Code-time, derived from the bundled modules, NOT durable directory state.
@@ -3781,6 +3815,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly predicateNames = new Map<string, string>(); // name → module
   /** Executor id → {eventType, handler} (K-22 §4.2). Coordinator-side, not in the DO. */
   private readonly secretBox: SecretBox;
+  /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
+  private readonly secretBoxCanaryMode: SecretBoxCanaryMode;
   private readonly fetchImpl: FetchLike;
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
@@ -3876,6 +3912,7 @@ export class CloudflareScopeHost implements ScopeHost {
       noteDeclaredKeys(this.declaredKeys, m.manifest);
     }
     this.secretBox = options.secretBox ?? unconfiguredSecretBox;
+    this.secretBoxCanaryMode = options.secretBoxCanary ?? 'off';
     this.tenantStores = options.tenantStores;
     this.blobStores = options.blobStores;
     this.attachmentBuckets = options.attachmentBuckets ?? ambientAttachmentBucket;
@@ -3895,6 +3932,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.holdSettleMs = switchHoldSettleMs(this.holdSnapshotMs);
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.scopeLocalPermissions = options.scopeLocalPermissions ?? false;
+    this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
@@ -3905,6 +3943,10 @@ export class CloudflareScopeHost implements ScopeHost {
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
       : nullControlPlane();
+    // #3464: guarded after `cp`, which keeps the canary; its records are read at seal time only.
+    if (options.secretBox && options.controlPlane) {
+      this.secretBox = guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), this.secretBoxCanaryMode);
+    }
     this.connectorDelegation = options.connectorDelegation;
     this.eventDrainDelegation = options.eventDrainDelegation;
     this.systemSwitchDelegation = options.systemSwitchDelegation;
@@ -11621,6 +11663,16 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         return opened;
       },
+      // #3464: read-only; the guard's `open` is the box's own, so nothing here can seed the canary. A
+      // CP-less host has no directory to read, and its null control plane throws.
+      secretBoxCanaryPreflight: async (actor) => {
+        const report: SecretBoxCanaryPreflightReport = isSecretBoxConfigured(this.secretBox)
+          ? { mode: this.secretBoxCanaryMode, keyConfigured: true, ...(await secretBoxCanaryPreflight(this.secretBox, this.secretBoxCanaryRecords())) }
+          : { mode: this.secretBoxCanaryMode, keyConfigured: false };
+        const receipt = secretBoxCanaryReceipt(report);
+        await this.recordAccess(actor, 'secretBoxCanaryPreflight', {}, receipt.params, receipt.resultCount);
+        return report;
+      },
       listShreddedSubjects: async (actor, tenantId, scopeId, cursor) => {
         await this.assertScope(tenantId, scopeId);
         const rows = await this.cp.listShreddedSubjects(scopeId, tenantId, cursor ?? null);
@@ -13300,6 +13352,15 @@ export class CloudflareScopeHost implements ScopeHost {
    * Record a staff read (K-24). `params` is a bounded summary, capped so one query
    * cannot write an unbounded row.
    */
+  /** #3464: the directory's SecretBox canary, kept by the ControlPlaneDO. Read at seal time, never before. */
+  private secretBoxCanaryRecords() {
+    return {
+      read: () => this.cp.readSecretBoxCanary(),
+      insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => this.cp.insertSecretBoxCanary(row),
+      oldestWrapped: () => this.cp.oldestWrappedSecret(),
+    };
+  }
+
   private async recordAccess(
     actor: PlatformActorId,
     method: AccessLogMethod,
@@ -13999,6 +14060,14 @@ export class CloudflareScopeHost implements ScopeHost {
     }));
   }
 
+  /**
+   * Whether a scope of `vertical` is this host's to project into (`projectsVerticals`). Both
+   * callers pass the vertical from the directory's own row (`listScopes`, `getScopeRecord`).
+   */
+  private projectsInto(vertical: string | null): boolean {
+    return this.projectsVerticals === undefined || (vertical !== null && this.projectsVerticals.has(vertical));
+  }
+
   /** Project the tenant's current state into ONE scope + flip it to local. */
   private async projectScope(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
@@ -14008,6 +14077,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // good. Read first, so a pair the directory does not hold writes nothing.
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
+    if (!this.projectsInto(scope.vertical)) return;
     const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
     const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
     unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
@@ -14051,10 +14121,12 @@ export class CloudflareScopeHost implements ScopeHost {
     // at creation, and including it costs one idempotent write while excluding it
     // could race that pull. `suspended` is included because suspension is reversible
     // and a suspended scope must not come back with a stale projection.
-    const scopes = await this.cp.listScopes({
-      tenantId,
-      status: ['provisioning', 'active', 'suspended'],
-    });
+    const scopes = (
+      await this.cp.listScopes({
+        tenantId,
+        status: ['provisioning', 'active', 'suspended'],
+      })
+    ).filter((s) => this.projectsInto(s.vertical));
     // #687: connection keys are per (tenant, vertical), so they are resolved per scope
     // rather than once for the tenant — memoized, because a fan-out over twenty scopes
     // of one vertical must not mint or re-read twenty times.
