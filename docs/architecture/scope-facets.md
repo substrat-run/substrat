@@ -117,8 +117,9 @@ writes anything.
   serves fresh scopes only. Pointing it at an existing scope would open an empty facet beside the
   scope's real rows, and the scope would look empty.
 - **Rollback fence.** On first use the supervisor writes a marker table, `_substrat_supervisor`
-  (`served_since`, and the tenant once known). The scope class as an object (`defineScopeDO`) refuses
-  to construct on storage that holds the marker (`ScopeSupervisedFenced`), before its own DDL. A
+  (`served_since`, the tenant once known, and the broker environment once named, §7). The scope
+  class as an object (`defineScopeDO`) refuses to construct on storage that holds the marker
+  (`ScopeSupervisedFenced`), before its own DDL. A
   rollback that pointed the old class at a supervised scope would otherwise find no scope rows in
   the supervisor's storage, provision an empty scope over them, and hide the facet's data.
 
@@ -213,8 +214,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   - the K-69 kick, which the supervisor sends with the control plane's origin and the platform
     secret from its own env, so the secret never enters the facet;
   - a call on the delivery broker (`marks`, `handOff` or `eraseSubject`, nothing else), which
-    reaches only the broker of the (tenant, app) the supervisor serves, so the commit's handoff and
-    a subject's erasure work in a supervised scope;
+    reaches only the broker of the (tenant, app, environment) the supervisor serves, so the commit's
+    handoff and a subject's erasure work in a supervised scope;
   - the scope sweeper's run of this scope's due work, which is how purges due by event run. In a
     facet the due alarm always asks the sweeper, since the vertical's own host registry lives in the
     script's isolate and not the facet's.
@@ -222,7 +223,21 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
   named for, and refused when it names another, or when no tenant is pinned yet. Until the
   platform's first `invoke` pins it, a facet's handoff, kick and sweep are refused like any failure
-  of theirs: the handoff keeps its retry, and the pass covers the rest. The scope class reads every
+  of theirs: the handoff keeps its retry, and the pass covers the rest.
+
+  The broker's environment is pinned the same way, and never taken from the facet. When the control
+  plane answers the supervisor's own kick with a mode that hands off (`shadow` or `live`), the
+  supervisor records the environment that answer names in its marker table (`broker_environment`,
+  no row for production's), and a broker call naming any other environment is refused before any
+  broker is reached. With nothing recorded, only production's broker answers. An answer turning the
+  mode off keeps the last environment, as the scope's own last handoff outlives its mode. The record
+  survives a reset of the object. A facet told its environment any other way (the scope's public
+  `applyDeliveryMode`, which no platform caller uses today; only the wake applies a mode) hands off
+  to a broker the supervisor refuses until the next kick agrees, and its handoff keeps its retry.
+  Whether a later answer may move the environment at all, and whether a refused call is logged, are
+  open (#3466).
+
+  The scope class reads every
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 

@@ -10,11 +10,13 @@
  *   - a commit hands off to the broker of the scope's own (tenant, app);
  *   - purges due by event run through the sweeper the supervisor asks, behind its roster;
  *   - every request for another tenant's or scope's work is refused, and so is this scope's own
- *     until the platform's own call has pinned its tenant.
+ *     until the platform's own call has pinned its tenant;
+ *   - the broker's environment is pinned too: production's until the control plane names another in
+ *     its answer to the supervisor's own kick, and a facet naming any other is refused.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
-import { env, runDurableObjectAlarm } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
@@ -47,11 +49,12 @@ interface PlatformStub {
   wakeNow(): Promise<boolean>;
   backdate(binId: string, days: number): Promise<boolean>;
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
+  brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
 }
 const stub = (s: ScopeId) => e.PLATFORM_SCOPE.get(e.PLATFORM_SCOPE.idFromName(s)) as DurableObjectStub & PlatformStub;
 const sweeper = () => e.FACET_SWEEPER.get(e.FACET_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
-const brokerMarks = (t: TenantId, s: ScopeId): Promise<HandoffMarks> =>
-  (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP))) as unknown as {
+const brokerMarks = (t: TenantId, s: ScopeId, environment?: string): Promise<HandoffMarks> =>
+  (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP, environment))) as unknown as {
     marks(t: string, s: string): Promise<HandoffMarks>;
   }).marks(t, s);
 
@@ -83,6 +86,28 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_
 
 /** Every K-69 kick that left this isolate for the control plane: only the supervisor can send one. */
 const kicks: { secret: string | null; body: WakeKick }[] = [];
+/** What the control plane adds to its wake answer for a scope: a delivery mode and its environment. */
+const kickAnswers = new Map<string, { broker: 'off' | 'shadow' | 'live'; brokerEnvironment?: string }>();
+
+/** Reset the whole object, facet included, as a crash or an eviction would. */
+const reset = (s: ScopeId) =>
+  runInDurableObject(stub(s) as DurableObjectStub, (_instance, state) => {
+    state.abort('scope-facets test: reset');
+  }).catch(() => undefined);
+
+/**
+ * A pinned scope the control plane has put in live delivery to `environment`'s broker, by its answer
+ * to the scope's own wake kick, which the supervisor makes and the facet then applies.
+ */
+async function namedScope(environment: string): Promise<{ t: TenantId; s: ScopeId }> {
+  const scope = await pinnedScope();
+  kickAnswers.set(scope.s, { broker: 'live', brokerEnvironment: environment });
+  await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'second' });
+  expect(await stub(scope.s).wakeNow()).toBe(true);
+  await runDurableObjectAlarm(stub(scope.s) as DurableObjectStub);
+  expect(kicks.filter((k) => k.body.scopeId === scope.s)).not.toEqual([]);
+  return scope;
+}
 
 describe('a supervised scope reaches the platform through its supervisor (#3466)', () => {
   beforeAll(() => {
@@ -90,8 +115,10 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.origin !== PLATFORM_CONTROL_PLANE_URL) return realFetch(input, init);
-      kicks.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body: JSON.parse(String(init?.body)) as WakeKick });
-      return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: { platformRequests: 'pass', events: 'pass' } });
+      const body = JSON.parse(String(init?.body)) as WakeKick;
+      kicks.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body });
+      const wake = { platformRequests: 'pass', events: 'pass', ...kickAnswers.get(body.scopeId) };
+      return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake });
     });
   });
   afterAll(() => {
@@ -175,5 +202,30 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       expect.stringMatching(/no tenant is pinned/),
       expect.stringMatching(/no tenant is pinned/),
     ]);
+  });
+
+  it('refuses a broker call naming an environment the control plane never gave this scope', async () => {
+    const { t, s } = await pinnedScope();
+    // Nothing recorded is production's, however the facet spells it.
+    expect(await stub(s).brokerAt(null, t, s)).toBeNull();
+    expect(await stub(s).brokerAt('prod', t, s)).toBeNull();
+    expect(await stub(s).brokerAt('preview-a', t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  it('hands off to the environment the control plane named in its answer to the supervisor\'s kick, and refuses production\'s', async () => {
+    const { t, s } = await namedScope('preview-a');
+    await invoke(t, s, 'facets/touch', { noteId: 'third' });
+    expect((await brokerMarks(t, s, 'preview-a')).event).toEqual(expect.any(String));
+    expect(await stub(s).brokerAt('preview-a', t, s)).toBeNull();
+    expect(await stub(s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  it('keeps the environment it was given through a reset of the object', async () => {
+    const { t, s } = await namedScope('preview-a');
+    await reset(s);
+    // A call after the reset, so the facet holds a handle again.
+    await invoke(t, s, 'facets/touch', { noteId: 'after-reset' });
+    expect(await stub(s).brokerAt('preview-a', t, s)).toBeNull();
+    expect(await stub(s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
   });
 });

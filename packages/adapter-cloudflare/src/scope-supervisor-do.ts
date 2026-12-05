@@ -38,7 +38,14 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { environmentName, PLATFORM_SCOPE_FACET_KEY, relayAnswer, supervisorSignedRelayOn, type RelayAnswer } from '@substrat-run/contracts';
+import {
+  environmentName,
+  PLATFORM_SCOPE_FACET_KEY,
+  PRODUCTION_ENVIRONMENT,
+  relayAnswer,
+  supervisorSignedRelayOn,
+  type RelayAnswer,
+} from '@substrat-run/contracts';
 import type { WireNonceCache } from '@substrat-run/contracts/wire-signing';
 import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type WireNonceClaim } from '@substrat-run/kernel';
 import {
@@ -194,6 +201,15 @@ const FACET_ENTRY_MODULE = 'substrat-scope-facet.js';
 /** The marker table's keys. */
 const KEY_SERVED_SINCE = 'served_since';
 const KEY_TENANT = 'tenant';
+/**
+ * The named environment whose broker this scope hands off to, as the control plane last answered the
+ * supervisor's own kick (#3466). No row is production's. Never written from a facet's word.
+ */
+const KEY_BROKER_ENVIRONMENT = 'broker_environment';
+
+/** An environment as a broker's name takes it: production is named by none, however it is spelled. */
+const namedEnvironment = (environment: string | undefined): string | undefined =>
+  environment === undefined || environment === PRODUCTION_ENVIRONMENT ? undefined : environmentName.parse(environment);
 
 /**
  * Where the platform names the tenant in a call it forwards: `invoke(operation, input, principal,
@@ -268,6 +284,10 @@ interface PlatformPins {
   readonly scopeId: string | null;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
+  /** The named environment the control plane last gave this scope's broker, or undefined for production's. */
+  brokerEnvironment(): string | undefined;
+  /** Record what a kick's answer named (`KEY_BROKER_ENVIRONMENT`). */
+  recordBrokerEnvironment(environment: string | undefined): void;
 }
 
 /**
@@ -300,7 +320,15 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     const { CONTROL_PLANE_URL: controlPlaneUrl, PLATFORM_SECRET: secret } = this.#pins.env;
     if (!controlPlaneUrl || !secret) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
     const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    return kickControlPlane({ controlPlaneUrl, secret }, body, signal);
+    const answer = await kickControlPlane({ controlPlaneUrl, secret }, body, signal);
+    // The environment pin (#3466): the scope's broker environment comes from the control plane's own
+    // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
+    // names it (absent is production's); an answer turning the mode off, or naming none, keeps the
+    // last one, as the scope's last handoff outlives its mode (`handoffEnvironment`).
+    if (answer?.broker === 'shadow' || answer?.broker === 'live') {
+      this.#pins.recordBrokerEnvironment(namedEnvironment(answer.brokerEnvironment));
+    }
+    return answer;
   }
 
   async broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown> {
@@ -325,7 +353,14 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
       for (const m of messages) this.#pinned('a broker call', m?.tenantId, m?.scopeId);
       if (start !== undefined) this.#pinned('a broker call', start.tenantId, start.scopeId);
     }
-    const named = environment === undefined ? undefined : environmentName.parse(environment);
+    // The environment pin (#3466): only the broker of the environment the control plane gave this
+    // scope, production's until it names another. A facet naming any other is refused here, before
+    // any broker is reached: a preview's copy must not hand off into production's broker, nor the
+    // reverse.
+    const named = namedEnvironment(environment);
+    if (named !== this.#pins.brokerEnvironment()) {
+      throw new Error('scope supervisor: a broker call refused: it names another environment than the one the control plane gave this scope');
+    }
     const stub = ns.get(ns.idFromName(brokerName(tenant, this.#pins.app, named))) as unknown as Record<
       ScopeBrokerMethod,
       (...a: unknown[]) => Promise<unknown>
@@ -476,6 +511,8 @@ export function defineScopeSupervisorDO(
           scopeId: this.ctx.id.name ?? null,
           app: this.#app(),
           env: this.env,
+          brokerEnvironment: () => this.#read(KEY_BROKER_ENVIRONMENT) ?? undefined,
+          recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? null),
         }),
       };
     }
