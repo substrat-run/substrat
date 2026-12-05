@@ -87,7 +87,7 @@ describe('peer read evidence (K-72)', () => {
     expect(alternating.gaps).toEqual(['persistent-mismatch']);
   });
 
-  it('reads out each revocation: stale at least until its last mismatch, right on KV by its first agreeing cold read', () => {
+  it('reads out each revocation from the first call that saw it: stale at least until its last mismatch, right on KV by its first agreeing cold read', () => {
     const estimate = PEER_REVOCATION_ESTIMATE_MS / 1000;
     const bound = PEER_READ_EVIDENCE_BOUND_MS / 1000;
     expect(estimate).toBe(240);
@@ -107,9 +107,12 @@ describe('peer read evidence (K-72)', () => {
         ...revocation(6_000, 0, 400), // wrong once, then no cold read until 400 s: right on KV not shown within the bound
         ...revocation(8_000, 310, 320), // wrong past the bound
         ...revocation(10_000, 50, null), // no cold read while it held
+        // Never seen wrong: the first call after the change was already a cold read that agreed. The
+        // change came at an unknown time before it, so nothing shows the delay at all.
+        ...revocation(12_000, null, 0),
       ],
     });
-    expect(e.seen.revocations).toBe(6);
+    expect(e.seen.revocations).toBe(7);
     expect(e.revocations.map((r) => [r.at, r.staleMs / 1000, r.coldAgreeMs === null ? null : r.coldAgreeMs / 1000, r.verdict])).toEqual([
       [new Date(T0 + 10_000).toISOString(), 0, 1, 'within-estimate'],
       [new Date(T0 + 2_000_000).toISOString(), 200, 230, 'within-estimate'],
@@ -117,6 +120,7 @@ describe('peer read evidence (K-72)', () => {
       [new Date(T0 + 6_000_000).toISOString(), 0, 400, 'not-established'],
       [new Date(T0 + 8_000_000).toISOString(), 310, 320, 'over-bound'],
       [new Date(T0 + 10_000_000).toISOString(), 50, null, 'not-established'],
+      [new Date(T0 + 12_000_000).toISOString(), 0, 0, 'not-established'],
     ]);
     expect(e.revocations.every((r) => r.key === 'T/C/acme/board-room/acme/crm')).toBe(true);
     // The readout informs; parity is still decided by the runs (the 310 s one is over the bound).
