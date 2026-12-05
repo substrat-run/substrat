@@ -52,7 +52,7 @@ import {
 import { defineScopeDO, switchSqlOver } from './scope-do.js';
 import {
   holdsScopeData,
-  scopeRpcMethods,
+  SCOPE_RPC_METHODS,
   servedBySupervisor,
   ScopeFacetFenced,
   LIVE_RESUME_HEADER,
@@ -136,7 +136,9 @@ export interface ScopeSupervisorOptions {
   readonly limits?: { readonly cpuMs?: number; readonly subRequests?: number };
   /**
    * Methods beyond the scope class's own surface to forward: for a bundle whose facet class adds
-   * one (a test fixture's probe). Never read from the bundle.
+   * one (a test fixture's probe). Never read from the bundle. A name the platform's scope class
+   * itself defines (a private helper, a door the supervisor owns) is refused when the class is
+   * defined: this widens the surface by what a bundle adds, never into the scope class (#3466).
    */
   readonly forward?: readonly string[];
 }
@@ -367,14 +369,34 @@ interface HeldSocket {
 
 const FORWARD: unique symbol = Symbol('scope supervisor forward');
 
+/**
+ * #3466: refuse a custom forward that names a member of the platform's own scope class. Listed RPC
+ * methods are forwarded already; anything else there is a private helper or a door the supervisor
+ * answers itself, and neither is a call to forward. Read off the class with no module, as the facet
+ * runs it.
+ */
+function refusePlatformForwards(names: readonly string[]): void {
+  if (names.length === 0) return;
+  const platform = defineScopeDO([], {}).prototype as object;
+  for (const name of names) {
+    if (Object.prototype.hasOwnProperty.call(platform, name) || name in Object.prototype) {
+      throw new Error(
+        `scope supervisor: '${name}' is the scope class's own member, and only a method a facet bundle adds may be forwarded`,
+      );
+    }
+  }
+}
+
 export function defineScopeSupervisorDO(
   options: ScopeSupervisorOptions,
 ): new (ctx: DurableObjectState, env: ScopeSupervisorEnv) => DurableObject<ScopeSupervisorEnv> {
   const prearmMs = options.prearmMs ?? DEFAULT_PREARM_MS;
   if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
-  // The platform's own class, with no module: its surface is the scope's RPC surface, whatever any
-  // bundle adds. No app code is read to decide what is forwarded.
-  const forwarded = new Set([...scopeRpcMethods(defineScopeDO([], {}).prototype), ...(options.forward ?? [])]);
+  // The scope's RPC surface, written out (`SCOPE_RPC_METHODS`), whatever any bundle adds: never read
+  // off a prototype, where a private helper is a function too (#3466). No app code is read to decide
+  // what is forwarded.
+  refusePlatformForwards(options.forward ?? []);
+  const forwarded = new Set<string>([...SCOPE_RPC_METHODS, ...(options.forward ?? [])]);
 
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
