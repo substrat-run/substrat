@@ -450,8 +450,9 @@ app.all('/api/*', async (c) => {
 		const project = await currentProject();
 		if (project instanceof Response) return project;
 		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
-		const { slug, copying } = await c.req.json().catch(() => ({})) as { slug?: unknown; copying?: unknown };
-		return followStudioDataPreview(cp, person, project, team, typeof slug === 'string' ? slug : null, followingData[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD), copying: typeof copying === 'string' ? copying : null });
+		// A body that is not JSON, or is JSON `null`, names neither rather than throwing (as the Run follow below).
+		const body = (await c.req.json().catch(() => null)) as { slug?: unknown; copying?: unknown } | null;
+		return followStudioDataPreview(cp, person, project, team, typeof body?.slug === 'string' ? body.slug : null, followingData[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD), copying: typeof body?.copying === 'string' ? body.copying : null });
 	}
 	if (c.req.path === '/api/preview' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('preview');
