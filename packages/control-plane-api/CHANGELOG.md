@@ -1,5 +1,24 @@
 # @substrat-run/control-plane-api
 
+## 0.240.0
+
+### Minor Changes
+
+- 5a824ef: Add a staff-only `GET /verticals/:slug/versions/:id/connectors`: what one version's stored manifest declares about vertical-defined connectors (none, the rows, or unreadable), read the way the connector proxy reads it.
+
+### Patch Changes
+
+- @substrat-run/kernel@0.240.0
+
+## 0.239.0
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/kernel@0.239.0
+
 ## 0.238.0
 
 ### Minor Changes

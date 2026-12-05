@@ -15,6 +15,7 @@ import {
   htmlExtractor,
   type ExtractorBounds,
 } from '../src/index.js';
+import { Pace } from '../src/shared.js';
 import { afterAbort, cpuMs, expectAbortedPromptly } from './timing.js';
 import { zip, type Part } from './zip.js';
 
@@ -323,6 +324,33 @@ describe('text and html', () => {
       expect(await html('<!-- a --!>visible')).toBe('visible');
       expect(await html('<!--!> secret_comment --><p>visible</p>')).toBe('visible');
       expect(await html('<!-- -- secret_comment --><p>visible</p>')).toBe('visible');
+      // A run of dashes ends the comment only by its last pair, and `--!>` only at lt+4 or later.
+      expect(await html('<!-- ------>visible')).toBe('visible');
+      expect(await html('<!-- -----!>visible')).toBe('visible');
+      expect(await html('<!---!> secret_comment --><p>visible</p>')).toBe('visible');
+      expect(await html('<!-- ---- secret_comment --><p>visible</p>')).toBe('visible');
+    });
+
+    it('a run of dashes in a comment is crossed in one step, not one search per dash', async () => {
+      // Counted, not timed (`./timing.ts`): a search per dash cost ~3 s of CPU on a 16 MiB run.
+      const calls = { find: 0, scan: 0 };
+      const { find, scan } = Pace.prototype;
+      Pace.prototype.find = function (this: Pace, ...args: Parameters<Pace['find']>) {
+        calls.find += 1;
+        return find.apply(this, args);
+      };
+      Pace.prototype.scan = function (this: Pace, ...args: Parameters<Pace['scan']>) {
+        calls.scan += 1;
+        return scan.apply(this, args);
+      };
+      try {
+        expect(await html(`<p>kept</p><!--${'-'.repeat(1024 * 1024)}`)).toBe('kept');
+        expect(await html(`<!--${'-'.repeat(1024 * 1024)}>visible`)).toBe('visible');
+      } finally {
+        Pace.prototype.find = find;
+        Pace.prototype.scan = scan;
+      }
+      expect(calls.find + calls.scan).toBeLessThan(32);
     });
   });
 
