@@ -28,6 +28,7 @@ interface DirectoryStub {
     hostname: string; tenantId: string; scopeId: string; verticalSlug: string | null;
     surface: string; region: string | null; canonical: boolean; createdAt: string;
   }): Promise<void>;
+  setHostnameStatus(hostname: string, status: string, note: string | null): Promise<boolean>;
   readRoute(hostname: string): Promise<RouteRow | undefined>;
 }
 
@@ -71,9 +72,9 @@ describe('the directory behind its written RPC surface (ListedControlPlaneDO)', 
     expect(after.alarmArmed).toBe(before.alarmArmed);
 
     // The directory's alarm pass (route retry, the mirror's and cutover's retries, the version
-    // migrations backfill), run by the runtime on each object.
+    // migrations backfill), run on each object. Armed ahead, so it is this run that fires it.
     for (const stub of [plain, listed]) {
-      await runInDurableObject(stub, (_object, state) => state.storage.setAlarm(Date.now()));
+      await runInDurableObject(stub, (_object, state) => state.storage.setAlarm(Date.now() + 60_000));
       expect(await runDurableObjectAlarm(stub)).toBe(true);
     }
     const [plainRan, listedRan] = [await stateOf(plain), await stateOf(listed)];
@@ -91,22 +92,36 @@ describe('the directory behind its written RPC surface (ListedControlPlaneDO)', 
       const t: TenantId = tenantIdOf.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: `l-${t.toLowerCase()}`, name: 'Listed' });
       expect((await host.admin.getTenant(staff, t))?.id, side).toBe(t);
-      // The same tenant again: refused by the directory, and carried back to the caller.
-      const refused = await host.admin.createTenant(staff, { id: t, slug: `l-${t.toLowerCase()}`, name: 'Listed' }).then(
+      // A second tenant on the same slug: refused by the directory, and carried back to the caller.
+      const refused = await host.admin.createTenant(staff, { id: tenantIdOf.parse(ulid()), slug: `l-${t.toLowerCase()}`, name: 'Twin' }).then(
         () => null,
-        (err: unknown) => (err instanceof Error ? `${err.name}: ${err.message.replaceAll(t, '<t>').replaceAll(t.toLowerCase(), '<t>')}` : String(err)),
+        (err: unknown) =>
+          err instanceof Error
+            ? `${(err as { code?: unknown }).code}: ${err.name}: ${err.message.replaceAll(t.toLowerCase(), '<t>')}`
+            : String(err),
       );
       expect(refused, side).not.toBeNull();
       refusals[side] = refused!;
       await host.close();
     }
     expect(refusals.listed).toBe(refusals.plain);
+    expect(refusals.listed).toContain('already taken');
 
-    const directory = env.LISTED_CONTROL_PLANE.get(env.LISTED_CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectoryStub;
+    const directory = env.LISTED_CONTROL_PLANE.get(env.LISTED_CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub & DirectoryStub;
     const t = tenantIdOf.parse(ulid());
     const s = scopeIdOf.parse(ulid());
     const hostname = `listed-${t.toLowerCase()}.example.test`;
+    // A route resolves to an active scope of an active tenant: planted in the object's storage,
+    // as route-read-model.test.ts plants its world.
+    await runInDurableObject(directory, (_object, state) => {
+      const at = new Date().toISOString();
+      state.storage.sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, t, `r-${t.toLowerCase()}`, at);
+      state.storage.sql.exec(`INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, created_at) VALUES (?, ?, 'main', 'install', 'Main', ?)`, s, t, at);
+    });
     await directory.upsertHostname({ hostname, tenantId: t, scopeId: s, verticalSlug: 'acme', surface: 'app', region: null, canonical: true, createdAt: new Date().toISOString() });
+    // A hostname is written pending, and serves once it is active.
+    expect(await directory.readRoute(hostname)).toBeUndefined();
+    expect(await directory.setHostnameStatus(hostname, 'active', null)).toBe(true);
     expect(await directory.readRoute(hostname)).toMatchObject({ tenant_id: t, scope_id: s, vertical_slug: 'acme', surface: 'app' });
   });
 });
