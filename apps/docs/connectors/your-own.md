@@ -258,6 +258,7 @@ that was not scrubbed is refused.
 A suite that exercises several scopes can give each its own recording, a mock profile, with
 `devConnectorProfiles`. Each profile is keyed on an exact tenant, app, environment and scope (`null`
 for a connection-level call such as a probe), and is held in memory or read from a scrubbed file.
+The app is the slug you pass `devConnectorPlatform` as `vertical`.
 Pass its `networkFor` to `localConnectorCalls` as `fetchFor`, in place of `fetch`:
 
 ```ts
@@ -265,8 +266,8 @@ import { devConnectorProfiles } from '@substrat-run/adapter-sqlite';
 
 const profiles = devConnectorProfiles({
   profiles: [
-    { tenantId, app: 'docs', environment: 'production', scopeId: null, recording: { file: 'test/recordings/probe.json' } },
-    { tenantId, app: 'docs', environment: 'production', scopeId, recording: { file: 'test/recordings/sweep.json' } },
+    { tenantId, app: 'acme-docs', environment: 'production', scopeId: null, recording: { file: 'test/recordings/probe.json' } },
+    { tenantId, app: 'acme-docs', environment: 'production', scopeId, recording: { file: 'test/recordings/sweep.json' } },
   ],
 });
 const call = localConnectorCalls({ connectors, host: connectorDoorOf(host), fetchFor: profiles.networkFor });
