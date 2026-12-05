@@ -413,6 +413,10 @@ jobs:
       # rule that stopped refusing is red rather than quiet.
       - run: pnpm test:peer-floor
       - run: pnpm lint:peer-floor
+      # The orphan cleanup's D-85 pass-box application report (#3752): never orphaned on a
+      # partial or failed read, never by name alone, and never deleted or counted by --apply.
+      # Synthetic Cloudflare answers only; nothing here reaches an account.
+      - run: pnpm test:pass-applications
       # The platform-entry checkpoint (#1893). The control plane uploads its own entry
       # module in front of every vertical's bundle, so each request is stamped whether
       # or not the vertical mounted `invocationLog`. That module is vertical-host's
