@@ -20,8 +20,15 @@ const MIN = 60_000;
 /** When the shared test index (#3376) holds the connection next due, or null when it holds it cleared or not at all. */
 const notedAt = async (id: string) => {
   const index = env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
-  const { connections } = await index.overdueConnections({ now: Date.now() + 1_000 * 24 * 60 * MIN, overdueAfterMs: 0 });
-  return connections.find((c) => c.id === id)?.nextAt ?? null;
+  // Every page: the index is shared by every case in this file.
+  let after: string | undefined;
+  for (;;) {
+    const page = await index.overdueConnections({ now: Date.now() + 1_000 * 24 * 60 * MIN, overdueAfterMs: 0, ...(after ? { after } : {}) });
+    const found = page.connections.find((c) => c.id === id);
+    if (found) return found.nextAt;
+    if (page.next === null) return null;
+    after = page.next;
+  }
 };
 
 describe("a connection's own sweep object (K-69, step 4.2)", () => {
