@@ -283,8 +283,19 @@ export function retirementEvidence(inventory: unknown, files: readonly Readiness
     const got = byPair.get(k);
     if (!got || got.length === 0) return emptyPair(tenantId, app, 'missing', null, 'no report for this pair');
     if (got.length === 1) return got[0]!;
-    // Which of two answers stands is a person's call, never this tool's: keep one file per pair.
-    return emptyPair(tenantId, app, 'duplicate', null, `${got.length} reports for this pair: keep the one that stands`);
+    // Choosing one coverage window is a person's call. Keep blockers from any window without
+    // combining their counts or treating the duplicate as readable coverage.
+    const duplicate = emptyPair(tenantId, app, 'duplicate', null, `${got.length} reports for this pair: keep the one that stands`);
+    for (const axis of ['intents', 'lake'] as const) {
+      const blockingReasons = got.flatMap((observed) => observed[axis].verdict === 'blocked'
+        ? observed[axis].reasons.map((reason) => `report fetched ${observed.fetchedAt}: ${reason}`)
+        : []);
+      if (blockingReasons.length > 0) {
+        duplicate[axis].verdict = 'blocked';
+        duplicate[axis].reasons.push(...new Set(blockingReasons));
+      }
+    }
+    return duplicate;
   };
 
   const pairs = [...expected.entries()].map(([k, e]) => settle(k, e.tenantId, e.app));
