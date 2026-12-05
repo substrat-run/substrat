@@ -1065,7 +1065,9 @@ const openTraceSource = z.object({ state: z.string(), detail: z.string().nullabl
 const dashboardTraceView = traceView.extend({
   hops: z.array(traceHop.extend({ kind: z.string(), result: z.string() })),
   awaiting: z.array(traceAwaiting.extend({ kind: z.string() })),
-  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource }),
+  // `deliveries` (#3472) is the plane's optional fourth source, present only where the plane turns it
+  // on. Declared here so the route's output parse does not strip it; absent, the answer is as before.
+  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource, deliveries: openTraceSource.optional() }),
 });
 
 export const dashboardRoutes = defineRoutes({
