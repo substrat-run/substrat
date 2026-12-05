@@ -232,9 +232,11 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   environment is refused before any broker is reached. With nothing recorded nothing is confirmed,
   and every broker call is refused for now, production's included: a named environment's scope that
   has not yet heard from the control plane must not reach production's broker. Its handoff keeps its
-  retry until a kick confirms. The one exception is a script that hands off on every commit with no
-  control plane to ask (`SUBSTRAT_DELIVERY_HANDOFF=always` in the supervisor's own env, which an
-  upload sets and the facet cannot): production's broker answers it from the start. An answer turning
+  retry until a kick confirms. The one exception is a standalone script: one that hands off on every
+  commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane configured, neither its origin
+  nor the platform secret, all read from the supervisor's own env, which an upload sets and the facet
+  cannot. Production's broker answers it from the start. Any part of a managed config, even an
+  incomplete one, waits for a trusted kick. An answer turning
   the mode off confirms nothing and keeps the last environment, as the scope's own last handoff
   outlives its mode. The record survives a reset of the object. A facet told its environment any other way (the scope's public
   `applyDeliveryMode`, which no platform caller uses today; only the wake applies a mode) hands off

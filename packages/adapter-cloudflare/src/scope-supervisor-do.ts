@@ -524,10 +524,14 @@ export function defineScopeSupervisorDO(
           brokerEnvironment: () => {
             const recorded = this.#read(KEY_BROKER_ENVIRONMENT);
             if (recorded !== null) return { environment: recorded === PRODUCTION_ENVIRONMENT ? undefined : recorded };
-            // No kick has confirmed one. A script that hands off on every commit with no control plane
-            // to ask (`SUBSTRAT_DELIVERY_HANDOFF=always`) is production's by the supervisor's own env,
-            // which an upload sets and the facet cannot.
-            return this.env.SUBSTRAT_DELIVERY_HANDOFF === 'always' ? { environment: undefined } : null;
+            // No kick has confirmed one. Only a standalone script is production's without one: it hands
+            // off on every commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane to ask,
+            // neither its origin nor the platform secret, all in the supervisor's own env, which an
+            // upload sets and the facet cannot. Any part of a managed config, even an incomplete one,
+            // waits for a trusted kick.
+            const env = this.env;
+            const standalone = env.SUBSTRAT_DELIVERY_HANDOFF === 'always' && !env.CONTROL_PLANE_URL && !env.PLATFORM_SECRET;
+            return standalone ? { environment: undefined } : null;
           },
           recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? PRODUCTION_ENVIRONMENT),
         }),

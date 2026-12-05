@@ -23,6 +23,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   FACET_SWEEPER: DurableObjectNamespace;
   /** #3466: the same supervised scope as `PLATFORM_SCOPE`, handing off only under a mode a kick gave it. */
   UNCONFIRMED_SCOPE: DurableObjectNamespace;
+  /** #3466: a standalone script's supervised scope, with no control plane configured. */
+  STANDALONE_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -91,6 +93,22 @@ export class UnconfirmedScopeDO extends PlatformBase {
       SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
       CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
       PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: a standalone script's supervised scope: it hands off on every commit
+ * (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane configured, neither origin nor secret,
+ * so no kick will ever confirm its broker's environment and production's answers from the start.
+ */
+export class StandaloneScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
     } as FixtureEnv);
   }
 }

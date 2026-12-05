@@ -79,6 +79,8 @@ async function pinnedScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
 
 /** `UnconfirmedScopeDO`'s scopes: handing off only under a mode a kick gave them. */
 const unconfirmed = platformHost(e.UNCONFIRMED_SCOPE);
+/** `StandaloneScopeDO`'s: handing off on every commit, with no control plane configured. */
+const standalone = platformHost(e.STANDALONE_SCOPE);
 
 async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -160,8 +162,9 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   });
 
   it('a commit hands off to the broker of this scope\'s own tenant and app, and no other tenant\'s', async () => {
-    const { t, s } = await pinnedScope();
-    await invoke(t, s, 'facets/touch', { noteId: 'second' });
+    // Production's, as the control plane confirmed in its answer to the scope's kick.
+    const { t, s } = await namedScope(undefined);
+    await invoke(t, s, 'facets/touch', { noteId: 'third' });
     expect((await brokerMarks(t, s)).event).toEqual(expect.any(String));
     expect((await brokerMarks(tenantId.parse(ulid()), s)).event).toBeUndefined();
   });
@@ -193,7 +196,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
 
   it('refuses every request for another tenant\'s or scope\'s work, and this scope\'s own until its tenant is pinned', async () => {
     const other = ulid();
-    const pinned = await pinnedScope();
+    // Its environment confirmed by a kick, so this scope's own broker call is admitted.
+    const pinned = await namedScope(undefined);
     const asked = await stub(pinned.s).misuse(pinned.t, pinned.s, other);
     const own = asked.filter((a) => a.what.endsWith('this scope'));
     expect(own.map((a) => a.error)).toEqual([null, null]);
@@ -230,11 +234,18 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     expect(await at(named, null)).toEqual(expect.stringMatching(/refused: it names another environment/));
   });
 
-  it('where the scope hands off on every commit with no control plane, production\'s broker answers from the start', async () => {
-    // `PlatformScopeDO` sets `SUBSTRAT_DELIVERY_HANDOFF=always` in the supervisor's own env.
+  it('in a standalone script, handing off on every commit with no control plane, production\'s broker answers from the start', async () => {
+    const { t, s } = await pinnedScope(standalone);
+    expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt(null, t, s)).toBeNull();
+    expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt('preview-a', t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  it('handing off on every commit with a control plane configured still waits for a trusted kick', async () => {
+    // `PlatformScopeDO`: `SUBSTRAT_DELIVERY_HANDOFF=always` beside a control plane's origin and secret.
     const { t, s } = await pinnedScope();
-    expect(await stub(s).brokerAt(null, t, s)).toBeNull();
-    expect(await stub(s).brokerAt('preview-a', t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+    expect(await stub(s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused for now: no trusted kick has confirmed/));
+    const confirmed = await namedScope(undefined);
+    expect(await stub(confirmed.s).brokerAt(null, confirmed.t, confirmed.s)).toBeNull();
   });
 
   it('hands off to the environment the control plane named in its answer to the supervisor\'s kick, and refuses production\'s', async () => {
