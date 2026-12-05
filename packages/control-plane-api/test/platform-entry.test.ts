@@ -420,6 +420,7 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
         calls.push({ url, method: init.method ?? 'GET', body: init.body });
         if (url.endsWith('/bindings')) return Response.json({ result: [{ name: PLATFORM_PASSES_BINDING, namespace_id: 'ns-1' }] });
         if (url.endsWith('/containers/applications') && (init.method ?? 'GET') === 'GET') return Response.json({ result: [] });
+        if (url.endsWith('/containers/image-preparations')) return Response.json({ result: { status: 'ready' } });
         return Response.json({ result: {} });
       }),
     );
@@ -431,7 +432,11 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
       passImages: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' },
       platformBaseDomains: ['substrat.run'],
     })('acme-01k', full);
-    const meta = JSON.parse(await ((calls[0]!.body as FormData).get('metadata') as File).text()) as Record<string, unknown>;
+    // #3995: the image is prepared before the script names it.
+    const put = calls.findIndex((c) => c.method === 'PUT');
+    expect(calls.findIndex((c) => c.url.endsWith('/containers/image-preparations'))).toBeLessThan(put);
+    expect(JSON.parse(calls.find((c) => c.url.endsWith('/containers/image-preparations'))!.body as string)).toEqual({ image: 'registry.cloudflare.com/a/x@sha256:1' });
+    const meta = JSON.parse(await ((calls[put]!.body as FormData).get('metadata') as File).text()) as Record<string, unknown>;
     // D-86: the box refuses the platform's own hosts as public reads, by the domains it is given here.
     expect(meta['bindings']).toContainEqual({ type: 'plain_text', name: PLATFORM_DOMAINS_VAR, text: 'substrat.run' });
     expect(meta['containers']).toEqual([{ class_name: PLATFORM_PASS_BOX_CLASS, images: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' } }]);
@@ -450,6 +455,37 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
       }),
     );
     await expect(createWfpUploader({ accountId: 'a', namespace: 'n', apiToken: 't' })('acme-01k', full)).resolves.not.toThrow();
+  });
+
+  it('waits for a pending image preparation, and fails the upload with the reason when Cloudflare cannot prepare it (#3995)', async () => {
+    const full: VerticalBundle = { ...vertical(), compatibilityDate: '2026-01-01', compatibilityFlags: [], supplyPasses: true };
+    const upload = (answers: unknown[]) => {
+      const methods: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init: { method?: string } = {}) => {
+          methods.push(`${init.method ?? 'GET'} ${url.split('/').slice(-2).join('/')}`);
+          if (url.endsWith('/containers/image-preparations')) return Response.json({ result: answers.shift() });
+          if (url.endsWith('/bindings')) return Response.json({ result: [{ name: PLATFORM_PASSES_BINDING, namespace_id: 'ns-1' }] });
+          return Response.json({ result: {} });
+        }),
+      );
+      const done = createWfpUploader({
+        accountId: 'a',
+        namespace: 'n',
+        apiToken: 't',
+        passImages: { 'node24-ffmpeg': 'registry.cloudflare.com/a/x@sha256:1' },
+        passImagePreparation: { pollMs: 1, timeoutMs: 50 },
+      })('acme-01k', full);
+      return { done, methods };
+    };
+    const waited = upload([{ status: 'pending' }, { status: 'pending' }, { status: 'ready' }]);
+    await waited.done;
+    expect(waited.methods.filter((m) => m.endsWith('image-preparations'))).toHaveLength(3);
+    const refused = upload([{ status: 'error', reason: 'manifest unknown' }]);
+    await expect(refused.done).rejects.toMatchObject({ upstreamStatus: 502, message: expect.stringMatching(/could not prepare the image .*manifest unknown/) });
+    // Nothing is uploaded that names an image no container of which can start.
+    expect(refused.methods.some((m) => m.startsWith('PUT'))).toBe(false);
   });
 });
 
