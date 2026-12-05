@@ -1684,7 +1684,7 @@
 - 714ccf4: Cross-vertical HTTP now works: a dispatched vertical calling another vertical's public
   `*.substrat.run` API used to 522 at the same-zone edge, because a same-zone worker
   subrequest never re-enters the router (#442). The concrete casualty was OIDC — the
-  AuthHero console fetching its issuer's JWKS from another vertical on our own zone timed
+  OIDC console fetching its issuer's JWKS from another vertical on our own zone timed
   out, so every valid login 401'd.
 
   Adds `@substrat-run/vertical-egress`, a Workers-for-Platforms **outbound worker** bound

@@ -3385,7 +3385,7 @@
 - 0caa0a9: No more local sign-in screens: a signed-out visit hands straight off to the IdP.
 
   Both platform apps rendered their own branded sign-in card before redirecting to
-  AuthHero — an extra screen that authenticated nothing. Now the SPA redirects to
+  the issuer — an extra screen that authenticated nothing. Now the SPA redirects to
   `/api/auth/login` as soon as the session check comes back empty, preserving the
   intended destination via `returnTo`. The local card survives only as the
   `?error=auth` retry screen (auto-redirecting after a failed round-trip would loop).
@@ -3398,7 +3398,7 @@
 
   Deploy note: each app's origin (`https://app.substrat.net/…`,
   `https://console.substrat.net/…`) must be registered as an allowed logout URL on
-  its AuthHero client — the invite flow uses dynamic `/invite/<token>` return paths,
+  its OIDC client — the invite flow uses dynamic `/invite/<token>` return paths,
   so a path wildcard is needed.
 
 ### Patch Changes
@@ -3501,7 +3501,7 @@
 
 ### Minor Changes
 
-- b4420fb: **Console/control-plane staff sign-in moves from per-app Better Auth to OIDC (AuthHero).**
+- b4420fb: **Console/control-plane staff sign-in moves from per-app Better Auth to OIDC.**
 
   Second app in the platform's auth consolidation (the Dashboard was the pilot). The
   OIDC relying party is now a shared package — `@substrat-run/oidc-rp` — so the
@@ -3513,7 +3513,7 @@
     for the console) replace the Better Auth handler. Staff authentication is now an
     OIDC session reduced to the provider-agnostic `StaffSessionReader` — exactly the
     seam the old code predicted. The **staff roster stays** the authorization gate
-    (`staff_actor` in D1); OIDC only proves the email, so an AuthHero user who isn't
+    (`staff_actor` in D1); OIDC only proves the email, so a signed-in user who isn't
     rostered still gets nothing (fails closed). Dropped `nodejs_compat` and the
     Better Auth D1 _schema_ (the roster D1 remains). All OIDC config is secrets —
     nothing environment-specific is checked in.

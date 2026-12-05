@@ -2183,6 +2183,9 @@ importers:
       '@substrat-run/control-plane-api':
         specifier: workspace:^
         version: link:../control-plane-api
+      '@substrat-run/model-emit':
+        specifier: workspace:^
+        version: link:../model-emit
       '@substrat-run/vertical-auth':
         specifier: workspace:^
         version: link:../vertical-auth

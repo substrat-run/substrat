@@ -13,8 +13,8 @@ import { refuse } from './problem.js';
 
 /**
  * The CLI login broker — a loopback OAuth flow for `substrat login`, brokered by the
- * control plane so the CLI never touches AuthHero directly (self-serve-deploy.md; the
- * control plane already does the AuthHero round-trip for the console).
+ * control plane, which brokers sign-in for the CLI (self-serve-deploy.md; the
+ * control plane already does the OIDC round-trip for the console).
  *
  *   substrat login  ─▶  GET /api/auth/cli?port&state&challenge
  *                        (no session ⇒ bounce through /api/auth/login, return here)

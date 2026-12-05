@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { manualClock, ulid, type ManualClock } from '@substrat-run/kernel';
-import { principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { MODULES, ROLES, provisionDashboard, type DashboardNode } from '../src/index.js';
 import { deriveIdentityDivergence } from '../src/identity-mirror.js';
 
@@ -136,7 +136,7 @@ describe('the dashboard directory, as provisioning leaves it (#1343)', () => {
     // that an empty shared side reads as work to do rather than as "in sync", which is
     // how an empty result would read if the caller only counted conflicts.
     const divergence = deriveIdentityDivergence(
-      [{ provider: 'authhero', externalId: 'user-1', principal: node.principal, tenantId: node.tenantId }] as never,
+      [{ provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'user-1', principal: node.principal, tenantId: node.tenantId }] as never,
       [],
     );
     expect(divergence.missing).toHaveLength(1);
