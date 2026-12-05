@@ -105,7 +105,7 @@ export type StaffActorResolver = (
  * The real `PlatformActorAuth`: an authenticated session → a platform actor. This
  * is the seam §6 asks for, split so the AUTH PROVIDER and the STAFF ROSTER are
  * independent. `readSession` wraps whatever proves identity (Better Auth today,
- * AuthHero or an OIDC IdP later — swapping it is the whole migration);
+ * an OIDC IdP later — swapping it is the whole migration);
  * `resolveActor` decides who counts as staff and under which actor id.
  *
  * A session with no matching actor returns null — authenticated is not authorized.

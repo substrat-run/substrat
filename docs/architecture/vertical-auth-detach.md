@@ -38,7 +38,7 @@ registry mistook it for a dispatch vertical and its install failed with a 500 (t
 Settings) the installer picks the app's identity source:
 
 1. an **Auth Server app in the same team** — one click, wired automatically; or
-2. an **external OIDC issuer** — Supabase, Auth0, AuthHero, Keycloak, … by issuer URL.
+2. an **external OIDC issuer** — Supabase, Auth0, Keycloak, … by issuer URL.
 
 ## 2. Design
 
@@ -190,5 +190,5 @@ live instance orphans every mapping — members would re-claim via fresh invites
 - **D4 — existing installs: stay on `builtin`** until their owner opts in; no guided
   user-export migration yet.
 
-Platform apps (dashboard, console) are out of scope — they stay on AuthHero per the
+Platform apps (dashboard, console) are out of scope — they stay on the platform OIDC issuer per the
 auth-consolidation decision; this RFC is about *tenant* apps only.
