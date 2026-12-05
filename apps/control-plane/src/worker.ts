@@ -127,6 +127,7 @@ import {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -1073,6 +1074,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_REBUILD_SETTLE_MINUTES?: string;
   /**
+   * D-65 (approval RFC §5 step 5): `enforce` refuses a store driver's first rollout until a person
+   * has attested, under the registration this control plane holds, that the deploy registering the
+   * driver has finished (`store-driver rebuild --deploy-finished`). Unset in every environment;
+   * any other value is unset.
+   */
+  STORE_ROLLOUT_ATTESTATION?: string;
+  /**
    * #1705: consumer scopes one cross-vertical pass visits, at most. Unset is the kernel's
    * default (`CROSS_VERTICAL_CONSUMERS_PER_PASS`), and `0` pauses the phase: nothing is read or
    * delivered, watermarks hold, and the producers' outboxes keep the backlog. A garbled value
@@ -1120,11 +1128,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-69 (#3540), the copy alarm's probe: tenant ids, separated by commas or whitespace, whose copy
    * cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset (`scopeCopyOwnedByTenant`).
    * The directory hands only these tenants' copies to their objects, and those objects run only
-   * their copies. The pass's own sweep is unchanged and still runs over every tenant, these
-   * included, as their fallback. For these tenants alone, each handoff the object acknowledged and
-   * each copy the alarm or the pass looked at leaves a receipt: a `scopeCopyReceipt` log line, and
-   * where `TENANT_DUE_INDEX` is bound an evidence record (`copy-handoff`, `copy-alarm`, `copy-pass`)
-   * kept 90 days and read by staff at `GET /tenant-due/evidence`. Unset or empty, nothing changes.
+   * their copies. The pass hands them a copy already due too (`handOverSelectedCopies`), and its own
+   * sweep still runs over every tenant, these included, as their fallback: it skips only a copy whose
+   * handoff it just started. For these tenants alone, each handoff the object acknowledged or the pass
+   * made, and each copy the alarm or the pass looked at, leaves a receipt: a `scopeCopyReceipt` log
+   * line, and where `TENANT_DUE_INDEX` is bound an evidence record (`copy-handoff`,
+   * `copy-pass-handoff`, `copy-alarm`, `copy-pass`) kept 90 days and read by staff at
+   * `GET /tenant-due/evidence`. Unset or empty, nothing changes.
    */
   SCOPE_COPY_OWNER_TENANTS?: string;
   /** One `tenantId:scopeId` pair for a copy probe. The scheduled pass is still its fallback. */
@@ -1297,6 +1307,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BROKER_DELIVERY_LAKE_STREAM?: string;
   /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
   BROKER_DELIVERY_LAKE_APPS?: string;
+  /** `lake` lets the existing trace route read delivery events when asked under the lake's gate. */
+  BROKER_TRACE_DELIVERIES?: string;
   /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
@@ -1690,6 +1702,7 @@ function storeReleasesFor(env: Env) {
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
+    ...(env.STORE_ROLLOUT_ATTESTATION === 'enforce' ? { deployAttestation: 'enforce' as const } : {}),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
@@ -3313,7 +3326,9 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
  * keys (the outcomes) are none of the coverage verdicts, so the evidence read's `reserve` sum never
  * includes them.
  */
-const COPY_RECEIPT_SOURCE = { handoff: 'copy-handoff', alarm: 'copy-alarm', pass: 'copy-pass' } as const;
+const COPY_RECEIPT_SOURCE = {
+  handoff: 'copy-handoff', passHandoff: 'copy-pass-handoff', alarm: 'copy-alarm', pass: 'copy-pass',
+} as const;
 type CopyReceiptPath = keyof typeof COPY_RECEIPT_SOURCE;
 
 /**
@@ -3347,7 +3362,18 @@ async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: reado
   const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
   const probe = scopeCopyProbeOf(env);
   const copies = items.filter((item) => item.kind === 'copies' && (named || (probe?.tenantId === tenantId && probe.unit === item.unit)));
-  if (copies.length === 0) return;
+  if (copies.length === 0) {
+    // #3540: the directory hands copies over only where its selector matched, so copies this object's
+    // selector names the tenant for yet does not match mean the two saw different settings. Written
+    // only while a selector names the tenant, so a fleet with none writes nothing.
+    const given = items.filter((item) => item.kind === 'copies');
+    const scoped = given.find((item) => item.unit.startsWith('scope:'))?.unit.slice('scope:'.length);
+    const seen = scopeCopySelectorSeen(env, tenantId, scoped);
+    if (given.length > 0 && seen.names && !scopeCopyOwnedByTenant(env, tenantId)) {
+      console.log(JSON.stringify({ scopeCopyReceipt: 'unmatched', tenantId, units: given.map((item) => item.unit), probe: seen.probe, named: seen.named }));
+    }
+    return;
+  }
   const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
   const dueAt = Math.min(...copies.map((item) => item.dueAt));
   const probedScope = probe && copies.some((item) => item.unit === probe.unit) ? probe.scopeId : undefined;
@@ -3394,6 +3420,43 @@ async function checkTenantCopyAlarms(env: Env): Promise<void> {
     after = page.at(-1)?.tenantId ?? after;
     if (page.length < limit) return;
   }
+}
+
+/**
+ * #3540, under a copy selector only: hand each selected tenant's due copies (the probe's, its one
+ * scope's) to the tenant's alarm, so a copy already due when the selector landed reaches the alarm
+ * too, where the directory's handoff fires only on a ledger write. Answers what this pass leaves to the
+ * alarm: the units whose handoff started a new row. A row the object already held has had its chance,
+ * so the pass's sweep takes that copy as the fallback. A failed handoff is logged and left to the sweep.
+ */
+async function handOverSelectedCopies(env: Env): Promise<ReadonlySet<string>> {
+  const left = new Set<string>();
+  const probe = scopeCopyProbeOf(env);
+  const units: { tenant: string; scope?: string; unit: string }[] = [...scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS)]
+    .filter((tenant) => scopeCopyOwnedByTenant(env, tenant))
+    .map((tenant) => ({ tenant, unit: tenant }));
+  if (probe && !units.some((u) => u.tenant === probe.tenantId)) units.push({ tenant: probe.tenantId, scope: probe.scopeId, unit: probe.unit });
+  if (units.length === 0) return left;
+  const directory = copyDueDirectory(env);
+  const nowMs = Date.now();
+  for (const { tenant, scope, unit } of units) {
+    let next: string | null;
+    let check: TenantDueCheck;
+    try {
+      next = await directory.nextScopeCopyDue(tenant, new Date(nowMs).toISOString(), scope);
+      if (next === null || Date.parse(next) > nowMs + OWNED_REAP_HORIZON_MS) continue;
+      check = await ensureTenantDueWork(env, tenant, [{ kind: 'copies', unit, dueAt: Date.parse(next) }]);
+    } catch (err) {
+      console.error('copy pass handoff failed', { tenantId: tenant, err });
+      continue;
+    }
+    if (check.started > 0) left.add(scope ? `${tenant}:${scope}` : tenant);
+    const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
+    await recordCopyReceipt(env, 'passHandoff', tenant, verdict, Date.parse(next), {
+      ...(scope ? { scopeId: scope } : {}), dueAt: next, started: check.started, held: check.held, overdue: check.overdue,
+    });
+  }
+  return left;
 }
 
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row, under `TENANT_DUE_INDEX_NOTES`. */
@@ -4567,7 +4630,11 @@ export default {
           // Every tenant, those SCOPE_COPY_OWNER_TENANTS names included: the pass is their fallback,
           // and its receipt says when it settled one of their copies instead of their alarm (#3540).
           const onCopy = copyReceiptObserver(env, 'pass');
-          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef }, onCopy ? { onCopy } : {});
+          const left = await handOverSelectedCopies(env);
+          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef }, {
+            ...(onCopy ? { onCopy } : {}),
+            ...(left.size > 0 ? { skip: (copy: { tenantId: string; scopeId: string }) => left.has(copy.tenantId) || left.has(`${copy.tenantId}:${copy.scopeId}`) } : {}),
+          });
           if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
         }
       }
@@ -6212,6 +6279,7 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The

@@ -1,5 +1,5 @@
-import type { EnvVarSpec, PermissionKey, PlatformActorId, Vertical } from '@substrat-run/contracts';
-import type { ScopeHost } from '@substrat-run/kernel';
+import type { EnvVarSpec, PermissionKey, PlatformActorId, RegisterVerticalInput, Vertical } from '@substrat-run/contracts';
+import type { HostAdmin, ScopeHost } from '@substrat-run/kernel';
 /**
  * PERMISSION KEYS ONLY — no vertical or engine code runs here (#978).
  *
@@ -77,40 +77,81 @@ export const CATALOG: Record<string, CatalogEntry> = {
   // stays for any remaining scope but is `installsBlocked` and unlisted by `ensureCatalog`.
 };
 
-/** Seed the registry from the catalog (idempotent) — what `GET /api/catalog` lists. The
- *  vertical's declared `envSpec` rides along, so the dashboard renders its config form from
- *  the registry (uniformly for builtin + pushed verticals), not from this hardcoded map. */
+/**
+ * What `ensureCatalog` registers for one catalog entry. The provisioning specifics ride to the
+ * registry (marketplace-publish.md §3), so install reads them from there and not from this map.
+ * First-party verticals are PUBLISHED to everyone (`listed`), unless bundled but not yet deployed
+ * (`connected: false`), which stays private so it is not offered an install that 501s in connected
+ * mode. The declared `envSpec` rides along, so the dashboard renders its config form from the
+ * registry, uniformly for builtin and pushed verticals. Capabilities ride too (#427), so
+ * install-time binding reads them off the row and a builtin and a pushed vertical resolve alike.
+ */
+export function builtinRegistration(slug: string, e: CatalogEntry): RegisterVerticalInput {
+  return {
+    slug,
+    name: e.name,
+    source: 'builtin',
+    entitlements: e.entitlements,
+    ownerGrants: e.ownerGrants,
+    listed: e.connected !== false,
+    ...(e.envSpec ? { envSpec: e.envSpec } : {}),
+    ...(e.provides ? { provides: e.provides } : {}),
+    ...(e.requires ? { requires: e.requires } : {}),
+  };
+}
+
+/** One retirement write `ensureCatalog` applies to a registry row (`retirementWrites`). */
+export type RetirementWrite = { slug: string; installsBlocked: true } | { slug: string; listed: false };
+
+/**
+ * The retirements a registry listing still needs (#389). A builtin row that has dropped out of
+ * `CATALOG` (Meridian, Manyfold) persists for its remaining scopes, but the seed loop never touches
+ * it again, so a stale row kept offering an install the control plane refuses. Removal from
+ * `CATALOG` IS the retirement signal: block and unlist the row to match. Each write is listed only
+ * while the row still needs it, so the audited admin actions fire once rather than on every read.
+ * A pushed row and a builtin still in `CATALOG` need none. Pure: it decides, `ensureCatalog` writes.
+ */
+export function retirementWrites(rows: readonly Vertical[]): RetirementWrite[] {
+  return rows.flatMap((v): RetirementWrite[] => {
+    if (v.source !== 'builtin' || v.slug in CATALOG) return [];
+    return [
+      ...(v.installsBlocked ? [] : [{ slug: v.slug, installsBlocked: true } as const]),
+      ...(v.listed ? [{ slug: v.slug, listed: false } as const] : []),
+    ];
+  });
+}
+
+/** Seed the registry from the catalog (idempotent), then retire the builtins it no longer names.
+ *  The local bootstrap: the one catalog path that writes. */
 export async function ensureCatalog(host: ScopeHost, staff: PlatformActorId): Promise<void> {
   for (const [slug, e] of Object.entries(CATALOG)) {
-    await host.admin.registerVertical(staff, {
-      slug,
-      name: e.name,
-      source: 'builtin',
-      // The provisioning specifics ride to the registry (marketplace-publish.md §3), so
-      // install reads them from there — not this map. First-party verticals are PUBLISHED to
-      // everyone (`listed`), unless bundled-but-not-yet-deployed (`connected: false`), which
-      // stays private so it isn't offered an install that 501s in connected mode.
-      entitlements: e.entitlements,
-      ownerGrants: e.ownerGrants,
-      listed: e.connected !== false,
-      ...(e.envSpec ? { envSpec: e.envSpec } : {}),
-      // Capabilities ride to the registry too (#427), so install-time binding reads
-      // them off the row — a builtin and a pushed vertical resolve identically.
-      ...(e.provides ? { provides: e.provides } : {}),
-      ...(e.requires ? { requires: e.requires } : {}),
-    });
+    await host.admin.registerVertical(staff, builtinRegistration(slug, e));
   }
-  // Reconcile RETIREMENTS: a builtin row that has dropped out of this map (Meridian,
-  // Manyfold — #389) persists in the registry for its remaining scopes, but the seed
-  // loop above never touches it again, so a stale row kept offering an install the
-  // control plane refuses. Removal from CATALOG *is* the retirement signal: block and
-  // unlist the row to match. Guarded per-flag so the audited admin actions fire once,
-  // not on every catalog read.
-  for (const v of await host.admin.listVerticals(staff)) {
-    if (v.source !== 'builtin' || v.slug in CATALOG) continue;
-    if (!v.installsBlocked) await host.admin.setVerticalInstallsBlocked(staff, v.slug, true);
-    if (v.listed) await host.admin.setVerticalListed(staff, v.slug, false);
+  for (const w of retirementWrites(await host.admin.listVerticals(staff))) {
+    if ('installsBlocked' in w) await host.admin.setVerticalInstallsBlocked(staff, w.slug, true);
+    else await host.admin.setVerticalListed(staff, w.slug, false);
   }
+}
+
+/**
+ * The read half of the catalog, which can only list (#1343, phase 2). A source that serves the
+ * catalog from somewhere other than this deployment's own directory, a projection or a tenant's
+ * object, is handed this and nothing else, so by its type it cannot register, unlist or block.
+ */
+export type CatalogReader = Pick<HostAdmin, 'listVerticals'>;
+
+/**
+ * The install catalog for a caller, read and never seeded: `availableCatalog` over what `reader`
+ * lists. Unlike the worker's readers it runs no `ensureCatalog` first, so it answers with what the
+ * source holds. A builtin the source never registered is absent, and a retired builtin row the
+ * source never retired is offered as it is stored: this read makes no claim for either.
+ */
+export async function catalogListing(
+  reader: CatalogReader,
+  staff: PlatformActorId,
+  opts: { tenantId: string | null },
+): Promise<CatalogListing[]> {
+  return availableCatalog(await reader.listVerticals(staff), opts);
 }
 
 /**

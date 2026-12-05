@@ -1,4 +1,4 @@
-import { scopeCopyOwnedByTenant, scopeCopyProbeOf, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -1340,8 +1340,9 @@ const DIRECTORY_DDL = `
     owner_scope_id       TEXT
   );
   -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
-  -- kernel's fragment. On a directory that already has the index this is a no-op
-  -- (IF NOT EXISTS matches the name), and ensureConnectionsLiveIndex re-keys it.
+  -- kernel's fragment. Held back by planDirectoryDdl until owner_scope_id exists; on a
+  -- directory that already has the index it is a no-op (IF NOT EXISTS matches the name),
+  -- and ensureConnectionsLiveIndex re-keys it.
   ${CONNECTIONS_LIVE_INDEX}
   CREATE TABLE IF NOT EXISTS _substrat_connection_secrets (
     connection_id TEXT PRIMARY KEY,
@@ -1734,8 +1735,14 @@ export function planDirectoryDdl(ddl: string): { loop: string[]; afterColumns: s
   // `_substrat_sweep_runs` predates `request_id`, the loop meets the index before
   // `ensureDirectoryColumns` adds the column: "no such column: request_id", on every construction,
   // so the column is never added and the directory never starts again (the test directory, from
-  // 2026-09-07, #3395). Held back to run once the columns exist.
-  const afterColumns = [...executableSqlStatements(VERSION_MIGRATIONS_DDL), ...executableSqlStatements(SWEEP_RUNS_INTENT_INDEX)];
+  // 2026-09-07, #3395). Held back to run once the columns exist. The live-connection index names
+  // `owner_scope_id` (#2732) the same way: a directory whose `_substrat_connections` has neither the
+  // column nor the index (the test dashboard's) met it in the loop and could not start.
+  const afterColumns = [
+    ...executableSqlStatements(VERSION_MIGRATIONS_DDL),
+    ...executableSqlStatements(SWEEP_RUNS_INTENT_INDEX),
+    ...executableSqlStatements(CONNECTIONS_LIVE_INDEX),
+  ];
   const held = new Set(afterColumns);
   return {
     loop: all.filter((stmt) => !held.has(stmt)),
@@ -1748,7 +1755,7 @@ export function planDirectoryDdl(ddl: string): { loop: string[]; afterColumns: s
 export function assertDirectoryDdlPlan<P extends { missing: string[] }>(plan: P): P {
   if (plan.missing.length > 0) {
     throw new Error(
-      `the directory DDL does not carry ${plan.missing.length} statement(s) it holds back until the columns exist (VERSION_MIGRATIONS_DDL, the sweep-runs index) — ` +
+      `the directory DDL does not carry ${plan.missing.length} statement(s) it holds back until the columns exist (VERSION_MIGRATIONS_DDL, the sweep-runs and live-connection indexes) — ` +
         `interpolate the fragment whole: ${plan.missing[0]}`,
     );
   }
@@ -2035,6 +2042,15 @@ export class ControlPlaneDO extends DurableObject {
 
   private async handOverScopeCopy(tenantId: string, scopeId: string, dueAt: number): Promise<void> {
     const env = this.env as ScopeCopyOwnerEnv;
+    // #3540: while a copy selector names this tenant, one line per copy-ledger write that hands copies
+    // over (a recorded copy, a confirmed move from an eligible source, a settle to eligible: the only
+    // callers of this method) saying what this instance saw. Workers Logs stamps it with the script version; an instance still on an earlier
+    // version sees no selector and writes none, so its absence is the trace a lost handoff leaves.
+    const seen = scopeCopySelectorSeen(env, tenantId, scopeId);
+    if (seen.names) {
+      console.log(JSON.stringify({ scopeCopyHandoff: seen.via, tenantId, scopeId, probe: seen.probe, named: seen.named,
+        dueAt: new Date(dueAt).toISOString() }));
+    }
     if (scopeCopyOwnedByTenant(env, tenantId)) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
       return;
@@ -2759,7 +2775,10 @@ export class ControlPlaneDO extends DurableObject {
     const row = this.sql
       .exec("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", '_substrat_connections_live_account')
       .toArray()[0] as unknown as { sql: string } | undefined;
-    if (row && connectionsLiveIndexHasOwner(row.sql)) return;
+    // None at all (a fresh or restored directory, or one whose index never got built): the held-back
+    // `DIRECTORY_DDL_PLAN.afterColumns` creates it right after this, as for the sweep-runs index.
+    if (!row) return;
+    if (connectionsLiveIndexHasOwner(row.sql)) return;
     this.rebuildAtomically(['DROP INDEX IF EXISTS _substrat_connections_live_account', CONNECTIONS_LIVE_INDEX]);
   }
 

@@ -14130,6 +14130,9 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
+    // #3962: the platform still supplies one owner role per app. When its role belongs to another
+    // type, carry on with the projections and omit that seat. Existing seats stay in place.
+    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(input.ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
     const parentScopeId = input.parentScopeId === undefined
@@ -14142,7 +14145,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // writes nothing, so a seat a reconcile would have re-asserted is left exactly as it is.
     const reserved = await this.refuseReservedRoleSet(input.roles, input.tenantId, input.scopeId);
     const ownerRole = input.roles.find((r) => r.key === input.ownerRoleKey);
-    const ownerRefusal = ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
+    const ownerRefusal = ownerRoleApplies && ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
     const services = await this.servicePrincipals?.(input.tenantId, input.scopeId);
@@ -14180,13 +14183,13 @@ export class CloudflareScopeHost implements ScopeHost {
       // no effective role grant — none whose role the vertical still defines — which is the
       // #332 lockout a reconcile exists to repair.
       [
-        {
+        ...(ownerRoleApplies ? [{
           subject: `principal:${input.owner}`,
           relation: `role:${input.ownerRoleKey}`,
           object: `scope:${input.scopeId}`,
           expires_at: null,
           lockout_reseat: true,
-        },
+        }] : []),
         ...this.declaredSeatsLocal(input.scopeId, connections.seat, scopeType),
       ],
       // #406: identity links, delivered by the platform with provisioning exactly as
@@ -14220,6 +14223,15 @@ export class CloudflareScopeHost implements ScopeHost {
     const shapes = input.entityGrants
       ? await this.topUpEntityGrantShapesLocal(input.tenantId, input.scopeId, input.entityGrants)
       : null;
+    if (!ownerRoleApplies) {
+      console.warn(JSON.stringify({
+        event: 'scope-provision-owner-role-skipped',
+        tenantId: input.tenantId,
+        scopeId: input.scopeId,
+        scopeType,
+        role: input.ownerRoleKey,
+      }));
+    }
     return {
       ...(input.scopeType !== undefined ? { scopeType } : {}),
       ...(typeof parentScopeId === 'string' ? { parentScopeId } : {}),

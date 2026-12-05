@@ -55,6 +55,9 @@ export {
 export {
   defineDeliveryBrokerSupervisorDO,
   brokerFacetEntrySource,
+  brokerFacetCodeFrom,
+  BROKER_FACET_EXPORT,
+  BROKER_FACET_MODULE,
   DEFAULT_BROKER_PREARM_MS,
   type BrokerFacetCode,
   type DeliveryBrokerSupervisorEnv,
@@ -131,6 +134,7 @@ export {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type ScopeCopyOwnerEnv,
   type TenantDueCheck,

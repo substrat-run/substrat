@@ -811,7 +811,7 @@ never "every model.json is new". CI runs the tool's own tests first. What makes 
 that file to the declaration. No vertical in the repo exports yet, so today all three pass over
 nothing; the first export is held by all three),
 `lint:changeset-bump --base <ref>` (`tools/changeset-bump.mts`, #2364: each vertical's
-`model.json`, `openapi.json` and `PERMISSIONS.md` diffed against the merge-base by the classifier
+`model.json`, `openapi.json`, `PERMISSIONS.md` and `asyncapi.json` diffed against the merge-base by the classifier
 `substrat changeset` writes with (`packages/cli/src/bump.ts`) — removed or narrowed → major, added →
 minor, docs → patch, any permission change at least minor and flagged for the checkpoint, and
 anything it cannot rank → major — and a changeset naming the vertical with a LOWER bump is red. A

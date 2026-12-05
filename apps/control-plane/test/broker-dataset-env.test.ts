@@ -1,6 +1,8 @@
-import { BROKER_DELIVERY_STREAM_SCHEMA_ID } from '@substrat-run/control-plane-api';
+import { env } from 'cloudflare:test';
+import { BROKER_DELIVERY_STREAM_SCHEMA_ID, DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
+import { ulid } from '@substrat-run/kernel';
 import { describe, expect, it } from 'vitest';
-import { brokerDatasetReadinessOf, brokerDeliveryLakeReadinessOf, observabilityOptionsFor, wfpUploaderOptionsFor } from '../src/worker.js';
+import worker, { brokerDatasetReadinessOf, brokerDeliveryLakeReadinessOf, observabilityOptionsFor, wfpUploaderOptionsFor } from '../src/worker.js';
 
 type WorkerEnv = Parameters<typeof wfpUploaderOptionsFor>[0];
 
@@ -73,4 +75,28 @@ describe('BROKER_DELIVERY_LAKE_STREAM reaches the bind only when ready (#3472)',
     });
     expect(wfpUploaderOptionsFor(env(setting, 'acme/todo,*'))?.brokerDeliveryLakeStream).toBeUndefined();
   });
+});
+
+it('offers the trace delivery source only with BROKER_TRACE_DELIVERIES=lake', async () => {
+  const url = new URL('https://cp.test/api/observability/trace');
+  url.search = new URLSearchParams({
+    tenantId: ulid(),
+    traceId: '0123456789abcdef0123456789abcdef',
+    at: new Date().toISOString(),
+    events: 'lake',
+  }).toString();
+  const headers = { [DEV_ACTOR_HEADER]: ulid() };
+  for (const [mode, enabled] of [[undefined, false], ['off', false], ['on', false], ['lake', true]] as const) {
+    const response = await worker.fetch(new Request(url, { headers }), {
+      ...env,
+      BROKER_TRACE_DELIVERIES: mode,
+      // The worker should wire the source even without a query engine, which the API reports.
+      LAKE_BUCKET: undefined,
+      R2_SQL_TOKEN: undefined,
+    } as never);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json();
+    if (enabled) expect(body).toHaveProperty('sources.deliveries.state', 'not-configured');
+    else expect(body).not.toHaveProperty('sources.deliveries');
+  }
 });
