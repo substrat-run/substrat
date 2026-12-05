@@ -19,7 +19,7 @@
 //   pnpm test:affected --dry-run        # print the selection and stop
 //   pnpm test:affected --base <ref>     # diff against another ref
 //
-// A push to main still runs everything in CI; this does not replace that.
+// CI's nightly run still tests everything; this does not replace that.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';

@@ -150,7 +150,8 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   the same changes the PR's CI does (anything under `tools/`, the catalog, the root
   importer), and `--dry-run` prints the selection. It maps files to packages by
   directory rather than through pnpm's `...[ref]` selector, which selects nothing inside a
-  linked worktree. A push to `main` still runs everything in CI.
+  linked worktree. A push to `main` selects everything in CI less each unit that already passed
+  with identical inputs, and the nightly run tests everything.
 - `node tools/boundary-lint.mjs` — the layer rules below, enforced mechanically (runs in CI)
 - `pnpm lint:cycles` — the declared workspace graph, checked for dependency cycles (the
   package edges, not source-level imports). Runs BEFORE
@@ -302,7 +303,11 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   `--filter="...[<base>]"`, decided by `tools/ci-scope.mjs` in `.github/workflows/ci.yml`;
   a change outside every package (`tools/`, the catalog) widens it back to everything,
   a lockfile change adds the importers it can be pinned to (or widens when it cannot),
-  and a push to `main` — or the changesets `Version packages` PR, the last gate before a publish — always runs everything. The graph has to name every
+  and a push to `main` selects everything, less each test unit that already passed with byte-identical
+  inputs (`tools/ci-scope.mjs`, "Passed units": a hash of the git trees of the unit and everything it
+  builds against, every file a widening change would name, and the runtime). The changesets `Version
+  packages` PR, the last gate before a publish, and the nightly scheduled run always test everything and
+  reuse no pass. The graph has to name every
   edge for that to hold, which is why `template-check` declares `create-substrat` as a
   devDependency: the edge is a file copy, not an import, and pnpm cannot see it otherwise.
   This is the gate that makes a **non-additive engine
