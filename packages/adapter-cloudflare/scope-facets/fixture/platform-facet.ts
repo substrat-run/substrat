@@ -4,12 +4,13 @@
  * supervisor (`PlatformScopeDO`) loads inert. Its probes are the fixture's, never a vertical's:
  * `reach` reports what the facet holds of the platform, `misuse` is a hostile bundle asking its
  * supervisor for another tenant's or scope's work, `brokerAt` names a broker environment of its own
- * choosing, and `wakeNow` / `backdate` move the scope's own
- * clocks so a test need not wait for them.
+ * choosing, and `wakeNow` / `backdate` / `handoffNow` move the scope's own clocks so a test need not
+ * wait for them.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet, PURGE_ALARM_KEY } from '../../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
+import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../../src/delivery-handoff.js';
 import { SCOPE_WAKE_KEY, type ScopeWakeState } from '../../src/scope-wake.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
@@ -109,6 +110,20 @@ export class ScopeFacet extends Base {
     const due = Object.fromEntries(Object.keys(wake.due).map((phase) => [phase, Date.now() - 1]));
     await this.ctx.storage.put(SCOPE_WAKE_KEY, { ...wake, due });
     return true;
+  }
+
+  /**
+   * The delivery handoff's retry as stored (`DELIVERY_HANDOFF_KEY`), and the events the scope has
+   * committed; a retry waiting is brought due now, as its back-off would, for the supervisor's next
+   * alarm to run. Null when nothing was ever handed off.
+   */
+  async handoffNow(): Promise<{ state: HandoffState | null; events: number }> {
+    const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+    if (state?.due !== undefined) await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, { ...state, due: Date.now() - 1 });
+    const sql = this.ctx.storage.sql;
+    const outbox = sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_substrat_outbox'`).toArray().length > 0;
+    const events = outbox ? Number(sql.exec(`SELECT COUNT(*) AS n FROM _substrat_outbox`).one().n) : 0;
+    return { state, events };
   }
 
   /** The due alarm's record (`PURGE_ALARM_KEY`), or null when nothing is armed for it. */

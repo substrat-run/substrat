@@ -43,7 +43,7 @@ export const ScopeDO = defineScopeSupervisorDO({
   }),
   app: 'facets-fixture',
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'hold', 'claimTenant'],
+  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits'],
 });
 
 export class ScratchDO extends DurableObject {}
@@ -67,7 +67,7 @@ const PlatformBase = defineScopeSupervisorDO({
   }),
   app: PLATFORM_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'brokerAt', 'brokerAsk'],
+  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
 });
 export class PlatformScopeDO extends PlatformBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {

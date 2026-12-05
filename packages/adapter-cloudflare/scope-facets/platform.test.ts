@@ -13,7 +13,10 @@
  *     until the platform's own call has pinned its tenant;
  *   - the broker's environment is pinned too: none until the control plane confirms one in its
  *     answer to the supervisor's own kick (production's from the start only where the scope hands off
- *     on every commit with no control plane), and a facet naming any other is refused.
+ *     on every commit with no control plane), and a facet naming any other is refused;
+ *   - in a standalone script, a commit whose handoff ran before that pin (the pinning call's own) is
+ *     handed off once by the existing durable alarm after it, across a reset, and never where the pin
+ *     cannot be established.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
@@ -30,9 +33,9 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
-import { brokerName, ulid, type HandoffMarks } from '@substrat-run/kernel';
-import { defineScopeDO } from '../src/scope-do.js';
-import { scopeRpcMethods } from '../src/scope-facets.js';
+import { brokerName, ulid, type BrokerCountDay, type HandoffMarks } from '@substrat-run/kernel';
+import type { HandoffState } from '../src/delivery-handoff.js';
+import { SCOPE_RPC_METHODS } from '../src/scope-facets.js';
 import { BROKER_GUARD_CLEARED_BY, localServeStandalone, type ScopeSupervisorEnv } from '../src/scope-supervisor-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import type { WakeKick } from '../src/scope-wake.js';
@@ -64,6 +67,7 @@ interface PlatformStub {
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
   brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }>;
+  handoffNow(): Promise<{ state: HandoffState | null; events: number }>;
 }
 const stubIn = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as DurableObjectStub & PlatformStub;
 const stub = (s: ScopeId) => stubIn(e.PLATFORM_SCOPE, s);
@@ -72,6 +76,14 @@ const brokerMarks = (t: TenantId, s: ScopeId, environment?: string): Promise<Han
   (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP, environment))) as unknown as {
     marks(t: string, s: string): Promise<HandoffMarks>;
   }).marks(t, s);
+
+/** What the scope's broker took in from it: its intake count, under no receiver. */
+const brokerReceived = async (t: TenantId, s: ScopeId): Promise<number> => {
+  const days = await (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP))) as unknown as {
+    counts(): Promise<BrokerCountDay[]>;
+  }).counts();
+  return days.filter((c) => c.scopeId === s && c.receiver === '' && c.outcome === 'received').reduce((n, c) => n + c.n, 0);
+};
 
 async function freshScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
   const t = tenantId.parse(ulid());
@@ -115,8 +127,8 @@ type KickAnswer = { broker: 'off' | 'shadow' | 'live'; brokerEnvironment?: strin
 const kickAnswers = new Map<string, KickAnswer>();
 
 /** Reset the whole object, facet included, as a crash or an eviction would. */
-const reset = (s: ScopeId) =>
-  runInDurableObject(stub(s) as DurableObjectStub, (_instance, state) => {
+const reset = (s: ScopeId, ns: DurableObjectNamespace = e.PLATFORM_SCOPE) =>
+  runInDurableObject(stubIn(ns, s) as DurableObjectStub, (_instance, state) => {
     state.abort('scope-facets test: reset');
   }).catch(() => undefined);
 
@@ -303,7 +315,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   it('clears the guard on every forwarded call that brings in other data or older state, and misses none', async () => {
     // Every forwarded method of this shape is listed as clearing the guard, or as bringing nothing in:
     // the reads, and the cross-app event imports, whose own handoffs pass the pin like any other.
-    // Compiler-private helpers count: they are on the prototype, so the supervisor forwards them.
+    // The forwarded surface is the written list (`SCOPE_RPC_METHODS`); a load's private helpers are
+    // not forwarded, and a custom forward naming one is refused (`rpc-surface.test.ts`).
     const SHAPE = /dump|stag|copy|kept|carr|restore|rewind|seed|wipe|fork|load|import|snapshot|bookmark/i;
     const BRINGS_NOTHING_IN = new Set([
       'exportDump',
@@ -339,7 +352,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'uploadLinkInspectReply',
       'attachmentRedeemUploadLinkReply',
     ]);
-    const shaped = scopeRpcMethods(defineScopeDO([], {}).prototype).filter((m) => SHAPE.test(m));
+    const shaped = SCOPE_RPC_METHODS.filter((m) => SHAPE.test(m));
     expect(shaped.filter((m) => BROKER_GUARD_CLEARED_BY.has(m) === BRINGS_NOTHING_IN.has(m))).toEqual([]);
     for (const m of BROKER_GUARD_CLEARED_BY) expect(shaped, m).toContain(m);
     // Every RPC alias a snapshot load arrives under, and the carried and kept-copy rewrites, by name.
@@ -473,5 +486,69 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     await invoke(t, s, 'facets/touch', { noteId: 'after-reset' });
     expect(await stub(s).brokerAt('preview-a', t, s)).toBeNull();
     expect(await stub(s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  // The pinning call's own commit hands off inside the call, before the supervisor reads the reply
+  // that pins the tenant, so that handoff is refused. What carries it is the existing durable retry:
+  // the facet keeps it in storage and arms its wake by it, and the supervisor's alarm runs it. Shown on
+  // a standalone script, the one that hands off before any kick: with a control plane bound, nothing is
+  // handed off until a kick confirms the broker's environment, and that kick's mode starts its window.
+  it("hands a commit made before the tenant's pin off once, by the alarm after the pin, across a reset", async () => {
+    const ns = e.STANDALONE_SCOPE;
+    const { t, s } = await freshScope(standalone);
+    await invoke(t, s, 'facets/touch', { noteId: 'first' }, standalone);
+    // Refused before the pin: the broker has nothing, and the retry waits under the facet's own ids.
+    expect((await brokerMarks(t, s)).event).toBeUndefined();
+    const waiting = await stubIn(ns, s).handoffNow();
+    expect(waiting.state).toEqual(expect.objectContaining({ tenantId: t, scopeId: s, retries: 1, due: expect.any(Number) }));
+    expect(waiting.events).toBeGreaterThan(0);
+
+    // The object resets; the pin, the retry and the alarm armed for it are all durable.
+    await reset(s, ns);
+    await runDurableObjectAlarm(stubIn(ns, s) as DurableObjectStub);
+    expect((await until(() => brokerMarks(t, s), (m) => m.event !== undefined)).event).toEqual(expect.any(String));
+    expect(await brokerReceived(t, s)).toBe(waiting.events);
+
+    // Once: the retry is cleared, and another alarm hands nothing off again, to this tenant's broker or any other.
+    const after = await stubIn(ns, s).handoffNow();
+    expect(after.state?.due).toBeUndefined();
+    await runDurableObjectAlarm(stubIn(ns, s) as DurableObjectStub);
+    expect(await brokerReceived(t, s)).toBe(waiting.events);
+    expect((await brokerMarks(tenantId.parse(ulid()), s)).event).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a call whose receipt names another tenant',
+      async () => {
+        const { t, s } = await freshScope();
+        const other = tenantId.parse(ulid());
+        const outcome = await invoke(other, s, 'facets/touch', { noteId: 'foreign' }).then(() => 'committed', () => 'refused');
+        return { t, s, other, outcome };
+      },
+    ],
+    [
+      'a provision that throws',
+      async () => {
+        const t = tenantId.parse(ulid());
+        const s = scopeId.parse(ulid());
+        const provision = await host
+          // A scope type the fixture's modules do not declare: the scope refuses it before any receipt.
+          .provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, scopeType: 'no-such-type' })
+          .then(() => 'provisioned', () => 'refused');
+        expect(provision).toBe('refused');
+        const outcome = await invoke(t, s, 'facets/touch', { noteId: 'unprovisioned' }).then(() => 'committed', () => 'refused');
+        return { t, s, other: t, outcome };
+      },
+    ],
+  ])('pins nothing and hands nothing off after %s, even once a retry is due', async (_name, arrange) => {
+    const { t, s, other, outcome } = await arrange();
+    expect(outcome).toBe('refused');
+    const own = (await stub(s).misuse(t, s, ulid())).filter((a) => a.what.endsWith('this scope'));
+    expect(own.map((a) => a.error)).toEqual([expect.stringMatching(/no tenant is pinned/), expect.stringMatching(/no tenant is pinned/)]);
+    await stub(s).handoffNow();
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    expect((await brokerMarks(t, s)).event).toBeUndefined();
+    expect((await brokerMarks(other, s)).event).toBeUndefined();
   });
 });
