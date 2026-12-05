@@ -1,5 +1,5 @@
 /**
- * The Raw tab every detail screen ends with (AuthHero puts one on each): the record as JSON,
+ * The Raw tab at the end of each detail screen displays the record as JSON,
  * the cheapest answer to "what is actually stored". Anything that looks like secret material is
  * replaced before it is drawn — the reads behind these screens never return a secret today, and
  * this is what keeps a future field from being the first one that does, on the one screen made

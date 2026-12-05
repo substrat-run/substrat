@@ -1,4 +1,4 @@
-import type { IdentityMembership, PlatformActorId, TenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, type IdentityMembership, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { VERTICAL, reconcileRoles, type DashboardNode } from './provision.js';
 
@@ -20,8 +20,8 @@ import { VERTICAL, reconcileRoles, type DashboardNode } from './provision.js';
  * self-heal that has to run once per isolate, not once per request.
  */
 
-/** The identity pool every dashboard login links through (AuthHero's `sub`). */
-export const PROVIDER = 'authhero';
+/** The central identity pool resolves the platform login's OIDC subject. */
+export const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 
 /** One team the signed-in user belongs to — a tenant, named for the switcher. */
 export interface Team {
