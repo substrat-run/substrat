@@ -1023,7 +1023,7 @@ app.use('*', dashboardRequestId());
 // for any non-asset, non-`/api` path so the client router can take over. This
 // worker owns only `/api/*` (below).
 
-// OIDC relying party (AuthHero): /api/auth/login → /callback → /logout.
+// OIDC relying party: /api/auth/login → /callback → /logout.
 mountOidcRoutes(app);
 
 /**

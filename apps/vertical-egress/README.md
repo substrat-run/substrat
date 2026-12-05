@@ -8,7 +8,7 @@ hosted vertical's outbound `fetch()` passes through before it leaves.
 A vertical calling another vertical's public `*.substrat.run` API is a **same-zone**
 subrequest, and a same-zone worker subrequest never re-enters the router — it falls through
 to an origin that isn't there and times out at the edge (**522**). That broke OIDC: the
-AuthHero console fetching its issuer's JWKS (another vertical on our own zone) 522'd, so every
+console could not fetch its issuer's JWKS from another vertical on the same zone, so every
 valid login 401'd.
 
 And once every subrequest passes through one seam, that seam is where outbound *policy*

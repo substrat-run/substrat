@@ -322,7 +322,7 @@ substrat login --token <SERVICE_TOKEN>   # CI: store a service-actor credential
 ```
 
 The browser flow starts a one-shot `127.0.0.1` server, opens the platform's CLI broker, signs
-you in through [AuthHero](/concepts/identity), and exchanges a PKCE-bound `code` for a session
+you in through [the platform Auth Server](/concepts/identity), and exchanges a PKCE-bound `code` for a session
 token — the token never transits a URL. On success the CLI also resolves your workspace(s) and
 stores a default — used by `promote` and `scope pull`; `push` pins its workspace
 [per project](#push) instead. With several workspaces it asks which, unless `--workspace <slug>`

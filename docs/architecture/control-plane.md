@@ -1968,7 +1968,7 @@ Two consequences:
    liability, not a milestone.
 2. **Platform-staff auth is a different regime from tenant-user auth.** Staff: SSO, MFA, no
    self-service signup, short sessions, a small closed population, plausibly its own IdP
-   tenant. Tenant users: the authhero path, self-service, org membership. Two jobs; only one
+   tenant. Tenant users: the tenant sign-in path, self-service, org membership. Two jobs; only one
    is on this critical path.
 
 Inverting the order means designing the admin's auth before knowing what the admin *does* —

@@ -31,7 +31,7 @@ so swapping the implementation never touches the app.
 ## OIDC providers
 
 - **`oidcAuthProvider`** — token-based. The SPA logs in at the issuer and presents a JWT; this
-  verifies it against the issuer's JWKS. Covers Supabase, Auth0, AuthHero, Keycloak, Zitadel
+  verifies it against the issuer's JWKS. Covers Supabase, Auth0, Keycloak, Zitadel
   identically. Discovery-driven, so the issuer URL is the only wired-in value.
 - **`oidcRpAuthProvider`** — the full relying-party browser flow: server-side
   Authorization-Code + PKCE, session cookie, `returnTo` handling. Built on
