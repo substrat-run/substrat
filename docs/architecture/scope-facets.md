@@ -373,7 +373,14 @@ also reads the text a script published from a Text module (`BROKER_FACET_KEY`), 
 read in a deployed script; the var wins (`test/workerd-broker/` holds both). With no opt-in, or scopes alone, nothing changes: the entry
 is byte for byte what it was, and no broker is bound locally. Every push path refuses the broker
 opt-in (the upload, `--check` and the platform build), since no plane uploads it. Without a control
-plane a local scope hands nothing off unless `SUBSTRAT_DELIVERY_HANDOFF` is `always`. Todo's
+plane a local scope hands nothing off unless `SUBSTRAT_DELIVERY_HANDOFF` is `always`. A local run binds
+the platform credential for its internal routes, which alone would make its scope supervisor an
+incomplete managed configuration that waits for a trusted kick. So serve also sets its local-serve marker
+(`SUBSTRAT_LOCAL_SERVE`, naming the dev node), and only with the broker opt-in. The supervisor reads it
+as a standalone script's evidence only with every commit handed off, no control plane configured, and
+the dev node's own tenant pinned and scope named (`localServeStandalone`); an environment a trusted kick
+recorded still wins. The marker is in the platform's `SUBSTRAT_` namespace, which no pushed bundle may
+declare and no env spec may name, and serve refuses a project that sets it. Todo's
 `test/workerd-supervised-broker/` runs both opt-ins with `serve`'s bindings, the whole packaged broker
 in its var: a write's events are handed off through the scope's supervisor and delivered by the
 supervised broker to each receiver they are owed. Whether production takes one opt-in or the two

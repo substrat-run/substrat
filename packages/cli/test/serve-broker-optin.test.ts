@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertScopesDeployable, entryVerdict, servesBrokerSupervised, supervisedBrokerDeclarationRefusal } from '../src/entry.js';
 import { assertNoSupervisedBroker } from '../src/push.js';
+import { LOCAL_SERVE_MARKER } from '@substrat-run/contracts';
 import { localConfigFor, serve } from '../src/serve.js';
 
 const dirs: string[] = [];
@@ -45,6 +46,7 @@ describe('the supervised broker opt-in (#3466)', () => {
       expect(cfg.durable_objects).toEqual({ bindings: [{ name: 'SCOPE', class_name: 'ScopeDO' }] });
       expect(cfg.migrations).toEqual([{ tag: 'v1', new_sqlite_classes: ['ScopeDO'] }]);
       expect(cfg).not.toHaveProperty('vars.SUBSTRAT_BROKER_FACET');
+      expect(cfg).not.toHaveProperty('vars.SUBSTRAT_LOCAL_SERVE');
     }
     const both = localConfigFor(project(BOTH), SECRET, {}, 'scope-facet', 'broker-facet');
     expect(both.durable_objects).toEqual({
@@ -57,13 +59,20 @@ describe('the supervised broker opt-in (#3466)', () => {
       { tag: 'v1', new_sqlite_classes: ['ScopeDO'] },
       { tag: 'substrat-local-supervised-broker', new_sqlite_classes: ['DeliveryBrokerDO'] },
     ]);
-    expect(both).toMatchObject({ vars: { SCOPE_FACET: 'scope-facet', SUBSTRAT_BROKER_FACET: 'broker-facet' }, worker_loaders: [{ binding: 'SCOPE_LOADER' }] });
+    expect(both).toMatchObject({
+      // Serve's local-serve marker beside the local credential, and no control plane.
+      vars: { SCOPE_FACET: 'scope-facet', SUBSTRAT_BROKER_FACET: 'broker-facet', SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER, PLATFORM_SECRET: SECRET },
+      worker_loaders: [{ binding: 'SCOPE_LOADER' }],
+    });
+    expect(both).not.toHaveProperty('vars.CONTROL_PLANE_URL');
   });
 
   it.each([
     ['no scope facet beside it', () => localConfigFor(project(BOTH), SECRET, {}, undefined, 'broker-facet'), /only beside supervised scopes/],
     ['an authored broker binding', () => localConfigFor(project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_DELIVERY_BROKER', class_name: 'Mine' }] } }), SECRET, {}, 's', 'b'), /Rename the binding/],
     ['an authored facet var', () => localConfigFor(project(BOTH, { vars: { SUBSTRAT_BROKER_FACET: 'mine' } }), SECRET, {}, 's', 'b'), /Rename the binding/],
+    ['an authored local-serve marker', () => localConfigFor(project(BOTH, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }), SECRET, {}, 's', 'b'), /mark of a local run/],
+    ['an authored local-serve marker, with no opt-in at all', () => localConfigFor(project(undefined, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }), SECRET), /mark of a local run/],
   ])('refuses to bind it with %s', (_name, bind, message) => {
     expect(bind).toThrow(message);
   });
@@ -83,6 +92,7 @@ describe('the supervised broker opt-in (#3466)', () => {
   it.each([
     ['the opt-in alone', () => ({ dir: project({ broker: 'supervised' }) }), /substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is not/],
     ['an authored broker binding', () => ({ dir: project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_DELIVERY_BROKER', class_name: 'Mine' }] } }) }), /Rename the binding/],
+    ['an authored local-serve marker, with no opt-in at all', () => ({ dir: project(undefined, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }) }), /mark of a local run/],
     ['a peer giving it alone, before the main project starts', () => ({ dir: project(), peers: [{ dir: project({ broker: 'supervised' }, {}, 'peer') }] }), /substrat serve refused: substrat\.entry\.broker/],
   ])('serve refuses %s before any workerd starts', async (_name, options, message) => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);

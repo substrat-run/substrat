@@ -39,7 +39,10 @@
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
 import {
+  DEV_NODE_SCOPE_ID,
+  DEV_NODE_TENANT_ID,
   environmentName,
+  LOCAL_SERVE_MARKER,
   PLATFORM_SCOPE_FACET_KEY,
   PRODUCTION_ENVIRONMENT,
   relayAnswer,
@@ -118,6 +121,11 @@ export interface ScopeSupervisorEnv {
   SWEEPER?: DurableObjectNamespace;
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
+  /**
+   * #3466: the mark of a local run of `substrat serve` with a supervised broker (contracts'
+   * `LOCAL_SERVE_MARKER_VAR`), read only by `localServeStandalone`. No upload sets it.
+   */
+  SUBSTRAT_LOCAL_SERVE?: string;
   /**
    * #3466: `on` takes a relayed message at this supervisor (`relaySigned`), verified here against the
    * router's keys and this deployment's audience, the two wire settings an upload gives the script
@@ -444,6 +452,25 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
+/**
+ * #3466: whether a supervisor that holds the platform credential is still a standalone script's,
+ * because it is a local run of `substrat serve`. Serve binds the credential for its local internal
+ * routes, so the credential alone says nothing, and a credential with no other evidence is a managed
+ * configuration, incomplete, which waits for a trusted kick. The evidence is all of: handing off on
+ * every commit, no control plane configured, serve's marker naming the dev node exactly, and this
+ * scope pinned to the dev node's tenant and named for its scope. The marker is in the platform's
+ * namespace, which no upload carries, and serve sets it only for a project that opts its broker in.
+ */
+export function localServeStandalone(env: ScopeSupervisorEnv, pinnedTenant: string | null, scopeName: string | null | undefined): boolean {
+  return (
+    env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
+    !env.CONTROL_PLANE_URL &&
+    env.SUBSTRAT_LOCAL_SERVE === LOCAL_SERVE_MARKER &&
+    pinnedTenant === DEV_NODE_TENANT_ID &&
+    scopeName === DEV_NODE_SCOPE_ID
+  );
+}
+
 export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitches {
   return {
     broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
@@ -588,9 +615,13 @@ export function defineScopeSupervisorDO(
             // off on every commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane to ask,
             // neither its origin nor the platform credential, all in the supervisor's own env, which an
             // upload sets and the facet cannot. Any part of a managed config, even an incomplete one,
-            // waits for a trusted kick.
+            // waits for a trusted kick, except the credential a local serve binds beside its own
+            // marker (`localServeStandalone`).
             const env = this.env;
-            const standalone = env.SUBSTRAT_DELIVERY_HANDOFF === 'always' && !env.CONTROL_PLANE_URL && !env.PLATFORM_SECRET;
+            const standalone =
+              env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
+              !env.CONTROL_PLANE_URL &&
+              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#read(KEY_TENANT), this.ctx.id.name));
             return standalone ? { environment: undefined } : null;
           },
           brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,

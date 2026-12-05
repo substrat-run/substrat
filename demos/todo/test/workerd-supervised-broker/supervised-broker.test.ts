@@ -11,14 +11,25 @@
  * event) and the lake receiver, which asks the control plane only the broker's supervisor can reach.
  * Nothing becomes a dead letter, and nothing else leaves the script.
  *
- * The scope supervisor holds no managed configuration, neither that address nor the platform
- * credential (the config's header says how), which the suite asks the supervisor itself.
+ * The scope supervisor runs on serve's own vars: the platform credential serve binds for its local
+ * internal routes, serve's local-serve marker, and no control plane, which the suite asks the
+ * supervisor itself. Its scope is the dev node serve provisions, where the marker is evidence of a
+ * standalone script.
  *
- * Every scope and broker is fresh: storage carries across `it`s in this pool.
+ * The one scope is the dev node, as serve's: storage carries across `it`s in this pool, so keep one.
  */
 import { env, SELF } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  DEV_NODE_SCOPE_ID,
+  DEV_NODE_TENANT_ID,
+  principalId,
+  scopeId,
+  tenantId,
+  type PrincipalId,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, ulid, type BrokerCountDay, type HandoffMarks } from '@substrat-run/kernel';
 import { BROKER_FACET_KEY, CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
@@ -44,10 +55,10 @@ for (const m of MODULES) host.registerModule(m);
 const brokerOf = (t: TenantId) =>
   e.SUBSTRAT_DELIVERY_BROKER.get(e.SUBSTRAT_DELIVERY_BROKER.idFromName(brokerName(t, 'todo'))) as unknown as BrokerStub;
 
-/** A fresh scope, provisioned through the generated app's own surface, as the platform does. */
-async function freshScope(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId }> {
-  const t = tenantId.parse(ulid());
-  const s = scopeId.parse(ulid());
+/** The dev node, provisioned through the generated app's own surface, as `substrat serve` does. */
+async function devNode(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId }> {
+  const t = tenantId.parse(DEV_NODE_TENANT_ID);
+  const s = scopeId.parse(DEV_NODE_SCOPE_ID);
   const owner = principalId.parse(ulid());
   const res = await SELF.fetch('https://todo.test/internal/provision', {
     method: 'POST',
@@ -102,7 +113,7 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
     expect(e.SUBSTRAT_BROKER_FACET.length).toBeGreaterThan(500_000);
     expect(e.SUBSTRAT_BROKER_FACET).toMatch(/\bBrokerFacet\b/);
     expect((globalThis as Record<symbol, unknown>)[Symbol.for(BROKER_FACET_KEY)]).toBeUndefined();
-    const { t, s, owner } = await freshScope();
+    const { t, s, owner } = await devNode();
     const scope = await host.getScope(owner, t, s, { verifiedEmail: 'ada@example.com' });
     await scope.invoke('todo/join', { displayName: 'Ada' });
     await host.grantSelfShapesLocal(s, owner);
@@ -129,8 +140,9 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
     );
     expect(await brokerOf(t).deadLetters()).toEqual([]);
     expect(external).toEqual([]);
-    // The scope's supervisor held no managed configuration throughout: the stub address is the broker's alone.
+    // The scope's supervisor ran on serve's vars: the local credential and serve's marker, no control
+    // plane. The stub address is the broker's alone.
     const supervisor = e.SCOPE.get(e.SCOPE.idFromName(s)) as unknown as { fixtureManagedConfig(): Promise<string[]> };
-    expect(await supervisor.fixtureManagedConfig()).toEqual([]);
+    expect(await supervisor.fixtureManagedConfig()).toEqual(['PLATFORM_SECRET', 'SUBSTRAT_LOCAL_SERVE']);
   });
 });

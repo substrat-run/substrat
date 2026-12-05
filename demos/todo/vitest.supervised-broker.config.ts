@@ -18,10 +18,10 @@
  * tells a local scope its mode, so every commit is handed off with every receiver owed. A control
  * plane's address is given to the broker's supervisor alone, test-locally (the test worker's
  * `DeliveryBrokerDO`), and the suite answers it itself, since the lake receiver asks one. The scope
- * supervisor is given neither that address nor the platform credential serve binds script-wide (the
- * test worker's `ScopeDO` drops both from its env), so it holds no managed configuration, as a
- * standalone scope does, and the suite asserts it from inside the supervisor. No release flag is
- * involved.
+ * supervisor runs on serve's own vars, unchanged: the platform credential serve binds for the local
+ * internal routes, serve's local-serve marker, and no control plane, and the suite asks the supervisor
+ * itself that it holds exactly that. Its scope is the dev node serve provisions, so the marker is its
+ * evidence of a standalone script (`localServeStandalone`). No release flag is involved.
  *
  * Everything is written to `.workerd-uploaded/supervised-broker/` (gitignored). Built output
  * (model-emit, the CLI and every package Todo imports): run their build first.
@@ -88,7 +88,7 @@ if (envSpec === undefined) {
 writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug, broker: true } }));
 writeFileSync(
   join(out, 'test-worker.ts'),
-  `// The rendered entry, the broker's control plane, and a standalone scope supervisor. Never part of an upload.
+  `// The rendered entry, the broker's control plane, and a probe on the scope supervisor. Never part of an upload.
 import { DeliveryBrokerDO as Rendered, ScopeDO as RenderedScope } from './worker.generated.js';
 
 export * from './worker.generated.js';
@@ -101,16 +101,12 @@ export class DeliveryBrokerDO extends Rendered {
   }
 }
 
-/** The rendered scope supervisor, holding no managed configuration: no control plane's address and no platform credential. */
+/** The rendered scope supervisor on serve's vars, unchanged, with a probe of what its own env holds. */
 export class ScopeDO extends RenderedScope {
-  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    const { CONTROL_PLANE_URL: _controlPlane, PLATFORM_SECRET: _credential, ...standalone } = env;
-    super(ctx, standalone as never);
-  }
-  /** Which managed values the supervisor's own env holds: the suite expects none. */
+  /** Which of the control plane's address, the platform credential and serve's marker the supervisor's env holds. */
   fixtureManagedConfig(): string[] {
     const held = (this as unknown as { env: Record<string, unknown> }).env;
-    return ['CONTROL_PLANE_URL', 'PLATFORM_SECRET'].filter((k) => held[k] !== undefined);
+    return ['CONTROL_PLANE_URL', 'PLATFORM_SECRET', 'SUBSTRAT_LOCAL_SERVE'].filter((k) => held[k] !== undefined);
   }
 }
 `,
