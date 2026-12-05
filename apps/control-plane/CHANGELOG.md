@@ -1,5 +1,41 @@
 # @substrat-run/control-plane
 
+## 0.19.45
+
+### Patch Changes
+
+- 3fcc046: adapter-cloudflare: the tenant due index keeps connections' rows apart from the tenants' (`noteConnection`, `overdueConnections`), and `defineConnectionSweepDO` takes an optional `index` to note into after every check, arm and clear. control-plane: behind `CONNECTOR_SWEEP_CHECK` (unset by default), the pass reads the index's overdue connections before walking every connection: `compare` still walks every pass, `index` walks once an hour as the fallback, and a stored connection is armed at its write.
+- 4d2d21c: Each copy-ledger write that hands copies over (a recorded copy, a confirmed move from an eligible source, a settle to eligible) logs what the directory saw of the copy selectors, and a tenant's object logs a copies handoff that none of its own selectors matches (`scopeCopySelectorSeen`).
+- f9ebf17: With a lifecycle retry owner, the tenant-record ask is the tenant's alarm's: the heal hands each unrecorded scope over instead of asking it, and the owner asks again a quarter hour on while the deployment cannot record (`LIFECYCLE_TENANT_ASK_RELOOK_MS`).
+- Updated dependencies [3fcc046]
+- Updated dependencies [6cb7bde]
+- Updated dependencies [b1b1bce]
+- Updated dependencies [4d2d21c]
+- Updated dependencies [2f55e01]
+- Updated dependencies [15dcae9]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [f9ebf17]
+- Updated dependencies [2126960]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [09c58dd]
+- Updated dependencies [c13182e]
+- Updated dependencies [1cd187c]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+- Updated dependencies [5f53598]
+- Updated dependencies [b67a57d]
+- Updated dependencies [6c8586b]
+  - @substrat-run/adapter-cloudflare@0.242.0
+  - @substrat-run/control-plane-api@0.242.0
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/vertical-host@0.242.0
+  - @substrat-run/kernel@0.242.0
+
 ## 0.19.44
 
 ### Patch Changes

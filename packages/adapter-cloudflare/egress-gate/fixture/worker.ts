@@ -5,6 +5,12 @@
  * call. The answer carries what the facet got back, what reached `forward`, and the gate's log lines.
  *
  * `forward` records the request instead of sending it: nothing here reaches a network.
+ *
+ * With `packaged: true` (#3476 M3) the gate is instead the module the platform packages
+ * (`PACKAGED_EGRESS_GATE`, control-plane-api's `PLATFORM_EGRESS_GATE_SOURCE`), loaded as its own
+ * worker beside a test-only module that defines it. workerd hands no dynamically loaded worker's
+ * entrypoint to another, so the facet's `globalOutbound` is `PackagedGate`, which loads that worker
+ * and forwards each call to its gate with the caller's props as given: the packaged bytes judge.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { CREDENTIAL_REF_HEADER } from '@substrat-run/contracts';
@@ -12,6 +18,7 @@ import { defineEgressGate, type EgressGateLine, type EgressGateProps } from '../
 
 interface Env {
   LOADER: WorkerLoader;
+  PACKAGED_EGRESS_GATE: string;
 }
 
 interface Forwarded {
@@ -60,9 +67,45 @@ export default {
 };
 `;
 
+/**
+ * The test-only module beside the packaged gate: it defines the gate from the packaged factory with
+ * the fixture's deny list, echoes an admitted call back as the answer, and keeps the log lines for
+ * its default entrypoint to read back. Nothing here is platform code.
+ */
+const packagedGateCode = (env: Env) => ({
+  compatibilityDate: '2026-07-01',
+  mainModule: 'main.js',
+  modules: { 'gate.js': env.PACKAGED_EGRESS_GATE, 'main.js': PACKAGED_MAIN },
+  env: {},
+  globalOutbound: null,
+});
+
+/** Carries a facet's call to the packaged gate of one run, the caller's props passed on unchanged. */
+export class PackagedGate extends WorkerEntrypoint<Env, { run: string; caller: EgressGateProps | null }> {
+  override async fetch(request: Request): Promise<Response> {
+    const { run, caller } = this.ctx.props;
+    const gate = this.env.LOADER.get(run, () => packagedGateCode(this.env));
+    return gate.getEntrypoint('EgressGate', caller === null ? {} : { props: caller }).fetch(request);
+  }
+}
+
+const PACKAGED_MAIN = `
+import { defineEgressGate } from './gate.js';
+const lines = [];
+export const EgressGate = defineEgressGate({
+  platformDeny: ['metadata.internal'],
+  forward: async (request) => Response.json({
+    forwarded: { method: request.method, url: request.url, credentialRef: request.headers.get(${JSON.stringify(CREDENTIAL_REF_HEADER)}), body: await request.text() },
+  }),
+  log: (line) => lines.push(line),
+});
+export default { fetch: () => Response.json(lines) };
+`;
+
 export default class Fixture extends WorkerEntrypoint<Env> {
   override async fetch(request: Request): Promise<Response> {
-    const { props, call } = (await request.json()) as { props: EgressGateProps | null; call: unknown };
+    const { props, call, packaged } = (await request.json()) as { props: EgressGateProps | null; call: unknown; packaged?: boolean };
+    if (packaged) return this.runPackaged(props, call);
     forwarded.length = 0;
     lines.length = 0;
     bodyUsed.length = 0;
@@ -77,5 +120,23 @@ export default class Fixture extends WorkerEntrypoint<Env> {
     });
     const answer = await facet.getEntrypoint().fetch('https://facet.internal/', { method: 'POST', body: JSON.stringify(call) });
     return Response.json({ facet: await answer.json(), forwarded: [...forwarded], lines: [...lines], bodyUsed: [...bodyUsed] });
+  }
+
+  private async runPackaged(props: EgressGateProps | null, call: unknown): Promise<Response> {
+    const run = `packaged-gate-${crypto.randomUUID()}`;
+    const exports = (this.ctx as unknown as { exports: { PackagedGate(options: { props: unknown }): Fetcher } }).exports;
+    const facet = this.env.LOADER.load({
+      compatibilityDate: '2026-07-01',
+      mainModule: 'facet.js',
+      modules: { 'facet.js': FACET_SOURCE },
+      env: {},
+      // The caller as a loader names it: the gate's props, or (no caller) none at all.
+      globalOutbound: exports.PackagedGate({ props: { run, caller: props } }),
+    });
+    const gateWorker = this.env.LOADER.get(run, () => packagedGateCode(this.env));
+    const answer = await facet.getEntrypoint().fetch('https://facet.internal/', { method: 'POST', body: JSON.stringify(call) });
+    const facetAnswer = await answer.json();
+    const gateLines = await (await gateWorker.getEntrypoint().fetch('https://gate.internal/lines')).json();
+    return Response.json({ facet: facetAnswer, lines: gateLines });
   }
 }

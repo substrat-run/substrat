@@ -1255,6 +1255,10 @@ export const INDEX_VALUE_EXPORTS = [
   'seatWorldWith',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
   'secondHomeRefusal',
+  // #3464: the canary's read-only preflight, behind a staff route on the control plane.
+  'secretBoxCanaryPreflight',
+  // #3464: the K-24 receipt that preflight leaves, verdicts only, the same on both adapters.
+  'secretBoxCanaryReceipt',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
   'senderDeliveryOf',
   'serveContainerPassDoor',

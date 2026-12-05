@@ -66,4 +66,34 @@ describe('the egress gate entry (#3476)', () => {
       expect(JSON.stringify(r.lines)).not.toMatch(/secret-body|acme-crm\.token|steal|latest/);
     }
   });
+
+  // #3476 M3: the module the platform packages (control-plane-api's PLATFORM_EGRESS_GATE_SOURCE), not
+  // the source: the bytes a later upload would carry admit and refuse as the source does.
+  it('the packaged gate admits a declared host unchanged and refuses the rest, as the source does', async () => {
+    const runPackaged = async (hosts: string[] | null | 'none', url: string) => {
+      const props = hosts === 'none' ? null : { ...caller, hosts };
+      const res = await SELF.fetch('https://fixture.internal/run', {
+        method: 'POST',
+        body: JSON.stringify({ packaged: true, props, call: { url, method: 'POST', body: 'secret-body', headers: { [CREDENTIAL_REF_HEADER]: REF } } }),
+      });
+      return (await res.json()) as { facet: Run['facet']; lines: Record<string, unknown>[] };
+    };
+    const admitted = await runPackaged(['api.example.com'], 'https://api.example.com/v1/items');
+    expect(admitted.facet.status).toBe(200);
+    expect(JSON.parse(admitted.facet.body)).toEqual({
+      forwarded: { method: 'POST', url: 'https://api.example.com/v1/items', credentialRef: REF, body: 'secret-body' },
+    });
+    expect(admitted.lines).toEqual([line('allowed', 'api.example.com', 'POST')]);
+    for (const [hosts, url, code] of [
+      [['api.example.com'], 'https://evil.example.net/steal', 'undeclared'],
+      [null, 'http://metadata.internal./latest', 'platform-denied'],
+      ['none', 'https://api.example.com/', 'no-caller'],
+    ] as const) {
+      const r = await runPackaged(hosts as string[] | null | 'none', url);
+      expect(r.facet.status).toBe(403);
+      expect(JSON.parse(r.facet.body)).toMatchObject({ status: 403, code });
+      expect(r.facet.body).not.toContain('forwarded');
+      expect(r.lines.map((l) => l.verdict)).toEqual([code]);
+    }
+  });
 });

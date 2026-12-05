@@ -6232,6 +6232,19 @@ export default {
       return c.json(result.row);
     });
 
+    // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on
+    // this directory: whether the canary is there and opens, and if not, whether the oldest sealed secret
+    // opens. Seeds nothing in any mode, and answers no secret, only whether each opened. Its one write
+    // is the K-24 access receipt (K-24 accepted). Staff only, as the cut-over preflight beside it.
+    app.get('/api/secret-box/canary/preflight', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      // The host's own verb: its box and mode are the ones every seal is guarded with, and the receipt
+      // carries verdicts only, since it opens sealed material for a person.
+      return c.json(await hostFor(c.env).admin.secretBoxCanaryPreflight(actor));
+    });
+
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and
     // the reach its edge-health read uses (#1705 PR 3), not one each.
     const apiHost = hostFor(env);
