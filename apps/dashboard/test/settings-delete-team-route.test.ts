@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { orgId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, orgId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -59,7 +59,7 @@ beforeEach(async () => {
   shared.host = host;
   shared.scopesOpened.length = 0;
   for (const module of MODULES) host.registerModule(module);
-  await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+  await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
   planeFetch = vi.fn(async () => new Response('unavailable', { status: 503 }));
   env = {
     SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret',
@@ -80,7 +80,7 @@ async function team(sub: string, name: string) {
   const org = orgId.parse(ulid());
   await host.admin.createOrg(staff, { id: org, tenantId: tenant, slug: 'team', name });
   await (await host.getScope(owner, tenant, dashScope)).invoke('dashboard/init-team', { orgId: org, ownerEmail: `${sub}@test.invalid` });
-  await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: sub, principal: owner, tenantId: tenant, scopeId: dashScope });
+  await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal: owner, tenantId: tenant, scopeId: dashScope });
   return { tenant, dashScope, owner };
 }
 
@@ -106,7 +106,7 @@ describe('Settings delete on the team path (#2170)', () => {
   it('refuses a non-owner before platform effects, even with the correct name', async () => {
     const t = await team('owner', 'Team A');
     const member = principalId.parse(ulid());
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'member', principal: member, tenantId: t.tenant, scopeId: t.dashScope });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'member', principal: member, tenantId: t.tenant, scopeId: t.dashScope });
     await host.admin.grant(staff, { principalId: member, permission: 'dashboard:read' as never, node: { tenantId: t.tenant, scopeId: null }, grantedBy: t.owner });
     const res = await deleteTeam(t.tenant, 'Team A', 'member');
     expect(res.status, await res.clone().text()).toBe(403);

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -47,7 +47,7 @@ it('keeps an open app Previews tab on its path team after another tab switches t
     for (const module of MODULES) host.registerModule(module);
     const staff = platformActorId.parse(ulid());
     const sub = 'sub-owner';
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
 
     const teams = [tenantId.parse(ulid()), tenantId.parse(ulid())] as const;
     const apps = [scopeId.parse(ulid()), scopeId.parse(ulid())] as const;
@@ -56,7 +56,7 @@ it('keeps an open app Previews tab on its path team after another tab switches t
       const dashboardScope = scopeId.parse(ulid());
       const principal = principalId.parse(ulid());
       const node = await provisionDashboard(host, { tenantId: team, scopeId: dashboardScope, owner: principal, slug: `team-${i}`, name: `Team ${i}` });
-      await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: sub, principal, tenantId: team, scopeId: dashboardScope });
+      await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal, tenantId: team, scopeId: dashboardScope });
       const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
       await dash.invoke('dashboard/provision-app', { appScopeId: apps[i]!, verticalSlug: 'acme/widgets', name: `App ${i}` });
       if (i === 0) await dash.invoke('dashboard/provision-app', { appScopeId: otherApp, verticalSlug: 'acme/widgets', name: 'Other app' });

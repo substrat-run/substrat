@@ -147,6 +147,8 @@ export {
   TENANT_DUE_INDEX_NAME,
   TENANT_DUE_INDEX_OVERDUE_MS,
   TENANT_DUE_INDEX_PAGE,
+  type ConnectionDueOverdue,
+  type ConnectionDueOverduePage,
   type TenantDueIndexDo,
   type TenantDueLag,
   type TenantDueNote,
