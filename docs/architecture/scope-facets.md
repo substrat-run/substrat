@@ -239,7 +239,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   browser client resumes only once the live route maps something it can send (a query parameter)
   onto the header, and `@substrat-run/elements` sends it on reconnect.
 - **Envelope checks in the supervisor.** The supervisor forwards calls as the scope object takes
-  them. One path is checked at the supervisor, `switched` and off by default (#3466): a message
+  them. Two paths are checked at the supervisor, each `switched` and off by default (#3466). One is a message
   another app's broker relays here through the router (K-74). With `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`
   set to `on`, the relay door does not believe what the platform entry verified, since the script's
   isolate still runs the app's code: it hands the router's two wire headers and the exact body
@@ -259,8 +259,25 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   1 one, says the router does not sign version 2 for this deployment yet, so it is refused for now
   (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
-  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them. Every other
-  path, the control plane's calls included, is still forwarded unchecked.
+  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them.
+
+  The other is a peer call: one app's call to an operation of another's in the same tenant, which
+  the router signs for the target scope with the caller it took from its dispatch
+  (`/internal/vertical-invoke`). With `SUBSTRAT_SUPERVISOR_SIGNED_PEER` set to `on`, the peer door
+  hands the same proof on beside the call (`verticalInvokeLocal`'s `signedPeer`, a trailing argument
+  of the scope's `invoke` that the scope itself never reads). Before the call reaches the facet, the
+  supervisor verifies it with the same keys, audience and nonce store (`admitSignedPeer`). It admits
+  only a version 2 envelope the router signed, naming exactly its pinned tenant, its app, its own
+  scope and production, with the body's caller the signed one, and the call the script made (tenant,
+  scope, caller, operation, idempotency key) the signed call. The caller may arrive in the spelling
+  this app's `peers` declare (`peerCallerAt`). The facet then runs the signed body's operation and
+  input, whatever input the script passed, and is never handed the proof. A refusal is the invoke's
+  failure envelope, so its code crosses the hop. A call signed for another instance, or made other
+  than signed, is `forbidden`. One with no signature or only a version 1 one, one the platform
+  signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
+  `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
+  scope served as an object, which ignores the proof. Every other path, the control plane's calls
+  included, is still forwarded unchecked.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

@@ -93,8 +93,9 @@ export const FacetSweeperDO = defineScopeSweeperDO<FixtureEnv>({
 });
 
 /**
- * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`): the switch
- * on, the router's public key and its own audience, as an upload would give the script. Its broker
+ * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`), and checks
+ * a peer call's envelope there before its facet runs it: both switches on, the router's public key
+ * and its own audience, as an upload would give the script. Its broker
  * records what it is handed, so the suite sees exactly what an admitted relay delivered. The key pair
  * is minted by the suite's config for each run; nothing here is a key.
  */
@@ -116,6 +117,7 @@ export class SignedRelayScopeDO extends PlatformScopeDO {
       ...env,
       FACET_BROKER: env.SIGNED_RELAY_BROKER,
       SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PEER: 'on',
       SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
       SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
     } as FixtureEnv);

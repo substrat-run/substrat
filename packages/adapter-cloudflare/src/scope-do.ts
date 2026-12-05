@@ -3837,6 +3837,13 @@ function scopeClass(
        * so the reply carries `delegation.honoured` and the coordinator refuses a success without it.
        */
       delegation?: ScopeDelegation,
+      /**
+       * #3466: the peer door's proof of a router-signed peer call (`SignedRelayProof`), passed on
+       * only while `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on. A scope's supervisor verifies it before
+       * the call reaches its facet (`admitSignedPeer`) and never hands it on; the scope itself never
+       * reads it.
+       */
+      _signedPeer?: unknown,
     ): Promise<{
       result: unknown;
       platformRequests: number;

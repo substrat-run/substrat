@@ -15,6 +15,16 @@
  *     broker retries (a rollout out of order, the router not signing version 2 yet), never settles;
  *   - off by default, and a scope whose tenant no platform call has pinned refuses for now.
  *
+ * And a peer call's envelope, checked at the supervisor before the facet runs it (the same scope,
+ * its peer switch on), signed as the router signs one (`invokeVertical`):
+ *   - exactly its own tenant, app, scope and production, from the signed caller, is admitted once,
+ *     and the facet runs the signed body's operation and input, whatever input the script passed;
+ *   - another tenant, scope or environment, a caller or a call (operation, caller, idempotency key)
+ *     other than the signed one, and a replay are refused, `forbidden`, each for its own reason;
+ *   - no signature, a version 1 one, one the platform signed, and an unpinned scope are refused for
+ *     now, `unavailable`;
+ *   - with the switch off, a peer call runs as it always did, whatever proof it carries.
+ *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
 import { env } from 'cloudflare:test';
@@ -32,9 +42,10 @@ import {
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { importWireSigningKey, signWireEnvelope, wireVerificationKeys, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
 import { brokerName, ulid } from '@substrat-run/kernel';
-import { admitSignedRelay } from '../src/supervisor-identity.js';
+import type { CloudflareScopeHost } from '../src/host.js';
+import { admitSignedPeer, admitSignedRelay, SIGNED_PEER_PATH, type PeerCallAsked } from '../src/supervisor-identity.js';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
-import { PLATFORM_ROLES } from './fixture/platform-module.js';
+import { PEER_APP, PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
 const e = env as unknown as SignedRelayEnv;
@@ -80,11 +91,11 @@ async function relayTo(t: string, s: string, change: Signing = {}): Promise<{ pr
 }
 
 /** A provisioned scope whose tenant the platform's own call has pinned: its first invoke. */
-async function pinnedScope(): Promise<{ t: TenantId; s: ScopeId }> {
+async function pinnedScope(on: CloudflareScopeHost = host): Promise<{ t: TenantId; s: ScopeId }> {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
-  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
-  await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
+  await on.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  await (await on.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
   return { t, s };
 }
 
@@ -178,5 +189,159 @@ describe('admitSignedRelay (#3466)', () => {
     const { proof, envelope } = await relayTo(t, s);
     expect(await admit(proof, null)).toEqual({ ok: true, envelope });
     expect(claimed).toHaveLength(1);
+  });
+});
+
+/** `/internal/vertical-invoke`'s body, as the router writes it for a peer call. */
+interface PeerBody {
+  caller: { vertical: string; scope: string; tenantSlug?: string };
+  tenantId: string;
+  scopeId: string;
+  operation: string;
+  input?: unknown;
+  idempotencyKey?: string;
+  onBehalf?: { token: string };
+}
+
+interface PeerSigning extends Omit<Signing, 'body'> {
+  readonly iss?: 'router' | 'platform';
+  /** What the body says, where it should differ from what is signed. */
+  readonly body?: (body: PeerBody) => PeerBody;
+}
+
+/** A peer call from `PEER_APP` to scope `s` of tenant `t` adding one bin, signed as the router signs one. */
+async function peerCallTo(t: string, s: string, change: PeerSigning = {}): Promise<{ proof: SignedRelayProof; call: PeerBody; binId: string }> {
+  const callerScope = scopeId.parse(ulid());
+  const signed = { tenantId: change.tenantId ?? t, scopeId: change.scopeId ?? s, vertical: change.vertical ?? PLATFORM_APP };
+  const binId = ulid();
+  const call: PeerBody = {
+    caller: { vertical: PEER_APP, scope: callerScope },
+    tenantId: signed.tenantId,
+    scopeId: signed.scopeId,
+    operation: 'bins/add',
+    input: { binId },
+  };
+  const body = JSON.stringify(change.body ? change.body(call) : call);
+  const v = change.v ?? 2;
+  const iss = change.iss ?? 'router';
+  const issued = await signWireEnvelope(await importWireSigningKey(change.privateKey ?? e.SIGNED_RELAY_ROUTER_PRIVATE), {
+    v,
+    iss,
+    kind: 'call',
+    aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
+    tenantId: signed.tenantId,
+    scopeId: signed.scopeId,
+    // A platform-signed call names no app: the control plane's own peer call.
+    ...(iss === 'router' ? { vertical: signed.vertical } : {}),
+    ...(v === 2 ? (iss === 'router' ? { callerApp: PEER_APP, callerScope, actor: 'app' as const } : { actor: 'platform' as const }) : {}),
+    method: 'POST',
+    target: SIGNED_PEER_PATH,
+    body,
+  });
+  return { proof: { envelope: issued.header, signature: issued.signature, body }, call, binId };
+}
+
+/** The call as the peer door hands it to the host: the body's caller, tenant, scope, operation and input. */
+const peerInvoke = (on: CloudflareScopeHost, call: PeerBody, proof?: SignedRelayProof, input: unknown = call.input) =>
+  on.verticalInvokeLocal({ ...call.caller, scope: scopeId.parse(call.caller.scope) }, tenantId.parse(call.tenantId), scopeId.parse(call.scopeId), call.operation, input, undefined, proof);
+
+const binExists = async (on: CloudflareScopeHost, t: TenantId, s: ScopeId, binId: string) =>
+  ((await (await on.getScope(owner, t, s)).invoke('bins/exists', { binId })) as { exists: boolean }).exists;
+
+const NOT_SIGNED_HERE = /a peer call refused: it was not signed for this scope/;
+const FOR_NOW = /a peer call refused for now/;
+
+describe('the supervisor checks a peer call’s signed identity (#3466)', () => {
+  it('admits exactly its own call once, and the facet runs the signed operation and input', async () => {
+    const { t, s } = await pinnedScope();
+    const { proof, call, binId } = await peerCallTo(t, s);
+    // The script hands on another input than the router signed: the signed one is what runs.
+    expect(await peerInvoke(host, call, proof, { binId: 'what-the-script-said' })).toEqual({ binId });
+    expect(await binExists(host, t, s, binId)).toBe(true);
+    expect(await binExists(host, t, s, 'what-the-script-said')).toBe(false);
+    // The same proof again is a replay, spent in the supervisor's own store.
+    await expect(() => peerInvoke(host, call, proof)).rejects.toThrow(NOT_SIGNED_HERE);
+  });
+
+  it('refuses a call signed for another instance or caller, or made other than signed, and runs none of them', async () => {
+    const { t, s } = await pinnedScope();
+    const refused: { proof: SignedRelayProof; call: PeerBody; binId: string }[] = [
+      await peerCallTo(t, s, { tenantId: tenantId.parse(ulid()) }),
+      await peerCallTo(t, s, { scopeId: scopeId.parse(ulid()) }),
+      await peerCallTo(t, s, { body: (b) => ({ ...b, caller: { ...b.caller, scope: scopeId.parse(ulid()) } }) }),
+    ];
+    for (const { proof, call } of refused) {
+      // The script makes the call against this scope, whatever the router signed.
+      await expect(() => peerInvoke(host, { ...call, tenantId: t, scopeId: s }, proof)).rejects.toThrow(NOT_SIGNED_HERE);
+    }
+    // Signed as it should be, then made as another operation by the script.
+    const made = await peerCallTo(t, s);
+    await expect(() => peerInvoke(host, { ...made.call, operation: 'bins/exists' }, made.proof)).rejects.toThrow(NOT_SIGNED_HERE);
+    for (const { binId } of [...refused, made]) expect(await binExists(host, t, s, binId)).toBe(false);
+  });
+
+  it('refuses for now a call with no signature, a version 1 one or one the platform signed, and on an unpinned scope', async () => {
+    const { t, s } = await pinnedScope();
+    const unsigned = await peerCallTo(t, s);
+    const v1 = await peerCallTo(t, s, { v: 1 });
+    const platform = await peerCallTo(t, s, { iss: 'platform' });
+    await expect(() => peerInvoke(host, unsigned.call)).rejects.toThrow(/no version 2 router signature/);
+    await expect(() => peerInvoke(host, v1.call, v1.proof)).rejects.toThrow(/no version 2 router signature/);
+    await expect(() => peerInvoke(host, platform.call, platform.proof)).rejects.toThrow(/one the platform signed/);
+    const fresh = scopeId.parse(ulid());
+    await host.provisionScopeLocal({ tenantId: t, scopeId: fresh, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    const early = await peerCallTo(t, fresh);
+    await expect(() => peerInvoke(host, early.call, early.proof)).rejects.toThrow(/refused for now: no tenant is pinned/);
+    for (const { binId } of [unsigned, v1, platform]) expect(await binExists(host, t, s, binId)).toBe(false);
+  });
+
+  it('with the switch off, runs a peer call as before, whatever proof it carries', async () => {
+    // `PlatformScopeDO`: the same supervised scope and modules, no switch.
+    const unswitched = platformHost(e.PLATFORM_SCOPE);
+    const { t, s } = await pinnedScope(unswitched);
+    const plain = await peerCallTo(t, s);
+    expect(await peerInvoke(unswitched, plain.call)).toEqual({ binId: plain.binId });
+    // A proof signed for another tenant, which a supervisor with the switch on would refuse.
+    const elsewhere = await peerCallTo(t, s, { tenantId: tenantId.parse(ulid()) });
+    expect(await peerInvoke(unswitched, { ...elsewhere.call, tenantId: t }, elsewhere.proof)).toEqual({ binId: elsewhere.binId });
+  });
+});
+
+describe('admitSignedPeer (#3466)', () => {
+  it('names each refusal, and spends no nonce on any refusal it can see first', async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const keys = await wireVerificationKeys({ router: e.SIGNED_RELAY_ROUTER_PUBLIC });
+    const claimed: string[] = [];
+    const nonces: WireNonceCache = { claim: (nonce) => (claimed.includes(nonce) ? false : (claimed.push(nonce), true)) };
+    const now = () => Math.floor(Date.now() / 1000);
+    const askedOf = (call: PeerBody): PeerCallAsked => ({ tenantId: t, scopeId: s, caller: call.caller, operation: call.operation, idempotencyKey: call.idempotencyKey });
+    const admit = (proof: SignedRelayProof | null, asked: PeerCallAsked, environment: string | null = null) =>
+      admitSignedPeer({ proof, keys, audience: SIGNED_RELAY_AUDIENCE, serves: { tenantId: t, app: PLATFORM_APP, scopeId: s, environment }, nonces, nowSeconds: now(), clockSeconds: now, asked });
+    const reasonOf = async (change: PeerSigning, ask: (call: PeerBody) => PeerCallAsked = askedOf, environment: string | null = null) => {
+      const { proof, call } = await peerCallTo(t, s, change);
+      return admit(proof, ask(call), environment);
+    };
+
+    expect(await admit(null, askedOf((await peerCallTo(t, s)).call))).toEqual({ ok: false, reason: 'missing' });
+    expect(await reasonOf({ v: 1 })).toEqual({ ok: false, reason: 'version' });
+    expect(await reasonOf({ iss: 'platform' })).toEqual({ ok: false, reason: 'issuer' });
+    expect(await reasonOf({}, askedOf, 'staging')).toEqual({ ok: false, reason: 'environment' });
+    expect(await reasonOf({ tenantId: tenantId.parse(ulid()) })).toEqual({ ok: false, reason: 'tenant' });
+    expect(await reasonOf({ scopeId: scopeId.parse(ulid()) })).toEqual({ ok: false, reason: 'scope' });
+    expect(await reasonOf({ body: (b) => ({ ...b, caller: { ...b.caller, vertical: 'someone-else' } }) })).toEqual({ ok: false, reason: 'caller' });
+    expect(await reasonOf({}, (call) => ({ ...askedOf(call), caller: { ...call.caller, scope: scopeId.parse(ulid()) } }))).toEqual({ ok: false, reason: 'call' });
+    expect(await reasonOf({}, (call) => ({ ...askedOf(call), operation: 'bins/exists' }))).toEqual({ ok: false, reason: 'call' });
+    expect(await reasonOf({}, (call) => ({ ...askedOf(call), idempotencyKey: 'not-signed' }))).toEqual({ ok: false, reason: 'call' });
+    expect(await reasonOf({}, (call) => ({ ...askedOf(call), tenantId: tenantId.parse(ulid()) }))).toEqual({ ok: false, reason: 'call' });
+    expect(await reasonOf({ body: (b) => ({ ...b, operation: '' }) })).toEqual({ ok: false, reason: 'body' });
+    expect(await reasonOf({ body: (b) => ({ ...b, scopeId: scopeId.parse(ulid()) }) })).toEqual({ ok: false, reason: 'body' });
+    expect(await reasonOf({ body: (b) => ({ ...b, onBehalf: { token: 'a-person' } }) })).toEqual({ ok: false, reason: 'caller' });
+    expect(claimed).toEqual([]);
+
+    const { proof, call, binId } = await peerCallTo(t, s);
+    expect(await admit(proof, askedOf(call))).toEqual({ ok: true, call: { operation: 'bins/add', input: { binId }, caller: call.caller } });
+    expect(claimed).toHaveLength(1);
+    expect(await admit(proof, askedOf(call))).toEqual({ ok: false, reason: 'unverified', wire: 'replay' });
   });
 });

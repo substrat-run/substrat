@@ -38,7 +38,15 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { environmentName, PLATFORM_SCOPE_FACET_KEY, relayAnswer, supervisorSignedRelayOn, type RelayAnswer } from '@substrat-run/contracts';
+import {
+  environmentName,
+  PLATFORM_SCOPE_FACET_KEY,
+  relayAnswer,
+  substratError,
+  supervisorSignedRelayOn,
+  toWireFailure,
+  type RelayAnswer,
+} from '@substrat-run/contracts';
 import type { WireNonceCache } from '@substrat-run/contracts/wire-signing';
 import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type WireNonceClaim } from '@substrat-run/kernel';
 import {
@@ -70,7 +78,7 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
-import { admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
+import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -117,6 +125,12 @@ export interface ScopeSupervisorEnv {
    * (`SUBSTRAT_WIRE_ROUTER_KEYS`, `SUBSTRAT_WIRE_AUDIENCE`). Anything else, and every relay is refused.
    */
   SUBSTRAT_SUPERVISOR_SIGNED_RELAY?: string;
+  /**
+   * #3466: `on` admits a peer call into the facet only once this supervisor has verified the router's
+   * envelope of it, with the same two wire settings (`admitSignedPeer`). Anything else, and a peer
+   * call is forwarded as it was before the switch existed.
+   */
+  SUBSTRAT_SUPERVISOR_SIGNED_PEER?: string;
   SUBSTRAT_WIRE_ROUTER_KEYS?: string;
   SUBSTRAT_WIRE_AUDIENCE?: string;
 }
@@ -203,6 +217,14 @@ const KEY_TENANT = 'tenant';
  * agree, the scope keeps an isolate of its own object.
  */
 const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3 };
+
+/**
+ * Where a forwarded `invoke` names what a peer call's check reads (`ScopeDO.invoke`'s positions):
+ * the operation and input the facet runs, the tenant and scope, the call's options (its idempotency
+ * key), the calling app (`verticalCaller`), and the door's proof (`signedPeer`), which the facet is
+ * never handed.
+ */
+const INVOKE_ARG = { operation: 0, input: 1, tenantId: 3, scopeId: 4, invokeOptions: 9, verticalCaller: 12, signedPeer: 16 } as const;
 const KEY_WANT_AT = 'want_at';
 
 /** An event id as the outbox mints it (a ULID): what a resume header may name. */
@@ -600,6 +622,11 @@ export function defineScopeSupervisorDO(
     async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      if (method === 'invoke') {
+        const checked = await this.#signedPeer(args);
+        if ('refused' in checked) return checked.refused;
+        args = checked.args;
+      }
       this.#inflight += 1;
       let reply: SupervisedReply | undefined;
       try {
@@ -644,6 +671,69 @@ export function defineScopeSupervisorDO(
         }
         await this.#catchUp();
       }
+    }
+
+    // -- a peer call, signed ----------------------------------------------------------------
+
+    /**
+     * #3466 (broker RFC §6.2): with `SUBSTRAT_SUPERVISOR_SIGNED_PEER` on, a forwarded `invoke` that
+     * names a calling app reaches the facet only once this supervisor has verified, itself, the
+     * router's envelope the peer door handed on (`admitSignedPeer`): its pinned tenant, its app, its
+     * own scope, production, the signed caller, and the call the script made equal to the signed one.
+     * The facet then runs the signed body's operation and input, and never sees the proof. Any other
+     * call, and every call with the switch off, passes as before.
+     *
+     * A refusal comes back as the invoke's failure envelope, so its code survives the hop: a call
+     * signed for another instance, or not as the script made it, is `forbidden`; one with no
+     * signature, a version 1 one or one the platform signed rather than the router (the control
+     * plane's own peer call), and a scope whose tenant no platform call has pinned, are `unavailable`
+     * for now: a rollout out of order, which nothing about the call could correct.
+     */
+    async #signedPeer(args: unknown[]): Promise<{ readonly args: unknown[] } | { readonly refused: unknown }> {
+      if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PEER) || args[INVOKE_ARG.verticalCaller] == null) {
+        return { args };
+      }
+      const failure = (code: 'forbidden' | 'unavailable', message: string) => ({
+        refused: { result: null, platformRequests: 0, failure: toWireFailure(substratError(code, message)) },
+      });
+      const tenantId = this.#read(KEY_TENANT);
+      const scopeId = this.ctx.id.name;
+      if (tenantId === null || !scopeId) {
+        return failure('unavailable', 'scope supervisor: a peer call refused for now: no tenant is pinned for this scope yet');
+      }
+      const options = args[INVOKE_ARG.invokeOptions];
+      const now = () => Math.floor(Date.now() / 1000);
+      const verdict = await admitSignedPeer({
+        proof: args[INVOKE_ARG.signedPeer],
+        keys: await supervisorRouterKeys(this.env.SUBSTRAT_WIRE_ROUTER_KEYS),
+        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
+        // Production's: the router makes peer calls between primary installs only.
+        serves: { tenantId, app: this.#app(), scopeId, environment: null },
+        nonces: this.#nonces(),
+        nowSeconds: now(),
+        clockSeconds: now,
+        asked: {
+          tenantId: args[INVOKE_ARG.tenantId],
+          scopeId: args[INVOKE_ARG.scopeId],
+          caller: args[INVOKE_ARG.verticalCaller],
+          operation: args[INVOKE_ARG.operation],
+          idempotencyKey: options !== null && typeof options === 'object' ? (options as { idempotencyKey?: unknown }).idempotencyKey : undefined,
+        },
+      });
+      if (!verdict.ok) {
+        if (verdict.reason === 'missing' || verdict.reason === 'version') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        }
+        if (verdict.reason === 'issuer') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: one the platform signed is not verified at the supervisor yet');
+        }
+        console.warn(JSON.stringify({ supervisor: 'signed-peer-refused', reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
+        return failure('forbidden', 'scope supervisor: a peer call refused: it was not signed for this scope');
+      }
+      const next = args.slice(0, INVOKE_ARG.signedPeer);
+      next[INVOKE_ARG.operation] = verdict.call.operation;
+      next[INVOKE_ARG.input] = verdict.call.input;
+      return { args: next };
     }
 
     // -- a relayed message, signed -----------------------------------------------------------
