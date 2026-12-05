@@ -473,7 +473,7 @@ export function localContainerPasses(options: {
 
 async function doorRequestOf(input: string, init: ConnectorRequestInit | undefined): Promise<PassDoorRequest> {
   const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
-  const raw = await sizedBodyOf(init?.body);
+  const raw = await sizedBodyOf(init?.body, headers['content-length']);
   const sized = isSizedByteStream(raw) ? raw : undefined;
   if (sized && headers['content-length'] === undefined) headers['content-length'] = String(sized.length);
   return {
@@ -516,11 +516,16 @@ function responseOf(reply: PassDoorReply): ConnectorResponse {
  * The body a pass's `fetch` handed the in-process door, with a plain stream made sized again. The
  * pass SDK sends through `fetchLikeOf`, as a pass does hosted, which turns a `SizedByteStream` into
  * the plain stream a runtime `fetch` takes, its length in `content-length` off workerd and on the
- * wire alone on it. In process there is no wire, so the stream is read whole: the door then sees
- * the body and the length it would have been sent.
+ * wire alone on it. Given a `content-length`, the stream goes on as it is, sized by it, so a large
+ * file streams to the door and the door's own length checks see it before any byte is read; the
+ * stream `knownLengthInit` built already errors on a count that does not match. Without one (on
+ * workerd, where there is no wire in process to carry it), the stream is read whole, so the door
+ * sees the body and the length it would have been sent.
  */
-async function sizedBodyOf(body: unknown): Promise<ConnectorRequestInit['body']> {
+async function sizedBodyOf(body: unknown, contentLength: string | undefined): Promise<ConnectorRequestInit['body']> {
   if (typeof (body as { getReader?: unknown } | null | undefined)?.getReader !== 'function') return body as ConnectorRequestInit['body'];
+  const length = contentLength === undefined || contentLength.trim() === '' ? NaN : Number(contentLength);
+  if (Number.isSafeInteger(length) && length >= 0) return { stream: body as ByteStream, length };
   const reader = (body as ByteStream).getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
