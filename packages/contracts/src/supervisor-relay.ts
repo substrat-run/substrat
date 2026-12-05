@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
+import { eventType } from './events.js';
+import { receiverDelivery } from './manifest.js';
 
 // The broker relay's hosted transport under Track B (#3491, rfc/broker-and-tenant-isolation.md §6):
 // how a delivery broker's pass, run by the platform supervisor that owns the broker's alarm,
@@ -53,3 +55,28 @@ export type SupervisorRelayProps = z.infer<typeof supervisorRelayProps>;
  */
 export const supervisorRelaySender = z.object({ tenantId, scopeId }).strict();
 export type SupervisorRelaySender = z.infer<typeof supervisorRelaySender>;
+
+/**
+ * What a sending broker asks the router over the same binding (K-74, the relay's `subscribers`): which
+ * apps of its tenant subscribe to one event type from the calling app. The calling app is the binding's
+ * `props`, and the tenant and scope are the supervisor's `sender`, held to the directory as for `relay`.
+ */
+export const relaySubscribersQuery = z.object({ type: eventType }).strict();
+export type RelaySubscribersQuery = z.infer<typeof relaySubscribersQuery>;
+
+/**
+ * One app that subscribes, as the router answers it. `delivery` is the receiver policy its running
+ * version declares for this import (`importDelivery` on its pushed manifest), absent when it declares
+ * none: the platform's policy then applies. `unreadable` marks an install whose running version's
+ * manifest could not be read: it is answered as a subscriber under the platform's policy rather than
+ * left out, because leaving out an app that does subscribe loses its events with no trace, where
+ * including one that does not costs one refused hop (#1705's rule).
+ */
+export const relaySubscriber = z
+  .object({
+    app: verticalSlug,
+    delivery: receiverDelivery.optional(),
+    unreadable: z.literal(true).optional(),
+  })
+  .strict();
+export type RelaySubscriber = z.infer<typeof relaySubscriber>;

@@ -1,0 +1,136 @@
+import {
+  ENVIRONMENT_SCRIPT_JOIN_SQL,
+  isPrimaryScopeRow,
+  samePeerVertical,
+  SCRIPT_SERVING_VERSION_SQL,
+} from '@substrat-run/kernel';
+import { importDeliveryOfManifestJson, importsOfManifestJson, type RelaySubscriber } from '@substrat-run/contracts';
+import type { PeerCallerState } from './peer-call-target.js';
+
+/**
+ * The directory's answer to a sending broker's `subscribers` (K-74, rfc/broker-and-tenant-isolation.md
+ * §4.3: "the sending broker knows the subscribing apps from the installation"): which apps of the
+ * caller's tenant run a version that imports `type` from the caller's app, and the receiver policy
+ * each of those versions declares for the import.
+ *
+ * The edge is the running version's `registry.imports` row, the same declaration the cross-vertical
+ * sweep narrows on (#1705, `importsOfManifestJson`). The policy is its `importDelivery` row, which
+ * the push keeps OUTSIDE the registry so a change of retries moves no permission digest
+ * (`importDeliveryOfManifestJson`). A version pushed before that field declares none, and the
+ * platform's policy applies, which is what it had.
+ *
+ * The caller is held to the same rule a peer call's caller is (#1706, gates 3 and 4): its scope
+ * record names the app it claims, in this tenant, and it is a live primary install of a live tenant.
+ * A named environment's scope is not admitted: the relay refuses it as an install (D-83), so it is
+ * answered `not-primary` here as a preview is. Only a caller in state `ok` is answered with
+ * subscribers.
+ *
+ * Which installs count: every live primary scope of the tenant whose app is not the caller's, on the
+ * version its script runs (the serving version where it has one, its bound version otherwise, the
+ * peer read's join). An app installed twice is one subscriber: the relay's own forward resolves the
+ * instance by the peer rule, and refuses one it cannot pick. A running version whose manifest cannot
+ * be read is answered `unreadable`, as a subscriber, never left out (#1705's rule: excluding a
+ * subscriber wrongly loses its events with no trace, including one wrongly costs a refused hop).
+ *
+ * Two SQL reads, and only two JSON paths of each manifest leave SQLite.
+ */
+export interface RelaySubscribersRow {
+  caller: { state: PeerCallerState; status: string | null };
+  subscribers: RelaySubscriber[];
+}
+
+/** The method the router reads it through: `ControlPlaneDO.relaySubscribers`. */
+export interface RelaySubscribersReader {
+  relaySubscribers(tenantId: string, callerScopeId: string, callerVertical: string, type: string): RelaySubscribersRow | Promise<RelaySubscribersRow>;
+}
+
+export function readRelaySubscribers(
+  sql: SqlStorage,
+  tenantId: string,
+  callerScopeId: string,
+  callerVertical: string,
+  type: string,
+): RelaySubscribersRow {
+  const caller = sql
+    .exec(
+      `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, t.status AS tenant_status, t.slug AS tenant_slug
+         FROM scopes s LEFT JOIN tenants t ON t.tenant_id = s.tenant_id
+        WHERE s.scope_id = ?`,
+      callerScopeId,
+    )
+    .toArray()[0] as
+    | { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; tenant_status: string | null; tenant_slug: string | null }
+    | undefined;
+  const slug = caller?.tenant_id === tenantId ? caller.tenant_slug : null;
+  const state: PeerCallerState =
+    !caller || caller.tenant_id !== tenantId || !samePeerVertical(caller.vertical, callerVertical, slug)
+      ? 'unknown'
+      : !isPrimaryScopeRow(caller)
+        ? 'not-primary'
+        : caller.status !== 'active' || caller.tenant_status !== 'active'
+          ? 'inactive'
+          : 'ok';
+  const status = caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status;
+  if (state !== 'ok' || !caller?.vertical) return { caller: { state, status }, subscribers: [] };
+  const producer = caller.vertical;
+
+  const installs = sql
+    .exec(
+      `SELECT r.scope_id, r.vertical, r.kind, r.forked_from,
+              r.manifest IS NOT NULL AS has_manifest,
+              json_valid(r.manifest) AS manifest_valid,
+              -- \`->\` answers JSON text for any value, and is asked only of a manifest that parses, so
+              -- one malformed stored manifest is that install's unreadable answer, not a failed read.
+              CASE WHEN json_valid(r.manifest) THEN r.manifest -> '$.registry.imports' END AS imports_json,
+              CASE WHEN json_valid(r.manifest) THEN r.manifest -> '$.importDelivery' END AS delivery_json
+         FROM (SELECT s.scope_id, s.vertical, s.kind, s.forked_from,
+                      -- The version the scope's script runs, as the peer read decides it.
+                      CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
+                           THEN sv.manifest_json ELSE vv.manifest_json END AS manifest
+                 FROM scopes s
+                 LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+                 LEFT JOIN verticals vr ON vr.slug = s.vertical
+                 LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+                 ${ENVIRONMENT_SCRIPT_JOIN_SQL}
+                WHERE s.tenant_id = ? AND s.status = 'active' AND s.vertical IS NOT NULL AND s.vertical <> ?) r
+        ORDER BY r.vertical, r.scope_id`,
+      tenantId,
+      producer,
+    )
+    .toArray() as unknown as Array<{
+      scope_id: string; vertical: string; kind: string | null; forked_from: string | null;
+      imports_json: string | null; delivery_json: string | null; manifest_valid: number | null; has_manifest: number;
+    }>;
+
+  const byApp = new Map<string, RelaySubscriber>();
+  for (const s of installs) {
+    if (!isPrimaryScopeRow(s) || byApp.has(s.vertical)) continue;
+    // Rebuilt from the two extracted paths, so the readers' three answers apply unchanged. A stored
+    // manifest that is not JSON extracts nothing, so it is read as unreadable here, not as "none".
+    const stored =
+      Number(s.has_manifest) === 1 && Number(s.manifest_valid) !== 1
+        ? '{'
+        : JSON.stringify({
+            ...(s.imports_json === null ? {} : { registry: { imports: JSON.parse(s.imports_json) as unknown } }),
+            ...(s.delivery_json === null ? {} : { importDelivery: JSON.parse(s.delivery_json) as unknown }),
+          });
+    const imports = importsOfManifestJson(stored);
+    if (imports.kind === 'unreadable') {
+      byApp.set(s.vertical, { app: s.vertical, unreadable: true });
+      continue;
+    }
+    if (imports.kind === 'none') continue;
+    // The consumer names the producer as its manifest declares it; the producer is the caller's
+    // registered app, in either spelling a pinned install allows (#2252).
+    const names = (from: string) => samePeerVertical(producer, from, slug);
+    if (!imports.rows.some((r) => r.type === type && names(r.from))) continue;
+    const delivery = importDeliveryOfManifestJson(stored);
+    if (delivery.kind === 'unreadable') {
+      byApp.set(s.vertical, { app: s.vertical, unreadable: true });
+      continue;
+    }
+    const declared = delivery.kind === 'declared' ? delivery.rows.find((r) => r.type === type && names(r.from)) : undefined;
+    byApp.set(s.vertical, { app: s.vertical, ...(declared ? { delivery: declared.delivery } : {}) });
+  }
+  return { caller: { state, status }, subscribers: [...byApp.values()] };
+}
