@@ -353,6 +353,14 @@ export interface BrokerSubscriptionSpec {
   /** The receiver's name, unique per broker. A1's single receiver is `'default'`. */
   name: string;
   policy?: DeliveryPolicyInput;
+  /**
+   * K-74: only events of these types are owed to it — a subscription that carries one type, so a
+   * message it never carries can hold none of its lanes and fill none of its dead letters. Unset:
+   * every message, as before. An empty list: none. An intent is never owed to it, whatever its type.
+   * Applied wherever the store owes a message (a handoff, and a reopen's backfill), within the
+   * receivers the handoff's mode names. Only the pure host's relay edges set it.
+   */
+  eventTypes?: readonly string[];
 }
 
 export interface BrokerStoreOptions {
@@ -590,6 +598,8 @@ export const TTL_PASSED = 'time to live passed';
  */
 export class BrokerStore {
   private readonly policies: ReadonlyMap<string, DeliveryPolicy>;
+  /** K-74: the subscriptions that carry only some event types (`eventTypes`), and those types. */
+  private readonly eventTypes: ReadonlyMap<string, ReadonlySet<string>>;
   private readonly receivers: string;
   private readonly timing: BrokerTiming;
   private readonly random: () => number;
@@ -603,6 +613,7 @@ export class BrokerStore {
     opts: BrokerStoreOptions,
   ) {
     this.policies = new Map(opts.subscriptions.map((s) => [s.name, resolvePolicy(s.policy)]));
+    this.eventTypes = new Map(opts.subscriptions.flatMap((s) => (s.eventTypes ? [[s.name, new Set(s.eventTypes)] as const] : [])));
     if (this.policies.size !== opts.subscriptions.length) throw new Error('BrokerStore: two subscriptions share a name');
     this.receivers = JSON.stringify([...this.policies.keys()]);
     this.timing = { ...BROKER_TIMING, ...opts.timing };
@@ -616,20 +627,25 @@ export class BrokerStore {
       const now = (opts.now ?? Date.now)();
       sql.transaction(() => {
         this.pruneHeld(now);
-        const held = sql.all<{ id: string; kind: BrokerMessageKind; ordering_key: string | null; received_at: number; handoff_mode: string | null }>(
-          `SELECT id, kind, ordering_key, received_at, handoff_mode FROM broker_messages m
+        const held = sql.all<{ id: string; kind: BrokerMessageKind; type: string; ordering_key: string | null; received_at: number; handoff_mode: string | null }>(
+          `SELECT id, kind, type, ordering_key, received_at, handoff_mode FROM broker_messages m
             WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)`,
         );
         // A5: only the receivers its handoff's mode named, so a message held in shadow never reaches a real one.
-        for (const m of held) this.owe(m.id, m.ordering_key, m.received_at, receiversFor(m.handoff_mode, m.kind));
+        for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.received_at, receiversFor(m.handoff_mode, m.kind));
       });
     }
   }
 
-  /** The deliveries a new message is owed: one per receiver (of `only`, when given), due at `at`. */
-  private owe(id: string, key: string | null, at: number, only?: readonly string[]): void {
+  /**
+   * The deliveries a new message is owed: one per receiver (of `only`, when given), due at `at`. A
+   * receiver that carries only some event types (`eventTypes`) is owed only an event of one of them.
+   */
+  private owe(id: string, kind: BrokerMessageKind, type: string, key: string | null, at: number, only?: readonly string[]): void {
     for (const [receiver, policy] of this.policies) {
       if (only && !only.includes(receiver)) continue;
+      const types = this.eventTypes.get(receiver);
+      if (types && (kind !== 'event' || !types.has(type))) continue;
       this.sql.run(
         `INSERT OR IGNORE INTO broker_deliveries (message_id, receiver, lane, state, next_at) VALUES (?, ?, ?, 'pending', ?)`,
         id,
@@ -663,7 +679,7 @@ export class BrokerStore {
             typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
             m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
           );
-          this.owe(m.id, m.key ?? null, now, receiversFor(mode, m.kind));
+          this.owe(m.id, m.kind, m.type, m.key ?? null, now, receiversFor(mode, m.kind));
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
         }
         this.sql.run(
