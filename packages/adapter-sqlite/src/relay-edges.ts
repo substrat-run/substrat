@@ -24,6 +24,11 @@
  *   out); reopened with one dropped, what it owed that edge would stay pending. So it is refused.
  * - The relay's hop view (`relayHops`) does not list an edge's app. Its state is the store's:
  *   `queue()` and `deadLetters()`, under the edge's subscription name.
+ * - Eligibility is judged before the prune as well (`InProcessDeliveryBroker`'s pass): a tenant the
+ *   app does not subscribe in settles, one whose answer is unknown is held (not sent, not expired)
+ *   until it is known, and an edge's lanes are per (tenant, key), so neither stops another tenant's
+ *   key. Whether the producer exports the event is still read per message, here: an `unexported` one
+ *   past its time to live goes to dead letter first and stops its own tenant's key until discarded.
  *
  * Not the hosted path: a Durable Object broker is given no edges, and nothing here is read there.
  */
