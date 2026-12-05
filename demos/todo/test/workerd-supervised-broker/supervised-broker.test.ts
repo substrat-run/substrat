@@ -9,7 +9,10 @@
  * its supervisor to the supervised broker of its (tenant, app), and that broker, running the packaged
  * module, delivers each to every receiver it is owed: the recorder, the live receiver (a no-op for an
  * event) and the lake receiver, which asks the control plane only the broker's supervisor can reach.
- * Nothing becomes a dead letter.
+ * Nothing becomes a dead letter, and nothing else leaves the script.
+ *
+ * The scope supervisor holds no managed configuration, neither that address nor the platform
+ * credential (the config's header says how), which the suite asks the supervisor itself.
  *
  * Every scope and broker is fresh: storage carries across `it`s in this pool.
  */
@@ -73,13 +76,18 @@ async function counts(t: TenantId): Promise<Record<string, Record<string, number
 
 /** What the broker's supervisor asked the control plane, with the platform's secret it sent. */
 const asks: { secret: string | null; body: { tenantId: string; scopeId: string; lake?: boolean } }[] = [];
+/** Every other request anything in the script sent out: the suite expects none. */
+const external: string[] = [];
 
 describe('Todo with a supervised broker beside its supervised scopes (#3466)', () => {
   beforeAll(() => {
     const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.origin !== CONTROL_PLANE) return realFetch(input, init);
+      if (url.origin !== CONTROL_PLANE) {
+        external.push(url.href);
+        return realFetch(input, init);
+      }
       asks.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body: JSON.parse(String(init?.body)) as (typeof asks)[number]['body'] });
       // A control plane that does not hold this scope's lake for the broker: the event stays the drain's.
       return Response.json({});
@@ -120,5 +128,9 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
       })),
     );
     expect(await brokerOf(t).deadLetters()).toEqual([]);
+    expect(external).toEqual([]);
+    // The scope's supervisor held no managed configuration throughout: the stub address is the broker's alone.
+    const supervisor = e.SCOPE.get(e.SCOPE.idFromName(s)) as unknown as { fixtureManagedConfig(): Promise<string[]> };
+    expect(await supervisor.fixtureManagedConfig()).toEqual([]);
   });
 });

@@ -12,10 +12,16 @@
  * supervisor and its loader, and the broker's supervisor bound as `SUBSTRAT_DELIVERY_BROKER` with its
  * local migration, its facet the actual packaged broker (`bundleBrokerFacet` over Todo, about 1 MB)
  * in the `SUBSTRAT_BROKER_FACET` var, as `serve` passes it. Nothing stands in for it, and no Text
- * module is published: the fallback to one is `test/workerd-broker/`'s to test. Two additions make
- * a local run deliver: `SUBSTRAT_DELIVERY_HANDOFF=always`, since there is no control plane to tell a
- * scope its mode, and a control plane's address for the broker alone, which the suite answers
- * itself.
+ * module is published: the fallback to one is `test/workerd-broker/`'s to test.
+ *
+ * The runtime mode, exactly: `SUBSTRAT_DELIVERY_HANDOFF=always` script-wide, since no control plane
+ * tells a local scope its mode, so every commit is handed off with every receiver owed. A control
+ * plane's address is given to the broker's supervisor alone, test-locally (the test worker's
+ * `DeliveryBrokerDO`), and the suite answers it itself, since the lake receiver asks one. The scope
+ * supervisor is given neither that address nor the platform credential serve binds script-wide (the
+ * test worker's `ScopeDO` drops both from its env), so it holds no managed configuration, as a
+ * standalone scope does, and the suite asserts it from inside the supervisor. No release flag is
+ * involved.
  *
  * Everything is written to `.workerd-uploaded/supervised-broker/` (gitignored). Built output
  * (model-emit, the CLI and every package Todo imports): run their build first.
@@ -82,8 +88,8 @@ if (envSpec === undefined) {
 writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug, broker: true } }));
 writeFileSync(
   join(out, 'test-worker.ts'),
-  `// The rendered entry, and the broker's control plane. Never part of an upload.
-import { DeliveryBrokerDO as Rendered } from './worker.generated.js';
+  `// The rendered entry, the broker's control plane, and a standalone scope supervisor. Never part of an upload.
+import { DeliveryBrokerDO as Rendered, ScopeDO as RenderedScope } from './worker.generated.js';
 
 export * from './worker.generated.js';
 export { default } from './worker.generated.js';
@@ -92,6 +98,19 @@ export { default } from './worker.generated.js';
 export class DeliveryBrokerDO extends Rendered {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, { ...env, CONTROL_PLANE_URL: 'https://control-plane.todo-broker.test' } as never);
+  }
+}
+
+/** The rendered scope supervisor, holding no managed configuration: no control plane's address and no platform credential. */
+export class ScopeDO extends RenderedScope {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    const { CONTROL_PLANE_URL: _controlPlane, PLATFORM_SECRET: _credential, ...standalone } = env;
+    super(ctx, standalone as never);
+  }
+  /** Which managed values the supervisor's own env holds: the suite expects none. */
+  fixtureManagedConfig(): string[] {
+    const held = (this as unknown as { env: Record<string, unknown> }).env;
+    return ['CONTROL_PLANE_URL', 'PLATFORM_SECRET'].filter((k) => held[k] !== undefined);
   }
 }
 `,
