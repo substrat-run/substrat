@@ -329,19 +329,23 @@ are [images](#answering-with-a-picture).
 The last is what a write does that its method cannot say. Each tool carries hints a client
 reads to decide whether to ask before running it, and they come from the method: a `GET` is
 read-only, a `DELETE` is destructive, a `PUT` or `DELETE` can be repeated. A `POST` that
-cancels, empties or archives something therefore reads as harmless, and a client runs it
+cancels, empties or archives something therefore reads as harmless, and a client may run it
 without asking. Say what it does:
 
 ```ts
 'todo/archive-list': {
   summary: 'File a list away',
   http: { method: 'POST', path: '/lists/{listId}/archive' },
-  mcp: { destructive: true, idempotent: true },   // ask first; a second call changes nothing more
+  mcp: { destructive: true, idempotent: true },   // destructive; a second call changes nothing more
 }
 ```
 
+A hint is all the server can say. `destructive: true` marks the tool as destructive, and the
+client decides whether that means asking first: MCP mandates no confirmation, so a client may
+still run it without one.
+
 Both describe a write, so a `GET` declares neither, and `destructive: false` on a `DELETE` is
-refused: it would take away the confirmation the method earns. Read-only is the method's
+refused: it would take away the hint the method earns. Read-only is the method's
 alone, so no declaration can make a write look like a read. `defineOperations` refuses these
 when the module loads, and `defineEngineRoutes` when a vertical binds an engine's operation to
 a method.

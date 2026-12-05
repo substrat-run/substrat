@@ -686,11 +686,13 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    * - `destructive` and `idempotent` — what a write does that its method cannot say. The tool's
    *   hints are derived from the method (a `GET` reads, a `DELETE` destroys, a `PUT` or `DELETE`
    *   can be repeated), so a `POST` that retracts, clears or archives reads as harmless, and a
-   *   client then runs it without asking. `destructive: true` makes it ask; `idempotent` says
-   *   whether calling it again with the same input changes anything more. Both describe a write:
-   *   a `GET` is read-only and declares neither. `destructive: false` on a `DELETE` is refused,
-   *   since it would take away the caution the method gives. Whether a tool is read-only is the
-   *   method's alone, so no declaration can make a write look like a read.
+   *   client may then run it without asking. `destructive: true` marks the tool as destructive;
+   *   whether that means a confirmation is the client's decision, since MCP mandates no
+   *   interaction for a hint. `idempotent` says whether calling it again with the same input
+   *   changes anything more. Both describe a write: a `GET` is read-only and declares neither.
+   *   `destructive: false` on a `DELETE` is refused, since it would take away the hint the method
+   *   gives. Whether a tool is read-only is the method's alone, so no declaration can make a write
+   *   look like a read.
    */
   readonly mcp?:
     | false
@@ -1557,10 +1559,12 @@ function assertJoinTakesNoAddress(operations: Record<string, unknown>): void {
 /**
  * A declared MCP hint describes a write, and never makes one look safer than its method says.
  *
- * A client asks before it runs a tool hinted destructive, and runs one hinted read-only without
- * asking. So `destructive` or `idempotent` on a `GET` is refused (a read is read-only, and the
- * protocol gives both hints meaning only beside a write), and so is `destructive: false` on a
- * `DELETE`, which would take away the confirmation the method earns. The other direction is the
+ * A client decides from the hints whether to ask before it runs a tool: one hinted destructive is
+ * the kind it may confirm first, one hinted read-only the kind it may run without asking. MCP
+ * mandates neither, so the hints are all the server can say. So `destructive` or `idempotent` on
+ * a `GET` is refused (a read is read-only, and the protocol gives both hints meaning only beside a
+ * write), and so is `destructive: false` on a `DELETE`, which would take away the hint the method
+ * earns. The other direction is the
  * reason the hints exist: a `POST` that retracts or archives says `destructive: true`.
  */
 function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
@@ -1585,7 +1589,7 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
     }
     if (method === 'DELETE' && mcp.destructive === false) {
       throw new Error(
-        `model: '${name}' is served as DELETE and declares \`mcp.destructive: false\`, which would let a client ` +
+        `model: '${name}' is served as DELETE and declares \`mcp.destructive: false\`, which would tell a client it may ` +
           'run it without asking; drop it, or serve the operation with another method if it removes nothing',
       );
     }

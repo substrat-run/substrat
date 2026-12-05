@@ -125,7 +125,7 @@ describe('the tool list is derived, not declared', () => {
   it('adds what a write declares, and nothing that would make it look safer than its method', () => {
     const hints = (method: 'GET' | 'POST' | 'DELETE', mcp: object) =>
       mcpToolsOf({ 'todo/op': { http: { method, path: '/op' }, mcp } })[0]?.annotations;
-    // A POST that archives asks first, and saying it again changes nothing.
+    // A POST that archives is marked destructive, and saying it again changes nothing.
     expect(hints('POST', { destructive: true, idempotent: true })).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: true });
     // What `defineOperations` refuses changes nothing here either: a GET stays a read, a DELETE destructive.
     expect(hints('GET', { destructive: true, idempotent: false })).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
