@@ -39,13 +39,16 @@ export {
 } from './route-read-model.js';
 export {
   PEER_READ_EVIDENCE_BOUND_MS,
+  PEER_REVOCATION_ESTIMATE_MS,
   peerComparisonsIn,
   peerReadEvidence,
   renderPeerReadEvidence,
   type PeerMismatchRun,
   type PeerReadEvidence,
   type PeerReadGap,
+  type PeerRevocation,
 } from './peer-read-evidence.js';
+import type { RelaySubscribersReader, RelaySubscribersRow } from './relay-subscribers.js';
 
 /**
  * Hostname → route target, for the router worker (K-26).
@@ -541,6 +544,20 @@ function peerCallRead(
 }
 
 /**
+ * A sending broker's `subscribers`, read from the directory (K-74, `ControlPlaneDO.relaySubscribers`).
+ * Always the directory: unlike a peer call's answer, nothing publishes it to the routing read model.
+ * The stub is made per call, as `createPeerCallResolver`'s is.
+ */
+export function createRelaySubscribersReader(
+  controlPlane: DurableObjectNamespace,
+): (tenantId: string, callerScopeId: string, callerVertical: string, type: string) => Promise<RelaySubscribersRow> {
+  return async (tenantId, callerScopeId, callerVertical, type) => {
+    const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as RelaySubscribersReader;
+    return cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
+  };
+}
+
+/**
  * The refusal a named environment earns when the target app has no environment of its name (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
  * its place. Names the way to give the call a pair.
@@ -625,3 +642,5 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     environment,
   };
 }
+
+export type { RelaySubscribersRow } from './relay-subscribers.js';

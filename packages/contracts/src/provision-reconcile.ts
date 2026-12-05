@@ -144,6 +144,17 @@ export const reconcileParityReading = z.object({
        * `until` (the scope rows are read as they stand), or past a `truncated` read's cap.
        */
       settledBy: byPath.extend({ before: count }),
+      /**
+       * #3540: the installs with a receipt the batched pass wrote for this version in the window, by
+       * why it wrote it, judged from the row before each on the install: no version named
+       * (`first`), this version already named so only its retirements or bound shapes were behind
+       * (`followUp`), or another version named (`behind`) — the one kind `PROVISION_RECONCILE_WAKE_ONLY`
+       * leaves to the wake. A kill switch applied in between cleared the receipt, so the next is a
+       * first. `unjudged`: a switch whose outcome never landed, or a receipt past the reading's
+       * lookup cap. An install with several counts once, under the first of `behind`, `unjudged`,
+       * `followUp`, `first` that any of them is. Omitted by older control planes.
+       */
+      passReceiptKinds: z.object({ first: count, followUp: count, behind: count, unjudged: count }).optional(),
     }),
   ),
   /** Installs whose running version the directory cannot name. */

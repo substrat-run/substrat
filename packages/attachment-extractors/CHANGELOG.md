@@ -1,5 +1,18 @@
 # @substrat-run/attachment-extractors
 
+## 0.2.101
+
+### Patch Changes
+
+- 63d0bfc: The HTML extractor crosses a run of dashes inside a comment in one scan instead of one search per dash: a 16 MiB dashed comment no longer costs seconds of CPU.
+  - @substrat-run/kernel@0.240.0
+
+## 0.2.100
+
+### Patch Changes
+
+- @substrat-run/kernel@0.239.0
+
 ## 0.2.99
 
 ### Patch Changes

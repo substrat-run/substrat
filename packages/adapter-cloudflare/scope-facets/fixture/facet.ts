@@ -1,7 +1,8 @@
 /**
  * The facet's code: the scope class in facet mode over the fixture app, bundled by the suite's
- * config into ONE text module the supervisor loads inert. The two probes are the fixture's, never a
- * vertical's: `probe` reports what the facet's isolate can reach, `hold` keeps a call in flight.
+ * config into ONE text module the supervisor loads inert. The probes are the fixture's, never a
+ * vertical's: `probe` reports what the facet's isolate can reach, `hold` keeps a call in flight,
+ * `facetAdmits` asks the facet's own door what it runs.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet } from '../../src/scope-do.js';
@@ -63,6 +64,25 @@ export class ScopeFacet extends Base {
   /** From now on, every reply claims `tenant`: what a hostile bundle could do to its supervisor. */
   async claimTenant(tenant: string): Promise<void> {
     await this.ctx.storage.put('fixture:claimed-tenant', tenant);
+  }
+
+  /**
+   * #3466: what the scope class's own facet door (not this fixture's override) admits, asked from
+   * inside the facet, so a test sees the facet's check apart from the supervisor's. Each call's
+   * error, or null when it ran. The inner call takes the wake it asked for with it, so a scope this
+   * runs in is not one whose wake a test reads.
+   */
+  async facetAdmits(calls: [string, unknown[]][]): Promise<{ method: string; error: string | null }[]> {
+    const out: { method: string; error: string | null }[] = [];
+    for (const [method, args] of calls) {
+      try {
+        await inherited.supervisedCall.call(this, method, args);
+        out.push({ method, error: null });
+      } catch (err) {
+        out.push({ method, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return out;
   }
 
   async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
