@@ -102,14 +102,19 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
 
     // Handed off through the scope's supervisor, to the broker of its (tenant, app).
     expect((await until(() => brokerOf(t).marks(t, s), (m) => m.event !== undefined)).event).toEqual(expect.any(String));
-    // Each event is delivered to the recorder, the live receiver and the lake, and to none of them twice.
+    // Each event the broker received (its intake count, under no receiver) is delivered once to the
+    // recorder, the live receiver and the lake, with no other outcome anywhere.
     const delivered = await until(
       () => counts(t),
-      (c) => (c.lake?.delivered ?? 0) > 0 && c.lake?.delivered === c.shadow?.delivered && c.live?.delivered === c.shadow?.delivered,
+      (c) => {
+        const n = c['']?.received ?? 0;
+        return n > 0 && ['shadow', 'live', 'lake'].every((r) => c[r]?.delivered === n);
+      },
     );
-    expect(Object.values(delivered).flatMap((byOutcome) => Object.keys(byOutcome))).toEqual(['delivered', 'delivered', 'delivered']);
+    const n = delivered['']!.received!;
+    expect(delivered).toEqual({ '': { received: n }, shadow: { delivered: n }, live: { delivered: n }, lake: { delivered: n } });
     expect(asks.filter((a) => a.body.tenantId === t)).toEqual(
-      Array.from({ length: delivered.lake!.delivered! }, () => ({
+      Array.from({ length: n }, () => ({
         secret: e.PLATFORM_SECRET,
         body: expect.objectContaining({ tenantId: t, scopeId: s, lake: true }),
       })),
