@@ -5,6 +5,20 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
+# holding ~12 runners in a saturated queue. Only that case shares a group. Every other run
+# gets a group of its own, keyed on the run id and attempt, and nothing else is ever in
+# that group to cancel it or be cancelled by it:
+#   * a push to main, and so deploy-test, which runs only there;
+#   * the release PR (changeset-release/main, "Version packages"), the last gate before
+#     a publish;
+#   * a re-run (run_attempt > 1), which checks one exact head on purpose.
+# A cancelled run still runs the `test` aggregate below (`if: always()`), which fails on
+# the replaced commit. That is deliberate: a cancelled run must never read as a pass.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main' }}
+
 # Five jobs, one verdict. `checks` builds everything and runs every lint and the
 # typecheck — the lints import built output from all over the workspace, so their
 # build stays whole. `test-shard` runs the test suites in three parallel slices, each

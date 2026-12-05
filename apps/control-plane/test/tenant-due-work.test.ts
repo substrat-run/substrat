@@ -814,6 +814,90 @@ describe('K-69 tenant due work', () => {
       ]));
     });
 
+    /**
+     * The tenants' objects as the pass reaches them, seeing `bindings`. Each handoff's alarm is put off,
+     * so the test pool's default switches never run it and the test fires it itself.
+     */
+    function liveOwners(bindings: object) {
+      const work = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+      return {
+        idFromName: (name: string) => name,
+        get: (name: string) => ({
+          ensure: (tenant: string, items: TenantDueItem[]) => runInDurableObject(work.get(work.idFromName(name)), async (_instance, state) => {
+            const check = await new TenantDueWorkDO(state, { ...env, ...bindings } as never).ensure(tenant, items);
+            await state.storage.setAlarm(Date.now() + 60_000);
+            return check;
+          }),
+        }),
+      };
+    }
+    const ring = (tenant: string, bindings: object) => runInDurableObject(ownerOf(tenant), (_instance, state) =>
+      new TenantDueWorkDO(state, { ...env, ...bindings } as never).alarm());
+    const wiring = { PLATFORM_SECRET: 'test-secret' };
+
+    it("hands a named tenant's copy, eligible before the selector, to its alarm, and sweeps it once the alarm had its chance", async () => {
+      const first = await provision(false);
+      const second = await provision(false);
+      const foreign = await provision(false);
+      const { wipes, DISPATCH } = wipeRecorder();
+      // Moved before any selector was set: the directory handed nothing over.
+      expect((await moveAway({ ...wiring, DISPATCH }, [first, second, foreign])).size).toBe(0);
+      const bindings = { ...wiring, DISPATCH, SCOPE_COPY_OWNER_TENANTS: `${first.t} ${second.t}` };
+
+      // The pass hands both named tenants' copies over and leaves them to the alarms; the rest it sweeps.
+      await pass({ ...bindings, TENANT_DUE_WORK: liveOwners(bindings) });
+      expect(await sourceState(first)).toBe('eligible');
+      expect(await sourceState(second)).toBe('eligible');
+      expect(await sourceState(foreign)).toBe('done');
+
+      await ring(first.t, bindings);
+      expect(await sourceState(first)).toBe('done');
+
+      // The second alarm never ran: the next pass finds its row held, and settles the copy as the fallback.
+      await pass({ ...bindings, TENANT_DUE_WORK: liveOwners(bindings) });
+      expect(await sourceState(second)).toBe('done');
+      expect(wipes.filter((w) => w.scopeId === first.s || w.scopeId === second.s)).toEqual([
+        { ref: 'copy-source', scopeId: first.s }, { ref: 'copy-source', scopeId: second.s },
+      ]);
+
+      // The index keeps one entry a day per source and tenant: its latest verdict, and how many there were.
+      const kept = await receipts([first.t, second.t, foreign.t]);
+      const of = (t: string, source: string, verdict: string, times: number) => expect.objectContaining({ source, tenantId: t, verdict, times });
+      expect(kept).toEqual(expect.arrayContaining([
+        of(first.t, 'copy-pass-handoff', 'started', 1), of(first.t, 'copy-handoff', 'started', 1), of(first.t, 'copy-alarm', 'done', 1),
+        of(second.t, 'copy-pass-handoff', 'held', 2), of(second.t, 'copy-handoff', 'held', 2), of(second.t, 'copy-pass', 'done', 1),
+      ]));
+      expect(kept).toHaveLength(6);
+    });
+
+    it('hands only the probed scope over, and sweeps its sibling in the same pass', async () => {
+      const selected = await provision(false);
+      const s = scopeId.parse(ulid());
+      await selected.h.provisionScope(actor, { tenantId: selected.t, scopeId: s });
+      await selected.h.admin.activateScope(actor, selected.t, s);
+      const sibling = { ...selected, s };
+      const { DISPATCH } = wipeRecorder();
+      expect((await moveAway({ ...wiring, DISPATCH }, [selected, sibling])).size).toBe(0);
+      const bindings = { ...wiring, DISPATCH, SCOPE_COPY_OWNER_PROBE: `${selected.t}:${selected.s}` };
+
+      await pass({ ...bindings, TENANT_DUE_WORK: liveOwners(bindings) });
+      expect(await sourceState(selected)).toBe('eligible');
+      expect(await sourceState(sibling)).toBe('done');
+      expect(await runInDurableObject(ownerOf(selected.t), async (_instance, state) =>
+        [...(await state.storage.list({ prefix: 'row:' })).values()])).toEqual([
+        expect.objectContaining({ kind: 'copies', unit: `scope:${selected.s}` }),
+      ]);
+
+      await ring(selected.t, bindings);
+      expect(await sourceState(selected)).toBe('done');
+      expect(await receipts([selected.t])).toEqual(expect.arrayContaining([
+        expect.objectContaining({ source: 'copy-pass-handoff', verdict: 'started' }),
+        expect.objectContaining({ source: 'copy-handoff', verdict: 'started' }),
+        expect.objectContaining({ source: 'copy-alarm', verdict: 'done' }),
+      ]));
+      expect(await receipts([selected.t])).toHaveLength(3);
+    });
+
     /** The JSON lines logged under `key` while `run` ran. */
     async function linesOf<T>(key: string, run: () => Promise<T>): Promise<Record<string, unknown>[]> {
       const log = vi.spyOn(console, 'log');
