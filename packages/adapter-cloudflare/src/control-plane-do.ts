@@ -1,4 +1,4 @@
-import { scopeCopyOwnedByTenant, scopeCopyProbeOf, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -2042,6 +2042,15 @@ export class ControlPlaneDO extends DurableObject {
 
   private async handOverScopeCopy(tenantId: string, scopeId: string, dueAt: number): Promise<void> {
     const env = this.env as ScopeCopyOwnerEnv;
+    // #3540: while a copy selector names this tenant, one line per copy-ledger write that hands copies
+    // over (a recorded copy, a confirmed move from an eligible source, a settle to eligible: the only
+    // callers of this method) saying what this instance saw. Workers Logs stamps it with the script version; an instance still on an earlier
+    // version sees no selector and writes none, so its absence is the trace a lost handoff leaves.
+    const seen = scopeCopySelectorSeen(env, tenantId, scopeId);
+    if (seen.names) {
+      console.log(JSON.stringify({ scopeCopyHandoff: seen.via, tenantId, scopeId, probe: seen.probe, named: seen.named,
+        dueAt: new Date(dueAt).toISOString() }));
+    }
     if (scopeCopyOwnedByTenant(env, tenantId)) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
       return;
