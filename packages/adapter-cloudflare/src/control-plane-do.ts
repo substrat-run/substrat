@@ -1022,6 +1022,10 @@ export interface LifecycleTargetRow {
    * receipt was written), or null when there is no receipt or it was written before this was kept.
    */
   receipt_deployment: string | null;
+  /** #2016: whether that deployment answered that it holds a record of the scope's tenant (1), did not (0), or null with no receipt. */
+  tenant_recorded: number | null;
+  /** #2016: when the scope was last asked for that record, or null when never. */
+  asked_at: string | null;
 }
 
 /**
@@ -8191,6 +8195,8 @@ export class ControlPlaneDO extends DurableObject {
     /** #2016: only the served scopes whose deployment has not answered that it holds a record of
      *  the scope's tenant, whatever their kind, least recently asked first. */
     unrecorded?: boolean;
+    /** K-69 (#3540): with `unrecorded`, only the scopes never asked or last asked at or before this instant. */
+    askedBefore?: string;
     limit?: number;
   }): LifecycleTargetRow[] {
     const where = [
@@ -8225,6 +8231,10 @@ export class ControlPlaneDO extends DurableObject {
       params.push(...driftParams);
     }
     if (filter.unrecorded) where.push('COALESCE(r.tenant_recorded, 0) <> 1');
+    if (filter.askedBefore !== undefined) {
+      where.push('(a.asked_at IS NULL OR a.asked_at <= ?)');
+      params.push(filter.askedBefore);
+    }
     // #3119: the heal leaves out a scope backing off from the receipt it still wants, at the
     // deployment it still has. A transition's own delivery (scopeId, tenantId) never waits.
     if (filter.drift || filter.unrecorded) {
@@ -8248,7 +8258,8 @@ export class ControlPlaneDO extends DurableObject {
       .exec(
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
-                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment
+                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
+                r.tenant_recorded, a.asked_at
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical
