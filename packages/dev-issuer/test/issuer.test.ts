@@ -362,8 +362,11 @@ describe('an MCP client signs in with no setup', () => {
     expect(decodeJwt(refreshed.access_token).aud).toBe(RESOURCE);
   });
 
-  it('refuses a registration naming a redirect /authorize would refuse', async () => {
-    const refused = await register({ redirect_uris: ['https://elsewhere.example/cb'] });
+  it.each([
+    ['a redirect /authorize would refuse', 'https://elsewhere.example/cb'],
+    ['a loopback redirect with a fragment (RFC 6749 §3.1.2)', `${REDIRECT}#frag`],
+  ])('refuses a registration naming %s', async (_label, uri) => {
+    const refused = await register({ redirect_uris: [uri] });
     expect(refused.status).toBe(400);
     expect(((await refused.json()) as { error: string }).error).toBe('invalid_redirect_uri');
   });
@@ -378,7 +381,7 @@ describe('an MCP client signs in with no setup', () => {
     const error = location.searchParams.get('error');
     if (error) return { error };
     const code = location.searchParams.get('code') ?? '';
-    return (await (await token({ grant_type: 'authorization_code', code, client_id: 'c', redirect_uri: REDIRECT, ...(asked ? { resource: asked } : {}) })).json()) as {
+    return (await (await token({ grant_type: 'authorization_code', code, client_id: 'c', redirect_uri: REDIRECT, ...(asked !== undefined ? { resource: asked } : {}) })).json()) as {
       error?: string;
       access_token?: string;
       refresh_token?: string;
@@ -390,6 +393,8 @@ describe('an MCP client signs in with no setup', () => {
     ['a resource that is not an absolute URI', 'api/mcp', undefined],
     ['a resource with a fragment', `${RESOURCE}#x`, undefined],
     ['a token request naming another resource than the code', RESOURCE, OTHER],
+    // Present but empty is not an omission: it does not fall back to the code's resource.
+    ['an empty resource at the token request', RESOURCE, ''],
   ])('refuses %s as invalid_target', async (_label, resource, asked) => {
     expect((await redeemFor(resource, asked)).error).toBe('invalid_target');
   });
@@ -397,8 +402,10 @@ describe('an MCP client signs in with no setup', () => {
   it('takes a resource named at the token request alone, and holds a refresh to it', async () => {
     const issued = await redeemFor(undefined, RESOURCE);
     expect(decodeJwt(issued.access_token ?? '').aud).toBe(RESOURCE);
-    const refresh = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token ?? '', client_id: 'c', resource: OTHER });
-    expect(((await refresh.json()) as { error: string }).error).toBe('invalid_target');
+    for (const resource of [OTHER, '']) {
+      const refresh = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token ?? '', client_id: 'c', resource });
+      expect(((await refresh.json()) as { error: string }).error).toBe('invalid_target');
+    }
   });
 });
 

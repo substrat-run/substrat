@@ -133,10 +133,11 @@ function resourceAllowed(value: string): boolean {
 /**
  * The resource a token is for: the one a code or refresh token is bound to, else the one the token
  * request names (RFC 8707 lets a client name it at either step). `false` when the request names one
- * that is not a resource indicator, or another than the bound one.
+ * that is not a resource indicator (an empty `resource=` included, as `/authorize` refuses it), or
+ * another than the bound one. Only an absent parameter falls back to the bound resource.
  */
-function resourceOf(bound: string | undefined, requested: string): string | undefined | false {
-  if (!requested) return bound;
+function resourceOf(bound: string | undefined, requested: string | undefined): string | undefined | false {
+  if (requested === undefined) return bound;
   if (!resourceAllowed(requested) || (bound !== undefined && requested !== bound)) return false;
   return requested;
 }
@@ -281,9 +282,10 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     if (!Array.isArray(uris) || uris.length === 0 || !uris.every((u): u is string => typeof u === 'string')) {
       return fail('invalid_redirect_uri', 'redirect_uris must be a non-empty list of URIs');
     }
-    const refused = uris.find((u) => !redirectAllowed(u, extraRedirects));
+    // RFC 6749 §3.1.2 (which RFC 7591 §2 applies to registration): no fragment.
+    const refused = uris.find((u) => !redirectAllowed(u, extraRedirects) || u.includes('#'));
     if (refused !== undefined) {
-      return fail('invalid_redirect_uri', `the dev issuer accepts loopback redirect URIs only, not ${refused}`);
+      return fail('invalid_redirect_uri', `the dev issuer accepts loopback redirect URIs without a fragment only, not ${refused}`);
     }
     return c.json(
       {
@@ -388,8 +390,10 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     const str = (k: string): string => (typeof form[k] === 'string' ? (form[k] as string) : '');
     const fail = (error: string, description: string, status: 400 | 401 = 400) =>
       c.json({ error, error_description: description }, status);
+    // Present-but-empty is a resource indicator to refuse, not an omission, so keep the difference.
+    const requestedResource = typeof form['resource'] === 'string' ? form['resource'] : undefined;
 
-    if (str('grant_type') === 'refresh_token') return refreshGrant(c, str, fail);
+    if (str('grant_type') === 'refresh_token') return refreshGrant(c, str, fail, requestedResource);
     if (str('grant_type') === TOKEN_EXCHANGE_GRANT_TYPE) return peerExchange(c, str, fail);
     if (str('grant_type') !== 'authorization_code') {
       return fail('unsupported_grant_type', 'only authorization_code, refresh_token and token exchange are supported');
@@ -415,7 +419,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     }
 
     // RFC 8707: the resource may be named at either step, and at both only as the same one.
-    const resource = resourceOf(payload.res, str('resource'));
+    const resource = resourceOf(payload.res, requestedResource);
     if (resource === false) return fail('invalid_target', 'resource is not an absolute URI, or not the one the code is for');
 
     const persona = personaOf(String(payload.sub));
@@ -460,7 +464,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
    * authorization request to bind it to), and a new refresh token. The person is re-read, so a
    * persona dropped from the cast cannot be refreshed.
    */
-  async function refreshGrant(c: Context, str: Str, fail: Fail) {
+  async function refreshGrant(c: Context, str: Str, fail: Fail, requestedResource: string | undefined) {
     const token = str('refresh_token');
     if (!token) return fail('invalid_request', 'missing refresh_token');
     if (!str('client_id')) return fail('invalid_request', 'missing client_id');
@@ -473,7 +477,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       return fail('invalid_grant', 'the refresh token is invalid or has expired');
     }
     if (payload.cid !== str('client_id')) return fail('invalid_grant', 'client_id does not match the refresh token');
-    const resource = resourceOf(payload.res, str('resource'));
+    const resource = resourceOf(payload.res, requestedResource);
     if (resource === false) return fail('invalid_target', 'resource is not an absolute URI, or not the one the refresh token is for');
     const persona = personaOf(String(payload.sub));
     if (!persona) return fail('invalid_grant', 'the refresh token names a user this issuer no longer serves');
