@@ -504,14 +504,19 @@ ${cpEnv}
             gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
           fi`;
 
+  // Preview and cleanup both use the repo's Actions secret, which Dependabot PRs cannot read.
+  const previewEvent = "github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'";
+  // GitHub queues across workflows in the repo, so each app and PR share only their own lane.
+  const previewGroup = `substrat-preview-${slug}-\${{ github.event.number }}`;
+
   // Close ⇒ reap both forks. The per-build tag is unknown at close time (it named a run id),
   // so the sticky one is deleted by tag and the rest are left to their 24h TTL — the GC sweep
   // is the backstop the short TTL exists for.
   const cleanup = `  preview_cleanup:
     # Reap only — no repo build needed, so skip checkout/install and just run the CLI.
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    if: ${previewEvent} && github.event.action == 'closed'
     runs-on: ubuntu-latest
-    concurrency: substrat-preview-\${{ github.event.number }}
+    concurrency: ${previewGroup}
     steps:
       - uses: actions/setup-node@v6
         with:
@@ -558,11 +563,11 @@ ${workflowPathFilters(path).map((p) => `      - '${p}'`).join('\n')}`
     # since only a \`closed\` event reaps. A job-level \`if:\` skips (grey, not red), so an
     # unlabelled PR reports as skipped.
     if: >-
-      github.event_name == 'pull_request' &&
+      ${previewEvent} &&
       github.event.action != 'closed' &&
       contains(github.event.pull_request.labels.*.name, '${PREVIEW_LABEL}') &&
       (github.event.action != 'labeled' || (github.event.label.name == '${PREVIEW_LABEL}' && github.event.pull_request.state == 'open'))`
-    : `    if: github.event_name == 'pull_request' && github.event.action != 'closed'`;
+    : `    if: ${previewEvent} && github.event.action != 'closed'`;
 
   const releaseNote = release === 'changesets'
     ? `    # Release train: the version lives in package.json and only a version PR moves it, so a
@@ -638,8 +643,8 @@ ${testEnv}
   preview:
 ${previewIf}
     runs-on: ubuntu-latest
-    # Never overlap two runs for the same PR — a rapid re-push waits for the first.
-    concurrency: substrat-preview-\${{ github.event.number }}
+    # Never overlap a preview and cleanup for the same app and PR.
+    concurrency: ${previewGroup}
     permissions:
       contents: read
       pull-requests: write
