@@ -296,7 +296,7 @@ import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
-import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
@@ -17655,11 +17655,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       readStoreDriverApprovals(c.var.admin, c.get('actor'), registration),
     ]);
     const rebuild = await rebuildView(c.var.admin, c.get('actor'), registration.driver);
+    // Where the first-rollout attestation gate stands for the next rollout, judged by the function the
+    // gate itself calls (approval RFC §5 step 5), whether or not this control plane enforces it.
+    const verdict = await storeDriverDeployVerdict({ admin: c.var.admin, actor: c.get('actor'), registration, rollouts: state.rollouts });
+    const deployAttestation = { enforced: options.storeReleases?.deployAttestation === 'enforce', ...verdict };
     // `pins` stays for released CLIs (RFC §5 step 3): the releases a move may go to now, one per live approval.
     const pins = approvals.records
       .filter((a) => liveApprovalOf(approvals, a.sha256) === a)
       .map((a) => ({ sha256: a.sha256, sourceCommit: a.sourceCommit, schema: a.schema, foundation: a.foundation }));
-    return c.json({ driver: registration.driver, pins, approvals: approvals.records, ...state, ...(rebuild ? { rebuild } : {}) });
+    return c.json({ driver: registration.driver, pins, approvals: approvals.records, ...state, deployAttestation, ...(rebuild ? { rebuild } : {}) });
   });
 
   // Store a release's bytes, before or after a person approves them (D-65). Idempotent per bundle.

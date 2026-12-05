@@ -404,7 +404,9 @@ this plan would be revisited.
    the newest rollout that ended good was moved under another digest, or cannot be found among the
    newest rows; it then needs an attestation written after that rollout, so one from an earlier
    time under the same basis does not count again. A rollback is not judged, and does not stand in
-   for an attestation. Whether a basis change should hold a rollback too is an owner question)*.
+   for an attestation. The staff status read reports the verdict the gate acts on, from the same
+   function, as `deployAttestation`. Whether a basis change should hold a rollback too is an owner
+   question)*.
 
 **Hazards for the runbook.**
 
