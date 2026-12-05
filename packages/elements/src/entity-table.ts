@@ -1972,7 +1972,9 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     const before = state.mode === 'page' ? state.offset : 0;
     const loaded = before + entries.length + 1;
     // Unknown (-1) while more rows wait to be read, unless the server counted them and no level is open.
-    const rowCount = !state.next ? loaded : state.total !== null && !(nested && state.open.size > 0) ? state.total + 1 : -1;
+    // An open level still reading, or with a "Load more" of its own, has rows waiting too.
+    const waiting = state.next !== null || entries.some((e) => e.kind === 'more' || (e.kind === 'status' && e.phase === 'loading'));
+    const rowCount = !waiting ? loaded : state.total !== null && !(nested && state.open.size > 0) ? state.total + 1 : -1;
     const draw = (entry: TableEntry<T>, index: number) =>
       entry.kind === 'row' ? this.#row(entry, before + index, line) : this.#levelLine(entry, before + index, line);
     return html`<div class="scroll">

@@ -493,6 +493,12 @@ describe('<sub-entity-table> nested rows', () => {
     expect(row(table, 'b1')).toBeTruthy();
   });
 
+  it('counts the rows as unknown while an open level has more to load', async () => {
+    const { table } = await tableWith({ ...tree({ a: async () => page(['a1'], 'n') }), open: ['a'] });
+    expect(row(table, 'a1')).toBeTruthy();
+    expect(table.shadowRoot!.querySelector('table')!.getAttribute('aria-rowcount')).toBe('-1');
+  });
+
   it('mounts a nested row’s cell, indented like any other', async () => {
     const mount = vi.fn((cell: HTMLElement, r: Row) => void (cell.textContent = r.id));
     const { table } = await tableWith({ ...tree({ a: async () => page(['a1']) }), open: ['a'], columns: [{ key: 'id', label: 'Id', mount }] });
