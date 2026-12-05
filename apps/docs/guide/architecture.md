@@ -60,8 +60,10 @@ another type's operation `not_found`. A vertical that declares no types has one,
 runs every module.
 
 A type may name **child** types, one level deep. A child scope has a parent of the same tenant and
-app. The link is written only by the platform's `provision-child` intent, never from a request, and
-it is fixed once written. The host refuses a parent in another tenant or app, a parent that is not
+app. A request never supplies the link, and the link is fixed once written. A parent is named only by
+the platform's `provision-child` intent. On a host that declares its own types, a new scope of another
+type that names no parent, and is not a copy, becomes a child of its app's home scope in production.
+If there is no home scope, the provision is refused. The host refuses a parent in another tenant or app, a parent that is not
 active, a copy, a child of a child, and a type the parent's type does not name as a child. A child
 keeps its own database and its own serialization. Host code reaches it through its parent
 (`getChildScope`), as a person whose own grants in the child are checked. A child type that accepts
