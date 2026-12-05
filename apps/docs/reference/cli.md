@@ -289,8 +289,8 @@ substrat changeset --json                 # the classification, for a script or 
 ```
 
 For a vertical released with [changesets](https://github.com/changesets/changesets): the bump
-is read off the diff of the three checked-in artifacts — `model.json`, `openapi.json` and
-`PERMISSIONS.md` — against the merge-base with your base branch (the changesets `baseBranch`,
+is read off the diff of the checked-in artifacts — `model.json`, `openapi.json`,
+`PERMISSIONS.md` and `asyncapi.json` — against the merge-base with your base branch (the changesets `baseBranch`,
 on `origin` when it is fetched; `--base <ref>` overrides). A breaking change marked `patch`
 looks exactly like a green release, so the bump is not left to judgement:
 
@@ -300,6 +300,9 @@ looks exactly like a green release, so the bump is not left to judgement:
 | Something added — an operation, field, entity, state or key; an input now optional or looser; a `default` added, changed or dropped | **minor** |
 | Only `description`, `title`, `examples`, `$comment`, `deprecated`, `x-*`, an operation's `summary` or `tags`, or `info` | **patch** |
 | Any permission change — including an operation now checking a different key, or narrowing its check differently | at least **minor**, and listed for review |
+| In `asyncapi.json`: an event sent or received removed or moved to another `schemaVersion`, or a sent event's ordering key, time to live or repeat-safety changed — every receiver relies on what the sender promised | **major** |
+| In `asyncapi.json`: an event sent or received added | **minor** |
+| In `asyncapi.json`: a subscription's own delivery policy (attempts, backoff, order), or the platform's defaults restated | **patch** |
 
 A change the classifier cannot rank — a schema keyword whose direction it cannot tell, or a
 key it does not know — counts as **major**, so an unknown shape can never lower the bump.
