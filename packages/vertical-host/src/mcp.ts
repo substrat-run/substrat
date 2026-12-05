@@ -355,7 +355,7 @@ function hintsOf(
   return {
     readOnlyHint: false,
     destructiveHint: method === 'DELETE' || declared?.destructive === true,
-    idempotentHint: declared?.idempotent ?? (method === 'PUT' || method === 'DELETE'),
+    idempotentHint: typeof declared?.idempotent === 'boolean' ? declared.idempotent : method === 'PUT' || method === 'DELETE',
   };
 }
 

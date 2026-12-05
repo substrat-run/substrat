@@ -343,7 +343,8 @@ without asking. Say what it does:
 Both describe a write, so a `GET` declares neither, and `destructive: false` on a `DELETE` is
 refused: it would take away the confirmation the method earns. Read-only is the method's
 alone, so no declaration can make a write look like a read. `defineOperations` refuses these
-when the module loads.
+when the module loads, and `defineEngineRoutes` when a vertical binds an engine's operation to
+a method.
 
 ## Answering with a picture
 

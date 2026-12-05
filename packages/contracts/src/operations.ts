@@ -1568,8 +1568,14 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
     const op = value as { http?: { method?: string }; mcp?: unknown };
     const mcp = op.mcp as { destructive?: unknown; idempotent?: unknown } | false | undefined;
     if (!mcp || (mcp.destructive === undefined && mcp.idempotent === undefined)) continue;
-    // No `http` here: an engine's operation, whose route the vertical binds. The MCP derivation
-    // reads a hint only where it adds caution to the method, so it is safe there too.
+    // A client reads each as a boolean, so `destructive: 'true'` from untyped code would be no caution at all.
+    for (const hint of ['destructive', 'idempotent'] as const) {
+      if (mcp[hint] !== undefined && typeof mcp[hint] !== 'boolean') {
+        throw new Error(`model: '${name}' declares \`mcp.${hint}\` as ${JSON.stringify(mcp[hint])}; it is true or false`);
+      }
+    }
+    // No `http` here: an engine's operation, judged when a vertical binds its route
+    // (`defineEngineRoutes`).
     const method = op.http?.method;
     if (method === 'GET') {
       throw new Error(
@@ -3650,6 +3656,8 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       out[name] = { ...(op as object), http };
     }
     assertPatchInputs(out);
+    // The method is only known here for an engine's operation, so its MCP hints are judged here too.
+    assertMcpHintsFitTheMethod(out);
     return out as { [K in keyof R]: (K extends keyof Ops ? Ops[K] : never) & { http: R[K] } };
   };
 }

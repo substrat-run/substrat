@@ -131,6 +131,17 @@ function resourceAllowed(value: string): boolean {
 }
 
 /**
+ * The resource a token is for: the one a code or refresh token is bound to, else the one the token
+ * request names (RFC 8707 lets a client name it at either step). `false` when the request names one
+ * that is not a resource indicator, or another than the bound one.
+ */
+function resourceOf(bound: string | undefined, requested: string): string | undefined | false {
+  if (!requested) return bound;
+  if (!resourceAllowed(requested) || (bound !== undefined && requested !== bound)) return false;
+  return requested;
+}
+
+/**
  * Sign with the private half, verify with the public one. They are separate imports on
  * purpose: a WebCrypto key carries its allowed operations, so the private key imported for
  * `sign` cannot verify — which is what made the authorization code, verified here on its way
@@ -403,9 +414,9 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       if (challenge !== payload.cc) return fail('invalid_grant', 'PKCE verification failed');
     }
 
-    // RFC 8707: the token request may restate the resource, and only the one the code is for.
-    const resource = str('resource');
-    if (resource && resource !== payload.res) return fail('invalid_target', 'resource does not match the authorization request');
+    // RFC 8707: the resource may be named at either step, and at both only as the same one.
+    const resource = resourceOf(payload.res, str('resource'));
+    if (resource === false) return fail('invalid_target', 'resource is not an absolute URI, or not the one the code is for');
 
     const persona = personaOf(String(payload.sub));
     if (!persona) return fail('invalid_grant', 'the code names a user this issuer no longer serves');
@@ -414,7 +425,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     const base = { iss: issuer, aud: payload.cid, ...claimsFor(persona) };
     const [idToken, accessToken] = await Promise.all([
       sign({ ...base, ...(payload.n ? { nonce: payload.n } : {}) }, ttl),
-      accessTokenFor(base, payload.res),
+      accessTokenFor(base, resource),
     ]);
     if (payload.oa) {
       return c.json({
@@ -422,7 +433,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
         expires_in: ttl,
         id_token: idToken,
         access_token: accessToken,
-        refresh_token: await refreshTokenFor(persona.sub, String(payload.cid), payload.res),
+        refresh_token: await refreshTokenFor(persona.sub, String(payload.cid), resource),
         scope: 'openid email profile offline_access',
       });
     }
@@ -462,15 +473,15 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       return fail('invalid_grant', 'the refresh token is invalid or has expired');
     }
     if (payload.cid !== str('client_id')) return fail('invalid_grant', 'client_id does not match the refresh token');
-    const resource = str('resource');
-    if (resource && resource !== payload.res) return fail('invalid_target', 'resource does not match the refresh token');
+    const resource = resourceOf(payload.res, str('resource'));
+    if (resource === false) return fail('invalid_target', 'resource is not an absolute URI, or not the one the refresh token is for');
     const persona = personaOf(String(payload.sub));
     if (!persona) return fail('invalid_grant', 'the refresh token names a user this issuer no longer serves');
     const base = { iss: issuerOf(c), aud: payload.cid, ...claimsFor(persona) };
     const [idToken, accessToken, refreshToken] = await Promise.all([
       sign(base, ttl),
-      accessTokenFor(base, payload.res),
-      refreshTokenFor(persona.sub, payload.cid, payload.res),
+      accessTokenFor(base, resource),
+      refreshTokenFor(persona.sub, payload.cid, resource),
     ]);
     return c.json({
       token_type: 'Bearer',

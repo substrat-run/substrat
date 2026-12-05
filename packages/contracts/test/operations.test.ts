@@ -891,6 +891,8 @@ describe('an MCP hint against the method', () => {
     ['GET', { destructive: true }, /served as GET, which is read-only/],
     ['GET', { idempotent: true }, /mcp\.idempotent/],
     ['DELETE', { destructive: false }, /run it without asking/],
+    // From untyped code: a string is no caution to a client reading a boolean.
+    ['POST', { destructive: 'true' }, /mcp\.destructive` as "true"; it is true or false/],
   ] as const)('refuses %s declaring %o', (method, mcp, message) => {
     expect(declared(method, mcp)).toThrow(message);
   });

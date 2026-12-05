@@ -362,15 +362,43 @@ describe('an MCP client signs in with no setup', () => {
     expect(decodeJwt(refreshed.access_token).aud).toBe(RESOURCE);
   });
 
-  it('refuses a registration naming a redirect /authorize would refuse, and a resource the code is not for', async () => {
+  it('refuses a registration naming a redirect /authorize would refuse', async () => {
     const refused = await register({ redirect_uris: ['https://elsewhere.example/cb'] });
     expect(refused.status).toBe(400);
     expect(((await refused.json()) as { error: string }).error).toBe('invalid_redirect_uri');
+  });
 
-    const q = new URLSearchParams({ response_type: 'code', client_id: 'c', redirect_uri: REDIRECT, resource: RESOURCE, sub: 'dev|anna' });
-    const code = new URL((await authorize(`${ISSUER}/authorize?${q.toString()}`)).headers.get('location') ?? '').searchParams.get('code') ?? '';
-    const res = await token({ grant_type: 'authorization_code', code, client_id: 'c', redirect_uri: REDIRECT, resource: mcpResourceOf('http://localhost:8892') });
-    expect(((await res.json()) as { error: string }).error).toBe('invalid_target');
+  /** A code for `resource` (or for none), redeemed for `asked`, with `offline_access`. */
+  const redeemFor = async (
+    resource: string | undefined,
+    asked: string | undefined,
+  ): Promise<{ error?: string; access_token?: string; refresh_token?: string }> => {
+    const q = new URLSearchParams({ response_type: 'code', client_id: 'c', redirect_uri: REDIRECT, scope: 'openid offline_access', sub: 'dev|anna', ...(resource ? { resource } : {}) });
+    const location = new URL((await authorize(`${ISSUER}/authorize?${q.toString()}`)).headers.get('location') ?? '');
+    const error = location.searchParams.get('error');
+    if (error) return { error };
+    const code = location.searchParams.get('code') ?? '';
+    return (await (await token({ grant_type: 'authorization_code', code, client_id: 'c', redirect_uri: REDIRECT, ...(asked ? { resource: asked } : {}) })).json()) as {
+      error?: string;
+      access_token?: string;
+      refresh_token?: string;
+    };
+  };
+  const OTHER = mcpResourceOf('http://localhost:8892');
+
+  it.each([
+    ['a resource that is not an absolute URI', 'api/mcp', undefined],
+    ['a resource with a fragment', `${RESOURCE}#x`, undefined],
+    ['a token request naming another resource than the code', RESOURCE, OTHER],
+  ])('refuses %s as invalid_target', async (_label, resource, asked) => {
+    expect((await redeemFor(resource, asked)).error).toBe('invalid_target');
+  });
+
+  it('takes a resource named at the token request alone, and holds a refresh to it', async () => {
+    const issued = await redeemFor(undefined, RESOURCE);
+    expect(decodeJwt(issued.access_token ?? '').aud).toBe(RESOURCE);
+    const refresh = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token ?? '', client_id: 'c', resource: OTHER });
+    expect(((await refresh.json()) as { error: string }).error).toBe('invalid_target');
   });
 });
 
