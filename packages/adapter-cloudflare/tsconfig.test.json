@@ -6,5 +6,5 @@
     "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test", "supplied-sweeper", "scope-facets", "broker-facets", "rejection-fixtures", "vitest.config.ts", "vitest.supplied-sweeper.config.ts", "vitest.scope-facets.config.ts", "vitest.broker-facets.config.ts", "vitest.rejection-fixtures.config.ts"]
+  "include": ["src", "test", "supplied-sweeper", "scope-facets", "broker-facets", "rejection-fixtures", "store-entry", "vitest.config.ts", "vitest.supplied-sweeper.config.ts", "vitest.scope-facets.config.ts", "vitest.broker-facets.config.ts", "vitest.rejection-fixtures.config.ts", "vitest.store-entry.config.ts"]
 }
