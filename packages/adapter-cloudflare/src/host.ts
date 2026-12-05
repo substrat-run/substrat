@@ -1844,6 +1844,11 @@ interface ScopeStubRpc {
     verifiedEmail?: string | null,
     /** #3161: a person acting through another app — the ceiling on every check the call makes. */
     delegation?: ScopeDelegation,
+    /**
+     * #3466: the peer door's proof of a router-signed peer call, only while the supervisor's signed
+     * peer switch is on. A supervised scope's supervisor verifies it and never hands it on.
+     */
+    signedPeer?: unknown,
   ): Promise<{
     result: unknown;
     /** #458: platform intents this invoke enqueued — the coordinator's drain-hint feed. */
@@ -7665,13 +7670,24 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     options?: ScopeStubOptions,
   ): Promise<ScopeStub> {
+    return this.verticalStub(caller, tenantId, scopeId, options);
+  }
+
+  /** `getVerticalScope`'s body, which the peer door's signed call also takes (`signedPeer`, #3466). */
+  private async verticalStub(
+    caller: VerticalCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options?: ScopeStubOptions,
+    signedPeer?: SignedRelayProof,
+  ): Promise<ScopeStub> {
     // #2252: the caller as this vertical's `peers` names it, before the door's pin or the DO
     // reads it — so both key on the declared name, exactly as the seats and the switch do.
     const parsed = peerCallerAt(collectPeers(this.peerSources), verticalCaller.parse(caller));
     await this.peerScopeGate(tenantId, scopeId, 'getVerticalScope');
     // #2029: gated against the rewind hold and pinned, as the system door is.
     const door = await this.openDoor('peer', parsed.vertical, scopeId);
-    return this.buildStub(tenantId, scopeId, undefined, undefined, door, options, undefined, undefined, parsed);
+    return this.buildStub(tenantId, scopeId, undefined, undefined, door, options, undefined, undefined, parsed, null, undefined, signedPeer);
   }
 
   /**
@@ -8306,6 +8322,11 @@ export class CloudflareScopeHost implements ScopeHost {
     verifiedEmail: string | null = null,
     /** #3161: the same, for a person acting through another app. Already parsed by `getScope`. */
     delegation?: ScopeDelegation,
+    /**
+     * #3466: the peer door's proof of a router-signed peer call, handed on unread for a scope's
+     * supervisor to verify (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`). Only `verticalInvokeLocal` sets it.
+     */
+    signedPeer?: SignedRelayProof,
   ): ScopeStub {
     const stub = this.scopeStub(scopeId);
     const systemModuleId = door?.kind === 'system' ? (door.key as ModuleId) : undefined;
@@ -8415,6 +8436,7 @@ export class CloudflareScopeHost implements ScopeHost {
             systemDoorInstance,
             verifiedEmail,
             delegation,
+            signedPeer,
           );
         // #1834: through the door (a module's, or #2029 a peer's), pinned to the instance its gate
         // read. A missed pin comes back as an answer, which `through` re-gates on.
@@ -15177,7 +15199,11 @@ export class CloudflareScopeHost implements ScopeHost {
   // HERE is the half only this deployment can enforce: the peer's admission and its grants,
   // in the scope's own DO, on every call.
 
-  /** Invoke ONE operation in this deployment as a PEER vertical (#1706). */
+  /**
+   * Invoke ONE operation in this deployment as a PEER vertical (#1706). `signedPeer` (#3466): the
+   * router's envelope of the call, which the peer door hands on while `SUBSTRAT_SUPERVISOR_SIGNED_PEER`
+   * is on, for a supervised scope's supervisor to verify. A scope served as an object ignores it.
+   */
   async verticalInvokeLocal(
     caller: VerticalCaller,
     tenantId: TenantId,
@@ -15185,8 +15211,9 @@ export class CloudflareScopeHost implements ScopeHost {
     operation: string,
     input?: unknown,
     options?: InvokeOptions,
+    signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
-    return (await this.getVerticalScope(caller, tenantId, scopeId)).invoke(operation, input, options);
+    return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
   }
 
   /**
