@@ -11843,6 +11843,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ registry });
   });
 
+  // What one version's STORED manifest declares about vertical-defined connectors (K-69, #3376):
+  // the top-level `connectors` the connector proxy reads for the running version on every call,
+  // which no other route returns (`/registry` is a different field, and the registry row's copy is
+  // the newest push's). It lets staff see whether a version declares `sweepsConnection` before the
+  // connection it serves is picked for the per-connection sweep pilot. `connectors` is
+  // `connectorsOfManifestJson`'s three answers: none, the rows, or unreadable. Staff-only by being
+  // absent from BUILDER_ROUTES; a version of another vertical is 404 (the host refuses it), and a
+  // control plane that reads no stored manifests answers 501, as `/connectors/unbound-credentials` does.
+  app.get('/verticals/:slug/versions/:id/connectors', async (c) => {
+    const versionConnectors = options.versionConnectors;
+    if (!versionConnectors) return refuseStatus(c, 501, 'this control plane reads no stored version manifests');
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    return c.json({ connectors: await versionConnectors(slug, c.req.param('id')) });
+  });
+
   // The SQL migrations one version adds on top of another (#1677): what the promote dialog
   // and `substrat promote` show before a migration change is acknowledged. `?base=` names the
   // version to compare against (the one `prod` serves); without it every migration is listed.
