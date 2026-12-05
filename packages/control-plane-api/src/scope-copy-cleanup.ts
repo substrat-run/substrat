@@ -132,13 +132,17 @@ async function retryEligibleCopy(
 
 /**
  * Bounded scheduled pass. Failures stay eligible and are retried on the next pass. K-69 (#3650):
- * `tenantId` retries only that tenant's, for the tenant's own alarm.
+ * `tenantId` retries only that tenant's, for the tenant's own alarm. `skip` leaves a copy untouched
+ * and unreported (#3540: one this pass just handed to its tenant's alarm); it still takes a place in
+ * the page.
  */
 export async function retryScopeScriptCopies(
   input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId, onCopy?: ScopeCopyObserver, scopeId?: ScopeId,
+  skip?: (copy: ScopeScriptCopy) => boolean,
 ): Promise<{ tried: number; done: number; failed: number }> {
   if (scopeId !== undefined && tenantId === undefined) throw new TypeError('a scope copy retry requires the tenant');
-  const copies = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, tenantId, scopeId });
+  const listed = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, tenantId, scopeId });
+  const copies = skip ? listed.filter((copy) => !skip(copy)) : listed;
   let done = 0;
   let failed = 0;
   for (const copy of copies) {
@@ -239,13 +243,15 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): P
 /**
  * The copy ledger's crashed moves first, then eligible source wipes. An owner runs only its tenant,
  * or a single scope of that tenant for the copy probe.
- * `onCopy` hears what became of each copy looked at (#3540's receipts).
+ * `onCopy` hears what became of each copy looked at (#3540's receipts). `skip` applies to the
+ * eligible wipes only: an expired claim is leased to one runner, so it never acts twice.
  */
 export async function sweepScopeScriptCopies(
-  input: ScopeCopyCleanup, opts: { tenantId?: TenantId; scopeId?: ScopeId; onCopy?: ScopeCopyObserver } = {},
+  input: ScopeCopyCleanup,
+  opts: { tenantId?: TenantId; scopeId?: ScopeId; onCopy?: ScopeCopyObserver; skip?: (copy: ScopeScriptCopy) => boolean } = {},
 ): Promise<{ expired: number; retried: number; failed: number }> {
   const expired = await settleExpiredScopeScriptCopies(input, opts);
-  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy, opts.scopeId);
+  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy, opts.scopeId, opts.skip);
   return { expired: expired.claimed, retried: retried.tried, failed: expired.failed + retried.failed };
 }
 

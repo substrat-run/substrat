@@ -1,5 +1,14 @@
 # @substrat-run/demo-bike-shop
 
+## 0.4.19
+
+### Patch Changes
+
+- @substrat-run/adapter-cloudflare@0.240.0
+- @substrat-run/kernel@0.240.0
+- @substrat-run/adapter-sqlite@0.240.0
+- @substrat-run/vertical-host@0.240.0
+
 ## 0.4.18
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @substrat-run/demo-manyfold
 
+## 0.7.157
+
+### Patch Changes
+
+- @substrat-run/adapter-cloudflare@0.240.0
+- @substrat-run/kernel@0.240.0
+- @substrat-run/adapter-sqlite@0.240.0
+- @substrat-run/vertical-host@0.240.0
+
 ## 0.7.156
 
 ### Patch Changes
