@@ -205,6 +205,8 @@ interface PeerBody {
 
 interface PeerSigning extends Omit<Signing, 'body'> {
   readonly iss?: 'router' | 'platform';
+  /** Who the router signed the call for: the calling app, unless a test names a person. */
+  readonly actor?: 'app' | `person:${string}`;
   /** What the body says, where it should differ from what is signed. */
   readonly body?: (body: PeerBody) => PeerBody;
 }
@@ -233,7 +235,7 @@ async function peerCallTo(t: string, s: string, change: PeerSigning = {}): Promi
     scopeId: signed.scopeId,
     // A platform-signed call names no app: the control plane's own peer call.
     ...(iss === 'router' ? { vertical: signed.vertical } : {}),
-    ...(v === 2 ? (iss === 'router' ? { callerApp: PEER_APP, callerScope, actor: 'app' as const } : { actor: 'platform' as const }) : {}),
+    ...(v === 2 ? (iss === 'router' ? { callerApp: PEER_APP, callerScope, actor: change.actor ?? ('app' as const) } : { actor: 'platform' as const }) : {}),
     method: 'POST',
     target: SIGNED_PEER_PATH,
     body,
@@ -337,6 +339,9 @@ describe('admitSignedPeer (#3466)', () => {
     expect(await reasonOf({ body: (b) => ({ ...b, operation: '' }) })).toEqual({ ok: false, reason: 'body' });
     expect(await reasonOf({ body: (b) => ({ ...b, scopeId: scopeId.parse(ulid()) }) })).toEqual({ ok: false, reason: 'body' });
     expect(await reasonOf({ body: (b) => ({ ...b, onBehalf: { token: 'a-person' } }) })).toEqual({ ok: false, reason: 'caller' });
+    // Signed for a person, with a body that names none: the envelope's own actor refuses it.
+    expect(await reasonOf({ actor: `person:${'a'.repeat(64)}` })).toEqual({ ok: false, reason: 'caller' });
+    expect(await reasonOf({ vertical: 'another-app' })).toEqual({ ok: false, reason: 'app' });
     expect(claimed).toEqual([]);
 
     const { proof, call, binId } = await peerCallTo(t, s);
