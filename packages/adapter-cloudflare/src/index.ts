@@ -83,6 +83,9 @@ export {
   type SupervisorServes,
 } from './supervisor-identity.js';
 export { ControlPlaneDO } from './control-plane-do.js';
+// #3466: the directory behind its written RPC surface. Opt-in: a script serves it under the name
+// `ControlPlaneDO` only if it chooses to.
+export { ListedControlPlaneDO } from './control-plane-object.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {

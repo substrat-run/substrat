@@ -89,7 +89,7 @@ export interface RouteRowLike {
 }
 
 /** The one method this needs from the control-plane DO. */
-interface HostnameReader {
+export interface HostnameReader {
   /**
    * `publish` (#3395) asks the directory to publish the route to the read model when it holds
    * none yet. A directory that predates it ignores the argument and answers the same row.
@@ -318,7 +318,7 @@ export function createReadModelRouteResolver(opts: ReadModelResolverOptions): Ro
 // ---------------------------------------------------------------------------
 
 /** The one method the peer resolver needs from the control-plane DO. */
-interface PeerCallReader {
+export interface PeerCallReader {
   /**
    * `publish` (#3395 follow-up) asks the directory to publish a dispatchable answer to the read
    * model. A directory that predates it ignores the argument and answers the same row.
