@@ -1,5 +1,11 @@
 # create-substrat
 
+## 0.20.20
+
+### Patch Changes
+
+- 2f55e01: Share the persisted platform identity-pool key across relying parties and describe the current OIDC configuration in the starter playbook.
+
 ## 0.20.19
 
 ### Patch Changes
