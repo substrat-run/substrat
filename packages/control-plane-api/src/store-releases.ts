@@ -112,6 +112,74 @@ export async function readStoreDriverApprovals(
   return { registration, records };
 }
 
+/**
+ * What a control plane's registration of a driver admits, as one digest (D-65, approval RFC §5
+ * step 5): the driver and its isolation basis, the two facts that decide which releases a version
+ * admits. Its page size, the verticals it serves and its erasure state are left out: a deploy that
+ * changes only those does not change which releases may run.
+ */
+export async function storeDriverRegistrationDigest(registration: Pick<StoreDriverRegistration, 'driver' | 'isolationBasis'>): Promise<string> {
+  const basis = registration.isolationBasis;
+  const canonical = JSON.stringify([registration.driver, basis.kind, basis.kind === 'decisionRecord' ? basis.decisionRecord : null]);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** A person's attestation that no control-plane deploy was rolling out, made under one registration. */
+export interface StoreDriverDeployAttestation {
+  readonly actor: string;
+  readonly at: string;
+  readonly registrationDigest: string;
+}
+
+/** How many `rebuildStoreDriver` rows the gate reads, newest first, before it stops looking. */
+export const STORE_DEPLOY_ATTESTATION_SCAN = 500;
+const ATTESTATION_PAGE = 100;
+
+/**
+ * The newest attestation, under this registration, that the deploy registering the driver has
+ * finished (approval RFC §5 step 5). It is the audit row of a person's
+ * `store-driver rebuild --deploy-finished`: that route is served only by a control plane that
+ * registers the driver, and only to a person's staff sign-in, so "no control-plane deploy is rolling
+ * out" said there means the registering deploy has finished. A row counts only when it names this
+ * registration's digest, so an attestation made under another isolation basis, or by a control
+ * plane that recorded none, does not. The read is bounded ({@link STORE_DEPLOY_ATTESTATION_SCAN}
+ * rows, newest first), so a fresh attestation is always found; a log that cannot be read refuses
+ * (503), never counts as attested.
+ */
+export async function findStoreDriverDeployAttestation(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  registration: StoreDriverRegistration;
+  /** For a test: fewer rows than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
+  scan?: number;
+}): Promise<StoreDriverDeployAttestation | undefined> {
+  const { admin, actor, registration } = input;
+  const registrationDigest = await storeDriverRegistrationDigest(registration);
+  const max = input.scan ?? STORE_DEPLOY_ATTESTATION_SCAN;
+  let read = 0;
+  let cursor: string | undefined;
+  while (read < max) {
+    const limit = Math.min(ATTESTATION_PAGE, max - read);
+    let page: Awaited<ReturnType<HostAdmin['auditLog']>>;
+    try {
+      page = await admin.auditLog(actor, { action: 'rebuildStoreDriver', order: 'desc', limit, ...(cursor ? { cursor } : {}) });
+    } catch {
+      throw new ControlPlaneError(503, `the attestations for scope store driver '${registration.driver}' could not be read; try again shortly`);
+    }
+    for (const entry of page) {
+      const after = entry.after as { driver?: unknown; deployFinished?: unknown; registrationDigest?: unknown } | null;
+      if (after?.driver === registration.driver && after.deployFinished === true && after.registrationDigest === registrationDigest) {
+        return { actor: entry.actor, at: entry.at, registrationDigest };
+      }
+    }
+    read += page.length;
+    if (page.length < limit) break;
+    cursor = page.at(-1)!.id;
+  }
+  return undefined;
+}
+
 export interface StoreDriverRevokeResult {
   approval: StoreDriverApprovalRecord;
   complete: boolean;
@@ -516,6 +584,15 @@ export interface StoreDriverRolloutDeps {
   perRequest?: number;
   /** For a test: fewer verticals walked per request than {@link ROLLOUT_WALKS_PER_REQUEST}. */
   perRequestWalks?: number;
+  /**
+   * The first-rollout attestation gate (approval RFC §5 step 5). `'enforce'`: a driver's first
+   * rollout, while no release of it has reached good, is refused until a person has attested, under
+   * this registration, that the deploy registering it has finished
+   * ({@link findStoreDriverDeployAttestation}). Absent ⇒ not judged (the default).
+   */
+  deployAttestation?: 'enforce';
+  /** For a test: fewer audit rows read than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
+  attestationScan?: number;
 }
 
 export interface StoreDriverRolloutResult {
@@ -578,6 +655,23 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
       throw new ControlPlaneError(422, `release ${sha256} of '${driver}' has no live approval; a person approves it first`);
     }
     const { current } = await admin.storeDriverState(actor, driver);
+    // Judged under the hold, so a first rollout another request made good before it is seen. A
+    // rollback has a current release by definition, so only a rollout can be a first.
+    if (deps.deployAttestation === 'enforce' && deps.action === 'rollout' && !current) {
+      const attested = await findStoreDriverDeployAttestation({
+        admin,
+        actor,
+        registration,
+        ...(deps.attestationScan === undefined ? {} : { scan: deps.attestationScan }),
+      });
+      if (!attested) {
+        throw new ControlPlaneError(
+          409,
+          `the first rollout of '${driver}' waits for a person to attest that the control-plane deploy registering it has finished: ` +
+            `once no deploy is rolling out, run \`substrat store-driver rebuild --driver ${driver} --deploy-finished\`, then post the rollout again`,
+        );
+      }
+    }
     if (current && current.sha256 !== sha256) {
       const leaving = approvalFactsOf(approvals, current.sha256);
       if (!leaving) throw new ControlPlaneError(409, `the current release ${current.sha256} of '${driver}' was never approved, so its schema cannot be judged`);

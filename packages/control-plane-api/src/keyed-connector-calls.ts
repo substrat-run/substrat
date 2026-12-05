@@ -27,6 +27,7 @@ import {
   type HostAdmin,
   type ScopeHost,
 } from '@substrat-run/kernel';
+import { ConnectorCallFailed } from './failure-attribution.js';
 
 /**
  * The platform's half of a first-party connector whose connections are KEYED: one live connection
@@ -87,7 +88,11 @@ export interface KeyedCallIo {
   scope?: KeyedScopeDoor;
   /** The connection's state for the scope a `sweep` is for. */
   state?: ConnectionContext['state'];
-  /** Throw what the connector threw: the drain reads a dispatch's status and code off the error. */
+  /**
+   * Throw what the connector threw: the drain reads a dispatch's status and code off the error. A
+   * connector that answers those facts in its `ok: false` (WooCommerce, #3377) ignores this, and its
+   * failed answer is rethrown here as a {@link ConnectorCallFailed}, which the drain reads as the throw.
+   */
   rethrow?: boolean;
 }
 
@@ -455,7 +460,9 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
  * - a connection that does not hold the landing key yet is retried, since the write would happen and
  *   its landing then fail for good.
  *
- * What the connector throws reaches the drain unchanged, so its status still decides terminality.
+ * What the connector throws reaches the drain unchanged, so its status still decides terminality; a
+ * failure it answers instead (WooCommerce, #3377) is rethrown as a {@link ConnectorCallFailed} carrying
+ * the same status, origin and code, which the drain settles as it settled the throw.
  *
  * `opts.own` (#3530 step 6) is the dispatch a named environment given connections of its own runs:
  * it writes only through a connection the asking scope OWNS, opened by that owner, and refuses one of
@@ -516,7 +523,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
         rethrow: true,
       },
     );
-    if (!response.ok) throw new Error(response.error);
+    if (!response.ok) throw new ConnectorCallFailed(response);
   };
 }
 
@@ -524,7 +531,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
 export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLike }) {
   const bindings = keyedBindings(spec.provider);
   const probeOf = (response: ConnectorCallResponse): ConnectionProbe => {
-    if (!response.ok) throw new Error(response.error);
+    if (!response.ok) throw new ConnectorCallFailed(response);
     // Handed on unparsed, as an in-process probe always was: the routes parse it.
     return response.result as ConnectionProbe;
   };
@@ -580,7 +587,7 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
         },
         { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret)), rethrow: true },
       );
-      if (!response.ok) throw new Error(response.error);
+      if (!response.ok) throw new ConnectorCallFailed(response);
       if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);
       const answered = connectorBindResult.safeParse(response.result);
       if (!answered.success) throw new Error(`the ${spec.provider} connector answered a binding that does not read as one`);
