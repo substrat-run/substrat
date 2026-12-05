@@ -198,6 +198,9 @@ describe("the pass's read of the due index instead of the walk (#3376)", () => {
     expect(walksConnectionsThisPass('compare', at('10:30'))).toBe(true);
     expect(walksConnectionsThisPass('index', at('10:00'))).toBe(true);
     expect(walksConnectionsThisPass('index', at('10:15'))).toBe(false);
+    // A failed read of the index brings the walk back: it is then the pass's only check.
+    expect(walksConnectionsThisPass('index', at('10:15'), { readFailed: 0 })).toBe(false);
+    expect(walksConnectionsThisPass('index', at('10:15'), { readFailed: 1 })).toBe(true);
     // A pass whose time is unknown walks.
     expect(walksConnectionsThisPass('index', undefined)).toBe(true);
   });

@@ -373,6 +373,7 @@ import {
   walksConnectionsThisPass,
   ownsConnectionSweep,
   sweepOwnConnection,
+  type ConnectorIndexCheck,
   type ConnectorSweepOwner,
 } from './connection-sweep.js';
 import {
@@ -5104,12 +5105,14 @@ export default {
           // #3376: the index's overdue connections first, then the walk: on every pass under `compare`,
           // once an hour under `index` (the fallback). Without an index, the walk is the only check.
           const checkMode = connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK);
+          let found: ConnectorIndexCheck | undefined;
           if (index && checkMode !== 'walk') {
-            const found = await checkOverdueConnectionSweeps(index, env.CONNECTION_SWEEP, Date.now());
+            found = await checkOverdueConnectionSweeps(index, env.CONNECTION_SWEEP, Date.now());
             console.log('connector-index-check', found);
             await recordTenantDueEvidence(index, connectorIndexEvidenceOf(found, Date.now()));
           }
-          if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime)) {
+          // A read of the index that failed leaves the walk as this pass's only check, whatever the hour.
+          if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime, found)) {
             const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
             console.log('connector-wake-check', check);
             if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));

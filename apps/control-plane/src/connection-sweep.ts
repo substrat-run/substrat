@@ -89,10 +89,15 @@ export function connectorSweepCheckOf(raw: string | undefined): ConnectorSweepCh
 
 /**
  * Whether this pass walks every connection. Under `index` only the pass scheduled in the first quarter
- * of an hour does; a pass whose time is unknown walks.
+ * of an hour does, and any pass whose read of the index failed, since the walk is then its only check;
+ * a pass whose time is unknown walks.
  */
-export function walksConnectionsThisPass(mode: ConnectorSweepCheckMode, scheduledTime: number | undefined): boolean {
-  if (mode !== 'index' || typeof scheduledTime !== 'number' || !Number.isFinite(scheduledTime)) return true;
+export function walksConnectionsThisPass(
+  mode: ConnectorSweepCheckMode,
+  scheduledTime: number | undefined,
+  indexRead?: Pick<ConnectorIndexCheck, 'readFailed'>,
+): boolean {
+  if (mode !== 'index' || indexRead?.readFailed || typeof scheduledTime !== 'number' || !Number.isFinite(scheduledTime)) return true;
   return new Date(scheduledTime).getUTCMinutes() < 15;
 }
 
