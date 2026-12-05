@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LocalTraceStore } from '../src/dev-traces.js';
 import { dev } from '../src/dev.js';
@@ -99,7 +100,6 @@ describe('substrat dev', () => {
     // One process launch tests the real inheritance chain; the adapter's own trace suite
     // separately proves that its permission checker supplies these check steps.
     const dir = temp();
-    const ready = join(dir, 'ready');
     const concurrently = join(repo, 'node_modules/concurrently/dist/bin/concurrently.js');
     const tsx = join(repo, 'node_modules/tsx/dist/cli.mjs');
     // Pass subprocess arguments directly rather than embedding platform paths in shell
@@ -122,7 +122,6 @@ describe('substrat dev', () => {
     const middleware = pathToFileURL(join(repo, 'packages/vertical-host/dist/invocation-log.js')).href;
     writeFileSync(join(dir, 'server.js'), `
       import { createServer } from 'node:http';
-      import { writeFileSync } from 'node:fs';
       import { Hono } from 'hono';
       import { invocationLog, invocationStampOf } from ${JSON.stringify(middleware)};
       const app = new Hono();
@@ -147,7 +146,7 @@ describe('substrat dev', () => {
         res.writeHead(response.status, Object.fromEntries(response.headers));
         res.end(Buffer.from(await response.arrayBuffer()));
       });
-      server.listen(0, '127.0.0.1', () => writeFileSync(process.env.READY, String(server.address().port)));
+      server.listen(0, '127.0.0.1', () => console.log('fixture listening on ' + server.address().port));
     `);
 
     // child.kill('SIGINT') forcibly terminates a Windows process without running its
@@ -157,17 +156,30 @@ describe('substrat dev', () => {
       "process.on('message', () => { process.disconnect(); process.emit('SIGINT'); });",
     );
     const child = spawn(process.execPath, ['--import', interrupt, cli, 'dev', dir], {
-      env: { ...process.env, READY: ready }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], detached: true,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'], detached: true,
     });
     children.push(child);
+    const stdout = child.stdout;
+    if (!stdout) throw new Error('dev stdout was not piped');
     let output = '';
-    child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
     child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-    await vi.waitFor(() => {
-      if (child.exitCode !== null) throw new Error(`dev exited early: ${output}`);
-      expect(existsSync(ready)).toBe(true);
-    }, { timeout: 10_000, interval: 20 });
-    const port = Number(readFileSync(ready, 'utf8'));
+    child.once('error', (error) => { output += error.message; });
+    const stopped = new Promise<number | null>((resolve) => child.once('close', resolve));
+    const lines = createInterface({ input: stdout });
+    const port = await Promise.race([
+      new Promise<number>((resolve) => {
+        lines.on('line', (line) => {
+          // concurrently prefixes each line with the job name.
+          const ready = /fixture listening on (\d+)$/.exec(line);
+          if (ready) resolve(Number(ready[1]));
+        });
+      }),
+      stopped.then((code) => { throw new Error(`dev exited before listening (code ${code}): ${output}`); }),
+    ]).finally(() => {
+      lines.close();
+      stdout.resume();
+    });
     const allowed = await fetch(`http://127.0.0.1:${port}/allowed`);
     const denied = await fetch(`http://127.0.0.1:${port}/denied`);
     expect([allowed.status, denied.status]).toEqual([200, 403]);
@@ -181,9 +193,9 @@ describe('substrat dev', () => {
       expect(output).toContain('[substrat trace]');
       expect(output).toContain('requires member; caller has viewer');
     }, { timeout: 2_000, interval: 20 });
-    const stopped = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => child.once('exit', (code, signal) => resolve([code, signal])));
     child.send('interrupt');
     await stopped;
     await expect(fetch(`http://127.0.0.1:${port}/allowed`, { signal: AbortSignal.timeout(500) })).rejects.toThrow();
-  }, 15_000);
+    // Let the listening signal govern startup. Cold Windows runs exceeded 10 s (#3981).
+  }, 35_000);
 });
