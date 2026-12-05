@@ -242,8 +242,12 @@ export function pushBuildRequest(build: PushBuild): SourceBuildRequest {
 
 /** One project and commit, as the ledger knows it. A claim names its holder by `token`. */
 export type PushLedgerEntry =
-  | { state: 'claimed'; at: number; token: string }
-  | { state: 'accepted'; at: number; buildId: string };
+  /** `replaced`: the build a rerun claim stands in for (`claimRerun`), so a claim left by a reset can be taken over. */
+  | { state: 'claimed'; at: number; token: string; replaced?: PushLedgerAccepted }
+  | PushLedgerAccepted;
+
+/** A project and commit settled with the build it became. */
+export type PushLedgerAccepted = { state: 'accepted'; at: number; buildId: string };
 
 /** A claim taken (`claimed`, the token its holder settles or releases it with), or the entry holding the key. */
 export type PushClaim = { claimed: string } | { held: PushLedgerEntry };
@@ -325,16 +329,23 @@ export class PushLedger {
   /**
    * Claims the key for a rerun of `buildId` (github-check-rerun.ts), only while it is settled with
    * that build: a commit the ledger has no build for, one claimed now, or one a later build has
-   * superseded is answered with the entry holding it (`null` for none). A claim answers the entry
-   * it replaced, which `restore` puts back if the rerun is not accepted.
+   * superseded is answered with the entry holding it (`null` for none). The claim records the entry
+   * it replaced and answers it, which `restore` puts back if the rerun is not accepted. A rerun claim
+   * of the same build gone stale (a reset between the claim and its settle or restore) is taken
+   * over, as `claim` takes over a push's, answering the entry the first claim replaced.
    */
-  claimRerun(key: string, buildId: string, now: number): Promise<{ claimed: string; previous: PushLedgerEntry } | { held: PushLedgerEntry | null }> {
+  claimRerun(key: string, buildId: string, now: number): Promise<{ claimed: string; previous: PushLedgerAccepted } | { held: PushLedgerEntry | null }> {
     return this.#serial(async () => {
       const held = await this.storage.get<PushLedgerEntry>(key);
-      if (held?.state !== 'accepted' || held.buildId !== buildId) return { held: held ?? null };
+      const previous = held?.state === 'accepted'
+        ? held
+        : held?.state === 'claimed' && now - held.at > (this.opts.staleMs ?? PUSH_CLAIM_STALE_MS)
+          ? held.replaced
+          : undefined;
+      if (!previous || previous.buildId !== buildId) return { held: held ?? null };
       const token = (this.opts.token ?? (() => crypto.randomUUID()))();
-      await this.storage.put(key, { state: 'claimed', at: now, token } satisfies PushLedgerEntry);
-      return { claimed: token, previous: held };
+      await this.storage.put(key, { state: 'claimed', at: now, token, replaced: previous } satisfies PushLedgerEntry);
+      return { claimed: token, previous };
     });
   }
 

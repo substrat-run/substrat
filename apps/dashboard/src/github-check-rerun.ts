@@ -29,7 +29,10 @@
  *
  * Accepting claims the ledger entry, accepts the same pinned revision build a push of that commit
  * asks for (`pushBuildRequest`, labelled with the whole commit), and settles the entry with the new
- * build; an accept that fails puts the old entry back, so a redelivery can try again.
+ * build; an accept that fails puts the old entry back, so a redelivery can try again. A rerun claim
+ * records the build it replaced, so one an object reset left (between the claim and its settle or
+ * restore) is taken over by a later press or redelivery once `PUSH_CLAIM_STALE_MS` old, as a push's
+ * is; a fresh one answers `duplicate`.
  *
  * Not wired, for the reasons the push boundary is not (github-push-build.ts): no route calls it, no
  * link stores an opt-in, and the dashboard has no credential that may start a build. It also needs
@@ -63,7 +66,6 @@ const rerequestPayload = z.object({
   }),
   repository: z.object({ full_name: z.string().regex(/^[^/\s]+\/[^/\s]+$/) }),
   installation: z.object({ id: z.union([z.number().int(), z.string()]) }),
-  sender: z.object({ login: z.string().min(1) }).optional(),
 });
 
 /** The slice of one `check_run` `rerequested` delivery the decision reads. */
@@ -81,8 +83,6 @@ export interface CheckRunRerequest {
   /** The branch GitHub names for the run's suite, or `null` when it names none. */
   headBranch: string | null;
   installationId: string;
-  /** Who asked for the rerun; `null` when the payload names nobody. */
-  sender: string | null;
 }
 
 /**
@@ -108,7 +108,6 @@ export function parseCheckRunRerequest(eventName: string, rawBody: string): Chec
     failed: p.check_run.status === 'completed' && p.check_run.conclusion === 'failure',
     headBranch: p.check_run.check_suite?.head_branch ?? null,
     installationId: String(p.installation.id),
-    sender: p.sender?.login ?? null,
   };
 }
 
@@ -142,7 +141,6 @@ export function decideCheckRerun(
   if (evt.appId !== appId) return { skip: 'other-app' };
   if (!evt.build) return { skip: 'not-a-platform-check' };
   if (!evt.failed) return { skip: 'not-failed' };
-  
   const consent = consentedProject(evt.repo, target);
   if ('skip' in consent) return consent;
   const { project } = consent;

@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { checkRunExternalId, sourceBuildRequest, type SourceBuildRequest } from '@substrat-run/contracts';
 import { receiveCheckRerunDelivery, type CheckRerunDeps } from '../src/github-check-rerun.js';
 import {
+  PUSH_CLAIM_STALE_MS,
   PushLedger,
   pushLedgerKey,
   receivePushDelivery,
@@ -183,9 +184,21 @@ describe('a rerun asked for on a platform check run', () => {
     const h = harness();
     // A client's accepted build is reported as check runs too; no push of it is in the ledger.
     expect(await h.rerun()).toEqual({ outcome: 'skipped', reason: 'not-a-push-build' });
-    h.storage.map.set(pushLedgerKey('proj_1', SHA), { state: 'claimed', at: 1, token: 't' } satisfies PushLedgerEntry);
+    h.storage.map.set(pushLedgerKey('proj_1', SHA), { state: 'claimed', at: 1_000_000, token: 't', replaced: { state: 'accepted', at: 1, buildId: 'build-1' } } satisfies PushLedgerEntry);
     expect(await h.rerun()).toEqual({ outcome: 'duplicate', buildId: null });
     expect(h.accepted).toEqual([]);
+  });
+
+  it('takes over a rerun claim a reset left once it is stale, and a failed accept then restores the build it replaced', async () => {
+    const h = harness();
+    const replaced = { state: 'accepted', at: 1, buildId: 'build-0' } as const;
+    const press = rerunBody({ check_run: { external_id: checkRunExternalId('build-0', 'test') } });
+    h.storage.map.set(pushLedgerKey('proj_1', SHA), { state: 'claimed', at: 1_000_000 - PUSH_CLAIM_STALE_MS - 1, token: 'lost', replaced } satisfies PushLedgerEntry);
+    h.failNextAccepts(true);
+    expect(await h.rerun(press)).toMatchObject({ outcome: 'failed', stage: 'accept' });
+    expect(entry(h)).toEqual(replaced);
+    h.failNextAccepts(false);
+    expect(await h.rerun(press)).toMatchObject({ outcome: 'accepted', buildId: 'build-1', rerunOf: 'build-0' });
   });
 
   it('a suite GitHub names no branch for is judged by the ledger alone', async () => {
