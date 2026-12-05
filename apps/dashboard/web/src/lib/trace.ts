@@ -190,9 +190,10 @@ export function traceCoverage(view: TraceView, nowMs: number): TraceCoverage {
   // The lake's delivery events (#3472) are listed only when the plane answered for them: an answer
   // without the source is one from before it, and the panel reads exactly as it did then.
   const keys: SourceKey[] = ['logs', 'lake', 'broker', ...(view.sources.deliveries ? (['deliveries'] as const) : [])];
-  // Every row that source returns becomes a delivery hop, so a trace with none means it found none.
-  // With some, they may be the broker's sampled points instead, so nothing is claimed either way.
-  const noDeliveryHop = !view.hops.some((h) => h.kind === 'delivery');
+  // Every row that source returns becomes a delivery hop, so a whole trace with none means it found
+  // none. With some, they may be the broker's sampled points instead, and a cut list (`incomplete`)
+  // may have dropped one past the cut, so in both cases nothing is claimed either way.
+  const noDeliveryHop = !view.incomplete && !view.hops.some((h) => h.kind === 'delivery');
   const sources = keys.map((key): SourceCoverage => {
     const s = view.sources[key]!;
     const line =

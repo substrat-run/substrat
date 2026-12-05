@@ -200,6 +200,8 @@ describe('trace helpers', () => {
       text: expect.stringContaining('no retry, dead letter or pause recorded'),
     });
     expect(line({ ...VIEW, hops: noDelivery, sources: { ...VIEW.sources, deliveries: read } })!.text).toContain('no evidence that its messages arrived');
+    // A cut list may have dropped a delivery hop past the cut, so it claims nothing either.
+    expect(line({ ...VIEW, hops: noDelivery, incomplete: true, sources: { ...VIEW.sources, deliveries: read } })).toMatchObject({ read: true, text: 'read' });
     // Not read: what the list lacks, never the empty-read sentence.
     for (const [state, text] of [['failed', 'could not be read (the lake timed out)'], ['not-configured', 'not recorded on this platform yet']] as const) {
       const unread = line({ ...VIEW, hops: noDelivery, sources: { ...VIEW.sources, deliveries: { state, detail: state === 'failed' ? 'the lake timed out' : null } } })!;
