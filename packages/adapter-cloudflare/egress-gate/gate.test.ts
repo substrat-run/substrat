@@ -50,6 +50,8 @@ describe('the egress gate entry (#3476)', () => {
       { hosts: ['api.example.com'], url: 'https://evil.example.net/steal', code: 'undeclared' },
       // The fixture's own deny list; it holds even for a version with no declared hosts.
       { hosts: null, url: 'http://metadata.internal/latest', code: 'platform-denied' },
+      // The same host, fully qualified: a trailing dot does not get it past the deny list (#3956).
+      { hosts: null, url: 'http://metadata.internal./latest', code: 'platform-denied' },
       { hosts: 'none' as const, url: 'https://api.example.com/', code: 'no-caller' },
     ];
     for (const c of cases) {
