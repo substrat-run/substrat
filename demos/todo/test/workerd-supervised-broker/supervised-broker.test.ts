@@ -1,0 +1,114 @@
+/**
+ * Track B (#3466): Todo's entry with both supervised opt-ins, `substrat.entry.scopes` and
+ * `substrat.entry.broker`, in local workerd with `substrat serve`'s bindings
+ * (`vitest.supervised-broker.config.ts`). The broker's facet is the packaged broker, loaded from a
+ * Text module. The scope-only mode, which binds no broker, is `test/workerd/`'s, unchanged; the
+ * modes' configs are `packages/cli/test/serve-broker-optin.test.ts`'s.
+ *
+ * What it holds: a write in a supervised scope commits its events, the scope hands them off through
+ * its supervisor to the supervised broker of its (tenant, app), and that broker, running the packaged
+ * module, delivers each to every receiver it is owed: the recorder, the live receiver (a no-op for an
+ * event) and the lake receiver, which asks the control plane only the broker's supervisor can reach.
+ * Nothing becomes a dead letter.
+ *
+ * Every scope and broker is fresh: storage carries across `it`s in this pool.
+ */
+import { env, SELF } from 'cloudflare:test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import { brokerName, ulid, type BrokerCountDay, type HandoffMarks } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { MODULES, permissions } from '../../src/provision.js';
+
+interface SupervisedBrokerEnv {
+  SCOPE: DurableObjectNamespace;
+  SUBSTRAT_DELIVERY_BROKER: DurableObjectNamespace;
+  PLATFORM_SECRET: string;
+}
+interface BrokerStub {
+  marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
+  counts(): Promise<BrokerCountDay[]>;
+  deadLetters(): Promise<unknown[]>;
+}
+const e = env as unknown as SupervisedBrokerEnv;
+/** The address the test worker gives the broker's supervisor, and only it. */
+const CONTROL_PLANE = 'https://control-plane.todo-broker.test';
+
+const host = new CloudflareScopeHost({ scope: e.SCOPE, permissions });
+for (const m of MODULES) host.registerModule(m);
+const brokerOf = (t: TenantId) =>
+  e.SUBSTRAT_DELIVERY_BROKER.get(e.SUBSTRAT_DELIVERY_BROKER.idFromName(brokerName(t, 'todo'))) as unknown as BrokerStub;
+
+/** A fresh scope, provisioned through the generated app's own surface, as the platform does. */
+async function freshScope(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId }> {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const res = await SELF.fetch('https://todo.test/internal/provision', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
+    body: JSON.stringify({ tenantId: t, scopeId: s, owner }),
+  });
+  expect(res.status).toBe(201);
+  return { t, s, owner };
+}
+
+async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 1_500): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (done(v) || Date.now() > deadline) return v;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/** The day's counts, by receiver and outcome. */
+async function counts(t: TenantId): Promise<Record<string, Record<string, number>>> {
+  const out: Record<string, Record<string, number>> = {};
+  for (const c of await brokerOf(t).counts()) (out[c.receiver] ??= {})[c.outcome] = (out[c.receiver]?.[c.outcome] ?? 0) + c.n;
+  return out;
+}
+
+/** What the broker's supervisor asked the control plane, with the platform's secret it sent. */
+const asks: { secret: string | null; body: { tenantId: string; scopeId: string; lake?: boolean } }[] = [];
+
+describe('Todo with a supervised broker beside its supervised scopes (#3466)', () => {
+  beforeAll(() => {
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== CONTROL_PLANE) return realFetch(input, init);
+      asks.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body: JSON.parse(String(init?.body)) as (typeof asks)[number]['body'] });
+      // A control plane that does not hold this scope's lake for the broker: the event stays the drain's.
+      return Response.json({});
+    });
+  });
+  afterAll(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("hands a write's events off to the supervised broker, which delivers each from the packaged module", async () => {
+    const { t, s, owner } = await freshScope();
+    const scope = await host.getScope(owner, t, s, { verifiedEmail: 'ada@example.com' });
+    await scope.invoke('todo/join', { displayName: 'Ada' });
+    await host.grantSelfShapesLocal(s, owner);
+    await scope.invoke('todo/create-list', { name: 'Groceries' });
+
+    // Handed off through the scope's supervisor, to the broker of its (tenant, app).
+    expect((await until(() => brokerOf(t).marks(t, s), (m) => m.event !== undefined)).event).toEqual(expect.any(String));
+    // Each event is delivered to the recorder, the live receiver and the lake, and to none of them twice.
+    const delivered = await until(
+      () => counts(t),
+      (c) => (c.lake?.delivered ?? 0) > 0 && c.lake?.delivered === c.shadow?.delivered && c.live?.delivered === c.shadow?.delivered,
+    );
+    expect(Object.values(delivered).flatMap((byOutcome) => Object.keys(byOutcome))).toEqual(['delivered', 'delivered', 'delivered']);
+    expect(asks.filter((a) => a.body.tenantId === t)).toEqual(
+      Array.from({ length: delivered.lake!.delivered! }, () => ({
+        secret: e.PLATFORM_SECRET,
+        body: expect.objectContaining({ tenantId: t, scopeId: s, lake: true }),
+      })),
+    );
+    expect(await brokerOf(t).deadLetters()).toEqual([]);
+  });
+});

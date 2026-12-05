@@ -66,7 +66,7 @@ const intent = (t: string, s: string): BrokerMessage => ({
 describe("the packaged broker facet, from Todo's packages (Track B, #3466)", () => {
   it('refuses to serve a broker when the script carries no packaged facet', () => {
     expect(e.SUBSTRAT_BROKER_FACET.length).toBeGreaterThan(0);
-    expect(() => brokerFacetCodeFrom({ ...e, SUBSTRAT_BROKER_FACET: '' })).toThrow(/holds no packaged broker facet/);
+    expect(() => brokerFacetCodeFrom({ ...e, SUBSTRAT_BROKER_FACET: '' })).toThrow(/neither SUBSTRAT_BROKER_FACET nor a published Text module/);
   });
 
   it('takes a handoff, delivers it from the alarm, and keeps what it holds across a facet reload', async () => {
