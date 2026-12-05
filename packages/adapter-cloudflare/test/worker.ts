@@ -969,6 +969,8 @@ export const NarrowedPeerScopeDO = defineScopeDO([peerModNarrowed], {});
 export const RemovedPeerScopeDO = defineScopeDO([peerModWithoutCaller], {});
 
 export { ControlPlaneDO };
+/** #3466: the directory behind its written RPC surface — listed-control-plane.test.ts. */
+export { ListedControlPlaneDO } from '../src/control-plane-object.js';
 // K-68 (directory split), step 3a.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects.js';
 

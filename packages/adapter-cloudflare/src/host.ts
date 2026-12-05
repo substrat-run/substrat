@@ -845,7 +845,7 @@ const toConnection = (r: ConnectionDoRow): Connection =>
     ownerScopeId: r.owner_scope_id,
   });
 
-interface ControlPlaneStub {
+export interface ControlPlaneStub {
   /** #113: one of `REPLIED_METHODS`, its refusal answered as data (`ControlPlaneDO.reply`). */
   reply<M extends RepliedMethod>(
     method: M,
