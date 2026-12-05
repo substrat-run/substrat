@@ -1299,6 +1299,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BROKER_DELIVERY_LAKE_STREAM?: string;
   /** Exact registry app IDs to give the stream to, on their next upload or in-place serve. */
   BROKER_DELIVERY_LAKE_APPS?: string;
+  /** `lake` lets the existing trace route read delivery events when asked under the lake's gate. */
+  BROKER_TRACE_DELIVERIES?: string;
   /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
@@ -6257,6 +6259,7 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
