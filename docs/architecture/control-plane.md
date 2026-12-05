@@ -1253,6 +1253,26 @@ node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
 
 A window under `off` holds no line, and the report says `no-comparisons` rather than passing.
 
+**Under `on` the router says where each peer answer came from** (#3707). One line per peer call that
+reaches the read (`router: 'peer-read-model'`, `mode: 'on'`): the key, the source (`memory`, `kv` or
+`directory`), the decision's outcome alone (`dispatch` or `refused`) and the time. A `directory`
+answer carries the reason it was asked, the first that holds: `kv-error` (KV could not be read),
+`refusal` (never published), `environment` (a named environment's call, D-83), `pinned` (K-36: the
+directory says so to a router asking it to publish) or `unpublished` (a dispatch KV does not hold
+yet: the key's first ask, or one before the flush). A call refused on its depth or its declared
+`calls` reads nothing and writes no line. `off` and `compare` write exactly what they wrote before.
+`peerOnReadEvidence` judges a window of them: **established** only when the window holds a read, a
+dispatch was answered from memory and one from KV, KV never failed and no key stayed `unpublished`
+past D-77's five minutes (a run ends at a read from KV or a refusal). `memory` includes an answer an
+isolate remembered from the directory, as a route's does, which is why the dispatch from KV is
+required. Every directory fallback is listed by key and reason; a refusal, an environment's call and
+a pinned call are the directory's by design and are never a gap. The script judges a window holding
+any `on` line as `on`, or any window with `--on`, so an empty one fails as `no-reads`:
+
+```sh
+node apps/router/scripts/peer-read-evidence.mjs --on < peer.ndjson   # exit 0: on established
+```
+
 Before a window, `scripts/peer-test-preflight.mjs --tenant <team>` (read-only, a staff `substrat login`
 session for that environment's control plane) says whether the window can show anything: the
 directory publishes to its routing namespace, one tenant holds one live, primary, unpinned install

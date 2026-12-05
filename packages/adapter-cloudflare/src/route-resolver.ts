@@ -41,12 +41,18 @@ export {
   PEER_READ_EVIDENCE_BOUND_MS,
   PEER_REVOCATION_ESTIMATE_MS,
   peerComparisonsIn,
+  peerOnReadEvidence,
   peerReadEvidence,
+  renderPeerOnReadEvidence,
   renderPeerReadEvidence,
+  type PeerDirectoryFallbacks,
   type PeerMismatchRun,
+  type PeerOnReadEvidence,
+  type PeerOnReadGap,
   type PeerReadEvidence,
   type PeerReadGap,
   type PeerRevocation,
+  type PeerUnpublishedRun,
 } from './peer-read-evidence.js';
 import type { RelaySubscribersReader, RelaySubscribersRow } from './relay-subscribers.js';
 
@@ -353,6 +359,11 @@ export interface PeerCallTargetRowLike {
     outbound_json: string | null;
     calls_json: string | null;
   } | null;
+  /**
+   * #3707: the call is residency-pinned (K-36), so the directory will never publish its answer. Said
+   * only when asked to publish, and only when true, so `on` can name why it asked the directory.
+   */
+  pinned?: true;
 }
 
 /**
@@ -410,8 +421,58 @@ export interface PeerReadModelOptions {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** `compare`'s report of each comparison, agreements included. Defaults to one JSON log line. */
   report?: (comparison: PeerReadModelComparison) => void;
+  /** `on`'s report of each read, before the call goes on (#3707). Defaults to one JSON log line. Never throws into a call. */
+  observe?: (read: PeerReadModelOnRead) => void;
   now?: () => number;
 }
+
+/**
+ * Why `on` asked the directory for a peer answer (#3707), the first that holds:
+ *
+ * - `kv-error`: the read model could not be read.
+ * - `refusal`: the directory refused. A refusal is never published, so it is always the directory's.
+ * - `environment`: a named environment's call (D-83), which the read model does not hold.
+ * - `pinned`: the caller or the target is residency-pinned (K-36), so its answer is never published.
+ * - `unpublished`: a dispatch the read model does not hold yet — the key's first ask, or one before
+ *   the directory's flush. A key that stays unpublished past D-77's bound is a defect the judge names.
+ */
+export type PeerDirectoryReason = 'kv-error' | 'refusal' | 'environment' | 'pinned' | 'unpublished';
+
+/**
+ * One read under `PEER_READ_MODEL=on`, as it logs it (`router: 'peer-read-model'`, `mode: 'on'`): where
+ * the answer came from, the decision's outcome alone, and the reason when the directory answered.
+ * `memory` includes an answer this isolate remembered from the directory, as a route's does. Only a
+ * call that reaches the read is reported: the depth and the declaration refuse before any read.
+ */
+export interface PeerReadModelOnRead {
+  mode: 'on';
+  key: PeerCallKey;
+  source: RouteReadSource;
+  outcome: PeerCallDecision['outcome'];
+  /** Present exactly when `source` is `directory`. */
+  reason?: PeerDirectoryReason;
+  /** When the read ran, ISO 8601, from the resolver's clock. */
+  at: string;
+}
+
+const logPeerOnRead = (r: PeerReadModelOnRead): void => {
+  console.log(JSON.stringify({ router: 'peer-read-model', ...r }));
+};
+
+/** Why `on` read the directory, from what the read said and what the gates decided. */
+export const peerDirectoryReasonOf = (
+  read: { row: PeerCallTargetRowLike; kvError?: true },
+  decision: PeerCallDecision,
+): PeerDirectoryReason =>
+  read.kvError
+    ? 'kv-error'
+    : decision.outcome === 'refused'
+      ? 'refusal'
+      : decision.environment !== null
+        ? 'environment'
+        : read.row.pinned === true
+          ? 'pinned'
+          : 'unpublished';
 
 /**
  * One peer comparison, as `compare` logs it: the two DECISIONS, not the rows. Every comparison is
@@ -509,7 +570,25 @@ function peerCallRead(
   const base = { kv: opts.kv, cache: opts.cache, ...(opts.now ? { now: opts.now } : {}) };
   if (opts.mode === 'on') {
     const read = readModelPeerCallRead({ ...base, directory: directory(true) });
-    return async (key, decide) => decide((await read(key)).row);
+    const observe = opts.observe ?? logPeerOnRead;
+    const now = opts.now ?? Date.now;
+    return async (key, decide) => {
+      const answer = await read(key);
+      const decision = decide(answer.row);
+      try {
+        observe({
+          mode: 'on',
+          key,
+          source: answer.source,
+          outcome: decision.outcome,
+          ...(answer.source === 'directory' ? { reason: peerDirectoryReasonOf(answer, decision) } : {}),
+          at: new Date(now()).toISOString(),
+        });
+      } catch {
+        // Telemetry must never fail a call.
+      }
+      return decision;
+    };
   }
   // `compare`: the directory serves. Unlike a route, an answer is published only once a router asked
   // for it, so this mode asks too — otherwise it would compare against an empty namespace forever.
