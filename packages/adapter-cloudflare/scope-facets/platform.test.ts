@@ -13,7 +13,9 @@
  *     until the platform's own call has pinned its tenant;
  *   - the broker's environment is pinned too: none until the control plane confirms one in its
  *     answer to the supervisor's own kick (production's from the start only where the scope hands off
- *     on every commit with no control plane), and a facet naming any other is refused.
+ *     on every commit with no control plane), and a facet naming any other is refused;
+ *   - a commit whose handoff ran before that pin (the pinning call's own) is handed off once by the
+ *     existing durable alarm after it, across a reset, and never where the pin cannot be established.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
@@ -21,7 +23,8 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
-import { brokerName, ulid, type HandoffMarks } from '@substrat-run/kernel';
+import { brokerName, ulid, type BrokerCountDay, type HandoffMarks } from '@substrat-run/kernel';
+import type { HandoffState } from '../src/delivery-handoff.js';
 import { SCOPE_RPC_METHODS } from '../src/scope-facets.js';
 import { BROKER_GUARD_CLEARED_BY } from '../src/scope-supervisor-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
@@ -54,6 +57,7 @@ interface PlatformStub {
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
   brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }>;
+  handoffNow(): Promise<{ state: HandoffState | null; events: number }>;
 }
 const stubIn = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as DurableObjectStub & PlatformStub;
 const stub = (s: ScopeId) => stubIn(e.PLATFORM_SCOPE, s);
@@ -62,6 +66,14 @@ const brokerMarks = (t: TenantId, s: ScopeId, environment?: string): Promise<Han
   (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP, environment))) as unknown as {
     marks(t: string, s: string): Promise<HandoffMarks>;
   }).marks(t, s);
+
+/** What the scope's broker took in from it: its intake count, under no receiver. */
+const brokerReceived = async (t: TenantId, s: ScopeId): Promise<number> => {
+  const days = await (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP))) as unknown as {
+    counts(): Promise<BrokerCountDay[]>;
+  }).counts();
+  return days.filter((c) => c.scopeId === s && c.receiver === '' && c.outcome === 'received').reduce((n, c) => n + c.n, 0);
+};
 
 async function freshScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
   const t = tenantId.parse(ulid());
@@ -417,5 +429,66 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     await invoke(t, s, 'facets/touch', { noteId: 'after-reset' });
     expect(await stub(s).brokerAt('preview-a', t, s)).toBeNull();
     expect(await stub(s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  // The pinning call's own commit hands off inside the call, before the supervisor reads the reply
+  // that pins the tenant, so that handoff is refused. What carries it is the existing durable retry:
+  // the facet keeps it in storage and arms its wake by it, and the supervisor's alarm runs it.
+  it("hands a commit made before the tenant's pin off once, by the alarm after the pin, across a reset", async () => {
+    const { t, s } = await freshScope();
+    await invoke(t, s, 'facets/touch', { noteId: 'first' });
+    // Refused before the pin: the broker has nothing, and the retry waits under the facet's own ids.
+    expect((await brokerMarks(t, s)).event).toBeUndefined();
+    const waiting = await stub(s).handoffNow();
+    expect(waiting.state).toEqual(expect.objectContaining({ tenantId: t, scopeId: s, retries: 1, due: expect.any(Number) }));
+    expect(waiting.events).toBeGreaterThan(0);
+
+    // The object resets; the pin, the retry and the alarm armed for it are all durable.
+    await reset(s);
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    expect((await until(() => brokerMarks(t, s), (m) => m.event !== undefined)).event).toEqual(expect.any(String));
+    expect(await brokerReceived(t, s)).toBe(waiting.events);
+
+    // Once: the retry is cleared, and another alarm hands nothing off again, to this tenant's broker or any other.
+    const after = await stub(s).handoffNow();
+    expect(after.state?.due).toBeUndefined();
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    expect(await brokerReceived(t, s)).toBe(waiting.events);
+    expect((await brokerMarks(tenantId.parse(ulid()), s)).event).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a call whose receipt names another tenant',
+      async () => {
+        const { t, s } = await freshScope();
+        const other = tenantId.parse(ulid());
+        const outcome = await invoke(other, s, 'facets/touch', { noteId: 'foreign' }).then(() => 'committed', () => 'refused');
+        return { t, s, other, outcome };
+      },
+    ],
+    [
+      'a provision that throws',
+      async () => {
+        const t = tenantId.parse(ulid());
+        const s = scopeId.parse(ulid());
+        const provision = await host
+          // A scope type the fixture's modules do not declare: the scope refuses it before any receipt.
+          .provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, scopeType: 'no-such-type' })
+          .then(() => 'provisioned', () => 'refused');
+        expect(provision).toBe('refused');
+        const outcome = await invoke(t, s, 'facets/touch', { noteId: 'unprovisioned' }).then(() => 'committed', () => 'refused');
+        return { t, s, other: t, outcome };
+      },
+    ],
+  ])('pins nothing and hands nothing off after %s, even once a retry is due', async (_name, arrange) => {
+    const { t, s, other, outcome } = await arrange();
+    expect(outcome).toBe('refused');
+    const own = (await stub(s).misuse(t, s, ulid())).filter((a) => a.what.endsWith('this scope'));
+    expect(own.map((a) => a.error)).toEqual([expect.stringMatching(/no tenant is pinned/), expect.stringMatching(/no tenant is pinned/)]);
+    await stub(s).handoffNow();
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    expect((await brokerMarks(t, s)).event).toBeUndefined();
+    expect((await brokerMarks(other, s)).event).toBeUndefined();
   });
 });

@@ -353,10 +353,21 @@ handoff, the alarm that delivers it, a failed attempt's retry and the ack each s
 and a reset of the whole object; every request outside the pins is refused before it reaches a scope or
 the control plane; and both fences.
 
+**The packaged module.** What a supervised broker's facet would be loaded from is built by the CLI:
+`bundleBrokerFacet` in `@substrat-run/cli` bundles `definePlatformDeliveryBrokerFacet()` from the
+adapter-cloudflare and kernel the vertical pins, never the CLI's own, into one ES module exporting
+`BrokerFacet` and importing only `cloudflare:*` and node's builtins. The platform's broker reads no
+module of the app, so nothing of the vertical is rendered into it. A script hands that text to the
+supervisor as the `SUBSTRAT_BROKER_FACET` var, and `brokerFacetCodeFrom` in the adapter reads it as the
+supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
+(`vitest.broker-facet.config.ts`) loads its broker from that module, bundled from Todo's packages: a
+handoff, delivered by the alarm, and what the broker holds kept across a facet reload. Nothing calls
+the bundler in a push or a local run.
+
 Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and
 the delivery events') and the relay (#3469). Each is a binding the broker reads from its env, and a
 facet's env holds none, so the broker opens without them, as one in a script that binds none does
 today: its counts and delivery events are kept in the facet, bounded, and shipped nowhere. Carrying
 them is the supervisor writing on the facet's behalf, and waits on a decision, as scope work does
-(§7). Also not built: packaging the broker facet into an upload, the uploader supplying the supervisor,
-and the switch that would do either.
+(§7). Also not built: an upload or `substrat serve` carrying the packaged facet, the uploader
+supplying the supervisor, and the switch that would do either.
