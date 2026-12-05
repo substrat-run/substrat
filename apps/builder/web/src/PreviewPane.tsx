@@ -241,7 +241,12 @@ function HostedPreview() {
 			);
 			// Accepted (the builder's STUDIO_ASYNC_BUILD): follow the build until the worker has bound it.
 			const p = started.state === 'building'
-				? await followRelease<StudioPreview>(started.buildId, { read: () => api.followStudioPreview(started.buildId, started.slug), signal: abort.signal })
+				? await followRelease<StudioPreview>(started.buildId, {
+					read: () => running === 'production'
+						? api.followStudioDataPreview(started.buildId, started.slug)
+						: api.followStudioPreview(started.buildId, started.slug),
+					signal: abort.signal,
+				})
 				: started;
 			slots.current[running] = p;
 			failures.current[running] = null;

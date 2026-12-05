@@ -8,6 +8,7 @@ import {
 	FramedSignInCache,
 	STALE_AUTH_NOTE,
 	followRelease,
+	followStudioDataPreview,
 	followStudioPreview,
 	releaseRevision,
 	studioAsyncBuild,
@@ -295,12 +296,12 @@ describe('a studio release that follows an accepted build (STUDIO_ASYNC_BUILD)',
 		expect(seen).toEqual([]);
 	});
 
-	it('is asked for by the release and by Run, never by the production-data preview', () => {
+	it('is asked for by the release, Run and the production-data Run', () => {
 		const worker = readFileSync(new URL('../src/worker.ts', import.meta.url), 'utf8');
-		expect(worker.match(/\{ async: studioAsyncBuild\(c\.env\.STUDIO_ASYNC_BUILD\) \}/g)).toHaveLength(2);
+		expect(worker.match(/\{ async: studioAsyncBuild\(c\.env\.STUDIO_ASYNC_BUILD\) \}/g)).toHaveLength(3);
 		expect(worker).toMatch(/releaseRevision\(cp, \{ \.\.\.project, revision: project\.baseRevision \}, team\.id, version, \{ async: studioAsyncBuild/);
 		expect(worker).toMatch(/runStudioPreview\(cp, project, team\.id, `0\.0\.0-studio\.\$\{ulid\(\)\.toLowerCase\(\)\}`, \{ async: studioAsyncBuild/);
-		expect(worker).toMatch(/runStudioDataPreview\(cp, person, project, team\.id, `0\.0\.0-studio\.\$\{ulid\(\)\.toLowerCase\(\)\}`\)/);
+		expect(worker).toMatch(/runStudioDataPreview\(cp, person, project, team\.id, `0\.0\.0-studio\.\$\{ulid\(\)\.toLowerCase\(\)\}`, \{ async: studioAsyncBuild/);
 	});
 });
 
@@ -349,5 +350,52 @@ describe('a studio Run that follows an accepted build (STUDIO_ASYNC_BUILD)', () 
 			expect(res.status).toBe(409);
 			expect(calls.map((c) => c.path)).toEqual([progress]);
 		}
+	});
+});
+
+describe('a production-data Run that follows an accepted build (STUDIO_ASYNC_BUILD)', () => {
+	const BUILD = '01JC8M3T6Q9V5W7X2Y4Z6A8B0C';
+	const progress = `/verticals/acme%2Ftodo/deploy/${BUILD}?tenantId=ten_a`;
+	const check = `${previews}/fork-check`;
+	const admitted = { body: { ok: true, sourceScopeId: 'scp_1' } };
+	const team = { id: 'ten_a', slug: 'acme' };
+	const published = (verticalSlug: string) => ({
+		body: { state: 'published', buildId: BUILD, release: { id: 'ver_9', verticalSlug, version: 'v', admission: 'admitted', deploymentRef: null } },
+	});
+
+	it('asks the person first, then answers the build to follow and copies nothing', async () => {
+		const builder = plane({ [deploy]: { status: 202, body: { buildId: BUILD, slug: 'acme/todo', status: progress } } });
+		const person = plane({ [check]: admitted });
+		const res = await runStudioDataPreview(builder.cp, person.cp, project, 'ten_a', 'v', { async: true });
+		expect(res.status).toBe(202);
+		expect(await res.json()).toEqual({ state: 'building', buildId: BUILD, slug: 'acme/todo' });
+		expect(person.calls.map((c) => c.path)).toEqual([check]);
+	});
+
+	it('asks the person again once published, and copies the version the pinned read found, as them', async () => {
+		const builder = plane({ [progress]: published('acme/todo') });
+		const person = plane({ [check]: admitted, [previews]: { status: 201, body: { ...ready, versionId: 'ver_9' } } });
+		const res = await followStudioDataPreview(builder.cp, person.cp, project, team, 'acme/todo', BUILD);
+		expect(await res.json()).toMatchObject({ state: 'published', buildId: BUILD, release: { state: 'ready', versionId: 'ver_9', built: true } });
+		expect(person.calls).toEqual([
+			{ path: check, method: 'GET', body: undefined },
+			{ path: previews, method: 'POST', body: { tag: STUDIO_DATA_PREVIEW_TAG, versionId: 'ver_9' } },
+		]);
+		expect(builder.calls.map((c) => c.path)).toEqual([progress]);
+	});
+
+	it("refuses a published release of any vertical but the project's, and copies nothing", async () => {
+		const builder = plane({ [progress]: published('acme/other') });
+		const person = plane({ [check]: admitted, [previews]: { status: 201, body: ready } });
+		expect((await followStudioDataPreview(builder.cp, person.cp, project, team, 'acme/todo', BUILD)).status).toBe(409);
+		expect(person.calls).toEqual([]);
+	});
+
+	it('refuses a person who stopped being the owner while it built, and copies nothing', async () => {
+		const builder = plane({ [progress]: published('acme/todo') });
+		const person = plane({ [check]: { body: { ok: false, code: 'not-owner', reason: 'plane words' } }, [previews]: { status: 201, body: ready } });
+		const res = await followStudioDataPreview(builder.cp, person.cp, project, team, 'acme/todo', BUILD);
+		expect(res.status).toBe(403);
+		expect(person.calls.map((c) => c.path)).toEqual([check]);
 	});
 });

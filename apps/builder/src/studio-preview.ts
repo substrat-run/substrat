@@ -253,6 +253,25 @@ export async function followStudioPreview(
 	slug: string | null,
 	buildId: string,
 ): Promise<Response> {
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const bound = await bindStudioPreview(cp, project.slug, published.versionId, true);
+	if (!bound.ok) return bound;
+	return json(200, { state: 'published', buildId, release: await bound.json() });
+}
+
+/**
+ * The pinned read both follows stand on: the version a published build of the project's own
+ * vertical became, or the answer to give instead (the build still running or failed, as the plane
+ * answers it; a refusal; a release of another vertical, refused with nothing bound).
+ */
+async function publishedVersion(
+	cp: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+): Promise<{ versionId: string } | Response> {
 	const read = await followRelease(cp, team.id, slug, buildId);
 	if (!read.ok) return read;
 	const progress = sourceDeployProgress.safeParse(await read.json().catch(() => null));
@@ -263,9 +282,7 @@ export async function followStudioPreview(
 	if (released !== project.slug && released !== `${team.slug}/${project.slug}`) {
 		return refuse(409, `build ${buildId} published a version of '${released}', not of this project's '${project.slug}', so nothing was bound`);
 	}
-	const bound = await bindStudioPreview(cp, project.slug, now.release.id, true);
-	if (!bound.ok) return bound;
-	return json(200, { state: 'published', buildId, release: await bound.json() });
+	return { versionId: now.release.id };
 }
 
 /**
@@ -510,18 +527,27 @@ export async function runStudioDataPreview(
 	project: StudioProject,
 	tenantId: string,
 	versionLabel: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	if (!project.revision) return refuse(409, 'save source before running a preview');
 	// Asked before the build, which takes minutes: a person the plane would refuse learns it now,
 	// and leaves no released version behind. The create below still judges them.
 	const fork = await forkAvailability(asPerson, project);
 	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
-	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel);
+	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel, opts);
 	if (run instanceof Response) return run;
-	const created = await asPerson(`/verticals/${encodeURIComponent(project.slug)}/previews`, {
+	// Accepted (STUDIO_ASYNC_BUILD): nothing is copied yet; `followStudioDataPreview` does it as
+	// the person once a pinned read finds the build published.
+	if ('accepted' in run) return json(202, { state: 'building', ...run.accepted } satisfies StudioPreviewBuilding);
+	return await createDataPreview(asPerson, project.slug, run.versionId, run.built);
+}
+
+/** Fork the installed app's data into the studio's production-data slot at `versionId`, as the person. */
+async function createDataPreview(asPerson: ControlPlaneCall, slug: string, versionId: string, built: boolean): Promise<Response> {
+	const created = await asPerson(`/verticals/${encodeURIComponent(slug)}/previews`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId: run.versionId }),
+		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId }),
 	});
 	if (!created.ok) return created;
 	const ready = createdPreview.parse(await created.json());
@@ -530,7 +556,32 @@ export async function runStudioDataPreview(
 		url: ready.url,
 		versionId: ready.versionId,
 		reused: ready.reused,
-		built: run.built,
+		built,
 		...(ready.auth ? { authNote: ready.auth.note } : {}),
 	} satisfies StudioPreview);
+}
+
+/**
+ * Where a production-data Run's accepted build has got to, and once it is published, the slot its
+ * version was forked into. The version is the one the team-pinned read found published, of the
+ * project's own vertical (`publishedVersion`), never one the page names. Whether the person may copy
+ * the installed app's data is asked again before the copy, since the build took minutes and they
+ * may have stopped being its owner meanwhile; and the copy is made as them, so the plane judges them
+ * once more. A person refused is answered 403 and nothing is copied.
+ */
+export async function followStudioDataPreview(
+	cp: ControlPlaneCall,
+	asPerson: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+): Promise<Response> {
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const fork = await forkAvailability(asPerson, project);
+	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
+	const created = await createDataPreview(asPerson, project.slug, published.versionId, true);
+	if (!created.ok) return created;
+	return json(200, { state: 'published', buildId, release: await created.json() });
 }

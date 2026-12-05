@@ -49,6 +49,7 @@ import {
 	readStudioPersonas,
 	readStudioPreview,
 	followRelease,
+	followStudioDataPreview,
 	followStudioPreview,
 	releaseRevision,
 	studioAsyncBuild,
@@ -437,7 +438,18 @@ app.all('/api/*', async (c) => {
 		const projectResponse = await projectSource('data-preview');
 		if (!projectResponse.ok) return projectResponse;
 		const project = await projectResponse.json() as StudioProject;
-		return runStudioDataPreview(cp, person, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`);
+		return runStudioDataPreview(cp, person, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a production-data Run the plane accepted: as `/api/preview/follow` below, and the
+	// copy is made as the signed-in person, whose right to it is asked again first.
+	const followingData = /^\/api\/preview\/data\/follow\/([^/]+)$/.exec(c.req.path);
+	if (followingData && c.req.method === 'GET') {
+		const person = asPerson();
+		if (!person) return refuse(403, noPerson);
+		const project = await currentProject();
+		if (project instanceof Response) return project;
+		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
+		return followStudioDataPreview(cp, person, project, team, c.req.query('slug') ?? null, followingData[1]!);
 	}
 	if (c.req.path === '/api/preview' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('preview');
