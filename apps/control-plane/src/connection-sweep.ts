@@ -22,10 +22,24 @@
  *
  * The pass's walk over connections stays in this phase: replacing it with the safety net's query
  * over a due index is the follow-up, once `started` has been watched at zero.
+ *
+ * The evidence for that is kept where Workers Logs' week cannot lose it (#3376): where the tenant
+ * due index is bound and the switch selects anything, each selected connection's sweep outcome is a
+ * receipt in the index's evidence, under the path that ran it (`connector-alarm`, `connector-pass`),
+ * and each checked pass's `connector-wake-check` tally is one record (`connector-wake`). All three
+ * are read by staff at `GET /tenant-due/evidence`, 90 days back. A `connector-pass` receipt for a
+ * selected connection is the pass's fallback. Unset, nothing is recorded.
  */
 import { connectionId, tenantId as tenantIdSchema, type Connection, type ConnectionId, type PlatformActorId } from '@substrat-run/contracts';
-import { runConnectorSweep, type ConnectorSweepOptions, type ConnectorSweepReport, type ScopeHost } from '@substrat-run/kernel';
-import { connectionSweepName, type ConnectionSweepCheck, type ConnectionSweepDo, type ConnectionSweepRef, type ConnectionSweepRun } from '@substrat-run/adapter-cloudflare';
+import { runConnectorSweep, type ConnectorSweepOptions, type ConnectorSweepReport, type ScopeHost, type SweepRunInput } from '@substrat-run/kernel';
+import {
+  connectionSweepName,
+  type ConnectionSweepCheck,
+  type ConnectionSweepDo,
+  type ConnectionSweepRef,
+  type ConnectionSweepRun,
+  type TenantDueEvidenceEntry,
+} from '@substrat-run/adapter-cloudflare';
 
 /** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
 export type ConnectorSweepOwner = 'pass' | 'connection' | { connectionId: ConnectionId };
@@ -56,6 +70,40 @@ export interface ConnectorWakeCheck {
   started: number;
   overdue: number;
   fallback: number;
+}
+
+/**
+ * Where the receipts are kept in the tenant due index's evidence. The sources are apart from the
+ * coverage reading's sites and the copy probe's, and no count key is a coverage verdict, so the
+ * evidence read's `reserve` sum never includes them.
+ */
+export const CONNECTOR_RECEIPT_SOURCE = { alarm: 'connector-alarm', pass: 'connector-pass' } as const;
+export const CONNECTOR_WAKE_SOURCE = 'connector-wake';
+export type ConnectorSweepPath = keyof typeof CONNECTOR_RECEIPT_SOURCE;
+
+/**
+ * One sweep outcome of a selected connection, as an evidence record: one count under the outcome, and
+ * the connection's tenant named with it. Undefined for a connection the switch does not select (the
+ * pass's own sweep, as before), for any other kind of row, and while the pass owns every sweep.
+ */
+export function connectorSweepReceiptOf(
+  owner: ConnectorSweepOwner,
+  run: Pick<SweepRunInput, 'kind' | 'connectionId' | 'outcome' | 'tenantId'>,
+  path: ConnectorSweepPath,
+  at: number,
+): TenantDueEvidenceEntry | undefined {
+  if (owner === 'pass' || run.kind !== 'connector' || !run.connectionId || !ownsConnectionSweep(owner, run.connectionId)) return undefined;
+  return {
+    at,
+    source: CONNECTOR_RECEIPT_SOURCE[path],
+    counts: { [run.outcome]: 1 },
+    named: run.tenantId ? [{ tenantId: run.tenantId, verdict: run.outcome, dueAt: null, indexedAt: null }] : [],
+  };
+}
+
+/** One checked pass's `connector-wake-check` tally, as an evidence record. */
+export function connectorWakeEvidenceOf(check: ConnectorWakeCheck, at: number): TenantDueEvidenceEntry {
+  return { at, source: CONNECTOR_WAKE_SOURCE, counts: { checks: 1, ...check } };
 }
 
 /** The address an object is handed: what it needs to read its connection back. */

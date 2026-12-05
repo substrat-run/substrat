@@ -1,0 +1,81 @@
+/**
+ * The fixture script for the egress gate (#3476). It exports the gate (`EgressGate`) as an app's
+ * script would, and stands in for the loader: `POST /run` loads a facet with no env and its
+ * `globalOutbound` pointed at the gate, the caller in the gate's props, and has the facet make one
+ * call. The answer carries what the facet got back, what reached `forward`, and the gate's log lines.
+ *
+ * `forward` records the request instead of sending it: nothing here reaches a network.
+ */
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { CREDENTIAL_REF_HEADER } from '@substrat-run/contracts';
+import { defineEgressGate, type EgressGateLine, type EgressGateProps } from '../../src/egress-gate.js';
+
+interface Env {
+  LOADER: WorkerLoader;
+}
+
+interface Forwarded {
+  method: string;
+  url: string;
+  credentialRef: string | null;
+  body: string;
+}
+
+const forwarded: Forwarded[] = [];
+const lines: EgressGateLine[] = [];
+/** Whether the gate had read the request's body by the time it answered, per call. */
+const bodyUsed: boolean[] = [];
+
+const Gate = defineEgressGate({
+  // The fixture's own list. The gate has none of its own.
+  platformDeny: ['metadata.internal'],
+  forward: async (request) => {
+    forwarded.push({
+      method: request.method,
+      url: request.url,
+      credentialRef: request.headers.get(CREDENTIAL_REF_HEADER),
+      body: await request.text(),
+    });
+    return new Response('from upstream', { status: 200 });
+  },
+  log: (line) => lines.push(line),
+});
+
+export class EgressGate extends Gate {
+  override async fetch(request: Request): Promise<Response> {
+    const answer = await super.fetch(request);
+    bodyUsed.push(request.bodyUsed);
+    return answer;
+  }
+}
+
+/** The facet: one call, as the test describes it, through its only network, the gate. */
+const FACET_SOURCE = `
+export default {
+  async fetch(request) {
+    const call = await request.json();
+    const answer = await fetch(call.url, { method: call.method, headers: call.headers ?? {}, body: call.body ?? undefined });
+    return Response.json({ status: answer.status, type: answer.headers.get('content-type'), body: await answer.text() });
+  },
+};
+`;
+
+export default class Fixture extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    const { props, call } = (await request.json()) as { props: EgressGateProps | null; call: unknown };
+    forwarded.length = 0;
+    lines.length = 0;
+    bodyUsed.length = 0;
+    const exports = (this.ctx as unknown as { exports: { EgressGate(options: { props?: unknown }): Fetcher } }).exports;
+    const facet = this.env.LOADER.load({
+      compatibilityDate: '2026-07-01',
+      mainModule: 'facet.js',
+      modules: { 'facet.js': FACET_SOURCE },
+      env: {},
+      // No caller: the loader passes no props at all (workerd refuses a null one).
+      globalOutbound: exports.EgressGate(props === null ? {} : { props }),
+    });
+    const answer = await facet.getEntrypoint().fetch('https://facet.internal/', { method: 'POST', body: JSON.stringify(call) });
+    return Response.json({ facet: await answer.json(), forwarded: [...forwarded], lines: [...lines], bodyUsed: [...bodyUsed] });
+  }
+}
