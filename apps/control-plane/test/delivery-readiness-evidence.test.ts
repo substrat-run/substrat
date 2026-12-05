@@ -94,6 +94,7 @@ describe('one report, judged on its own (#3473)', () => {
     const limited = { read: 50, brokerKick: 50, drain: 0, unattributed: 0, unreadable: 0, limited: true };
     const cases: [string, DeliveryReadiness, RegExp][] = [
       ['a scope limit', report(CRM, { coverage: { complete: false, scopesRead: 25, scopesListed: 30, configured: ['scope limit: 25 of 30'], evidence: [] } }), /25 of 30/],
+      ['coverage marked incomplete without details', report(CRM, { coverage: { complete: false, scopesRead: 1, scopesListed: 1, configured: [], evidence: [] } }), /report marks coverage incomplete/],
       ['a receipt limit', report(CRM, {}, [scope({ evidence: limited })]), /cut at the read's limit/],
       ['unattributed receipts', report(CRM, {}, [scope({ evidence: { read: 4, brokerKick: 3, drain: 0, unattributed: 1, unreadable: 0, limited: false } })]), /1 provision-reconcile receipts record no path/],
       ['unreadable receipts', report(CRM, {}, [scope({ evidence: { read: 4, brokerKick: 3, drain: 0, unattributed: 0, unreadable: 1, limited: false } })]), /1 provision-reconcile receipts unreadable/],
@@ -126,6 +127,25 @@ describe('one report, judged on its own (#3473)', () => {
     expect(pairEvidenceOf(file('upstream error', { status: 502 }))).toMatchObject({ report: 'failed', intents: { verdict: 'unproven' } });
     expect(pairEvidenceOf(file({ tenantId: T, app: CRM }))).toMatchObject({ report: 'unreadable', intents: { verdict: 'unproven' } });
     expect(pairEvidenceOf(file(report(BOOKS), { query: { tenantId: T, app: CRM } }))).toMatchObject({ report: 'mismatched', intents: { verdict: 'unproven' } });
+  });
+
+  it.each([
+    ['missing install applicability', { ...scope(), evidenceNotApplicable: undefined, evidence: null, evidenceByKind: null }],
+    ['install claiming the copy exemption', { ...scope(), evidenceNotApplicable: 'not an install', evidence: null, evidenceByKind: null }],
+    ['missing receipt count', { ...scope(), evidence: { ...scope().evidence, brokerKick: undefined } }],
+    ['negative receipt count', { ...scope(), evidence: { ...scope().evidence, drain: -1 } }],
+    ['malformed per-kind row', { ...scope(), evidenceByKind: { ...scope().evidenceByKind, kinds: [null] } }],
+  ])('does not confirm a pair with %s in one install', (_, badScope) => {
+    const body = report(CRM, {}, [scope(), scope({ scopeId: 'scope-2' })]);
+    const r = retirementEvidence(inventory([CRM]), [file({ ...body, scopes: [body.scopes[0], { ...badScope, scopeId: 'scope-2' }] })]);
+    expect(r.intents).toBe('unproven');
+    expect(r.pairs[0]).toMatchObject({ report: 'unreadable', intents: { verdict: 'unproven' } });
+  });
+
+  it('reports a malformed aggregate per-kind row as unreadable', () => {
+    const body = report(CRM);
+    expect(pairEvidenceOf(file({ ...body, evidenceByKind: { ...body.evidenceByKind, kinds: [null] } })))
+      .toMatchObject({ report: 'unreadable', intents: { verdict: 'unproven' } });
   });
 });
 

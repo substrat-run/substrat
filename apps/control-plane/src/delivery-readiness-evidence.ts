@@ -103,24 +103,32 @@ const NO_LAKE_EVIDENCE = 'these reports carry no evidence of who shipped a scope
 
 const keyOf = (tenantId: string, app: string) => `${tenantId}\u0000${app}`;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const isPath = (v: unknown): v is ConfiguredPath => isObj(v) && ['broker', 'drain', 'unknown', 'unsupported'].includes(String(v.path));
+const isCount = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isStrings = (v: unknown) => Array.isArray(v) && v.every((item) => typeof item === 'string');
+const isPath = (v: unknown) => isObj(v) && (v.path === 'broker'
+  || ((v.path === 'drain' || v.path === 'unknown' || v.path === 'unsupported') && typeof v.why === 'string'));
+
+const hasReceiptCounts = (v: unknown): v is Record<string, unknown> =>
+  isObj(v) && ['brokerKick', 'drain', 'unattributed', 'unreadable'].every((key) => isCount(v[key]));
+
+const hasKindRows = (v: unknown): v is Record<string, unknown> => isObj(v) && Array.isArray(v.kinds) && v.kinds.every((row: unknown) =>
+  hasReceiptCounts(row) && typeof row.kind === 'string' && isCount(row.settled) && (row.why === null || typeof row.why === 'string'));
 
 /** Whether a file's body has the parts of `DeliveryReadiness` this aggregation reads. */
 function isReadiness(body: unknown): body is DeliveryReadiness {
   if (!isObj(body) || typeof body.tenantId !== 'string' || typeof body.app !== 'string' || typeof body.issuer !== 'boolean') return false;
   if (typeof body.verdict !== 'string' || (body.adapters !== 'uniform' && body.adapters !== 'mixed') || !Array.isArray(body.scopes)) return false;
-  const ev = body.evidence;
-  if (!isObj(ev) || !['brokerKick', 'drain', 'unattributed', 'unreadable'].every((k) => isNum(ev[k]))) return false;
+  if (!hasReceiptCounts(body.evidence) || !hasKindRows(body.evidenceByKind)) return false;
   const cov = body.coverage;
-  if (!isObj(cov) || typeof cov.complete !== 'boolean' || !isNum(cov.scopesRead) || !isNum(cov.scopesListed)) return false;
-  if (!Array.isArray(cov.configured) || !Array.isArray(cov.evidence)) return false;
-  if (!isObj(body.evidenceByKind) || !Array.isArray(body.evidenceByKind.kinds)) return false;
+  if (!isObj(cov) || typeof cov.complete !== 'boolean' || !isCount(cov.scopesRead) || !isCount(cov.scopesListed)) return false;
+  if (!isStrings(cov.configured) || !isStrings(cov.evidence)) return false;
   return body.scopes.every((s) => {
-    if (!isObj(s) || typeof s.scopeId !== 'string' || typeof s.primary !== 'boolean' || !Array.isArray(s.errors)) return false;
+    if (!isObj(s) || typeof s.scopeId !== 'string' || typeof s.primary !== 'boolean' || !isStrings(s.errors)) return false;
+    if (s.platformBroker !== null && s.platformBroker !== 'unread' && typeof s.platformBroker !== 'boolean') return false;
     if (s.configured !== null && !(isObj(s.configured) && isPath(s.configured.intents) && isPath(s.configured.lake))) return false;
-    if (s.evidence !== null && !(isObj(s.evidence) && typeof s.evidence.limited === 'boolean')) return false;
-    return s.evidenceByKind === null || (isObj(s.evidenceByKind) && typeof s.evidenceByKind.limited === 'boolean' && Array.isArray(s.evidenceByKind.kinds));
+    if (s.evidenceNotApplicable !== null && (s.primary || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
+    if (s.evidence !== null && !(hasReceiptCounts(s.evidence) && typeof s.evidence.limited === 'boolean')) return false;
+    return s.evidenceByKind === null || (hasKindRows(s.evidenceByKind) && typeof s.evidenceByKind.limited === 'boolean');
   });
 }
 
@@ -167,7 +175,8 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   // -- what keeps the report from covering the app ------------------------------------------------
   // A read narrowed by `scopeIds` or `limit` that leaves an active scope out says so in
   // `coverage.configured`, so it is incomplete here and a gap like any other.
-  if (!r.coverage.complete) gaps.push(...r.coverage.configured, ...r.coverage.evidence);
+  gaps.push(...r.coverage.configured, ...r.coverage.evidence);
+  if (!r.coverage.complete && gaps.length === 0) gaps.push('report marks coverage incomplete');
   if (r.coverage.scopesRead < r.coverage.scopesListed) gaps.push(`${r.coverage.scopesRead} of ${r.coverage.scopesListed} active scopes read`);
   if (scopes.length === 0) gaps.push('no scope read');
   for (const s of scopes) {
