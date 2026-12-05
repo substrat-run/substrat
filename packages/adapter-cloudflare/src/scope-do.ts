@@ -396,7 +396,10 @@ import { replyOf, type DoReply } from './do-reply.js';
 import {
   assertNotSupervised,
   HOLDS_DATA_TABLES,
+  SCOPE_RPC,
   SUPERVISOR_OWNED_METHODS,
+  type ScopeRpcMethod,
+  type SupervisorOwnedMethod,
   type LiveAdmission,
   type LiveAdmitRequest,
   type LiveCatchUp,
@@ -1880,11 +1883,15 @@ function liveTargetOfSocket(ws: WebSocket, since: string): LiveTarget {
 }
 
 /**
- * Track B: is `name` a method of the object's own class chain, below `Object.prototype`? What a
- * facet's `supervisedCall` may run: never an `Object.prototype` member, never a field.
+ * Track B (#3466): is `name` a method a subclass of the platform's scope class adds (a fixture's
+ * probe), found below `base`? What a facet's `supervisedCall` runs besides the listed RPC surface:
+ * never a member of the platform class itself, so none of its private helpers, never an owned door,
+ * never an `Object.prototype` member, never a field. As the broker facet's `addedBelow`.
  */
-function definedHere(object: object, name: string): boolean {
-  for (let p = Object.getPrototypeOf(object); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+function addedBelow(object: object, name: string, base: object): boolean {
+  if (SUPERVISOR_OWNED_METHODS.has(name)) return false;
+  for (let p = Object.getPrototypeOf(object) as object | null; p !== null && p !== base; p = Object.getPrototypeOf(p) as object | null) {
+    if (p === Object.prototype) return false;
     const d = Object.getOwnPropertyDescriptor(p, name);
     if (d) return typeof d.value === 'function';
   }
@@ -4663,9 +4670,11 @@ function scopeClass(
     /**
      * Track B: one call from the supervisor, by name, with the wake the call asked for and the
      * scope's tenant beside its value. The supervisor arms its own alarm from the first and names
-     * the facet's isolate from the second. What it forwards is the supervisor's decision, read off
-     * the platform's own class (`scopeRpcMethods`); here, a method of this class's prototype chain
-     * that the supervisor does not answer itself is callable, plus the alarm and the admission.
+     * the facet's isolate from the second. What it forwards is the supervisor's decision; here, the
+     * same written surface is checked again (#3466): the alarm, the admission, the class's listed RPC
+     * methods (`SCOPE_RPC_METHODS`), and a method a subclass adds below this class (a fixture's
+     * probe, forwarded only when the supervisor is told to). Never one of this class's private
+     * helpers, which are functions on the prototype all the same.
      *
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
@@ -4673,7 +4682,9 @@ function scopeClass(
     async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
       const callable =
-        method === 'alarm' || method === 'liveAdmit' || (typeof method === 'string' && !SUPERVISOR_OWNED_METHODS.has(method) && definedHere(this, method));
+        method === 'alarm' ||
+        method === 'liveAdmit' ||
+        (typeof method === 'string' && (SCOPE_RPC.has(method) || addedBelow(this, method, ScopeDO.prototype)));
       const fn = callable ? (this as unknown as Record<string, unknown>)[method] : undefined;
       if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
@@ -12768,5 +12779,26 @@ function scopeClass(
     },
     (self) => (self as unknown as { scopeWorkTrigger(): ScopeWorkTrigger | null }).scopeWorkTrigger(),
   );
+  // #3466: the supervisor's written RPC surface (`SCOPE_RPC_METHODS`) is exactly this class's public
+  // methods, both ways. `keyof` never names a private member, so none can be listed; a public method
+  // added here and not listed (or owned) fails this line, naming it.
+  void (null as unknown as RpcSurfaceIs<
+    Exclude<PublicMethodOf<InstanceType<typeof ScopeDO>>, ScopeRpcMethod | SupervisorOwnedMethod>,
+    Exclude<ScopeRpcMethod, PublicMethodOf<InstanceType<typeof ScopeDO>>>
+  >);
   return ScopeDO;
 }
+
+/**
+ * The names of `T`'s public methods: what `keyof` sees, so never a private or `#private` member.
+ * A `never`-typed member (the runtime's Durable Object brand) is a type tag, not a method.
+ */
+type PublicMethodOf<T> = {
+  [K in Extract<keyof T, string>]: [T[K]] extends [never] ? never : T[K] extends (...args: never[]) => unknown ? K : never;
+}[Extract<keyof T, string>];
+
+/**
+ * Holds when both are `never`: a public scope method on neither list (`Unlisted`), or a listed name
+ * that is not a public scope method (`NotPublic`). Either names the offender in its error.
+ */
+type RpcSurfaceIs<Unlisted extends never, NotPublic extends never> = [Unlisted, NotPublic];
