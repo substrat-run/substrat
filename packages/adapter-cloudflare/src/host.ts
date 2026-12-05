@@ -469,6 +469,8 @@ import {
   isSecretBoxConfigured,
   unconfiguredSecretBox,
   createSubjectKeys,
+  guardSecretBox,
+  type SecretBoxCanaryMode,
   generateSealingKeyPair,
   openSealed,
   ImpersonationRefused,
@@ -1542,6 +1544,10 @@ interface ControlPlaneStub {
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
+  /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */
+  readSecretBoxCanary(): Promise<{ keyId: string; ciphertext: string } | undefined>;
+  insertSecretBoxCanary(row: { keyId: string; ciphertext: string; createdAt: string }): Promise<void>;
+  oldestWrappedSecret(): Promise<{ keyId: string; ciphertext: string } | undefined>;
   readSubjectKey(
     scopeId: string,
     subjectId: string,
@@ -3121,6 +3127,13 @@ export interface CloudflareScopeHostOptions {
    */
   secretBox?: SecretBox;
   /**
+   * #3464: whether every seal first proves `secretBox` holds the directory's key, against a canary
+   * the ControlPlaneDO keeps (`guardSecretBox`), and how a directory with none is seeded. Omitted or
+   * `off`: no canary, as before. Ignored without a `secretBox` (which refuses every seal already) and
+   * on a host with no control plane, which has no directory to keep one in.
+   */
+  secretBoxCanary?: SecretBoxCanaryMode;
+  /**
    * Egress for connectors. Defaults to the runtime's `fetch`. Injectable so a
    * provider can be stood up in memory for tests and dev.
    */
@@ -3924,6 +3937,18 @@ export class CloudflareScopeHost implements ScopeHost {
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
       : nullControlPlane();
+    // #3464: guarded after `cp`, which keeps the canary; its records are read at seal time only.
+    if (options.secretBox && options.controlPlane) {
+      this.secretBox = guardSecretBox(
+        options.secretBox,
+        {
+          read: () => this.cp.readSecretBoxCanary(),
+          insert: (row) => this.cp.insertSecretBoxCanary(row),
+          oldestWrapped: () => this.cp.oldestWrappedSecret(),
+        },
+        options.secretBoxCanary ?? 'off',
+      );
+    }
     this.connectorDelegation = options.connectorDelegation;
     this.eventDrainDelegation = options.eventDrainDelegation;
     this.systemSwitchDelegation = options.systemSwitchDelegation;
