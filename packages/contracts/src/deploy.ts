@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { peopleDeclaration, type PeopleDeclaration } from './people.js';
-import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
+import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
 import { declaredSurface } from './routing.js';
@@ -1384,6 +1384,34 @@ export function importsOfManifestJson(manifestJson: string | null | undefined): 
   if (read === null) return { kind: 'none' };
   if ('unreadable' in read) return { kind: 'unreadable', reason: read.unreadable };
   return { kind: 'imports', rows: read.rows.map((r) => ({ from: r.from, type: r.type, schemaVersion: r.schemaVersion })) };
+}
+
+/**
+ * What a STORED manifest says about its imports' receiver policies (K-74), in
+ * `importsOfManifestJson`'s three answers, read from the top-level `importDelivery` rather than the
+ * registry. `none` (no manifest, or no field) means every import runs under the platform's policy,
+ * which is also what a version pushed before the field gets. `unreadable` is a field that does not
+ * parse, which a reader must not turn into "declares none" silently: it says so, and may then fall
+ * back to the platform's policy, which delivers the same messages under different retries.
+ */
+export type ManifestImportDeliveries =
+  | { kind: 'none' }
+  | { kind: 'declared'; rows: ManifestImportDelivery[] }
+  | { kind: 'unreadable'; reason: string };
+
+export function importDeliveryOfManifestJson(manifestJson: string | null | undefined): ManifestImportDeliveries {
+  if (!manifestJson) return { kind: 'none' };
+  let m: unknown;
+  try {
+    m = JSON.parse(manifestJson);
+  } catch {
+    return { kind: 'unreadable', reason: 'the stored manifest is not JSON' };
+  }
+  const raw = (m as { importDelivery?: unknown } | null)?.importDelivery;
+  if (raw === undefined || raw === null) return { kind: 'none' };
+  const parsed = deployManifest.shape.importDelivery.safeParse(raw);
+  if (!parsed.success) return { kind: 'unreadable', reason: "the manifest's importDelivery is malformed" };
+  return parsed.data && parsed.data.length > 0 ? { kind: 'declared', rows: parsed.data } : { kind: 'none' };
 }
 
 /**
@@ -2859,6 +2887,24 @@ export const declaredEventSurface = z.object({
 });
 export type DeclaredEventSurface = z.infer<typeof declaredEventSurface>;
 
+/** The most `importDelivery` rows a manifest carries: one per declared import, which `declaredEvents` caps the same. */
+export const IMPORT_DELIVERY_MAX = 500;
+
+/**
+ * One import's declared receiver policy (K-74), as a pushed manifest carries it: the
+ * `events.consumes[].delivery` of an entry with `from`, keyed by that edge. Only an import that
+ * declares a policy has a row; every other import, and every import of a version pushed before
+ * the field, is delivered under the platform's policy.
+ *
+ * Carried OUTSIDE the permission registry on purpose. `registry.imports` names the same edge and
+ * is hashed into `digests.permission`, so a policy there would make a change of retries ask for a
+ * permission acknowledgement at promote. A retry policy grants nothing.
+ */
+export const manifestImportDelivery = z
+  .object({ from: verticalSlug, type: eventType, delivery: receiverDelivery })
+  .strict();
+export type ManifestImportDelivery = z.infer<typeof manifestImportDelivery>;
+
 /** How many SQL migrations a manifest carries at most (#1677). */
 export const DECLARED_MIGRATIONS_MAX = 2000;
 /** How many bytes of SQL (UTF-8, summed over every migration) a manifest carries at most. */
@@ -3231,6 +3277,20 @@ export const deployManifest = z.object({
    * stays readable.
    */
   declaredEvents: z.array(declaredEventSurface).max(500).optional(),
+  /**
+   * The receiver policies the vertical's imports declare (K-74), one row per (from, type): what
+   * the platform's answer to "which apps subscribe" hands a sending broker beside each subscribing
+   * app. Metadata, in no digest (see `manifestImportDelivery`). Absent and empty say the same thing,
+   * every import under the platform's policy, so a version pushed before the field reads exactly
+   * as one that declares none. One edge appears at most once.
+   */
+  importDelivery: z
+    .array(manifestImportDelivery)
+    .max(IMPORT_DELIVERY_MAX)
+    .refine((rows) => new Set(rows.map((r) => `${r.from}\u0000${r.type}`)).size === rows.length, {
+      message: 'one importDelivery row per (from, type)',
+    })
+    .optional(),
   /**
    * True when the surface above was CUT at its cap, so it is a sample rather than the
    * whole declaration (#1234).

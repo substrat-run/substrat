@@ -373,6 +373,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SUBJECT_ERASURE_CLAIM_SQL',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
+  // #3540: the actions a switch call's rows carry, which the reconcile parity read judges a receipt by.
+  'SWITCH_ACTIONS',
   'SWITCH_FENCES_DDL',
   'SWITCH_KINDS',
   'SWITCH_OWED_DDL',
@@ -1234,6 +1236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeTypeRoleRefusal',
   'scopeTypeRuns',
   'scopesSwitchedOffFor',
+  // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
+  'screenRelayError',
   'scriptMajorOf',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.

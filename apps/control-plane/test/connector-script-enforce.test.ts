@@ -1,0 +1,132 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { credentialBinding, connectionId, tenantId, type Connection, type ConnectorCallTransportResult } from '@substrat-run/contracts';
+import { settleConnectionUse, ulid, type ScopeHost } from '@substrat-run/kernel';
+import type { CredentialGuard } from '@substrat-run/control-plane-api';
+import { placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from '../src/connector-scripts.js';
+import { credentialGuard } from '../src/credential-guard.js';
+
+/**
+ * D-81 (#3640) for a connector that may run as its own script: where this environment ENFORCES a
+ * provider's credential binding, its probes are served in this process through the spec's own guard
+ * and none reaches the script, whatever `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say. Observed or
+ * unset, the placement is as before. A synthetic connector and credential: nothing here is a provider's.
+ */
+const PROVIDER = 'bolagsverket';
+const TOKEN_HOST = 'token.acme.example';
+const SECRET = { clientId: 'synthetic-client', clientSecret: 'synthetic-secret-3f9e1c' };
+const PROBE = { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null };
+const t = tenantId.parse(ulid());
+const conn = connectionId.parse(ulid());
+const connection = { id: conn, tenantId: t, vertical: 'acme-crm', provider: PROVIDER, externalAccountRef: null } as unknown as Connection;
+
+/** The global `fetch` the guard wraps: what actually leaves this process. */
+let egress: MockInstance<typeof fetch>;
+beforeAll(() => {
+  egress = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ access_token: 'synthetic' }));
+});
+beforeEach(() => egress.mockClear());
+// Other test files share this isolate — leave `fetch` as found.
+afterAll(() => egress.mockRestore());
+
+/**
+ * A connector whose probe makes one call: the credential, posted to `to`. `guard` is the spec's own,
+ * built from this environment as the registration builds it, and spied so a test sees it was used.
+ */
+function world(env: ConnectorScriptEnv, opts: { guarded?: false; to?: string } = {}) {
+  const served: string[] = [];
+  const guard = vi.fn<CredentialGuard>(credentialGuard(env, PROVIDER, () => ({ clientSecret: credentialBinding.parse({ hosts: [TOKEN_HOST], methods: ['POST'] }) })));
+  const spec: ConnectorScriptSpec = {
+    provider: PROVIDER,
+    serve: async (request, io) => {
+      served.push(request.role);
+      const secret = request.role === 'probe-candidate' ? request.secret : 'connection' in request ? request.connection.secret : {};
+      const started = Date.now();
+      const response = await io.fetch(`https://${opts.to ?? TOKEN_HOST}/oauth2/token`, { method: 'POST', body: new URLSearchParams(secret).toString() });
+      return { ok: true, result: PROBE, state: [], uses: [settleConnectionUse(PROVIDER, Date.now() - started, { response })] };
+    },
+    config: () => ({}),
+    hosts: () => [TOKEN_HOST],
+    ...(opts.guarded === false ? {} : { guard }),
+  };
+  const scripted: unknown[] = [];
+  const answer: ConnectorCallTransportResult = { status: 200, body: { ok: true, result: PROBE, state: [], uses: [] } };
+  const calls = { callScript: async (_target: unknown, request: unknown) => (scripted.push(request), answer) };
+  const opened: string[] = [];
+  const recorded: unknown[] = [];
+  const host = {
+    admin: {
+      openConnection: async (...a: unknown[]) => (opened.push(String(a[2])), { id: conn, secret: SECRET, expiresAt: null }),
+      recordConnectionUse: async (id: unknown, use: unknown) => void recorded.push([id, use]),
+    },
+  } as unknown as ScopeHost;
+  const probes = placedProbes({ ...env, CONNECTOR_CALLS: calls }, spec);
+  return { probes, host, served, scripted, opened, recorded, guard };
+}
+
+const EVERYWHERE = { REMOTE_CONNECTORS: PROVIDER, PROBE_CONNECTOR_HOP: PROVIDER };
+
+describe('D-81: an enforced credential binding keeps a scripted connector in this process (#3640)', () => {
+  it.each([
+    ['names the provider', PROVIDER],
+    ['is `*`', '*'],
+    ['names it among others', `stripe, ${PROVIDER}`],
+  ])('serves both probes through its own guard and calls no script when the enforce list %s', async (_, enforce) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const env = { ...EVERYWHERE, CREDENTIAL_BINDING_ENFORCE: enforce };
+      const w = world(env);
+      expect(await w.probes.probe(w.host, connection)).toEqual(PROBE);
+      expect(await w.probes.probeCandidate({ ...SECRET })).toEqual(PROBE);
+      expect(w.scripted).toEqual([]);
+      // No hop comparison either: there is no script side to compare.
+      expect(log.mock.calls.filter(([line]) => String(line).includes('connector-hop-probe'))).toEqual([]);
+      expect(w.served).toEqual(['probe', 'probe-candidate']);
+      // The spec's own guard, handed each credential as it was opened.
+      expect(w.guard.mock.calls.map(([, at]) => [at.connectionId, at.secret])).toEqual([[conn, SECRET], [null, SECRET]]);
+      expect(egress).toHaveBeenCalledTimes(2);
+      // The stored probe's one call is its one use, recorded once against its connection; a candidate's against none.
+      expect(w.recorded).toEqual([[conn, expect.objectContaining({ ok: true, status: 200 })]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses, before it is sent, a credential bound elsewhere: the guard is enforcing, not observing', async () => {
+    const w = world({ ...EVERYWHERE, CREDENTIAL_BINDING_ENFORCE: PROVIDER }, { to: 'collector.elsewhere.example' });
+    await expect(w.probes.probeCandidate({ ...SECRET })).rejects.toMatchObject({ name: 'CredentialBindingRefusal' });
+    await expect(w.probes.probe(w.host, connection)).rejects.toMatchObject({ name: 'CredentialBindingRefusal' });
+    expect(egress).not.toHaveBeenCalled();
+    expect(w.scripted).toEqual([]);
+  });
+
+  it('refuses both probes with no guard to enforce by, opening nothing, serving nothing and calling no script', async () => {
+    const w = world({ ...EVERYWHERE, CREDENTIAL_BINDING_ENFORCE: PROVIDER }, { guarded: false });
+    await expect(w.probes.probe(w.host, connection)).rejects.toThrow(/enforced here, and its connector has no credential guard in this process/);
+    await expect(w.probes.probeCandidate({ ...SECRET })).rejects.toThrow(/no credential guard/);
+    expect(w.opened).toEqual([]);
+    expect(w.served).toEqual([]);
+    expect(w.scripted).toEqual([]);
+    expect(egress).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unset', {}],
+    ['naming another provider', { CREDENTIAL_BINDING_ENFORCE: 'stripe' }],
+  ])('leaves the placement as it was with the enforce list %s: the script is called', async (_, enforce) => {
+    const placed = world({ REMOTE_CONNECTORS: PROVIDER, ...enforce });
+    await placed.probes.probeCandidate({ ...SECRET });
+    await placed.probes.probe(placed.host, connection);
+    expect(placed.scripted).toHaveLength(2);
+    expect(placed.served).toEqual([]);
+    // And the hop probe's shadow still runs the script with no placement at all.
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const shadowed = world({ PROBE_CONNECTOR_HOP: PROVIDER, ...enforce });
+      expect(await shadowed.probes.probeCandidate({ ...SECRET })).toEqual(PROBE);
+      expect(shadowed.scripted).toHaveLength(1);
+      expect(shadowed.served).toEqual(['probe-candidate']);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});

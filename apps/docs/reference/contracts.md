@@ -277,7 +277,10 @@ K-74): `attempts` (1 to 50), `backoff: { initialMs, multiplier, maxMs }` (waits 
 longer than `maxMs` is refused. If `maxMs` is left out, the limit is the platform's 10 minutes.
 `moduleManifest.parse` refuses it on an in-scope consume, which no broker delivers. A host refuses
 two modules importing one (source, type) under different resolved policies. `asyncapi.json` states
-each relayed receive with the policy resolved and `declared` true or false. The broker does not yet
+each relayed receive with the policy resolved and `declared` true or false. `substrat push` carries
+the declared policies in the manifest's `importDelivery` (one row per import that declares one, read
+back by `importDeliveryOfManifestJson`). That field is outside the permission registry, so a change of
+retries moves no permission digest. The broker does not yet
 apply a declared policy: relayed imports still run under the platform's.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
@@ -347,6 +350,10 @@ A first-party connector deployed as its own platform script (`firstPartyConnecto
 plain slug) takes the same call as `connectorScriptCallRequest`, with the deployment's
 `connectorScriptConfig` and never a configuration of its own, dispatched by
 `connectorScriptCallTarget` with the connector's declared egress as the outbound policy.
+A failed answer (`connectorCallFailure`) may say what the platform reads off a throw: the HTTP
+status, who refused, and for the platform's own refusal its error code and the permission key it
+names. `connectorCallFailureOf` reads those off a caught error, so a connector spreads its result
+into the `ok: false` answer rather than throwing.
 
 ## Inbound mail (`mail-in.ts`)
 

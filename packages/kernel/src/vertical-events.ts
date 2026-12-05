@@ -37,6 +37,7 @@ import {
   type VerticalResolution,
   type EventExport,
   type ModuleManifest,
+  type ReceiverDelivery,
   type ExportedBatch,
   type ExportedEvent,
   type WantedEvent,
@@ -658,7 +659,10 @@ const importPolicyKey = (decl: ConsumedEventRef): string => JSON.stringify(resol
 
 export class CrossVerticalRegistry {
   private readonly exportsByType = new Map<string, EventExport & { declaredBy: string }>();
-  private readonly importVersion = new Map<string, { schemaVersion: number; policy: string; declaredBy: string }>();
+  private readonly importVersion = new Map<
+    string,
+    { schemaVersion: number; policy: string; delivery?: ReceiverDelivery; declaredBy: string }
+  >();
   private readonly registered: RegisteredImport[] = [];
   /** `exportTypes()`, kept current by `register`: an invoke reads it, and must not rebuild a map to. */
   private exportTypeList: string[] = [];
@@ -719,7 +723,12 @@ export class CrossVerticalRegistry {
     this.exportTypeList = [...this.exportsByType.keys()];
     for (const [key, decl] of declared) {
       if (!this.importVersion.has(key)) {
-        this.importVersion.set(key, { schemaVersion: decl.schemaVersion, policy: importPolicyKey(decl), declaredBy: manifest.id });
+        this.importVersion.set(key, {
+          schemaVersion: decl.schemaVersion,
+          policy: importPolicyKey(decl),
+          ...(decl.delivery ? { delivery: decl.delivery } : {}),
+          declaredBy: manifest.id,
+        });
       }
     }
     this.registered.push(...imports);
@@ -735,12 +744,16 @@ export class CrossVerticalRegistry {
     return this.exportTypeList;
   }
 
-  /** What this deployment imports, one row per (source, type), sorted. */
-  consumes(): { from: string; type: string; schemaVersion: number }[] {
+  /**
+   * What this deployment imports, one row per (source, type), sorted, with the receiver policy the
+   * edge declares (K-74) when it declares one. Every module importing the edge agrees on it, as
+   * `register` holds them to.
+   */
+  consumes(): { from: string; type: string; schemaVersion: number; delivery?: ReceiverDelivery }[] {
     return [...this.importVersion.entries()]
       .map(([key, v]) => {
         const [from, type] = key.split('\u0000') as [string, string];
-        return { from, type, schemaVersion: v.schemaVersion };
+        return { from, type, schemaVersion: v.schemaVersion, ...(v.delivery ? { delivery: v.delivery } : {}) };
       })
       .sort((a, b) => a.from.localeCompare(b.from) || a.type.localeCompare(b.type));
   }
