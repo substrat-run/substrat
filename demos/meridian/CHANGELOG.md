@@ -1,5 +1,65 @@
 # @substrat-run/demo-hr
 
+## 0.8.21
+
+### Patch Changes
+
+- Updated dependencies [3fcc046]
+- Updated dependencies [6cb7bde]
+- Updated dependencies [b1b1bce]
+- Updated dependencies [4d2d21c]
+- Updated dependencies [2f55e01]
+- Updated dependencies [15dcae9]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [f9ebf17]
+- Updated dependencies [2126960]
+- Updated dependencies [d7dbb68]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [09c58dd]
+- Updated dependencies [c13182e]
+- Updated dependencies [1cd187c]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [cd3c52c]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+- Updated dependencies [5f53598]
+- Updated dependencies [b67a57d]
+- Updated dependencies [6c8586b]
+  - @substrat-run/adapter-cloudflare@0.242.0
+  - @substrat-run/control-plane-api@0.242.0
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/adapter-sqlite@0.242.0
+  - @substrat-run/vertical-host@0.242.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.8.20
+
+### Patch Changes
+
+- Updated dependencies [dc779dc]
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [de4e1b6]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [227a670]
+- Updated dependencies [b317e75]
+- Updated dependencies [7c081e4]
+- Updated dependencies [fe47c84]
+  - @substrat-run/adapter-cloudflare@0.241.0
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/vertical-host@0.241.0
+  - @substrat-run/kernel@0.241.0
+  - @substrat-run/adapter-sqlite@0.241.0
+
 ## 0.8.19
 
 ### Patch Changes
@@ -5306,7 +5366,7 @@ resolveVertical` resolution provisioning uses reaches it; a co-located host fall
 
   - **`@substrat-run/vertical-auth`** (new): the `AuthProvider` contract (`handle` + `resolve`); an
     OIDC provider (`oidcAuthProvider` — verifies a bearer JWT against the issuer's JWKS, covering
-    Supabase, Auth0, AuthHero, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
+    Supabase, Auth0, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
     `drizzle-orm/durable-sqlite` (its own SQLite, one DO per tenant) plus the provider-agnostic
     `sub → principal` directory (`setPendingOwner` / `resolvePrincipal`). Source-exported (`.`,
     `./provider`, `./oidc`).

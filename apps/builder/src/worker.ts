@@ -3,7 +3,7 @@
  *
  * AUTH IS THE POINT OF THIS FILE. Two gates, both fail closed:
  *
- * 1. OIDC (AuthHero, via @substrat-run/oidc-rp) + ACCESS: platform staff
+ * 1. OIDC (via @substrat-run/oidc-rp) + ACCESS: platform staff
  *    (`staff_actor` in the CP's auth D1, read-only here — builder-studio.md
  *    §1.1) or membership in ANY team (resolved by the identity-tenants lookup
  *    below). The studio is open to every team: the `builder` entitlement
@@ -48,7 +48,10 @@ import {
 	readStudioDataPreview,
 	readStudioPersonas,
 	readStudioPreview,
+	followRelease,
+	followStudioPreview,
 	releaseRevision,
+	studioAsyncBuild,
 	runStudioDataPreview,
 	runStudioPreview,
 	studioSignIn,
@@ -88,6 +91,11 @@ export interface Env extends OidcEnv, StaffEnv {
 	/** The control plane's SERVICE_TOKEN, under the studio's name for it (the
 	 * dashboard precedent: CP_SERVICE_TOKEN in secrets.mjs). */
 	CP_SERVICE_TOKEN?: string;
+	/**
+	 * `on` has the studio's **Build release** ask for an accepted build and follow it (#2951,
+	 * D-66) instead of holding its request open for the whole build. Off by default.
+	 */
+	STUDIO_ASYNC_BUILD?: string;
 }
 
 /**
@@ -436,7 +444,19 @@ app.all('/api/*', async (c) => {
 		if (!projectResponse.ok) return projectResponse;
 		const project = await projectResponse.json() as StudioProject;
 		// The whole id, never a slice of it: (slug, version) is unique, and a suffix collides.
-		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`);
+		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a Run the plane accepted (202 above): the worker reads the build in the team's own
+	// tenant and binds what it published, only a version of the current project's vertical. A POST,
+	// since it binds; answered only while the switch is on.
+	const followingRun = /^\/api\/preview\/follow\/([^/]+)$/.exec(c.req.path);
+	if (followingRun && c.req.method === 'POST') {
+		const project = await currentProject();
+		if (project instanceof Response) return project;
+		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
+		// A body that is not JSON, or is JSON `null`, names no slug rather than throwing.
+		const body = (await c.req.json().catch(() => null)) as { slug?: unknown } | null;
+		return followStudioPreview(cp, project, team, typeof body?.slug === 'string' ? body.slug : null, followingRun[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
 	}
 	if (c.req.path === '/api/release' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('release');
@@ -446,7 +466,13 @@ app.all('/api/*', async (c) => {
 		const base = project.repository?.branch ?? 'main';
 		if (!project.baseRevision) return refuse(409, `nothing is on ${base} yet; merge a chat into ${base} first`);
 		const { version } = await c.req.json() as { version?: string };
-		return releaseRevision(cp, { ...project, revision: project.baseRevision }, team.id, version);
+		return releaseRevision(cp, { ...project, revision: project.baseRevision }, team.id, version, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a release the plane accepted (202 above): for this team's builds only, whatever the
+	// browser names, since the tenant is the selected team's.
+	const following = /^\/api\/release\/([^/]+)$/.exec(c.req.path);
+	if (following && c.req.method === 'GET') {
+		return followRelease(cp, team.id, c.req.query('slug') ?? null, following[1]!);
 	}
 	if (c.req.path === '/api/verticals' && c.req.method === 'GET') {
 		return cp(`/verticals?ownerTenant=${encodeURIComponent(team.id)}&limit=200`);

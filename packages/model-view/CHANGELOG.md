@@ -1,5 +1,33 @@
 # @substrat-run/model-view
 
+## 0.9.0
+
+### Minor Changes
+
+- 311de1a: The computed bump reads `asyncapi.json` too (K-74): an event sent or received added is minor, removed or replaced is major, a sent event's ordering key, time to live or repeat-safety changed is major, and a subscription's own delivery policy is patch.
+  `substrat changeset` and `--check` read it beside `model.json`, `openapi.json` and `PERMISSIONS.md`; a host ranking a listed promote, which holds no `asyncapi.json`, is unchanged.
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/contracts@0.235.0
+
+## 0.8.15
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [6330a09]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+
 ## 0.8.14
 
 ### Patch Changes

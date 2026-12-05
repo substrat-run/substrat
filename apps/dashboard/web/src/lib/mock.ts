@@ -5,7 +5,7 @@ import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, Bo
  * Dev-preview mode — the Dashboard's analogue of the console's `VITE_DEV_ACTOR`
  * seam (apps/console/src/App.tsx). When `VITE_DEV_MOCK` is set at build/dev time,
  * the app skips the OIDC-gated `/api/*` calls and renders against the demo "Acme"
- * tenant, so the whole UI can be built and reviewed without standing up AuthHero.
+ * tenant, so the whole UI can be built and reviewed without running an issuer.
  * It is NOT authentication and never ships enabled: the real deploy has no
  * `VITE_DEV_MOCK`, so the app always runs the real session + API path there.
  */

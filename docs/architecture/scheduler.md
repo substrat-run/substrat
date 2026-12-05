@@ -212,6 +212,17 @@ alarm and clears itself without polling the provider.
   selected set when that read shows `connector-alarm` outcomes at the provider's interval, no
   `connector-pass` receipt after the first arm, and `connector-wake` with `started`, `overdue` and
   `fallback` at zero. With the switch unset, nothing is recorded.
+- **The walk's replacement (#3376), behind `CONNECTOR_SWEEP_CHECK`.** Unset (or `walk`), the pass
+  walks every connection as above. Set, each connection's object notes in the tenant due index when
+  its alarm is next due after every check and arm, and `null` when it clears (rows of its own, never
+  a tenant's, by the same stamp rule); a connection a tenant stores is armed at that write; and every
+  pass first reads the connections the index holds overdue past the hour, at most five pages of 100,
+  and `ensure`s those (`connector-index` in the evidence: `selected`, `held`, `started`, `overdue`,
+  `failed`, `truncated`, `readFailed`). Under `compare` the walk still runs on every pass after that
+  read, so whatever it still finds `started` or `overdue` is what the index missed. Under `index` it
+  runs only on the pass in the first quarter of each hour, as the fallback, and an object the index
+  read could not reach waits for it. Connections the platform mints (mail-in) are never upserted, so
+  the walk is what arms them.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
 - **One read per connection (#3376).** With the switch on, a vertical-defined connector whose
@@ -389,6 +400,32 @@ while its source was still live) or threw (`failed`) delivered nothing, whicheve
 found the tombstone of an earlier wipe records `foundWiped`, not `done`. The receipts are evidence of
 what ran, never proof of what did not: the evidence is kept only where `TENANT_DUE_INDEX` is bound,
 and a receipt that fails to record is logged without failing the handoff or the run.
+
+A handoff that never happened leaves no receipt either. So while a copy selector names a tenant
+(`SCOPE_COPY_OWNER_TENANTS`, or a probe pair that parses), the directory also writes one line per
+copy-ledger write that hands that tenant's copies over (a recorded copy, a confirmed move from an
+`eligible` source, a settle to `eligible`): `{"scopeCopyHandoff": "owned" | "probe" | "none",
+tenantId, scopeId, probe, named, dueAt}`. Every other copy-ledger write (a claim, a settle to `done`,
+`kept` or `failed`, an expired claim's settle, a confirm from any other source) writes no line on any
+version.
+- `probe` is the probe as that instance sees it: `unset`; `unusable` (missing wiring); `elsewhere`,
+  for the tenant's other scopes; or `here`.
+- `named` counts the named tenants.
+- The line never carries the setting's value.
+
+A tenant's object given copies that its own selector names the tenant for but does not match writes
+`{"scopeCopyReceipt": "unmatched", tenantId, units, probe, named}`. With no selector set, neither line
+is written: an unconfigured fleet logs nothing new.
+
+Workers Logs stamps every line with the script version (`$workers.scriptVersion.id`). While the probe
+is set, therefore:
+- a copy-ledger write that hands copies over (a recorded copy, a confirmed move from an `eligible`
+  source, a settle to `eligible`) with no `scopeCopyHandoff` line is an instance that sees no
+  selector, one still on an earlier version;
+- a line followed by no receipt points at the tenant's object, or at a handoff that threw
+  (`directory could not arm tenant due work`);
+- a handoff the pass made (`copy-pass-handoff`) has no `scopeCopyHandoff` line on any version: it is
+  no copy-ledger write, so its receipts stand without one.
 
 ### 3.3 The CP-less vertical's own timer (#461) — landed
 

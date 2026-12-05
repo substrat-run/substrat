@@ -11,7 +11,7 @@
  * 1. **Is the destination ours?** (#442) A vertical calling another vertical's public
  *    `*.substrat.run` API is a **same-zone** subrequest, which never re-enters the router —
  *    it falls through to an origin that isn't there and times out at the edge (522). The
- *    concrete casualty was OIDC: the AuthHero console worker fetching its issuer's JWKS
+ *    concrete casualty was OIDC: the console worker fetching its issuer's JWKS
  *    522'd, so every valid login 401'd. Platform-bound egress is handed to `env.ROUTER`
  *    (a service binding — a direct in-process call), re-entering resolution + dispatch.
  *    This keeps K-27 intact: the vertical reaches the platform *only through the router*.

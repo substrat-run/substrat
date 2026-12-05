@@ -156,7 +156,7 @@ export async function world(
       result.found += 1;
       const answer = await runWooCommerceCall(
         { role: 'sweep', provider: 'woocommerce', connection: await opened(host, id, t, binding.externalAccountRef), binding: contractBinding(binding), state: [] },
-        { fetch: fetch as FetchLike, options: rest, scope: door, state: stateDoor(host, id, binding), rethrow: true },
+        { fetch: fetch as FetchLike, options: rest, scope: door, state: stateDoor(host, id, binding) },
       );
       if (!answer.ok) throw new Error(answer.error);
       const { landed, outcome } = answer.result as { landed: number; outcome: WooCommerceSweepOutcome };
@@ -168,15 +168,17 @@ export async function world(
     }
     return result;
   };
-  /** One write request dispatched from this world's scope, through its binding. */
+  /**
+   * One write request dispatched from this world's scope, through its binding, answered as the call
+   * answers it: a failure is `ok: false` with its status and who refused (#3377), never a throw.
+   */
   const dispatch = async (event: DomainEvent, over: Partial<WooCommerceConnectorOptions> = {}) => {
     const { fetch, ...rest } = options(over);
     const [binding] = await bindingsOf(host, connId);
-    const answer = await runWooCommerceCall(
+    return runWooCommerceCall(
       { role: 'dispatch', provider: 'woocommerce', connection: await opened(host, connId, t, binding?.externalAccountRef ?? opts.account), scopeId: s, binding: binding ? contractBinding(binding) : null, event, state: [] },
-      { fetch: fetch as FetchLike, options: rest, scope: door, rethrow: true },
+      { fetch: fetch as FetchLike, options: rest, scope: door },
     );
-    if (!answer.ok) throw new Error(answer.error);
   };
   return {
     host,

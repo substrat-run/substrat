@@ -180,6 +180,23 @@ With its own connections, the environment reaches only the connections its own s
 tenant's or production's. Its messages go through a broker of its own, not production's. Every other
 scope stays inert: a fork, a snapshot, any other preview, and an environment nobody has given connections.
 
+A named environment's call to another app of the tenant (a [peer call](/guide/architecture#calling-another-vertical-the-peer-door))
+reaches **the same environment of that app**, never its production. Your app's `test` calls the
+other app's `test`. The call is served there as an environment, so it causes no outside effects
+of its own. When the other app has no environment of that name, the call is refused rather than
+sent to production. Any other preview still makes no peer calls.
+
+Some of an environment's own connections are being switched on in stages, and each one starts
+off for every app:
+
+- **Mail** from a named environment through a mail connection that the environment owns. Until
+  this is on, the environment's mail is not sent.
+- **Queued peer calls**, the kind an operation or a schedule asks the platform to deliver. Until
+  this is on, such a call is settled without being delivered. A synchronous call already
+  reaches its pair, as described above.
+- **A connection the environment stores itself**, such as a Scrive account, takes effect at
+  once. Until this is on, run `substrat scope provision` on the environment's scope after storing it.
+
 ### Copying less than all of prod
 
 A fork copies every row of prod, and each row copied is several rows written into the preview (it
@@ -371,8 +388,9 @@ composes with any branching model. Revisit only if you have many test slots want
 ## Canary & pinned tenants — per-scope rollout
 
 The same [`scope bind`](/reference/cli#scope-bind) primitive is the whole rollout axis for a **shared**
-vertical with many tenant scopes. A prod promote cascades every tenant to the new version; when you
-want *tenant A first*, bind that one scope ahead:
+vertical with many tenant scopes. A prod promote cascades every tenant to the new version (for a
+listed app, every install on the same major version; an install on an earlier major keeps that
+major's own serving script). When you want *tenant A first*, bind that one scope ahead:
 
 ```bash
 substrat scope bind <tenantA-scopeId> --version <next> --snapshot   # canary one tenant

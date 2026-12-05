@@ -1,5 +1,57 @@
 # @substrat-run/adapter-sqlite
 
+## 0.242.0
+
+### Minor Changes
+
+- 15dcae9: `devConnectorProfiles` in `@substrat-run/adapter-sqlite` answers a local run's connector calls from a recording selected per call, one per exact tenant, app, environment and scope, in memory or a scrubbed file; a call no profile is keyed for, or a request its profile did not record, is refused, never sent. `localConnectorCalls` in `@substrat-run/vertical-host/connectors` takes it as `fetchFor`, opt-in, and its target may carry the call's `tenantId` and `scopeId`; without `fetchFor` every call is sent on `fetch`, as before.
+- d7dbb68: `localRelayMesh` on `@substrat-run/adapter-sqlite/vertical-broker` (dev and test only) builds a broker per co-served app over the local relay router, each applying its subscribers' declared receiver policies (K-74); `SqliteScopeHost.registeredExportTypes()` names what an app exports.
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 7c49b08: Add an opt-in SecretBox canary (`secretBoxCanary`: `fresh-only` or `adopt-oldest`, off by default): every seal first proves the host's key is the directory's, so a wrong key refuses as no key does instead of writing what the right key cannot open.
+- fb6fde9: A store driver's rollout and rollback audit rows record the registration digest they were moved under (`registrationDigest` on `beginStoreDriverRollout` and `finishStoreDriverRollout`). With the first-rollout attestation gate on, a rollout is judged again after a deploy changes the driver's isolation basis, and needs an attestation written after the last good rollout.
+
+### Patch Changes
+
+- c13182e: A pure host's relay edge now settles an event its app is not owed, and holds a tenant whose answer is unknown, before time to live runs, so neither stops another tenant's lane.
+- cd3c52c: A self-hosted directory whose connections or sweep-runs table predates a column and has no copy of that column's index opens again: the two indexes are created after the columns are added, not before.
+- Updated dependencies [311de1a]
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/model-view@0.9.0
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.241.0
+
+### Minor Changes
+
+- a0bcbf3: `CrossVerticalRegistry.consumes()` carries the receiver policy an edge declares (K-74), and the pure host's `registeredImports()` with it; `importState` still answers the edges alone.
+  The `@substrat-run/adapter-sqlite/vertical-broker` subpath adds `createLocalRelayRouter`, a relay router for apps served side by side on the pure host (dev and test only, off unless a harness constructs it).
+- b317e75: `InProcessDeliveryBroker`'s `relay.edges` applies a subscribing app's declared receiver policy (K-74): each (app, type) is its own subscription under that app's attempts, backoff and order, and the relay carries only the apps no edge covers.
+  The kernel exports `screenRelayError`, the relay's screen of a failure's text against erasure tombstones, which those edges reuse.
+  `BrokerSubscriptionSpec.eventTypes` (optional) owes a subscription only events of the listed types, so another message can hold none of its ordered lanes; unset is every message, as before.
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.240.0
 
 ### Patch Changes

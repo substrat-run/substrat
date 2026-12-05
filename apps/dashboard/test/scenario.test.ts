@@ -254,7 +254,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
   it('#443: an install that declares no entitlements derives the vertical’s own SKU — never an empty, fail-closed grant', async () => {
     const acme = await bootstrap('acme-derived-sku');
 
-    // The registry-empty shape that bit authhero-console: a pushed vertical with no
+    // The registry-empty shape that affected a previously deployed console: a pushed vertical with no
     // `entitlements` in its substrat block resolves to exactly [] — which used to
     // defeat the `?? [slug]` fallback and install the app with ZERO entitlements.
     const appScopeId = scopeId.parse(ulid());

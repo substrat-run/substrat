@@ -1,7 +1,7 @@
 ---
 status: building
 layer: plan
-description: "A store driver's release runs once a person approves its uploaded bytes in the control plane, instead of once this repo pins its sha256. The maintainer decided the RFC's sixteen questions on 2026-10-19, and D-65 amends D-63. Steps 1 to 4 are on main, and graph is registered at step 5 under D-67; the first-rollout attestation gate is not built. Keeps D-63's person, canary, rollback, schema and isolation rules; moves the per-release pin into a revocable, audited approval keyed by (driver, sha256); keeps the driver id and its isolation basis in source."
+description: "A store driver's release runs once a person approves its uploaded bytes in the control plane, instead of once this repo pins its sha256. The maintainer decided the RFC's sixteen questions on 2026-10-19, and D-65 amends D-63. Steps 1 to 4 are on main, and graph is registered at step 5 under D-67; the first-rollout attestation gate is built behind a switch that is off. Keeps D-63's person, canary, rollback, schema and isolation rules; moves the per-release pin into a revocable, audited approval keyed by (driver, sha256); keeps the driver id and its isolation basis in source."
 ---
 
 # RFC: store driver releases are uploaded and approved, not pinned in source
@@ -15,8 +15,9 @@ description: "A store driver's release runs once a person approves its uploaded 
 [D-65](../decisions/D-065-a-store-driver-release-runs-after-a-person-approves-its-uploaded-bytes.md)
 is the amendment to D-63 (step 1). Steps 2 to 4 of §5 are on `main`, and step 5 registers
 `graph` under [D-67](../decisions/D-067-the-graph-driver-is-admitted-under-a-reviewed-release-isolation-lift.md).
-The *(proposed)* marks below were written before those steps and now name built surfaces, except
-the first-rollout attestation gate of step 5, which is deferred. Written against `origin/main` at
+The *(proposed)* marks below were written before those steps and now name built surfaces. The
+first-rollout attestation gate of step 5 is built behind a switch that is off, so the first rollout
+still waits by hand until it is turned on. Written against `origin/main` at
 `3f7cd82f8`, checked again at `71751ace1`.
 
 ---
@@ -389,10 +390,23 @@ this plan would be revisited.
 5. **Register, approve, roll out.** A driver is registered as id plus basis, in a CLI release too,
    because the push check is compiled in; for `graph` this waits for the lifting record (Q5).
    Approvals can be written once that deploy serves. The **first rollout after it** is refused
-   until a person attests that the deploy has finished *(proposed, deferred: not built with the
-   graph registration, so the first approval and rollout wait by hand)*: during the overlap the older
-   version answers 403 "is not registered", which fails closed but fails pushes it serves. Later
-   deploys do not re-arm the gate unless they change which releases a version admits.
+   until a person attests that the deploy has finished *(built behind a switch that is off: with
+   `deployAttestation: 'enforce'` a driver's first rollout, while no release of it has reached
+   good, is refused (409) until the admin log holds a person's `store-driver rebuild
+   --deploy-finished` made on a control plane holding the same registration, matched by the digest
+   of its driver and isolation basis that the attestation now records. The route is served only by
+   a control plane that registers the driver, so "no deploy is rolling out" said there means the
+   registering deploy has finished. Until the switch is on, the first approval and rollout wait by
+   hand)*: during the overlap the older version answers 403 "is not registered", which fails closed
+   but fails pushes it serves. Later deploys do not re-arm the gate unless they change which
+   releases a version admits *(built behind the same switch: every rollout's and rollback's audit
+   rows record the registration digest they were moved under, and a rollout is judged again when
+   the newest rollout that ended good was moved under another digest, or cannot be found among the
+   newest rows; it then needs an attestation written after that rollout, so one from an earlier
+   time under the same basis does not count again. A rollback is not judged, and does not stand in
+   for an attestation. The staff status read reports the verdict the gate acts on, from the same
+   function, as `deployAttestation`. Whether a basis change should hold a rollback too is an owner
+   question)*.
 
 **Hazards for the runbook.**
 
@@ -414,9 +428,6 @@ Each of these can follow the first implementation without weakening a decided an
   and sha256, so a reviewer sees what the digest covers without unpacking.
 - **A staff read of a stored release** (Q11). Until it exists, the approver reviews the bundle they
   hold and compares its `storeDriverReleaseDigest` with the stored sha256.
-- **`restore()`'s own branch for a revoked `from`.** Today the missing `returning` schema already
-  ends the request `diverged` with nothing returned, but the detail blames a schema drop. The
-  branch gives the right reason and names which verticals are on which release.
 - **`status` naming every script that still runs a revoked release**, and the revoke response
   naming the rollout that clears it.
 - **The canary after an emergency revoke.** An emergency revoke skips the canary move, and when
@@ -424,6 +435,10 @@ Each of these can follow the first implementation without weakening a decided an
   the next rollout moves it, the fleet rebuild ends `failing` on it.
 - **A two-person rule** (Q3), once a second person holds a staff sign-in.
 - **The `*.dist-info` exclusion** (Q7) and **a controlled build from source** (§4).
+
+`restore()`'s own branch for a revoked `from`, listed here until now, is built: since #2713 a failed
+attempt whose return target has no live approval ends `diverged` saying so, and names the verticals
+that may run the release it was moving to, instead of blaming a schema drop.
 
 ## 7. The D-63 sentences an amendment would change
 

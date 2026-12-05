@@ -5,6 +5,8 @@ declare namespace Cloudflare {
     /** #1686: vertical-auth's identity directory — owner-claim.test.ts. */
     AUTH: DurableObjectNamespace<import('@substrat-run/vertical-auth').IdentityDO>;
     CONTROL_PLANE: DurableObjectNamespace;
+    /** #3466: the directory behind its written RPC surface — listed-control-plane.test.ts. */
+    LISTED_CONTROL_PLANE: DurableObjectNamespace;
     /** K-68 (directory split), step 3a: the registry and the per-tenant directory object. */
     DIRECTORY_REGISTRY: DurableObjectNamespace<import('../src/directory-objects.js').DirectoryRegistryDO>;
     TENANT_DIRECTORY: DurableObjectNamespace<import('../src/directory-objects.js').TenantDirectoryDO>;
@@ -39,6 +41,8 @@ declare namespace Cloudflare {
     LOCAL_SWEEP_SCOPE: DurableObjectNamespace;
     /** #938: the live-read scope class, carrying only `liveMod` — live-reads.test.ts. */
     LIVE_SCOPE: DurableObjectNamespace;
+    /** #3466: the same class behind its listed RPC surface — listed-scope-object.test.ts. */
+    LISTED_LIVE_SCOPE: DurableObjectNamespace;
     /** #2055: the scope class carrying only `causedByMod` — the caused-by contract suite. */
     CAUSED_BY_SCOPE: DurableObjectNamespace;
     /** #1705: the cross-vertical suite's two deployments and their own directory. */

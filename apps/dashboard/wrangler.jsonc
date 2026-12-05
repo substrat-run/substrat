@@ -87,10 +87,10 @@
 	// of prod debuggability — `wrangler tail` and the dashboard's Logs view. Without
 	// it the OIDC callback's failure reason (now logged) would go nowhere.
 	"observability": { "enabled": true },
-	// Authentication is OIDC against the platform's AuthHero instance — no auth
+	// Authentication uses the configured OIDC issuer — no auth
 	// database here, and NOTHING environment-specific is checked in. All four
 	// values are Wrangler secrets (locally: apps/dashboard/.dev.vars, gitignored):
-	//   wrangler secret put OIDC_ISSUER          # e.g. https://auth.substrat.run
+	//   wrangler secret put OIDC_ISSUER          # e.g. https://auth.substrat.net
 	//   wrangler secret put OIDC_CLIENT_ID
 	//   wrangler secret put OIDC_CLIENT_SECRET
 	//   wrangler secret put SESSION_SECRET       # random 32+ bytes; signs the cookies
@@ -101,13 +101,13 @@
 	// break-glass, for an issuer that does not send the claim, is a var; it logs a warning
 	// on every isolate and every address it admits while it is on:
 	//   "OIDC_ALLOW_UNVERIFIED_EMAIL": "true"
-	// The AuthHero client must allow the redirect URI
+	// The OIDC client must allow the redirect URI
 	//   https://app.substrat.net/api/auth/callback   (and http://localhost:8890/api/auth/callback for dev).
 
 	// Shared TEST environment (ci.yml). Named `substrat-dashboard-test`. Bindings are
 	// not inherited into a named env, so all non-inheritable keys are repeated; only the
 	// marked lines differ. FIRST-level host (app-test.substrat.net) → Universal SSL, no
-	// ACM. The AuthHero client must also allow https://app-test.substrat.net/api/auth/callback,
+	// ACM. The OIDC client must also allow https://app-test.substrat.net/api/auth/callback,
 	// and this worker gets its own OIDC_*/SESSION_SECRET/CP_SERVICE_TOKEN secrets
 	// (`wrangler secret put … --env test`) — secrets are per-worker, never inherited.
 	"env": {
