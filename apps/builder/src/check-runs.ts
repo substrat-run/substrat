@@ -30,7 +30,7 @@
  * upsert keyed by `<buildId>:<stage>`, so a repeat after a lost answer updates the run the first
  * created rather than adding a second.
  */
-import { CHECK_RUN_TEXT_MAX, type CheckRunStage, type GithubCheckRunReport, type GithubCheckRunsAnswer, type GithubCheckRunsRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { CHECK_RUN_TEXT_MAX, checkRunExternalId, type CheckRunStage, type GithubCheckRunReport, type GithubCheckRunsAnswer, type GithubCheckRunsRequest, type ProjectRepository } from '@substrat-run/contracts';
 import type { BuildCommand, BuildRecord } from './build-log.js';
 import { interruptionOf } from './build-log.js';
 import { checkScriptOf } from './project-checks.js';
@@ -84,7 +84,7 @@ function buildRun(record: BuildRecord, now: Date): GithubCheckRunReport {
 	const id = record.buildId;
 	const startedAt = record.steps[0]?.startedAt;
 	const step = record.steps.at(-1)?.step;
-	const base = { stage: 'build' as const, externalId: `${id}:build`, ...(startedAt ? { startedAt } : {}) };
+	const base = { stage: 'build' as const, externalId: checkRunExternalId(id, 'build'), ...(startedAt ? { startedAt } : {}) };
 	const kept = joined(record.steps.filter((s) => s.step !== CHECKS_STEP).flatMap((s) => s.commands));
 	const logTail = kept ? { logTail: kept } : {};
 	if (record.outcome === 'building') {
@@ -134,7 +134,7 @@ export function checkRunReports(record: BuildRecord, now: Date): GithubCheckRunR
 		const passed = command.exitCode === 0;
 		runs.push({
 			stage,
-			externalId: `${record.buildId}:${stage}`,
+			externalId: checkRunExternalId(record.buildId, stage),
 			status: 'completed',
 			conclusion: passed ? 'success' : 'failure',
 			startedAt,
