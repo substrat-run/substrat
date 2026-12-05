@@ -187,4 +187,14 @@ describe('the aggregate over an inventory (#3473)', () => {
     ]);
     expect(e.reasons[0]).toMatch(/1 pair\(s\) blocked/);
   });
+
+  it('keeps intent and lake blockers from duplicate reports without choosing one report', () => {
+    const intentsBlocked = report(CRM, {}, [scope({ evidence: { read: 3, brokerKick: 2, drain: 1, unattributed: 0, unreadable: 0, limited: false } })]);
+    const lakeBlocked = report(CRM, {}, [scope({ configured: { environment: 'production', intents: broker, lake: { path: 'drain', why: 'lake-not-switched' } } })]);
+    const e = retirementEvidence(inventory([CRM]), [file(intentsBlocked), file(lakeBlocked)]);
+    expect({ intents: e.intents, lake: e.lake, claim: e.claim }).toEqual({ intents: 'blocked', lake: 'blocked', claim: null });
+    expect(e.pairs[0]).toMatchObject({ report: 'duplicate', fetchedAt: null, intents: { receipts: null } });
+    expect(e.pairs[0]!.intents.reasons.join('\n')).toMatch(/receipts name the drain/);
+    expect(e.pairs[0]!.lake.reasons.join('\n')).toMatch(/lake-not-switched/);
+  });
 });
