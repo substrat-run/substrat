@@ -281,5 +281,9 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
     expect(evidence.answered.memory).toBeGreaterThan(0);
     expect(evidence.answered.kv).toBeGreaterThan(0);
     expect(evidence.runs.every((r) => r.converged && r.spanMs <= 300_000)).toBe(true);
+    // Six revocations (each app's call, three times): stale one warm call, right on the next cold read.
+    expect(evidence.revocations.map((r) => [r.verdict, r.staleMs, r.coldAgreeMs])).toEqual(
+      Array.from({ length: 6 }, () => ['within-estimate', 0, 1000]),
+    );
   });
 });

@@ -309,6 +309,12 @@ export const BrokenScopeDO = defineScopeDO([brokenMod], {});
 export const LiveScopeDO = defineScopeDO([liveMod], {});
 
 /**
+ * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
+ * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
+ */
+export const ListedLiveScopeDO = defineScopeDO([liveMod], {}, { rpc: 'listed' });
+
+/**
  * #2055: a scope class carrying ONLY `causedByMod`, whose consumer can be held mid-handler —
  * its own class for the reason `LiveScopeDO` has one. See `scopeCausedByContractSuite`.
  */

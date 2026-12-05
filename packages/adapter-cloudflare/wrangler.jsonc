@@ -46,6 +46,8 @@
       // class declares a `liveTargets` entity) and its own namespace, for the same
       // isolation reason SWEEP_SCOPE has one.
       { "name": "LIVE_SCOPE", "class_name": "LiveScopeDO" },
+      // #3466: the same class behind its listed RPC surface.
+      { "name": "LISTED_LIVE_SCOPE", "class_name": "ListedLiveScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -337,6 +339,10 @@
     {
       "tag": "v43",
       "new_sqlite_classes": ["DeliveryLakePipelineBrokerDO"]
+    },
+    {
+      "tag": "v44",
+      "new_sqlite_classes": ["ListedLiveScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
