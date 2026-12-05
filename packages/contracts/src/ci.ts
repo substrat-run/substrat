@@ -371,8 +371,14 @@ export function deployWorkflowYaml(opts: DeployWorkflowOptions): string {
   // `set -euo pipefail` means a failed push fails the step rather than letting a masked
   // non-zero exit reach them. ('|| true' on the grep so an unmatched pattern reaches the
   // explicit message instead of tripping pipefail.)
-  const readVid = `VID=$(grep -F '✓ pushed' push.out | grep -oE 'version [A-Za-z0-9]+' | head -1 | cut -d' ' -f2 || true)
+  const readVid = `PUSHED=$(grep -m1 '^✓ pushed ' push.out || true)
+          VID=$(printf '%s\\n' "$PUSHED" | grep -oE 'version [A-Za-z0-9]+' | head -1 | cut -d' ' -f2 || true)
           if [ -z "$VID" ]; then echo "could not read the pushed version id from:" >&2; cat push.out >&2; exit 1; fi`;
+  // A listed app's upload can succeed while the version awaits staff admission (#2949).
+  const skipPending = (step: string) => `if [[ "$PUSHED" == *" is pending;"* ]]; then
+            echo "::notice::pushed version $VID is pending staff admission; ${step} skipped."
+            exit 0
+          fi`;
   const release_ = release === 'changesets'
     ? `      - name: Release (only when package.json version moved)
 ${cpEnv}
@@ -388,6 +394,7 @@ ${cpEnv}
           echo "releasing $CUR (was \${PREV:-none})"
           ${cli} push ${dir} --slug ${slug} --version "$CUR" | tee push.out
           ${readVid}
+          ${skipPending('prod promotion')}
           # Promote only while $CUR is still the version the branch tip declares. Queued
           # runs resume in no guaranteed order, so the run releasing an older version can
           # get here after a newer release already promoted. The coordinate is the VERSION,
@@ -406,6 +413,7 @@ ${cpEnv}
           set -euo pipefail
           ${cli} push ${dir} --slug ${slug} | tee push.out
           ${readVid}
+          ${skipPending('prod promotion')}
           # Promote only while this commit is still the branch tip. Queued runs resume in
           # no guaranteed order, so a run holding an older commit can get here after a
           # newer one already promoted — and would point prod back at old code under a
@@ -438,10 +446,8 @@ ${cpEnv}
           set -euo pipefail
           BASE=$(node -p "require('${pkgRef}').version")
           ${cli} push ${dir} --slug ${slug} --version "$BASE-test.\${{ github.run_number }}" | tee push.out
-          # '|| true' so an unmatched grep does not trip pipefail before the message below —
-          # "could not read the pushed version id" beats a bare exit 1 from grep.
-          VID=$(grep -F '✓ pushed' push.out | grep -oE 'version [A-Za-z0-9]+' | head -1 | cut -d' ' -f2 || true)
-          if [ -z "$VID" ]; then echo "could not read the pushed version id from:" >&2; cat push.out >&2; exit 1; fi
+          ${readVid}
+          ${skipPending('test scope binding')}
           ${cli} scope bind "$SUBSTRAT_TEST_SCOPE_ID" --version "$VID" --snapshot`;
 
   // --- the PR previews -----------------------------------------------------------------

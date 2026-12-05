@@ -386,6 +386,19 @@ describe('GitHub App client', () => {
       expect(cs).toContain('fetch-depth: 2');
     });
 
+    it.each(['trunk', 'changesets'] as const)('leaves a pending version for staff in %s mode', (release) => {
+      const deploy = wf(release).split('\n  preview:\n')[0]!;
+      const [prod = '', testScope = ''] = deploy.split('- name: Update the test environment');
+      const pending = 'if [[ "$PUSHED" == *" is pending;"* ]]; then';
+      expect(prod).toContain('PUSHED=$(grep -m1 \'^✓ pushed \' push.out || true)');
+      expect(prod).toContain(pending);
+      expect(prod.indexOf(pending)).toBeLessThan(prod.indexOf('gh api'));
+      expect(prod).toContain('prod promotion skipped.');
+      expect(testScope).toContain(pending);
+      expect(testScope.indexOf(pending)).toBeLessThan(testScope.indexOf('cli scope bind'));
+      expect(testScope).toContain('test scope binding skipped.');
+    });
+
     it('promotes only while the run still owns the release coordinate (#1216)', () => {
       // The concurrency group serializes the queue but does NOT order it — GitHub says so
       // outright — so a run holding an older commit can resume after a newer one already
