@@ -50,6 +50,7 @@ async function exportOf(rows, over = {}) {
     distinctQuerySha256: await sha256(q.distinct),
     ranAt,
     complete: true,
+    distinctComplete: true,
     rows: census.rows,
     distinctRows: census.distinctRows,
     calibration: await goodCalibration(),
@@ -89,7 +90,7 @@ test('reads unproven, never pass or fail, on each thing that leaves the census u
     ],
     ['a calibration of another predicate', world(), { calibration: { ...(await goodCalibration()), predicateSha256: '0'.repeat(64) } }, /different shape predicate/],
     ['an empty after cohort', world().filter((r) => r.occurredAt === BEFORE), {}, /empty cohort proves nothing/],
-    ['a run not marked complete', world(), { complete: false }, /not marked complete/],
+    ['a copies query not marked complete', world(), { complete: false }, /copies query is not marked complete/],
     ['a window ending inside the visibility lag', world(), { ranAt: new Date(Date.parse(until) + LAKE_VISIBLE_AFTER_MS - 1).toISOString() }, /visibility lag/],
     ['counts from another query', world(), { querySha256: '0'.repeat(64) }, /not known to come from it/],
     ['a duplicated cell', world(), {}, /appears twice/, (doc) => ({ ...doc, rows: [...doc.rows, doc.rows[0]] })],
@@ -124,11 +125,43 @@ test('reports legacy plaintext as copies, and distinct events apart, with no id 
   const out = JSON.stringify(v);
   for (const r of rows) assert.ok(!out.includes(r.id) && !out.includes(r.tenantId), `the verdict carries ${r.id}`);
   assert.ok(!out.includes('a@example.test'));
-  // A distinct answer that is not the reviewed query's is dropped with a note; the verdict stands.
-  const off = await judgeCensus(await exportOf(rows, { distinctQuerySha256: '0'.repeat(64) }));
-  assert.equal(off.outcome, 'pass');
-  assert.equal(off.legacyPlaintext.distinctEvents, null);
-  assert.match(off.notes[0], /distinct events not reported/);
+});
+
+test('a refused, cut or foreign distinct answer drops only the distinct count, never the copies verdict', async (t) => {
+  const { distinctRows, ...withoutDistinct } = await exportOf(world());
+  const cases = [
+    ['refused at scale, its rows removed', { ...withoutDistinct, distinctComplete: false }, /no distinctRows/],
+    ['answered but not marked complete', { ...withoutDistinct, distinctRows, distinctComplete: false }, /not marked distinctComplete/],
+    ['from another query', { ...withoutDistinct, distinctRows, distinctQuerySha256: '0'.repeat(64) }, /not the hash of this window’s distinct query/],
+  ];
+  for (const [name, doc, says] of cases) {
+    await t.test(name, async () => {
+      const v = await judgeCensus(doc);
+      assert.equal(v.outcome, 'pass');
+      assert.equal(v.legacyPlaintext.distinctEvents, null);
+      assert.ok(v.notes.some((note) => says.test(note)), v.notes.join('\n'));
+    });
+  }
+});
+
+test('a census of one named tenant echoes that tenant and no other row’s', async () => {
+  const scoped = { ...window, tenantId: 'tenant-a' };
+  const rows = [...world(), row(AFTER, clear, { tenant: 'tenant-b', id: 'ev-other' })];
+  const q = censusQueries(scoped);
+  const census = censusOf(rows, scoped);
+  const doc = {
+    ...(await exportOf(world())),
+    window: { since, until, tenantId: 'tenant-a', cutover: { at: cutover, basis: 'asserted', evidence: 'the deploy record' } },
+    querySha256: await sha256(q.copies),
+    distinctQuerySha256: await sha256(q.distinct),
+    rows: census.rows,
+    distinctRows: census.distinctRows,
+  };
+  const v = await judgeCensus(doc);
+  assert.equal(v.outcome, 'pass'); // tenant-b's clear copy is outside the census asked for
+  assert.equal(v.window.tenantId, 'tenant-a'); // the tenant the person named, not one a row supplied
+  const out = JSON.stringify(v);
+  assert.ok(!out.includes('tenant-b') && !out.includes('ev-other'));
 });
 
 test('the census queries select counts and buckets only, from literals only, in the window asked', () => {

@@ -244,7 +244,7 @@ const sum = (cells, count, where) => cells.filter((c) => Object.entries(where).e
  * - `fail`: the census is calibrated, and at least one clear classified copy committed at or after
  *   the asserted cutover is stored. The rows a partial answer returned exist, so this holds on an
  *   incomplete run too.
- * - `pass`: the census is calibrated, complete, and its window ended outside the lake's visibility
+ * - `pass`: the census is calibrated, its copies query complete, and its window ended outside the lake's visibility
  *   lag. At least one classified copy is in `[cutover, until)` and none of them is clear. It is as
  *   of `ranAt`, conditional on the asserted cutover, and about stored copies only.
  *
@@ -290,7 +290,11 @@ export async function judgeCensus(doc) {
   const notes = [];
   let distinct = null;
   if (doc.distinctRows === undefined) notes.push('distinct events not reported: no distinctRows in the export');
-  else if (doc.distinctQuerySha256 !== (await sha256(queries.distinct))) {
+  else if (doc.distinctComplete !== true) {
+    // Its own flag, apart from `complete`: the distinct query may be refused or cut at scale while
+    // the copies query answers in full, and a cut answer would undercount the events.
+    notes.push('distinct events not reported: the distinct answer is not marked distinctComplete, so it may be cut short');
+  } else if (doc.distinctQuerySha256 !== (await sha256(queries.distinct))) {
     notes.push('distinct events not reported: distinctQuerySha256 is not the hash of this window’s distinct query');
   } else {
     const dropped = [];
@@ -361,7 +365,7 @@ export async function judgeCensus(doc) {
     );
     return { outcome: 'fail', reasons, ...out };
   }
-  if (doc.complete !== true) reasons.push('the run is not marked complete: truncated, failed or timed out counts prove nothing');
+  if (doc.complete !== true) reasons.push('the copies query is not marked complete: truncated, failed or timed out counts prove nothing');
   if (ranAt !== null && Date.parse(w.until) > Date.parse(ranAt) - LAKE_VISIBLE_AFTER_MS) {
     reasons.push(`the window ends inside the lake’s visibility lag (${LAKE_VISIBLE_AFTER_MS / 60_000} min before ranAt): rows may still be landing`);
   }

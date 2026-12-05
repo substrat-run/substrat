@@ -65,9 +65,10 @@ if (has('print-sql')) {
     querySha256: await sha256(q.copies),
     distinctQuerySha256: await sha256(q.distinct),
     ranAt: '<when the queries ran, ISO>',
-    complete: '<true only if both answered in full, with no error or timeout>',
+    complete: '<true only if the copies query answered in full, with no error or timeout>',
     rows: '<the copies answer: [{ cohort, pii, subject, shape, copies }]>',
-    distinctRows: '<the distinct answer, or remove this key>',
+    distinctComplete: '<true only if the distinct query answered in full; anything else leaves distinctRows unread>',
+    distinctRows: '<the distinct answer, or remove this key if the query was refused>',
     calibration: { predicateSha256: await sha256(SHAPE_PREDICATE), method: '<fixture | one-event-tool>', pairs: '<[{ expected, sql }], ids dropped>' },
   };
   console.log(`-- export skeleton\n${JSON.stringify(skeleton, null, 2)}`);
@@ -110,7 +111,7 @@ if (has('json')) {
     const l = v.legacyPlaintext;
     console.log(
       `\n  plaintext in the window: ${l.copies} copies (${l.copiesWithSubject} with a subject), ` +
-        `${l.distinctEvents === null ? 'distinct events not reported' : `${l.distinctEvents} distinct events`}` +
+        `${l.distinctEvents === null ? 'distinct events not reported (see the notes)' : `${l.distinctEvents} distinct events`}` +
         `${l.calibrated ? '' : '  (uncalibrated)'}`,
     );
   }
