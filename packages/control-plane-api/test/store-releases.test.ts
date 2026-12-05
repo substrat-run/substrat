@@ -1577,6 +1577,44 @@ describe('the release routes: a person stores, approves and rolls out a release 
     expect(moves).toEqual(['va:2', 'va:3', 'va:2', 'va:3', 'va:2']);
   });
 
+  it('reports on the status read the verdict the gate acts on: first, attested, not judged, basis changed, not found', async () => {
+    const onA = appWith(asPerson, ENFORCE);
+    const onB = appWith(asPerson, ENFORCE, [LIFTED]);
+    await publish(onA, 2);
+    await publish(onA, 3);
+    /** Read the status, then post the rollout: the status says beforehand whether the gate refuses. */
+    const agree = async (app: ReturnType<typeof createControlPlaneApi>, n: number) => {
+      const status = await call(app, 'GET', '/store-drivers/graph', person);
+      expect(status.status).toBe(200);
+      const verdict = ((await status.json()) as { deployAttestation: { enforced: boolean; judged: boolean; reason: string | null; attestation: { actor: string } | null } }).deployAttestation;
+      const posted = await rollTo(app, n);
+      expect(posted.status === 409, JSON.stringify(verdict)).toBe(verdict.judged && verdict.attestation === null);
+      expect([200, 409]).toContain(posted.status);
+      return verdict;
+    };
+    expect(await agree(onA, 2)).toEqual({ enforced: true, registrationDigest: await storeDriverRegistrationDigest(registration), judged: true, reason: 'first', attestation: null });
+    await attestUnder(registration);
+    expect(await agree(onA, 2)).toMatchObject({ judged: true, reason: 'first', attestation: { actor: person } });
+    expect(await agree(onA, 3)).toMatchObject({ judged: false, reason: null, attestation: null });
+    expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: null });
+    await attestUnder(LIFTED);
+    expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: { actor: person } });
+    const read = host.admin.auditLog.bind(host.admin);
+    const hide = (actions: string[]) =>
+      vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) =>
+        [filter?.action ?? []].flat().some((a) => actions.includes(a)) ? [] : read(actor, filter));
+    let spy = hide(['rollOutStoreDriver']);
+    expect(await agree(onB, 3)).toMatchObject({ judged: true, reason: 'notFound', attestation: { actor: person } });
+    spy.mockRestore();
+    spy = hide(['rollOutStoreDriver', 'rebuildStoreDriver']);
+    expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'notFound', attestation: null });
+    spy.mockRestore();
+    // A control plane that does not enforce it still reports where it stands: it holds the first
+    // basis, and the last good rollout was moved under the other.
+    expect(((await (await call(appWith(asPerson), 'GET', '/store-drivers/graph', person)).json()) as { deployAttestation: { enforced: boolean } }).deployAttestation)
+      .toMatchObject({ enforced: false, judged: true, reason: 'basisChanged' });
+  });
+
   it('judges a rollout whose last good rollout is not among the rows it reads (fails closed)', async () => {
     const app = appWith(asPerson, ENFORCE);
     await publish(app, 2);
