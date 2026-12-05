@@ -28,7 +28,7 @@
  * does nothing is held to a budget by `test/container-pass-bundle.test.ts` (#3824).
  */
 import { bytesStream, isSizedByteStream, type ByteStream, type SizedByteStream } from './byte-stream.js';
-import { globalFetch, type ConnectorResponse, type FetchLike } from './connector-transport.js';
+import { fetchLikeOf, globalFetch, type ConnectorResponse, type FetchLike } from './connector-transport.js';
 import type { AttachmentRecord, EntityRef, Visibility } from '@substrat-run/contracts';
 import type { ContainerPassEntry, ContainerPassStart } from './container-pass.js';
 
@@ -110,7 +110,11 @@ export type ContainerPassHandler<Payload = unknown, Cursor = unknown> = (
 /** The entry a container pass's bundle exports by default. */
 export function containerPass<Payload = unknown, Cursor = unknown>(handler: ContainerPassHandler<Payload, Cursor>): ContainerPassEntry {
   return async (env) => {
-    const doorFetch = env.fetch ?? globalFetch;
+    // The runtime's own `fetch`, as the boot hands it (`globalThis.fetch.bind(globalThis)`), takes no
+    // `SizedByteStream`: given one it sends `"[object Object]"` under the file's `content-length`, and
+    // Node fails every `files.put` with `TypeError: fetch failed`. `fetchLikeOf` makes it a request.
+    const envFetch = env.fetch ? fetchLikeOf(env.fetch) : globalFetch;
+    const doorFetch = envFetch;
     const door = async (path: string, init?: Parameters<FetchLike>[1]): Promise<ConnectorResponse> => {
       const res = await doorFetch(`${env.door}${path}`, init);
       if (res.status === 409) throw new LeaseLostError();
@@ -207,7 +211,7 @@ export function containerPass<Payload = unknown, Cursor = unknown>(handler: Cont
         },
       },
       heartbeat: renew,
-      fetch: env.fetch ?? globalFetch,
+      fetch: envFetch,
     };
 
     try {
