@@ -1,5 +1,46 @@
 # @substrat-run/builder
 
+## 0.16.16
+
+### Patch Changes
+
+- fcd6361: The studio's **Build release** can ask for an accepted build and follow it to its version instead of holding a request open for the whole build, behind the builder's `STUDIO_ASYNC_BUILD` switch (off by default).
+- 060716f: The studio's Run can follow an accepted build too, behind the same `STUDIO_ASYNC_BUILD` switch (off by default): the studio binds the version a team-pinned read finds published, only one of the project's own vertical.
+- Updated dependencies [311de1a]
+- Updated dependencies [3fcc046]
+- Updated dependencies [6cb7bde]
+- Updated dependencies [b1b1bce]
+- Updated dependencies [4d2d21c]
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [f9ebf17]
+- Updated dependencies [2126960]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [09c58dd]
+- Updated dependencies [c13182e]
+- Updated dependencies [1cd187c]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+- Updated dependencies [5f53598]
+- Updated dependencies [b67a57d]
+- Updated dependencies [6c8586b]
+  - @substrat-run/cli@0.78.0
+  - @substrat-run/adapter-cloudflare@0.242.0
+  - @substrat-run/control-plane-api@0.242.0
+  - @substrat-run/contracts@0.235.0
+  - create-substrat@0.20.20
+  - @substrat-run/kernel@0.242.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.16
+  - @substrat-run/model-providers@0.6.20
+  - @substrat-run/builder-generator@0.12.52
+
 ## 0.16.15
 
 ### Patch Changes

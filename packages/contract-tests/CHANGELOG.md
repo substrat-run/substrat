@@ -1,5 +1,29 @@
 # @substrat-run/contract-tests
 
+## 0.242.0
+
+### Minor Changes
+
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 7c49b08: Add an opt-in SecretBox canary (`secretBoxCanary`: `fresh-only` or `adopt-oldest`, off by default): every seal first proves the host's key is the directory's, so a wrong key refuses as no key does instead of writing what the right key cannot open.
+- fb6fde9: A store driver's rollout and rollback audit rows record the registration digest they were moved under (`registrationDigest` on `beginStoreDriverRollout` and `finishStoreDriverRollout`). With the first-rollout attestation gate on, a rollout is judged again after a deploy changes the driver's isolation basis, and needs an attestation written after the last good rollout.
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
 ## 0.241.0
 
 ### Patch Changes

@@ -116,6 +116,28 @@ export function storeDriverReleaseContractSuite(adapterName: string, makeFixture
       await host.admin.releaseStoreDriverHold(staff, { driver, holder });
     });
 
+    it('writes a registration digest on the begin and end audit rows only, beside the record (approval RFC §5 step 5)', async () => {
+      const driver = freshDriver();
+      const holder = ulid();
+      const digest = 'd'.repeat(64);
+      expect(await host.admin.holdStoreDriver(staff, { driver, holder, mode: 'exclusive', ttlMs: 60_000 })).toBe(true);
+      await host.admin.recordStoreDriverRelease(staff, { driver, sha256: sha('1'), sourceCommit: commit('c') });
+      const begun = await host.admin.beginStoreDriverRollout(staff, { driver, sha256: sha('1'), action: 'rollout', holder, registrationDigest: digest });
+      const ended = await host.admin.finishStoreDriverRollout(staff, { driver, seq: begun.seq, holder, state: 'good', detail: null, registrationDigest: digest });
+      expect(begun).not.toHaveProperty('registrationDigest');
+      expect(ended).not.toHaveProperty('registrationDigest');
+      const rows = (await host.admin.auditLog(staff, { action: 'rollOutStoreDriver' })).filter((e) => (e.after as { driver?: string }).driver === driver);
+      expect(rows.map((e) => e.after)).toEqual([
+        expect.objectContaining({ seq: begun.seq, state: 'rolling', registrationDigest: digest }),
+        expect.objectContaining({ seq: begun.seq, state: 'good', registrationDigest: digest }),
+      ]);
+      // A caller that passes none writes none.
+      const plain = await host.admin.beginStoreDriverRollout(staff, { driver, sha256: sha('1'), action: 'rollout', holder });
+      const plainRows = (await host.admin.auditLog(staff, { action: 'rollOutStoreDriver' })).filter((e) => (e.after as { seq?: number; driver?: string }).driver === driver && (e.after as { seq?: number }).seq === plain.seq);
+      expect(plainRows.map((e) => e.after)).toEqual([expect.not.objectContaining({ registrationDigest: expect.anything() })]);
+      await host.admin.releaseStoreDriverHold(staff, { driver, holder });
+    });
+
     it('rolls back to the immediately previous good release, then the one before it', async () => {
       const driver = freshDriver();
       const holder = ulid();

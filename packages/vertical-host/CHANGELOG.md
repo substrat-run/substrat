@@ -1,5 +1,27 @@
 # @substrat-run/vertical-host
 
+## 0.242.0
+
+### Minor Changes
+
+- 15dcae9: `devConnectorProfiles` in `@substrat-run/adapter-sqlite` answers a local run's connector calls from a recording selected per call, one per exact tenant, app, environment and scope, in memory or a scrubbed file; a call no profile is keyed for, or a request its profile did not record, is refused, never sent. `localConnectorCalls` in `@substrat-run/vertical-host/connectors` takes it as `fetchFor`, opt-in, and its target may carry the call's `tenantId` and `scopeId`; without `fetchFor` every call is sent on `fetch`, as before.
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
 ## 0.241.0
 
 ### Minor Changes
