@@ -85,9 +85,13 @@ const parseJson = (v) => {
 export function payloadShape(raw) {
   const v = parseJson(raw);
   if (v === null || v === undefined) return 'null';
-  const s = v && typeof v === 'object' ? v.__sealed : undefined;
-  const sealed = s && typeof s === 'object' && typeof s.keyId === 'string' && typeof s.ciphertext === 'string';
-  return sealed && Object.keys(v).length === 1 ? 'sealed' : 'clear';
+  if (typeof v !== 'object' || Object.keys(v).length !== 1 || !Object.hasOwn(v, '__sealed')) return 'clear';
+  const s = v.__sealed;
+  // Match the strict `lakeSealedPayload` contract, including fields beside the ciphertext.
+  const sealed = s && typeof s === 'object' && Object.keys(s).length === 2
+    && Object.hasOwn(s, 'keyId') && typeof s.keyId === 'string' && s.keyId.length > 0
+    && Object.hasOwn(s, 'ciphertext') && typeof s.ciphertext === 'string' && s.ciphertext.length > 0;
+  return sealed ? 'sealed' : 'clear';
 }
 
 const msOf = (v) => (typeof v === 'number' ? v : Date.parse(String(v)));
