@@ -124,6 +124,8 @@ export interface InProcessSubscription {
   name: string;
   receiver: DeliveryReceiver;
   policy?: DeliveryPolicyInput;
+  /** Only events of these types are owed to it (`BrokerSubscriptionSpec.eventTypes`); a relay edge's one type. */
+  eventTypes?: readonly string[];
 }
 
 export class InProcessDeliveryBroker implements DeliveryBroker {
@@ -158,6 +160,8 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         ? edges.map((e) => ({
             name: relayEdgeSubscription(e),
             receiver: relayEdgeReceiver(e, seams, sql),
+            // Owed only its own type's events: another message can hold none of its lanes.
+            eventTypes: [e.type],
             ...(e.delivery ? { policy: e.delivery } : {}),
           }))
         : [];
@@ -176,7 +180,11 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       ];
       this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver]));
       this.store = new BrokerStore(sql, {
-        subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
+        subscriptions: subscriptions.map((s) => ({
+          name: s.name,
+          ...(s.policy ? { policy: s.policy } : {}),
+          ...(s.eventTypes ? { eventTypes: s.eventTypes } : {}),
+        })),
         ...(options.timing ? { timing: options.timing } : {}),
         ...(options.random ? { random: options.random } : {}),
         now: this.now,

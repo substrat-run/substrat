@@ -3,9 +3,10 @@
  * type (an EDGE), under the receiver policy that app declares on its `events.consumes[].delivery`.
  *
  * The relay (`BrokerRelay`) carries an event to every subscribing app under ONE subscription and one
- * policy. Given edges, `InProcessDeliveryBroker` registers each as its own subscription instead, so
- * the kernel's `BrokerStore` applies that app's attempts, backoff, jitter, ordered lanes and dead
- * letter exactly as it does for any receiver; the relay keeps every app no edge covers, through a
+ * policy. Given edges, `InProcessDeliveryBroker` registers each as its own subscription instead,
+ * owed only events of its type (`eventTypes`, so no other message holds its lanes or fills its dead
+ * letters), and the kernel's `BrokerStore` applies that app's attempts, backoff, jitter, ordered
+ * lanes and dead letter exactly as it does for any receiver; the relay keeps every app no edge covers, through a
  * router that leaves the covered ones out, so no event is carried twice.
  *
  * An edge's receiver does what the relay does for one hop: it asks the router whether the app
@@ -75,7 +76,7 @@ export function relayEdgeReceiver(
   const log = seams.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify({ broker: 'relay', ...line })));
   return {
     deliver: async (message) => {
-      // Every message is owed every subscription; an edge carries its own type's events alone.
+      // The store owes an edge only its type's events (`eventTypes`); held here too, defensively.
       if (message.kind !== 'event' || message.type !== edge.type) return;
       try {
         // Asked per message, as the relay asks (`subscribers`): an edge names no tenant, so an app
