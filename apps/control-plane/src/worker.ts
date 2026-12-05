@@ -362,7 +362,15 @@ import {
   type ConnectorEnv,
 } from './connectors.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
-import { checkConnectionSweeps, connectorSweepOwnerOf, ownsConnectionSweep, sweepOwnConnection, type ConnectorSweepOwner } from './connection-sweep.js';
+import {
+  checkConnectionSweeps,
+  connectorSweepOwnerOf,
+  connectorSweepReceiptOf,
+  connectorWakeEvidenceOf,
+  ownsConnectionSweep,
+  sweepOwnConnection,
+  type ConnectorSweepOwner,
+} from './connection-sweep.js';
 import {
   SCOPE_WAKE_CHECK_GRACE_MS,
   SCOPE_WAKE_EVENT_BATCH,
@@ -3190,6 +3198,15 @@ function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQue
   return (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo).evidence(q);
 }
 
+/**
+ * The tenant due index wherever it is bound, whatever `TENANT_DUE_INDEX_NOTES` says: where a probe's
+ * receipts are kept (the copy probe's, the connector sweep's). Nothing notes into it through this.
+ */
+function boundTenantDueIndex(env: Env): TenantDueIndexDo | undefined {
+  const ns = env.TENANT_DUE_INDEX;
+  return ns ? (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo) : undefined;
+}
+
 /** K-69's safety net (#3540): the tenant due index, when `TENANT_DUE_INDEX_NOTES` is on. */
 function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
   if (env.TENANT_DUE_INDEX_NOTES !== 'on' || !env.TENANT_DUE_INDEX) return undefined;
@@ -3315,9 +3332,8 @@ async function recordCopyReceipt(
 ): Promise<void> {
   const at = Date.now();
   console.log(JSON.stringify({ scopeCopyReceipt: path, tenantId, verdict, at: new Date(at).toISOString(), ...detail }));
-  const ns = env.TENANT_DUE_INDEX;
-  if (!ns) return;
-  const index = ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+  const index = boundTenantDueIndex(env);
+  if (!index) return;
   await recordTenantDueEvidence(index, {
     at,
     source: COPY_RECEIPT_SOURCE[path],
@@ -4420,10 +4436,14 @@ export function pausedConnectionsOf(value: string | undefined): ReadonlySet<stri
 function connectorSweepOptionsFor(
   env: Env, host: CloudflareScopeHost, writes: ReturnType<typeof pendingWrites>, owner: ConnectorSweepOwner, path: 'alarm' | 'pass',
 ): ConnectorSweepOptions {
-  const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(() => {
+  const index = boundTenantDueIndex(env);
+  const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(async () => {
     if (typeof owner === 'object' && e.kind === 'connector' && owner.connectionId === e.connectionId) {
       console.log('connector-sweep-pilot', { connectionId: e.connectionId, path, outcome: e.outcome });
     }
+    // #3376: a selected connection's outcome, kept as evidence beyond the log's week.
+    const receipt = index ? connectorSweepReceiptOf(owner, e, path, Date.now()) : undefined;
+    if (index && receipt) await recordTenantDueEvidence(index, receipt);
   }).catch(() => undefined));
   const recordFailure = (entry: Omit<OpsFailureInput, 'actor'>) =>
     writes.track(
@@ -5051,6 +5071,8 @@ export default {
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
           const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
           console.log('connector-wake-check', check);
+          const index = boundTenantDueIndex(env);
+          if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
           only = sweepInPass;
         }
         if (only === undefined || only.length > 0) {

@@ -22,8 +22,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, ulid, type HandoffMarks } from '@substrat-run/kernel';
-import { defineScopeDO } from '../src/scope-do.js';
-import { scopeRpcMethods } from '../src/scope-facets.js';
+import { SCOPE_RPC_METHODS } from '../src/scope-facets.js';
 import { BROKER_GUARD_CLEARED_BY } from '../src/scope-supervisor-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import type { WakeKick } from '../src/scope-wake.js';
@@ -290,7 +289,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   it('clears the guard on every forwarded call that brings in other data or older state, and misses none', async () => {
     // Every forwarded method of this shape is listed as clearing the guard, or as bringing nothing in:
     // the reads, and the cross-app event imports, whose own handoffs pass the pin like any other.
-    // Compiler-private helpers count: they are on the prototype, so the supervisor forwards them.
+    // The forwarded surface is the written list (`SCOPE_RPC_METHODS`); a load's private helpers are
+    // not forwarded, and a custom forward naming one is refused (`rpc-surface.test.ts`).
     const SHAPE = /dump|stag|copy|kept|carr|restore|rewind|seed|wipe|fork|load|import|snapshot|bookmark/i;
     const BRINGS_NOTHING_IN = new Set([
       'exportDump',
@@ -326,7 +326,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'uploadLinkInspectReply',
       'attachmentRedeemUploadLinkReply',
     ]);
-    const shaped = scopeRpcMethods(defineScopeDO([], {}).prototype).filter((m) => SHAPE.test(m));
+    const shaped = SCOPE_RPC_METHODS.filter((m) => SHAPE.test(m));
     expect(shaped.filter((m) => BROKER_GUARD_CLEARED_BY.has(m) === BRINGS_NOTHING_IN.has(m))).toEqual([]);
     for (const m of BROKER_GUARD_CLEARED_BY) expect(shaped, m).toContain(m);
     // Every RPC alias a snapshot load arrives under, and the carried and kept-copy rewrites, by name.

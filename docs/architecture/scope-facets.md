@@ -246,8 +246,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   `broker_guard`. So does a scope that took in other data or older state through a call the
   supervisor forwards, which clears it for good (`BROKER_GUARD_CLEARED_BY`: a snapshot load under
   every RPC alias it arrives by, a paged stage or its commit, a carry's wipe, a copy's mark set or
-  cleared, a kept copy kept or let go, a point-in-time rewind, and the load's own helpers, which only
-  the compiler keeps private, so they are on the prototype and forwarded). A method a deployment adds to what is
+  cleared, a kept copy kept or let go, and a point-in-time rewind; the load's private helpers are not
+  forwarded at all, since the surface is the written list). A method a deployment adds to what is
   forwarded clears it too, whatever its name: it runs app code the platform does not read, and that
   code may wrap a data load. The guard is removed synchronously, before the forwarded call's first
   await, so a call that fails part-way has removed it as well, and nothing writes it again: a reset

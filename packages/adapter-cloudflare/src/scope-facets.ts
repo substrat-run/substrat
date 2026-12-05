@@ -192,7 +192,7 @@ export interface LiveSocketsHandle {
  * The scope class's methods a supervisor does not forward as RPC: the ones it answers itself
  * (`fetch`, `alarm`, the socket handlers) and the facet-only entry points it calls by name.
  */
-export const SUPERVISOR_OWNED_METHODS: ReadonlySet<string> = new Set([
+export const SUPERVISOR_OWNED = [
   'constructor',
   'fetch',
   'alarm',
@@ -202,17 +202,77 @@ export const SUPERVISOR_OWNED_METHODS: ReadonlySet<string> = new Set([
   'supervisedCall',
   'liveAdmit',
   'liveCatchUp',
-]);
+] as const;
+
+export type SupervisorOwnedMethod = (typeof SUPERVISOR_OWNED)[number];
+
+export const SUPERVISOR_OWNED_METHODS: ReadonlySet<string> = new Set(SUPERVISOR_OWNED);
 
 /**
- * The scope class's RPC surface a supervisor forwards: every method on its prototype but the ones
- * the supervisor answers itself. Read from the platform's own class, never from a bundle, so an app
- * cannot widen what its supervisor forwards.
+ * The scope class's RPC surface, which a supervisor forwards and a facet's `supervisedCall` answers:
+ * every PUBLIC method of the class but the ones the supervisor answers itself, written out (#3466).
+ *
+ * Written, never read off the prototype: a method TypeScript marks `private` is still a function on
+ * the prototype at run time, so a prototype read forwarded every internal helper of the class (a
+ * dump's staging and loading steps, module registration, the import apply) to whoever held the
+ * supervisor. The scope class holds this list to its public surface in both directions at compile
+ * time (`scopeClass` in `scope-do.ts`): a private name cannot be listed, and a public method added
+ * to the class fails the typecheck until it is listed here or named in `SUPERVISOR_OWNED`.
  */
-export function scopeRpcMethods(prototype: object): string[] {
-  return Object.getOwnPropertyNames(prototype).filter((name) => {
-    if (SUPERVISOR_OWNED_METHODS.has(name)) return false;
-    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
-    return typeof descriptor?.value === 'function';
-  });
-}
+export const SCOPE_RPC_METHODS = [
+  'migrate', 'retryMigrations', 'migrationAttemptsOnInstance', 'migrationFailure', 'databaseSize',
+  'attachmentBytes', 'appliedMigrations', 'undrainedEventsRead', 'undrainedEvents', 'exportedEventsRead',
+  'importStateRead', 'servesTenant', 'seatsTenant', 'databaseSizeIfHeld', 'attachmentBytesIfHeld',
+  'facetEventsIfHeld', 'eventEffectsIfHeld', 'invocationEventsIfHeld', 'deadLettersIfHeld',
+  'lifecycleFlowIfHeld', 'operationSeriesIfHeld', 'eventCauseIfHeld', 'entityHistoryIfHeld',
+  'appliedMigrationsIfHeld', 'migrationBookmarksIfHeld', 'introspectTablesIfHeld', 'introspectTableIfHeld',
+  'introspectQueryIfHeld', 'undrainedEventsReadIfHeld', 'redrainCountIfHeld', 'admission', 'importApply',
+  'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
+  'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
+  'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
+  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'grantEntityShape',
+  'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
+  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke',
+  'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
+  'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
+  'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
+  'storeProofRedeemReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
+  'systemAttachmentAuthorize', 'systemAttachmentAuthorizeReply', 'attachmentRemove', 'attachmentRemoveReply',
+  'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
+  'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
+  'attachmentTextBackfillStart', 'attachmentTextBackfillBatch', 'attachmentTextRecheckPage',
+  'attachmentTextRequeueUnsupported', 'capabilityAttachmentList', 'capabilityAttachmentOpen',
+  'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite', 'systemScheduleState', 'systemDoorState',
+  'hasSystemGrant', 'writeSystemGrant', 'writeSystemGrantAndAuditIntent', 'switchSystemSchedules',
+  'importCursorMove', 'switchPeer', 'peerDoorState', 'peerCovers', 'canAssignFor',
+  'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor', 'changeScopeRoleBoundedFor', 'reservedRoleRefusalFor',
+  'reservedRoleRefusalHere', 'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere',
+  'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'systemGrantsStatus', 'rewindProbe',
+  'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin', 'switchHoldYoungestMs',
+  'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
+  'principalHoldings', 'peerGrantsStatus', 'exchangeCapability', 'exchangeBecomeLinkById',
+  'mintBecomeCapabilityBoundedFor', 'mintBindLinkBoundedFor', 'unbindEntityHolderBoundedFor',
+  'becomeLinkStatesFor', 'revokeBecomeCapabilityFor', 'mintBecomeCapability',
+  'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
+  'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'recordScheduleRun', 'jobRunStartOrJoin',
+  'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
+  'jobRunMiss', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
+  'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
+  'isCleanRoomCopy', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
+  'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests',
+  'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
+  'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
+  'executorDeadLetters', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
+  'introspectQueryReply', 'listDenials', 'listRefusals', 'summarizeDenials', 'exportDump', 'exportDumpPage',
+  'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'importDump',
+  'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'commitStagedDumpJudged', 'stageDumpPage',
+  'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
+  'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
+  'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
+  'resolveProjectedIdentity',
+] as const;
+
+export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
+
+/** `SCOPE_RPC_METHODS`, for a lookup. */
+export const SCOPE_RPC: ReadonlySet<string> = new Set(SCOPE_RPC_METHODS);
