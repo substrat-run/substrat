@@ -7,6 +7,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { connectionSweepName, spreadOf, type ConnectionSweepDo, type ConnectionSweepRef } from '../src/connection-sweep-do.js';
+import { TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
 
 const log = () => env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
 const runsOf = async (id: string) => (await log().lines()).filter((l) => l === `run:${id}`).length;
@@ -16,6 +17,19 @@ const refOf = (id: string): ConnectionSweepRef => ({ id, tenantId: ulid(), verti
 const storageOf = (stub: DurableObjectStub) =>
   runInDurableObject(stub, async (_i, state) => ({ keys: [...(await state.storage.list()).keys()], alarm: await state.storage.getAlarm() }));
 const MIN = 60_000;
+/** When the shared test index (#3376) holds the connection next due, or null when it holds it cleared or not at all. */
+const notedAt = async (id: string) => {
+  const index = env.TENANT_DUE_INDEX_TEST.get(env.TENANT_DUE_INDEX_TEST.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+  // Every page: the index is shared by every case in this file.
+  let after: string | undefined;
+  for (;;) {
+    const page = await index.overdueConnections({ now: Date.now() + 1_000 * 24 * 60 * MIN, overdueAfterMs: 0, ...(after ? { after } : {}) });
+    const found = page.connections.find((c) => c.id === id);
+    if (found) return found.nextAt;
+    if (page.next === null) return null;
+    after = page.next;
+  }
+};
 
 describe("a connection's own sweep object (K-69, step 4.2)", () => {
   it('the check arms the first run without running it, the alarm runs it and re-arms, and a gone connection clears it', async () => {
@@ -27,6 +41,8 @@ describe("a connection's own sweep object (K-69, step 4.2)", () => {
     const first = (await storageOf(stub)).alarm!;
     expect(first - before).toBeGreaterThanOrEqual(MIN - 1_000);
     expect(await runsOf(id)).toBe(0);
+    // Each arm is noted in the index it was given (#3376), and so is the clear below.
+    expect(await notedAt(id)).toBe(first);
     expect(await ensure(stub, refOf(id))).toBe('held');
 
     // A plain run re-arms at the interval (ten minutes here) from its end.
@@ -36,6 +52,7 @@ describe("a connection's own sweep object (K-69, step 4.2)", () => {
     const next = (await storageOf(stub)).alarm!;
     expect(next - ended).toBeGreaterThanOrEqual(10 * MIN - 5_000);
     expect(next - ended).toBeLessThanOrEqual(10 * MIN);
+    expect(await notedAt(id)).toBe(next);
 
     // A run the sweep waited out arms at the time it said; one that throws, at the interval.
     const notBefore = Date.now() + 90 * MIN;
@@ -51,6 +68,7 @@ describe("a connection's own sweep object (K-69, step 4.2)", () => {
     await log().record(`answer:${id}=gone`);
     await runDurableObjectAlarm(stub);
     expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
+    expect(await notedAt(id)).toBeNull();
   });
 
   it('an object whose deployment handed the sweep back clears on its alarm without running', async () => {

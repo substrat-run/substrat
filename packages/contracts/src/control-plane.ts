@@ -890,6 +890,12 @@ export const poolTopology = z.enum(['central', 'tenant-bound']);
 export type PoolTopology = z.infer<typeof poolTopology>;
 
 /**
+ * Persisted central identity-pool key shared by the dashboard and the control plane.
+ * It is independent of the runtime OIDC issuer. Existing identity links use this value.
+ */
+export const PLATFORM_IDENTITY_PROVIDER = 'authhero';
+
+/**
  * A registered identity provider. `provider` names exactly one pool, so separate
  * per-tenant deployments take distinct provider strings (`oidc:<issuer>`) — which the
  * `identityLink` comment above already assumed.

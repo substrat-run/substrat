@@ -74,6 +74,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   _substrat_identities: { to: 'tenant', rfc: 'D; the cross-tenant "which tenants does this person belong to" read to X' },
   _substrat_access_log: { to: 'both', rfc: 'written in the object read (D or G), shipped to L' },
   _substrat_subject_keys: { to: 'tenant', rfc: 'D (never beside the scope’s own data)' },
+  _substrat_secret_box_canary: {
+    to: 'registry',
+    rfc: 'not covered (#3464, after the RFC)',
+    ambiguous:
+      'One row per deployment: the canary proves the coordinator’s SecretBox holds the key every sealed row in the ' +
+      'directory was sealed under, and that key is one per deployment, not per tenant. Assumed: the registry, beside ' +
+      'nothing it decides; once sealed rows move to tenant objects, each seal still reads the one canary.',
+  },
   _substrat_admin_log: { to: 'both', rfc: 'written in the object that changes (D or G), shipped to L; recent window kept in the object' },
   _substrat_ops_failures: { to: 'both', rfc: 'L (+ recent window in D, platform-level rows in G)' },
   _substrat_issues: { to: 'registry', rfc: 'G (platform operations), fed from L' },

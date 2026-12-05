@@ -286,3 +286,4 @@ export function createLocalVerticalBroker(
 }
 
 export { createLocalRelayRouter, type LocalRelayRouter, type LocalRelaySubscriber } from './local-relay-router.js';
+export { localRelayMesh, type LocalRelayMesh, type LocalRelayMeshOptions } from './local-relay-mesh.js';

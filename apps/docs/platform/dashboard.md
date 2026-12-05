@@ -57,7 +57,7 @@ shows them by name ("via Dashboard"). The
 
 ## Auth
 
-Login is [AuthHero OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
+Login is [OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
 [`@substrat-run/oidc-rp`](/reference/oidc-rp) relying party. Unlike the Console's staff-roster
 gate, the Dashboard does a **JIT tenant bootstrap**: a new user's first sign-in provisions their
 own tenant and dashboard scope, and makes them its owner.

@@ -47,6 +47,12 @@ describe('the local relay router (K-74)', () => {
   let router: LocalRelayRouter;
   let scopes: RelayScopes;
   const brokers: InProcessDeliveryBroker[] = [];
+  /** A live instance of the app that runs no broker, in `tenant`. */
+  const liveUnbrokered = async (tenant: TenantId) => {
+    const s = scopeId.parse(ulid());
+    await hosts[RELAY_UNBROKERED].provisionScope(staff, { tenantId: tenant, scopeId: s, vertical: RELAY_UNBROKERED });
+    await hosts[RELAY_UNBROKERED].admin.activateScope(staff, tenant, s);
+  };
 
   beforeAll(async () => {
     scopes = await setUpRelayScopes(ids, { sender: hosts[RELAY_SENDER], receiver: hosts[RELAY_RECEIVER] });
@@ -65,6 +71,9 @@ describe('the local relay router (K-74)', () => {
       router.attach(app, (envelope) => broker.acceptRelayed(envelope));
     }
     router.attach(RELAY_UNBROKERED, null);
+    // The app that runs no broker has a live instance here, so the delivery case settles its hop
+    // whatever ran before it. The discovery case shows it arriving, in a tenant of its own.
+    await liveUnbrokered(ids.tenantId);
   });
   afterAll(async () => {
     for (const b of brokers) b.close();
@@ -73,14 +82,16 @@ describe('the local relay router (K-74)', () => {
   });
 
   it('answers each subscribing app installed live in the tenant, with the receiver policy it declares', async () => {
-    const asked = { tenantId: ids.tenantId, type: RELAY_EVENT };
+    // A tenant of this case's own, holding the sender and the declaring receiver, where the
+    // unbrokered app arrives part way through.
+    const other = { tenantId: tenantId.parse(ulid()), senderScope: scopeId.parse(ulid()), receiverScope: scopeId.parse(ulid()) };
+    await setUpRelayScopes(other, { sender: hosts[RELAY_SENDER], receiver: hosts[RELAY_RECEIVER] });
+    const asked = { tenantId: other.tenantId, type: RELAY_EVENT };
     const sender = router.routerFor(RELAY_SENDER);
     // The unbrokered app subscribes in its modules, and has no instance in the tenant yet.
     expect(await sender.subscriptions(asked)).toEqual([{ app: RELAY_RECEIVER, delivery: declared }]);
 
-    const unbrokered = scopeId.parse(ulid());
-    await hosts[RELAY_UNBROKERED].provisionScope(staff, { tenantId: ids.tenantId as TenantId, scopeId: unbrokered, vertical: RELAY_UNBROKERED });
-    await hosts[RELAY_UNBROKERED].admin.activateScope(staff, ids.tenantId as TenantId, unbrokered);
+    await liveUnbrokered(other.tenantId as TenantId);
     expect(await sender.subscriptions(asked)).toEqual([{ app: RELAY_RECEIVER, delivery: declared }, { app: RELAY_UNBROKERED }]);
     expect(await sender.subscribers(asked)).toEqual([RELAY_RECEIVER, RELAY_UNBROKERED]);
 

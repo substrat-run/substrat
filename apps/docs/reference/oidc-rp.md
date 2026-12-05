@@ -12,12 +12,11 @@ for the platform's own surfaces. The demo verticals are OIDC-only relying partie
 [`@substrat-run/vertical-auth`](/reference/vertical-auth), against whatever issuer they are
 pointed at; none keeps a credential store, and `demos/auth-server` is the only workspace
 member that runs Better Auth — as an issuer. The platform apps share this one relying party
-against AuthHero.
+against the configured OIDC issuer.
 
 ## What it is
 
-- **Standard Authorization-Code + PKCE**, against the platform's AuthHero instance (an
-  Auth0-compatible OIDC authority).
+- **Standard Authorization-Code + PKCE**, against the configured OIDC issuer.
 - **Discovery-driven.** The only wired-in value is the issuer URL; endpoints and signing keys
   come from `{issuer}/.well-known/openid-configuration`. The ID token is signature-verified
   against the issuer JWKS.
@@ -34,7 +33,7 @@ against AuthHero.
 Nothing is checked in; every value is a secret:
 
 ```
-OIDC_ISSUER          # e.g. https://auth.substrat.run — the only wired-in value
+OIDC_ISSUER          # e.g. https://auth.substrat.net — the only wired-in value
 OIDC_CLIENT_ID
 OIDC_CLIENT_SECRET   # wrangler secret put …
 SESSION_SECRET       # signs the flow + session cookies

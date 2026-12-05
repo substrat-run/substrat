@@ -54,6 +54,7 @@ export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeSc
 export {
   runStripeCall,
   stripeCallOptionsOf,
+  stripeFailureOf,
   stripeReturnCalls,
   STRIPE_PROBE_TIMEOUT_MS,
   STRIPE_CHECKOUT_TIMEOUT_MS,

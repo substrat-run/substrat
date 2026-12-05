@@ -58,12 +58,13 @@ export function instant(raw, name) {
 }
 
 const text = 'CAST(payload AS VARCHAR)';
-/** Eleven quotes: a sealed cell has exactly ten (four keys' names, two values; base64 holds none). */
+/** Eleven quotes: a sealed cell has exactly ten (three keys, two values; base64 holds none). */
 const ELEVEN_QUOTES = `%${'"%'.repeat(11)}`;
 /**
  * EXPERIMENTAL, until a calibration agrees with it. The SQL counterpart of `payloadShape`: `null`
  * for an absent payload (as SQL NULL or as the JSON text `null`), `sealed` for the exact
- * `lakeSealedPayload` shape in either key order with no whitespace, and `clear` for anything else.
+ * `lakeSealedPayload` shape with nonempty values (`_%`), in either key order with no whitespace,
+ * and `clear` for anything else.
  * The quote bound refuses a clear payload that merely starts like a sealed one (`{"__sealed":{…}`
  * followed by more keys), since any further key or string adds quotes. A rendering with spaces,
  * escaped characters or other key quoting reads `clear`, so a wrong guess about the stored form
@@ -73,8 +74,8 @@ const ELEVEN_QUOTES = `%${'"%'.repeat(11)}`;
  */
 export const SHAPE_PREDICATE =
   `CASE WHEN payload IS NULL OR ${text} = 'null' THEN 'null' ` +
-  `WHEN (${text} LIKE '{"__sealed":{"keyId":"%","ciphertext":"%"}}' ` +
-  `OR ${text} LIKE '{"__sealed":{"ciphertext":"%","keyId":"%"}}') ` +
+  `WHEN (${text} LIKE '{"__sealed":{"keyId":"_%","ciphertext":"_%"}}' ` +
+  `OR ${text} LIKE '{"__sealed":{"ciphertext":"_%","keyId":"_%"}}') ` +
   `AND ${text} NOT LIKE '${ELEVEN_QUOTES}' THEN 'sealed' ELSE 'clear' END`;
 
 const PII = `CASE WHEN pii_class = 'none' THEN 'none' ELSE 'classified' END`;

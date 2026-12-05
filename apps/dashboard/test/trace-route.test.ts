@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import type { LakeQueryEngine, ObservabilityReader } from '@substrat-run/control-plane-api';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
@@ -49,7 +49,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
   default: { request(path: string, init: RequestInit, env: unknown): Response | Promise<Response> };
 };
 
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 const staff = platformActorId.parse(ulid());
 const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
 

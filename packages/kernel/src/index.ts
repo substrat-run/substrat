@@ -320,6 +320,15 @@ export {
 } from './sealed-box.js';
 export type { SealingKeyPair, SealingPublicKey } from './sealed-box.js';
 export { createSubjectKeys } from './subject-keys.js';
+export {
+  guardSecretBox,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
+  SECRET_BOX_CANARY_MODES,
+  type SecretBoxCanaryMode,
+  type SecretBoxCanaryRecords,
+} from './secret-box-canary.js';
 export type { SubjectKeyRecords, SubjectKeyRow, SubjectKeys } from './subject-keys.js';
 export { readableScopes, resolveScopeRecord } from './scope-record.js';
 export type { ResolvedScopeRecord } from './scope-record.js';
@@ -824,6 +833,7 @@ export type {
   DeliveryPass,
   DeliveryReceiver,
   DueDelivery,
+  EligibilityHold,
   FailureOutcome,
   HandOffAnswer,
   HandoffMarks,

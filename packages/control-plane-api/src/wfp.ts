@@ -77,6 +77,12 @@ export interface WfpUploaderOptions {
    */
   passImages?: Readonly<Record<string, string>>;
   /**
+   * #3995: how often, and for how long, an upload carrying the pass box polls Cloudflare's preparation
+   * of each pinned image before it fails. Defaults: every 2 s, for 60 s. A prepared image answers
+   * `ready` on the first call, so only the first push after a new pin waits.
+   */
+  passImagePreparation?: { pollMs?: number; timeoutMs?: number };
+  /**
    * D-86 (#3752): the platform's base domains, written beside the pass box so a container's public
    * read never reaches the platform with a tenant's context.
    */
@@ -440,6 +446,10 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
         : {}),
     };
 
+    // #3995: before the script names an image, Cloudflare must have prepared it, or no container
+    // of it ever starts and every pass waits out its lease.
+    if (bundle.supplyPasses) await preparePassImages(opts, deploymentRef);
+
     const form = new FormData();
     form.set('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }), 'metadata.json');
     for (const m of bundle.modules) {
@@ -471,6 +481,68 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
 function passImagesOf(opts: WfpUploaderOptions): Record<string, string> | undefined {
   const images = Object.fromEntries(Object.entries(opts.passImages ?? {}).filter(([, image]) => image));
   return Object.keys(images).length > 0 ? images : undefined;
+}
+
+/** How often an upload asks again whether a pass image is prepared, and for how long (#3995). */
+export const PASS_IMAGE_PREPARATION_POLL_MS = 2_000;
+export const PASS_IMAGE_PREPARATION_TIMEOUT_MS = 60_000;
+
+/**
+ * #3995: a registry image runs in a container only once Cloudflare has prepared it for the
+ * Containers runtime. A push does not do that, and neither does naming the image in a script's
+ * `containers` map; an application then has nothing to start, and no instance ever exists. So before
+ * the upload, ask for each pinned image's preparation (`POST /containers/image-preparations`, which
+ * `wrangler deploy` makes for every named image too) and wait until it is `ready`. Idempotent: a
+ * prepared image answers `ready` at once. An `error`, or one still pending at the timeout, fails the
+ * upload with Cloudflare's reason, rather than a push that succeeds and passes that never start.
+ */
+async function preparePassImages(opts: WfpUploaderOptions, deploymentRef: string): Promise<void> {
+  const images = Object.values(passImagesOf(opts) ?? {});
+  if (images.length === 0) return;
+  const pollMs = opts.passImagePreparation?.pollMs ?? PASS_IMAGE_PREPARATION_POLL_MS;
+  const timeoutMs = opts.passImagePreparation?.timeoutMs ?? PASS_IMAGE_PREPARATION_TIMEOUT_MS;
+  const url = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/containers/image-preparations`;
+  for (const image of new Set(images)) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${opts.apiToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ image }),
+      });
+      const text = await res.text().catch(() => '');
+      if (!res.ok) {
+        const missing = res.status === 401 || res.status === 403 ? ` ${CONTAINERS_PERMISSION_HINT}.` : '';
+        // The platform's own pinned image, never the pusher's bundle: a platform failure whatever the status.
+        throw new DeployUploadError(
+          502,
+          `container passes: preparing the image '${image}' failed (${res.status}) for '${deploymentRef}':${missing} ${clip(text)}`,
+        );
+      }
+      const body = (() => {
+        try {
+          return JSON.parse(text) as { result?: { status?: string; reason?: string }; status?: string; reason?: string };
+        } catch {
+          return {};
+        }
+      })();
+      const preparation = body.result ?? body;
+      if (preparation.status === 'ready') break;
+      if (preparation.status !== 'pending') {
+        throw new DeployUploadError(
+          502,
+          `container passes: Cloudflare could not prepare the image '${image}' for '${deploymentRef}' (${preparation.status ?? 'no status'}): ${preparation.reason ?? clip(text)}`,
+        );
+      }
+      if (Date.now() + pollMs > deadline) {
+        throw new DeployUploadError(
+          502,
+          `container passes: the image '${image}' is still being prepared after ${Math.round(timeoutMs / 1000)} s; push again in a few minutes`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
 }
 
 /**

@@ -218,7 +218,7 @@ plain language, so nothing there is a surprise:
      flow, and there is no dev-only auth path to unpick later. Real auth still gates
      *exposing* the app, not *building* it, and the hosted worker resolves nobody until you
      wire its seam; if the app will be deployed for real users, do that from the start: the standard is a **separate OIDC issuer**
-     (an Auth Server app in the same team, or an external issuer — Supabase/Auth0/AuthHero/
+     (an Auth Server app in the same team, or an external issuer — Supabase/Auth0/
      Keycloak), never per-app credential storage. The vertical is a pure OIDC **relying
      party**: depend on `@substrat-run/vertical-auth`, bind its `IdentityDO` (the
      `sub → principal` directory, TOFU owner claim, invites) as a third DO store, read the
