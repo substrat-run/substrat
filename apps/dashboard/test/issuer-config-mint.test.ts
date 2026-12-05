@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLACES_CONFIG_PREFIX, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, PLACES_CONFIG_PREFIX, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { SERVICE_TOKEN_HEADER } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
@@ -46,7 +46,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
   default: { request(path: string, init: RequestInit, env: unknown): Response | Promise<Response> };
 };
 
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 const OWNER_SUB = 'sub-owner';
 const staff = platformActorId.parse(ulid());
 

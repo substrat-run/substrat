@@ -230,7 +230,10 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   answered. The call is the store-call line on the request. What the vertical records about the
   answer is a second operation of its own, invoked on `stub(c)`. The routed scope only: a child's
   store is reached through its parent, and a mint that answers anything but a proof for this binding
-  and operation is refused before the door.
+  and operation is refused before the door. `packages/adapter-cloudflare/store-entry` holds the whole
+  path in workerd: a fixture's entry, rendered by the current `renderEntry` and run as the uploader
+  ships it, mints, spends and records a call on the platform's hop, and shows neither the proof nor
+  the mint's input.
 - **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
   and the module's signature is written against them, so a mismatch is a compile error at the
   entry's call. The module imports a type from the entry and the entry imports the module, which

@@ -6453,7 +6453,7 @@ label }]` rides the deploy manifest to the registry like `envSpec` (metadata, no
 - 0caa0a9: No more local sign-in screens: a signed-out visit hands straight off to the IdP.
 
   Both platform apps rendered their own branded sign-in card before redirecting to
-  AuthHero — an extra screen that authenticated nothing. Now the SPA redirects to
+  the issuer — an extra screen that authenticated nothing. Now the SPA redirects to
   `/api/auth/login` as soon as the session check comes back empty, preserving the
   intended destination via `returnTo`. The local card survives only as the
   `?error=auth` retry screen (auto-redirecting after a failed round-trip would loop).
@@ -6466,7 +6466,7 @@ label }]` rides the deploy manifest to the registry like `envSpec` (metadata, no
 
   Deploy note: each app's origin (`https://app.substrat.net/…`,
   `https://console.substrat.net/…`) must be registered as an allowed logout URL on
-  its AuthHero client — the invite flow uses dynamic `/invite/<token>` return paths,
+  its OIDC client — the invite flow uses dynamic `/invite/<token>` return paths,
   so a path wildcard is needed.
 
 ### Patch Changes
@@ -7071,7 +7071,7 @@ false` while it wasn't yet deployable, which is why the tile was hidden even tho
 
 ### Patch Changes
 
-- b4420fb: **Fix the AuthHero OIDC login path end to end.**
+- b4420fb: **Fix the OIDC login path end to end.**
 
   Three faults surfaced bringing the Dashboard's OIDC sign-in live on `app.substrat.net`:
 
@@ -7087,7 +7087,7 @@ false` while it wasn't yet deployable, which is why the tile was hidden even tho
     `createTenant` during JIT bootstrap. The subject is now stripped to its slug-safe tail
     (never hit under Better Auth, whose ids were plain alphanumeric).
   - **A dead identity-pool registration** (`provision.ts`): `provisionDashboard` still
-    registered a `better-auth` pool — removed, now that the provider is `authhero`.
+    registered a `better-auth` pool — removed, once the central OIDC identity pool was registered.
 
 - Updated dependencies [73c0cdb]
 - Updated dependencies [1dff2bd]

@@ -27,7 +27,7 @@ Identity/credentials/sessions now live in a per-tenant **`IdentityDO`** (Durable
 `@substrat-run/vertical-auth`) — its own SQLite, isolated per tenant. There is **no shared `AUTH_DB`
 D1** to create. Auth is a config choice (`AUTH_PROVIDER`): the default `better-auth-do` runs Better
 Auth in that DO; set `AUTH_PROVIDER=oidc` + `OIDC_ISSUER` (`OIDC_AUDIENCE`) to verify a bearer token
-against an OIDC issuer (Supabase / Auth0 / AuthHero / Keycloak) instead.
+against an OIDC issuer (Supabase / Auth0 / Keycloak) instead.
 
 ## Steps
 

@@ -5,7 +5,7 @@ import { signIn } from '../lib/api';
 
 /**
  * The login-failed retry card. Signed-out visits normally redirect straight to the
- * platform's AuthHero instance (App.tsx hands off to `/api/auth/login` without
+ * configured OIDC issuer (App.tsx hands off to `/api/auth/login` without
  * rendering anything local) — this card only renders after a failed OIDC round-trip
  * (`?error=auth`), where auto-redirecting again could loop. "Continue" retries the
  * hand-off; the email field seeds `login_hint`. First login bootstraps the tenant
