@@ -30,7 +30,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type CanaryCall,
 } from '../src/index.js';
-import { PUSH_HOLD_TTL_MS } from '../src/store-releases.js';
+import { PUSH_HOLD_TTL_MS, storeDriverRegistrationDigest } from '../src/store-releases.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { STORE_REBUILD_REVERIFY_MS, STORE_REBUILD_SETTLE_MS } from '../src/store-rebuild.js';
 
@@ -649,9 +649,14 @@ describe('the fleet rebuild (#2309)', () => {
       const attested = await post(person, { deployFinished: true });
       expect(attested.status).toBe(200);
       expect(await attested.json()).toMatchObject({ pass: { outcome: 'done', walked: ['-canary', 'va', 'vb'] }, rebuild: { current: true, walk: { attestedBy: person } } });
-      expect(await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).toEqual(
-        expect.arrayContaining([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done', deployFinished: true }) })]),
+      // The attestation names the registration it was made under, which the first-rollout gate matches;
+      // a run without it names none, and the response carries none either way.
+      const audit = await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' });
+      const registrationDigest = await storeDriverRegistrationDigest(registration);
+      expect(audit).toEqual(
+        expect.arrayContaining([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done', deployFinished: true, registrationDigest }) })]),
       );
+      expect(audit.filter((e) => (e.after as { registrationDigest?: string }).registrationDigest !== undefined)).toHaveLength(1);
       // A later walk the person did not attest carries no attestation, and is judged on the window again.
       await pass(keysB, 100, 'always');
       expect((await host.admin.storeDriverRebuild(staff, 'graph'))!.attestedBy).toBeNull();

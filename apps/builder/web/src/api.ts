@@ -5,8 +5,14 @@
  */
 import type { BuildEvent, PlanAssumption } from '@substrat-run/builder-generator';
 import type { GateRun } from '@substrat-run/builder-workspace';
+import type { ReleaseProgress } from './release-follow.js';
 
 export type { BuildEvent, GateRun, PlanAssumption };
+
+/** What **Build release** was answered: the version built, or the build the plane accepted to follow. */
+export type ReleaseStarted =
+	| { release: { id: string; admission: string } }
+	| { accepted: { buildId: string; slug: string } };
 
 /** Derived from the event union so the UI cannot drift from the server's ladder. */
 export type BuildPhase = Extract<BuildEvent, { type: 'phase' }>['phase'];
@@ -228,9 +234,24 @@ export const api = {
 			body: JSON.stringify({ name, ...source }),
 		}).then((r) => j<ProjectInfo>(r)),
 	verticals: () => f('/api/verticals').then((r) => j<{ entries: Array<{ slug: string; name: string }> }>(r)),
-	buildRelease: (version: string) => f('/api/release', {
-		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }),
-	}).then((r) => j<{ id: string; admission: string }>(r)),
+	/**
+	 * A release of the base branch: the version, once built while the request waits, or the build
+	 * the plane accepted (202, with the builder's `STUDIO_ASYNC_BUILD` on), which the caller follows
+	 * with `releaseProgress` (release-follow.ts).
+	 */
+	buildRelease: async (version: string): Promise<ReleaseStarted> => {
+		const r = await f('/api/release', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }),
+		});
+		if (r.status === 202) {
+			const { buildId, slug } = await j<{ buildId: string; slug: string }>(r);
+			return { accepted: { buildId, slug } };
+		}
+		return { release: await j<{ id: string; admission: string }>(r) };
+	},
+	/** Where an accepted release has got to; the slug is the one its 202 answered. */
+	releaseProgress: (buildId: string, slug: string) =>
+		f(`/api/release/${encodeURIComponent(buildId)}?slug=${encodeURIComponent(slug)}`).then((r) => j<ReleaseProgress>(r)),
 	selectProject: (id: string) =>
 		f('/api/projects/select', {
 			method: 'POST',

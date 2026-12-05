@@ -53,6 +53,8 @@ const SHARED_SCOPES = [
   'HOLDING_BROKER_SCOPE',
   'JOURNAL_FENCE_DROP_SCOPE',
   'JOURNAL_WRITE_SCOPE',
+  // #3466: the live module behind the listed RPC surface (listed-scope-object.test.ts) — a CP-less host, so no directory is read.
+  'LISTED_LIVE_SCOPE',
   'LIVE_SCOPE',
   'LOCAL_SWEEP_SCOPE',
   'METERED_SCOPE',
