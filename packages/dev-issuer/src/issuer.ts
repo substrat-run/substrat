@@ -117,6 +117,17 @@ interface AuthzRequest {
   scope: string;
   prompt: string | undefined;
   loginHint: string | undefined;
+  /** RFC 8707: the resource the access token is for — an MCP client names its endpoint here. */
+  resource: string | undefined;
+}
+
+/** An absolute URL with no fragment, as RFC 8707 §2 requires of a resource indicator. */
+function resourceAllowed(value: string): boolean {
+  try {
+    return new URL(value).hash === '' && !value.includes('#');
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -214,12 +225,17 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
   });
 
   // ── Discovery ──────────────────────────────────────────────────────────────────────
-  app.get('/.well-known/openid-configuration', (c) => {
+  /**
+   * One document, at both well-known paths: OIDC discovery, and RFC 8414's, which an MCP client
+   * asks for first.
+   */
+  const metadata = (c: Context) => {
     const issuer = issuerOf(c);
     return c.json({
       issuer,
       authorization_endpoint: `${issuer}/authorize`,
       token_endpoint: `${issuer}/token`,
+      registration_endpoint: `${issuer}/register`,
       jwks_uri: `${issuer}/jwks.json`,
       userinfo_endpoint: `${issuer}/userinfo`,
       end_session_endpoint: `${issuer}/logout`,
@@ -232,9 +248,45 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       code_challenge_methods_supported: ['S256'],
       claims_supported: ['sub', 'name', 'email', 'email_verified', 'nonce', 'aud', 'exp', 'iat', 'iss'],
     });
-  });
+  };
+  app.get('/.well-known/openid-configuration', metadata);
+  app.get('/.well-known/oauth-authorization-server', metadata);
 
   app.get('/jwks.json', (c) => c.json({ keys: [DEV_PUBLIC_JWK] }));
+
+  // ── Registration ───────────────────────────────────────────────────────────────────
+  /**
+   * RFC 7591 dynamic client registration, so an MCP client (Claude Code, an inspector) can sign
+   * in to a vertical's local `/api/mcp` with the picker and no setup. Stateless like the rest:
+   * nothing is stored, because nothing here checks a client — `/token` reads the client id off
+   * the code. A registration is refused only for a redirect URI `/authorize` would refuse too,
+   * so a client learns that now rather than at sign-in. The client is public: no secret.
+   */
+  app.post('/register', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const fail = (error: string, description: string) => c.json({ error, error_description: description }, 400);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('invalid_client_metadata', 'the body is not a JSON object');
+    const uris = body['redirect_uris'];
+    if (!Array.isArray(uris) || uris.length === 0 || !uris.every((u): u is string => typeof u === 'string')) {
+      return fail('invalid_redirect_uri', 'redirect_uris must be a non-empty list of URIs');
+    }
+    const refused = uris.find((u) => !redirectAllowed(u, extraRedirects));
+    if (refused !== undefined) {
+      return fail('invalid_redirect_uri', `the dev issuer accepts loopback redirect URIs only, not ${refused}`);
+    }
+    return c.json(
+      {
+        client_id: `dev-client-${crypto.randomUUID()}`,
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+        redirect_uris: uris,
+        token_endpoint_auth_method: 'none',
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        ...(typeof body['client_name'] === 'string' ? { client_name: body['client_name'] } : {}),
+      },
+      201,
+    );
+  });
 
   // ── Authorization ──────────────────────────────────────────────────────────────────
   /**
@@ -266,9 +318,13 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       scope: q.scope ?? 'openid',
       prompt: q.prompt,
       loginHint: q.login_hint,
+      resource: q.resource,
     };
 
     if (!req.clientId) return redirectError(c, redirectUri, req.state, 'invalid_request', 'missing client_id');
+    if (req.resource !== undefined && !resourceAllowed(req.resource)) {
+      return redirectError(c, redirectUri, req.state, 'invalid_target', 'resource must be an absolute URI with no fragment');
+    }
     if ((q.response_type ?? '') !== 'code') {
       return redirectError(c, redirectUri, req.state, 'unsupported_response_type', 'only response_type=code is supported');
     }
@@ -295,6 +351,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
         ...(req.nonce ? { n: req.nonce } : {}),
         ...(req.codeChallenge ? { cc: req.codeChallenge } : {}),
         ...(req.scope.split(' ').includes('offline_access') ? { oa: true } : {}),
+        ...(req.resource ? { res: req.resource } : {}),
       },
       CODE_TTL_SEC,
     );
@@ -329,7 +386,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     const code = str('code');
     if (!code) return fail('invalid_request', 'missing code');
 
-    let payload: JWTPayload & { typ?: string; cid?: string; ru?: string; n?: string; cc?: string; oa?: boolean };
+    let payload: JWTPayload & { typ?: string; cid?: string; ru?: string; n?: string; cc?: string; oa?: boolean; res?: string };
     try {
       payload = (await jwtVerify(code, await verificationKey())).payload;
     } catch {
@@ -346,6 +403,10 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       if (challenge !== payload.cc) return fail('invalid_grant', 'PKCE verification failed');
     }
 
+    // RFC 8707: the token request may restate the resource, and only the one the code is for.
+    const resource = str('resource');
+    if (resource && resource !== payload.res) return fail('invalid_target', 'resource does not match the authorization request');
+
     const persona = personaOf(String(payload.sub));
     if (!persona) return fail('invalid_grant', 'the code names a user this issuer no longer serves');
 
@@ -353,7 +414,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     const base = { iss: issuer, aud: payload.cid, ...claimsFor(persona) };
     const [idToken, accessToken] = await Promise.all([
       sign({ ...base, ...(payload.n ? { nonce: payload.n } : {}) }, ttl),
-      sign({ ...base, typ: 'access' }, ttl),
+      accessTokenFor(base, payload.res),
     ]);
     if (payload.oa) {
       return c.json({
@@ -361,7 +422,7 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
         expires_in: ttl,
         id_token: idToken,
         access_token: accessToken,
-        refresh_token: await refreshTokenFor(persona.sub, String(payload.cid)),
+        refresh_token: await refreshTokenFor(persona.sub, String(payload.cid), payload.res),
         scope: 'openid email profile offline_access',
       });
     }
@@ -371,9 +432,16 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
   type Str = (k: string) => string;
   type Fail = (error: string, description: string, status?: 400 | 401) => Response;
 
-  /** A refresh token: the person and the client, and nothing a relying party would accept. */
-  const refreshTokenFor = (sub: string, clientId: string) =>
-    sign({ typ: 'refresh', sub, cid: clientId, aud: [clientId, REFRESH_AUDIENCE] }, REFRESH_TTL_SEC);
+  /**
+   * An access token: for the resource the client named (RFC 8707), else for the client itself. A
+   * resource's token names the client as `azp`, the party it was handed to, since `aud` no longer does.
+   */
+  const accessTokenFor = (base: { aud: unknown } & JWTPayload, resource: string | undefined) =>
+    sign({ ...base, typ: 'access', ...(resource ? { aud: resource, azp: base.aud } : {}) }, ttl);
+
+  /** A refresh token: the person, the client and its resource, and nothing a relying party would accept. */
+  const refreshTokenFor = (sub: string, clientId: string, resource: string | undefined) =>
+    sign({ typ: 'refresh', sub, cid: clientId, aud: [clientId, REFRESH_AUDIENCE], ...(resource ? { res: resource } : {}) }, REFRESH_TTL_SEC);
 
   /**
    * `grant_type=refresh_token`: a fresh id_token and access token for the client the refresh
@@ -387,20 +455,22 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     if (!str('client_id')) return fail('invalid_request', 'missing client_id');
     // The marker audience is what makes it a refresh token: a code carries the same `cid` and
     // `sub`, and must not be redeemable here without its PKCE verifier.
-    let payload: JWTPayload & { cid?: string };
+    let payload: JWTPayload & { cid?: string; res?: string };
     try {
       payload = (await jwtVerify(token, await verificationKey(), { audience: REFRESH_AUDIENCE })).payload;
     } catch {
       return fail('invalid_grant', 'the refresh token is invalid or has expired');
     }
     if (payload.cid !== str('client_id')) return fail('invalid_grant', 'client_id does not match the refresh token');
+    const resource = str('resource');
+    if (resource && resource !== payload.res) return fail('invalid_target', 'resource does not match the refresh token');
     const persona = personaOf(String(payload.sub));
     if (!persona) return fail('invalid_grant', 'the refresh token names a user this issuer no longer serves');
     const base = { iss: issuerOf(c), aud: payload.cid, ...claimsFor(persona) };
     const [idToken, accessToken, refreshToken] = await Promise.all([
       sign(base, ttl),
-      sign({ ...base, typ: 'access' }, ttl),
-      refreshTokenFor(persona.sub, payload.cid),
+      accessTokenFor(base, payload.res),
+      refreshTokenFor(persona.sub, payload.cid, payload.res),
     ]);
     return c.json({
       token_type: 'Bearer',
@@ -577,6 +647,7 @@ function pickerPage(req: AuthzRequest, personas: DevPersona[], issuer: string, e
     ...(req.state ? { state: req.state } : {}),
     ...(req.nonce ? { nonce: req.nonce } : {}),
     ...(req.codeChallenge ? { code_challenge: req.codeChallenge, code_challenge_method: 'S256' } : {}),
+    ...(req.resource ? { resource: req.resource } : {}),
   });
   const hinted = req.loginHint?.toLowerCase();
   const rows = personas

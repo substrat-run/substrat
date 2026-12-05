@@ -123,7 +123,15 @@ interface McpInvocation {
    * request, after `resolveStub` (which is where a vertical hands the client over).
    */
   clientPolicy?: McpClientPolicy;
+  /** The endpoint's `instructions` for this request, resolved only when it carries `initialize`. */
+  instructions?: string;
 }
+
+/**
+ * What an endpoint tells a client about using its tools together (`MountMcpOptions.instructions`):
+ * text, or a function resolved per request, since a hosted install's text may be its own.
+ */
+export type McpInstructions = string | ((c: Context) => string | undefined | Promise<string | undefined>);
 
 /**
  * The protocol revisions this server speaks, newest first.
@@ -147,8 +155,15 @@ interface McpDecl {
   readonly output?: z.ZodType;
   readonly http?: { readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly path: string };
   readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean };
-  /** `false` ⇒ never a tool. An object may enrich what the model is told, or name image fields. */
-  readonly mcp?: false | { readonly description?: string; readonly images?: readonly string[] };
+  /** `false` ⇒ never a tool. An object may enrich what the model is told, name image fields, or hint what a write does. */
+  readonly mcp?:
+    | false
+    | {
+        readonly description?: string;
+        readonly images?: readonly string[];
+        readonly destructive?: boolean;
+        readonly idempotent?: boolean;
+      };
 }
 
 /** One derived tool, plus what dispatching it needs. */
@@ -327,6 +342,24 @@ function project(value: unknown, walk: OutputWalk | undefined, fields: readonly 
 }
 
 /**
+ * What a tool does to the world, from its method and what the declaration adds (`mcp.destructive`,
+ * `mcp.idempotent`). Read-only is the method's alone: a `GET` reads and nothing else does. A
+ * declaration speaks only for a write, and never takes away the caution a `DELETE` has, so a
+ * declaration `defineOperations` would refuse changes nothing here.
+ */
+function hintsOf(
+  method: NonNullable<McpDecl['http']>['method'],
+  declared: { readonly destructive?: boolean; readonly idempotent?: boolean } | undefined,
+): McpTool['annotations'] {
+  if (method === 'GET') return { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
+  return {
+    readOnlyHint: false,
+    destructiveHint: method === 'DELETE' || declared?.destructive === true,
+    idempotentHint: declared?.idempotent ?? (method === 'PUT' || method === 'DELETE'),
+  };
+}
+
+/**
  * Derive the tool list from a module's declared operations.
  *
  * Exported so a vertical can see what its MCP surface actually is — in a test, or in a
@@ -372,11 +405,7 @@ export function mcpToolsOf(operations: Readonly<Record<string, object>>): McpToo
       // the operation already carries.
       description: (op.mcp && op.mcp.description) || op.summary || operation,
       inputSchema,
-      annotations: {
-        readOnlyHint: method === 'GET',
-        destructiveHint: method === 'DELETE',
-        idempotentHint: method === 'GET' || method === 'PUT' || method === 'DELETE',
-      },
+      annotations: hintsOf(method, op.mcp || undefined),
       pinned: literalPins(op.input),
       paged: Boolean(op.paged),
       takesInput: Boolean(op.input),
@@ -490,6 +519,19 @@ export interface MountMcpOptions {
    */
   readonly serverInfo?: { readonly name?: string; readonly version?: string };
   /**
+   * The `instructions` the handshake answers with (MCP 2025-06-18, `InitializeResult`): how the
+   * tools are meant to be used together, which a client such as Claude reads as guidance for the
+   * whole session. Sent as given and never read by the platform; omitted when absent or empty.
+   *
+   * A function is resolved per request, after the caller is resolved, and only for a request that
+   * carries `initialize`: a hosted install's text may be its own configuration, as its issuer is
+   * (`protectedResource.authorizationServers`). A function that throws fails that request.
+   *
+   * It applies to this endpoint only. The code-mode endpoint lists other tools, so it takes its own
+   * (`code.instructions`).
+   */
+  readonly instructions?: McpInstructions;
+  /**
    * The code-mode endpoint (#3705, `docs/rfc/mcp-code-mode.md`), **off unless given**. Mounted
    * beside this one, it lists a single tool, `search`, which finds the app's reads the caller may
    * call (see `mcp-search.ts`). The endpoint behind `path` is unchanged by it.
@@ -504,6 +546,8 @@ export interface MountMcpOptions {
     readonly path?: string;
     /** The resource identifier. Defaults to the endpoint's own absolute URL (`mcpResourceOf`). */
     readonly resource?: string;
+    /** This endpoint's handshake `instructions`, as `MountMcpOptions.instructions` is the other's. None unless given. */
+    readonly instructions?: McpInstructions;
     /**
      * The deployment's policy per MCP client (#3705, RFC §6), **none unless given**. A third ceiling
      * beside the delegated scope and what the person holds: `search` shows a read only when all
@@ -1091,6 +1135,7 @@ export function mountMcp(
           // changed role shows on the client's next `tools/list`; there is no session to notify.
           capabilities: { tools: { listChanged: false } },
           serverInfo,
+          ...(invocation.instructions ? { instructions: invocation.instructions } : {}),
         });
       }
       case 'notifications/initialized':
@@ -1197,6 +1242,7 @@ export function mountMcp(
     resource: string | undefined,
     handle: McpHandler,
     root: boolean,
+    instructions: McpInstructions | undefined,
     clientPolicy?: NonNullable<MountMcpOptions['code']>['clientPolicy'],
   ): void => {
     const wellKnown = wellKnownOf(path);
@@ -1348,6 +1394,11 @@ export function mountMcp(
           const policy = await clientPolicyOf(c, clientPolicy);
           if (policy !== undefined) invocation.clientPolicy = policy;
         }
+        // Only a handshake answers with them, so only a request carrying one resolves them.
+        if (instructions !== undefined && messages.some((m) => !!m && typeof m === 'object' && m.method === 'initialize')) {
+          const text = typeof instructions === 'function' ? await instructions(c) : instructions;
+          if (text) invocation.instructions = text;
+        }
         if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
         // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
         const ceiling = ceilingOf(c);
@@ -1415,8 +1466,10 @@ export function mountMcp(
     });
   };
 
-  serve(path, pr.resource, handle, true);
-  if (codePath !== undefined && options.code) serve(codePath, options.code.resource, codeHandler(), false, options.code.clientPolicy);
+  serve(path, pr.resource, handle, true, options.instructions);
+  if (codePath !== undefined && options.code) {
+    serve(codePath, options.code.resource, codeHandler(), false, options.code.instructions, options.code.clientPolicy);
+  }
 
   return { path, tools: tools.length, ...(codePath === undefined ? {} : { codePath }) };
 }

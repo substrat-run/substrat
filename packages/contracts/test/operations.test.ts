@@ -874,6 +874,32 @@ describe('a join that takes the caller\'s own address (K-61)', () => {
   });
 });
 
+describe('an MCP hint against the method', () => {
+  const declared = (method: 'GET' | 'POST' | 'DELETE', mcp: object) => () =>
+    defineOperations({}, ['x:use'] as const)({
+      'todo/archive-list': {
+        summary: 'x',
+        permission: 'x:use',
+        input: z.object({ listId: z.string() }),
+        output: z.object({ ok: z.boolean() }),
+        http: { method, path: '/lists/{listId}/archive' },
+        mcp,
+      },
+    } as never);
+
+  it.each([
+    ['GET', { destructive: true }, /served as GET, which is read-only/],
+    ['GET', { idempotent: true }, /mcp\.idempotent/],
+    ['DELETE', { destructive: false }, /run it without asking/],
+  ] as const)('refuses %s declaring %o', (method, mcp, message) => {
+    expect(declared(method, mcp)).toThrow(message);
+  });
+
+  it('admits a write saying what its method cannot', () => {
+    expect(declared('POST', { destructive: true, idempotent: true })).not.toThrow();
+  });
+});
+
 // --- mcp.images: only an output field that holds an image (#3459) ------------
 const picture = z.object({ title: z.string(), picture: mcpImage, legend: mcpImage.nullable().optional() });
 ops({
