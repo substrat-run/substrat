@@ -57,6 +57,7 @@ export {
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
+  BROKER_FACET_KEY,
   BROKER_FACET_MODULE,
   DEFAULT_BROKER_PREARM_MS,
   type BrokerFacetCode,

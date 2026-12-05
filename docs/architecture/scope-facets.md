@@ -361,13 +361,28 @@ module of the app, so nothing of the vertical is rendered into it. A script hand
 supervisor as the `SUBSTRAT_BROKER_FACET` var, and `brokerFacetCodeFrom` in the adapter reads it as the
 supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
 (`vitest.broker-facet.config.ts`) loads its broker from that module, bundled from Todo's packages: a
-handoff, delivered by the alarm, and what the broker holds kept across a facet reload. Nothing calls
-the bundler in a push or a local run.
+handoff, delivered by the alarm, and what the broker holds kept across a facet reload.
+
+**A local run serves it**, behind its own opt-in, off by default: `substrat.entry.broker:
+"supervised"`, accepted only beside `substrat.entry.scopes: "supervised"` and refused before any workerd
+starts when given alone, since the broker's supervisor reaches the app's scopes through their supervisor and loads
+through the same loader. The generated entry then also exports the broker's supervisor
+(`DeliveryBrokerDO`), and `substrat serve` binds it as `SUBSTRAT_DELIVERY_BROKER` with a local
+migration, its facet the packaged broker as the `SUBSTRAT_BROKER_FACET` var. `brokerFacetCodeFrom`
+also reads the text a script published from a Text module (`BROKER_FACET_KEY`), as a scope's facet is
+read in a deployed script; the var wins (`test/workerd-broker/` holds both). With no opt-in, or scopes alone, nothing changes: the entry
+is byte for byte what it was, and no broker is bound locally. Every push path refuses the broker
+opt-in (the upload, `--check` and the platform build), since no plane uploads it. Without a control
+plane a local scope hands nothing off unless `SUBSTRAT_DELIVERY_HANDOFF` is `always`. Todo's
+`test/workerd-supervised-broker/` runs both opt-ins with `serve`'s bindings, the whole packaged broker
+in its var: a write's events are handed off through the scope's supervisor and delivered by the
+supervised broker to each receiver they are owed. Whether production takes one opt-in or the two
+together is an owner's rollout decision.
 
 Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and
 the delivery events') and the relay (#3469). Each is a binding the broker reads from its env, and a
 facet's env holds none, so the broker opens without them, as one in a script that binds none does
 today: its counts and delivery events are kept in the facet, bounded, and shipped nowhere. Carrying
 them is the supervisor writing on the facet's behalf, and waits on a decision, as scope work does
-(§7). Also not built: an upload or `substrat serve` carrying the packaged facet, the uploader
-supplying the supervisor, and the switch that would do either.
+(§7). Also not built: an upload carrying the packaged facet, the uploader supplying the supervisor,
+and the switch that would do either.
