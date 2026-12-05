@@ -242,9 +242,9 @@ function HostedPreview() {
 			// Accepted (the builder's STUDIO_ASYNC_BUILD): follow the build until the worker has bound it.
 			const p = started.state === 'building'
 				? await followRelease<StudioPreview>(started.buildId, {
-					// A copy still running continues on the next read, never starts again (#2450).
+					// The version the last copy named goes back; the studio continues it only if it is this build's (#2450).
 					read: (last) => running === 'production'
-						? api.followStudioDataPreview(started.buildId, started.slug, last?.state === 'copying')
+						? api.followStudioDataPreview(started.buildId, started.slug, last?.state === 'copying' ? last.versionId : null)
 						: api.followStudioPreview(started.buildId, started.slug),
 					signal: abort.signal,
 				})

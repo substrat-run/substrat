@@ -606,8 +606,9 @@ const copyingPreview = z.object({
  * once more. A person refused is answered 403 and nothing is copied.
  *
  * A `POST` (`/api/preview/data/follow/:buildId`), answered only while the switch is on. The copy
- * may outlast one request: the plane's 202 is answered as `copying`, and the page's next follow
- * says `poll`, so it continues that copy, never starts another. Every call names the one
+ * may outlast one request: the plane's 202 is answered as `copying`, naming the version it copies,
+ * and the page's next follow echoes it; only when it is this build's version does the create say
+ * `poll`, continuing that copy and never starting another. Another version's copy is waited out. Every call names the one
  * `studio-data` tag, which the plane's create converges on, so a repeat or two at once make no
  * second slot.
  */
@@ -618,18 +619,29 @@ export async function followStudioDataPreview(
 	team: { id: string; slug: string },
 	slug: string | null,
 	buildId: string,
-	opts: { async?: boolean; poll?: boolean } = {},
+	opts: { async?: boolean; copying?: string | null } = {},
 ): Promise<Response> {
 	if (!opts.async) return refuse(404, FOLLOW_OFF);
 	const published = await publishedVersion(cp, project, team, slug, buildId);
 	if (published instanceof Response) return published;
 	const fork = await forkAvailability(asPerson, project);
 	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
-	const created = await createDataPreview(asPerson, project.slug, published.versionId, true, { poll: opts.poll === true });
+	// A poll only continues the copy of THIS build's version, the one the pinned read found: what the
+	// page says the last 202 named decides nothing else. A 202 that named another version (another
+	// push's copy, being finished in the same slot) leaves this call free to start this one's own,
+	// as the CLI's create does (#2450).
+	const poll = opts.copying === published.versionId;
+	const created = await createDataPreview(asPerson, project.slug, published.versionId, true, { poll });
 	if (!created.ok) return created;
 	if (created.status === 202) {
 		const { versionId, progress, retryAfter } = copyingPreview.parse(await created.json());
 		return json(200, { state: 'copying', buildId, versionId, progress, retryAfter });
 	}
-	return json(200, { state: 'published', buildId, release: await created.json() });
+	const slot = (await created.json()) as StudioPreview & { versionId?: string };
+	// The create named this build's version, so the slot it answers serves it; one serving any other
+	// is never shown as this build's.
+	if (slot.versionId !== published.versionId) {
+		return refuse(409, `the production-data slot answered version ${slot.versionId ?? 'none'}, not build ${buildId}'s ${published.versionId}, so it is not shown`);
+	}
+	return json(200, { state: 'published', buildId, release: slot });
 }

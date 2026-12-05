@@ -56,7 +56,8 @@ export async function followRelease<T = { id: string; admission: string }>(build
 	let last: ReleaseProgress<T> | null = null;
 	opts.onState?.('building');
 	for (let read = 0; ; read++) {
-		await sleep(RELEASE_POLL_MS[Math.min(read, RELEASE_POLL_MS.length - 1)]!);
+		// A copy running says when to call again (its Retry-After); otherwise the build's own cadence.
+		await sleep(last?.state === 'copying' ? Math.max(1, last.retryAfter) * 1000 : RELEASE_POLL_MS[Math.min(read, RELEASE_POLL_MS.length - 1)]!);
 		opts.signal?.throwIfAborted();
 		if (now() > deadline) {
 			throw new Error(

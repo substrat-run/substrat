@@ -423,13 +423,13 @@ describe('a production-data Run that follows an accepted build (STUDIO_ASYNC_BUI
 	it('copies nothing with the switch off, a published build of the project included', async () => {
 		const builder = plane({ [progress]: published('acme/todo') });
 		const person = plane({ [check]: admitted, [previews]: { status: 201, body: ready } });
-		for (const opts of [{}, { async: false, poll: true }]) {
+		for (const opts of [{}, { async: false, copying: 'ver_9' }]) {
 			expect((await followStudioDataPreview(builder.cp, person.cp, project, team, 'acme/todo', BUILD, opts)).status).toBe(404);
 		}
 		expect([...builder.calls, ...person.calls]).toEqual([]);
 	});
 
-	it('answers a copy still running as copying, and the repeat that says poll continues it to the slot', async () => {
+	it('answers a copy still running as copying, and the repeat naming this build\'s version continues it to the slot', async () => {
 		const builder = plane({ [progress]: published('acme/todo') });
 		const copying = { copying: true, scopeId: 'scp_9', versionId: 'ver_9', progress: { pages: 3, rows: 900, attempt: 1 }, retryAfter: 5 };
 		const creates: unknown[] = [];
@@ -442,12 +442,35 @@ describe('a production-data Run that follows an accepted build (STUDIO_ASYNC_BUI
 		};
 		const first = await followStudioDataPreview(builder.cp, person, project, team, 'acme/todo', BUILD, on);
 		expect(await first.json()).toEqual({ state: 'copying', buildId: BUILD, versionId: 'ver_9', progress: copying.progress, retryAfter: 5 });
-		const second = await followStudioDataPreview(builder.cp, person, project, team, 'acme/todo', BUILD, { ...on, poll: true });
+		const second = await followStudioDataPreview(builder.cp, person, project, team, 'acme/todo', BUILD, { ...on, copying: 'ver_9' });
 		expect(await second.json()).toMatchObject({ state: 'published', buildId: BUILD, release: { state: 'ready', versionId: 'ver_9' } });
 		expect(creates).toEqual([
 			{ tag: STUDIO_DATA_PREVIEW_TAG, versionId: 'ver_9', async: true },
 			{ tag: STUDIO_DATA_PREVIEW_TAG, versionId: 'ver_9', async: true, poll: true },
 		]);
+	});
+
+	it("waits out another version's copy in the slot: it never polls it, and a page naming it starts no poll", async () => {
+		const builder = plane({ [progress]: published('acme/todo') });
+		const other = { copying: true, scopeId: 'scp_9', versionId: 'ver_other', progress: { pages: 7, rows: 70, attempt: 1 }, retryAfter: 9 };
+		const creates: unknown[] = [];
+		const person: ControlPlaneCall = async (path, init) => {
+			if (path === check) return new Response(JSON.stringify(admitted.body), { status: 200 });
+			creates.push(JSON.parse(String(init?.body)));
+			return new Response(JSON.stringify(other), { status: 202, headers: { 'content-type': 'application/json' } });
+		};
+		// The page echoes what the last 202 named, and once names a version of its own choosing.
+		for (const copying of [null, 'ver_other', 'ver_anything']) {
+			const res = await followStudioDataPreview(builder.cp, person, project, team, 'acme/todo', BUILD, { ...on, copying });
+			expect(await res.json()).toEqual({ state: 'copying', buildId: BUILD, versionId: 'ver_other', progress: other.progress, retryAfter: 9 });
+		}
+		expect(creates).toEqual(Array(3).fill({ tag: STUDIO_DATA_PREVIEW_TAG, versionId: 'ver_9', async: true }));
+	});
+
+	it("never shows a slot answered for another version as this build's", async () => {
+		const builder = plane({ [progress]: published('acme/todo') });
+		const person = plane({ [check]: admitted, [previews]: { status: 200, body: { ...ready, versionId: 'ver_other', reused: true } } });
+		expect((await followStudioDataPreview(builder.cp, person.cp, project, team, 'acme/todo', BUILD, on)).status).toBe(409);
 	});
 
 	it('a repeated or concurrent follow names the one studio-data tag, never another slot', async () => {

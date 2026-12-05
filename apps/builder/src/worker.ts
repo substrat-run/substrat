@@ -450,8 +450,8 @@ app.all('/api/*', async (c) => {
 		const project = await currentProject();
 		if (project instanceof Response) return project;
 		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
-		const { slug, poll } = await c.req.json().catch(() => ({})) as { slug?: unknown; poll?: unknown };
-		return followStudioDataPreview(cp, person, project, team, typeof slug === 'string' ? slug : null, followingData[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD), poll: poll === true });
+		const { slug, copying } = await c.req.json().catch(() => ({})) as { slug?: unknown; copying?: unknown };
+		return followStudioDataPreview(cp, person, project, team, typeof slug === 'string' ? slug : null, followingData[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD), copying: typeof copying === 'string' ? copying : null });
 	}
 	if (c.req.path === '/api/preview' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('preview');

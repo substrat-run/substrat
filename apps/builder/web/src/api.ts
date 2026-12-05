@@ -343,9 +343,9 @@ export const api = {
 	studioDataPreview: () => f('/api/preview/data').then((r) => j<StudioDataPreview>(r)),
 	runStudioDataPreview: () => f('/api/preview/data', { method: 'POST' }).then((r) => j<StudioPreview | StudioPreviewBuilding>(r)),
 	/** Where a production-data Run's accepted build has got to; once published, the slot copied as the person. */
-	followStudioDataPreview: (buildId: string, slug: string, poll: boolean) =>
+	followStudioDataPreview: (buildId: string, slug: string, copying: string | null) =>
 		f(`/api/preview/data/follow/${encodeURIComponent(buildId)}`, {
-			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, poll }),
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, copying }),
 		}).then((r) => j<ReleaseProgress<StudioPreview>>(r)),
 	/** The seeded slot's people, and a one-time URL that signs the frame in as one of them (#3145). */
 	studioPersonas: () => f('/api/preview/personas').then((r) => j<{ personas: StudioPersona[]; note?: string }>(r)),
