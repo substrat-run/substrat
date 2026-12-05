@@ -471,7 +471,16 @@ the sweep's. So after a promote, with nothing woken to read it:
   path in the window. One install can count under several paths; repeated receipts on one path
   count once. For a wake-only pilot, use `observedReceiptPaths.pass` to see reserve work even if
   a later wake wrote the latest receipt. A truncated read or a response without this field cannot
-  establish that the pass did no work. `until` bounds the receipts and not the scope rows, which are always
+  establish that the pass did no work. `passReceiptKinds` says why the pass wrote what it did, per
+  install: `first` (the receipt named no version), `followUp` (it named this version already, so only
+  the retirements or bound shapes were behind), `behind` (it named another version), or `unjudged`.
+  Under `PROVISION_RECONCILE_WAKE_ONLY` the phase keeps first receipts and follow-ups by design, so
+  for the wake-only app only `behind` counts against the wake. Each pass receipt is judged from the
+  one admin-log row before it on its install, the previous receipt or a kill switch's row: a switch
+  applied in between cleared the receipt, so the next is a `first`; one whose outcome never landed is
+  `unjudged`. That is one directory read per pass receipt, at most 200 a reading (`PARITY_KIND_LOOKUPS`),
+  and past them `unjudged`, never guessed. An install counts once, under the first of `behind`,
+  `unjudged`, `followUp`, `first` that any of its receipts is. `until` bounds the receipts and not the scope rows, which are always
   read as they stand; `version` returns one row. A window that ends before it starts is refused. The
   receipts are read from the directory, which keeps the admin log whole, newest first and at most
   10 000 rows; past that it says `truncated`. A vertical installed in at most 10 tenants is read one
