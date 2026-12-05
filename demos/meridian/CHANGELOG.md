@@ -5330,7 +5330,7 @@ resolveVertical` resolution provisioning uses reaches it; a co-located host fall
 
   - **`@substrat-run/vertical-auth`** (new): the `AuthProvider` contract (`handle` + `resolve`); an
     OIDC provider (`oidcAuthProvider` — verifies a bearer JWT against the issuer's JWKS, covering
-    Supabase, Auth0, AuthHero, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
+    Supabase, Auth0, Keycloak); and a per-tenant **`IdentityDO`** — Better Auth over
     `drizzle-orm/durable-sqlite` (its own SQLite, one DO per tenant) plus the provider-agnostic
     `sub → principal` directory (`setPendingOwner` / `resolvePrincipal`). Source-exported (`.`,
     `./provider`, `./oidc`).

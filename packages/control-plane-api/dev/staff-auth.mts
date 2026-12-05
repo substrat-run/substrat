@@ -13,7 +13,7 @@ import type { StaffSessionReader } from '../src/index.js';
  * email.
  *
  * Node-only harness (better-sqlite3), exactly like the demo's `auth-node.ts`.
- * When this moves to AuthHero, only the session reader below changes; the router,
+ * When this moves to OIDC, only the session reader below changes; the router,
  * the allowlist, and the console's login calls stay put.
  *
  * `basePath: '/auth'` matches the console's dev proxy, which strips `/api` before

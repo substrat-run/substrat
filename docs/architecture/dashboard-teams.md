@@ -37,7 +37,7 @@ today mock. It is not the switcher; the switcher moves *between* tenants.
 
 The load-bearing fact: the identity directory is already multi-tenant per login. The K-22
 migration (`packages/adapter-sqlite/src/index.ts`, `ensureIdentityKey`) rekeyed
-`_substrat_identities` to `PRIMARY KEY (tenant_id, provider, external_id)`. So one AuthHero
+`_substrat_identities` to `PRIMARY KEY (tenant_id, provider, external_id)`. So one OIDC
 `sub` gets a **distinct row — and a distinct principal — per tenant**, and
 `listIdentityTenants(provider, externalId)` returns *all* of them. The dashboard registers
 the pool with `topology: 'central'` (same external id = same person across tenants), so this

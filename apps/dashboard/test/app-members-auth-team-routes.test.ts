@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -47,14 +47,14 @@ it('keeps app owner, roster and auth reads on the path team when another tab swi
     for (const module of MODULES) host.registerModule(module);
     const staff = platformActorId.parse(ulid());
     const sub = 'sub-owner';
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     const teams = [tenantId.parse(ulid()), tenantId.parse(ulid())] as const;
     const apps = [scopeId.parse(ulid()), scopeId.parse(ulid())] as const;
     for (const [i, team] of teams.entries()) {
       const dashboardScope = scopeId.parse(ulid());
       const principal = principalId.parse(ulid());
       const node = await provisionDashboard(host, { tenantId: team, scopeId: dashboardScope, owner: principal, slug: `team-${i}`, name: `Team ${i}` });
-      await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: sub, principal, tenantId: team, scopeId: dashboardScope });
+      await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal, tenantId: team, scopeId: dashboardScope });
       const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
       await dash.invoke('dashboard/provision-app', { appScopeId: apps[i]!, verticalSlug: 'acme/widgets', name: `App ${i}` });
     }
@@ -147,12 +147,12 @@ it('refuses an app owner claim to a viewer or member before minting a link, whil
     const viewer = principalId.parse(ulid());
     const member = principalId.parse(ulid());
     const node = await provisionDashboard(host, { tenantId: team, scopeId: dashboardScope, owner, slug: 'team', name: 'Team' });
-    await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     await host.admin.assignRole(staff, { principalId: viewer, roleKey: 'viewer', node: { tenantId: team, scopeId: null } });
     await host.admin.assignRole(staff, { principalId: member, roleKey: 'member', node: { tenantId: team, scopeId: null } });
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'sub-owner', principal: owner, tenantId: team, scopeId: dashboardScope });
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'sub-viewer', principal: viewer, tenantId: team, scopeId: dashboardScope });
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'sub-member', principal: member, tenantId: team, scopeId: dashboardScope });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-owner', principal: owner, tenantId: team, scopeId: dashboardScope });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-viewer', principal: viewer, tenantId: team, scopeId: dashboardScope });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-member', principal: member, tenantId: team, scopeId: dashboardScope });
     await (await host.getScope(node.principal, node.tenantId, node.scopeId)).invoke('dashboard/provision-app', {
       appScopeId: appScope, verticalSlug: 'acme/widgets', name: 'App',
     });

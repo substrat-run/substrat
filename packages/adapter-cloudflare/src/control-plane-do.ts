@@ -147,6 +147,9 @@ import {
   switchesOwedOf,
   SWITCH_KINDS,
   SYSTEM_SWITCHES_DDL,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
   forgetSwitchesOf,
   listSystemSwitchRecords,
   recordSwitchedOff,
@@ -1022,6 +1025,10 @@ export interface LifecycleTargetRow {
    * receipt was written), or null when there is no receipt or it was written before this was kept.
    */
   receipt_deployment: string | null;
+  /** #2016: whether that deployment answered that it holds a record of the scope's tenant (1), did not (0), or null with no receipt. */
+  tenant_recorded: number | null;
+  /** #2016: when the scope was last asked for that record, or null when never. */
+  asked_at: string | null;
 }
 
 /**
@@ -1442,6 +1449,9 @@ const DIRECTORY_DDL = `
     shredded_at  TEXT,
     PRIMARY KEY (scope_id, subject_id)
   );
+  -- #3464: the canary every seal opens first when the host is told a mode (kernel secret-box-canary.ts).
+  -- One row, sealed by the coordinator's SecretBox; this object holds only its ciphertext.
+  ${SECRET_BOX_CANARY_DDL}
   ${IMPERSONATION_DDL}
   ${SYSTEM_SWITCHES_DDL}
   ${MEMBERSHIP_FENCES_DDL}
@@ -7930,6 +7940,35 @@ export class ControlPlaneDO extends DurableObject {
     return pruned;
   }
 
+  // -- the SecretBox canary (#3464) ------------------------------------------
+  // The three row operations `guardSecretBox` needs, each one statement outside any transaction, as
+  // the subject keys' are. The crypto, and the decision, are the coordinator's.
+
+  readSecretBoxCanary(): { keyId: string; ciphertext: string } | undefined {
+    const row = (
+      this.sql
+        .exec('SELECT key_id, ciphertext FROM _substrat_secret_box_canary WHERE id = ?', SECRET_BOX_CANARY_ID)
+        .toArray() as unknown as { key_id: string; ciphertext: string }[]
+    )[0];
+    return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+  }
+
+  /** `OR IGNORE`: the first canary stays, and the coordinator reads back which one that is. */
+  insertSecretBoxCanary(row: { keyId: string; ciphertext: string; createdAt: string }): void {
+    this.sql.exec(
+      'INSERT OR IGNORE INTO _substrat_secret_box_canary (id, key_id, ciphertext, created_at) VALUES (?, ?, ?, ?)',
+      SECRET_BOX_CANARY_ID,
+      row.keyId,
+      row.ciphertext,
+      row.createdAt,
+    );
+  }
+
+  oldestWrappedSecret(): { keyId: string; ciphertext: string } | undefined {
+    const row = (this.sql.exec(OLDEST_WRAPPED_SECRET_SQL).toArray() as unknown as { key_id: string; ciphertext: string }[])[0];
+    return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+  }
+
   // -- per-subject keys (#37) -------------------------------------------------
   // The three row operations `createSubjectKeys` needs. The crypto is the kernel's; what
   // lives here is storage, which is the only part that differs between adapters.
@@ -8191,6 +8230,8 @@ export class ControlPlaneDO extends DurableObject {
     /** #2016: only the served scopes whose deployment has not answered that it holds a record of
      *  the scope's tenant, whatever their kind, least recently asked first. */
     unrecorded?: boolean;
+    /** K-69 (#3540): with `unrecorded`, only the scopes never asked or last asked at or before this instant. */
+    askedBefore?: string;
     limit?: number;
   }): LifecycleTargetRow[] {
     const where = [
@@ -8225,6 +8266,10 @@ export class ControlPlaneDO extends DurableObject {
       params.push(...driftParams);
     }
     if (filter.unrecorded) where.push('COALESCE(r.tenant_recorded, 0) <> 1');
+    if (filter.askedBefore !== undefined) {
+      where.push('(a.asked_at IS NULL OR a.asked_at <= ?)');
+      params.push(filter.askedBefore);
+    }
     // #3119: the heal leaves out a scope backing off from the receipt it still wants, at the
     // deployment it still has. A transition's own delivery (scopeId, tenantId) never waits.
     if (filter.drift || filter.unrecorded) {
@@ -8248,7 +8293,8 @@ export class ControlPlaneDO extends DurableObject {
       .exec(
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
-                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment
+                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
+                r.tenant_recorded, a.asked_at
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

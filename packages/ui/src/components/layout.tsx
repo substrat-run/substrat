@@ -119,7 +119,7 @@ export function PageHeader({ title, description, actions }: { title: ReactNode; 
 
 /**
  * The top of a detail screen: an icon tile, the record's name, a meta line (its kind, its id,
- * a status), and the actions that act on the whole record — Auth0's and AuthHero's detail
+ * a status), and the actions that act on the whole record — Auth0's detail
  * header. The tabs go directly under it.
  */
 export function DetailHeader({
