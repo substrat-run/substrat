@@ -123,8 +123,10 @@ bundles:
   each job with the key that starts it and the schema of its payload. An operation starts a run with
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
   checked against that key as the caller, so the run commits with the operation or not at all. A job
-  can be started only in a scope whose type runs its module. The scope drives the run's passes (on a
-  Durable Object, from the scope's own alarm), and the run's end is a `job.run-ended` event. A pass
+  can be started only in a scope whose type runs its module. The host drives the run's passes under
+  a lease. Today that happens in the scope sweeper's pass. Once the due-by-event switch above is on,
+  a Durable Object scope's own alarm drives them instead (K-69). The run's end is a `job.run-ended`
+  event. A pass
   that needs more than a worker runs in a container the platform supplies. See
   [Heavy work in a container](/concepts/platform#container-passes).
 
