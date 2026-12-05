@@ -12,7 +12,9 @@
  * - **The box**, one Durable Object per run. It starts the run's container with no internet, the
  *   job's runtime image and instance type, and one intercepted hostname, `run.substrat.internal`,
  *   which reaches the door below. An alarm at the pass's deadline fails the pass through the door and
- *   stops the container; a pass that ends stops it shortly after.
+ *   stops the container; a pass that ends stops it shortly after. A container that never reaches its
+ *   door fails the pass at once with what stopped it, or after a start window shorter than the lease
+ *   (#3995): a pass whose container cannot start is never left to wait out its lease.
  * - **The door.** Every request the container makes to `run.substrat.internal` is handed to the
  *   vertical's own scope host (`serveContainerPass`, through the host the vertical's
  *   `mountPlatformSurface` registered under `substrat.scope-due-host`), so the door runs the kernel
@@ -55,6 +57,12 @@ const DOOR_HOST = 'run.substrat.internal';
 const MANAGED_NODE24 = 'cloudflare/debian-trixie';
 /** How long a box waits after its pass ended before it stops the container, so the last reply lands. */
 const ENDED_GRACE_MS = 15_000;
+/**
+ * How long a container has to reach its door before the box fails the pass (#3995). Inside the
+ * kernel's three-minute container lease, so the pass fails naming why rather than with the lease's
+ * "stopped reporting"; far past the cold start the spike measured (under 12 s on a first pull).
+ */
+const START_WINDOW_MS = 120_000;
 
 /**
  * What the container runs: fetch the pass's bundle from the door, import it, and call its default
@@ -122,13 +130,21 @@ interface PassContainer {
     labels: Record<string, string>;
   }): void;
   destroy(reason?: string): Promise<void>;
+  /** Settles when the container stops: rejects with why when it failed, or could not start. */
+  monitor(): Promise<void>;
   interceptOutboundHttp(host: string, target: unknown): Promise<void>;
   interceptOutboundHttps(host: string, target: unknown): Promise<void>;
   interceptAllOutboundHttp(target: unknown): Promise<void>;
 }
 interface BoxStub {
   start(launch: Launch): Promise<void>;
+  reached(ticket: Ticket): Promise<void>;
   ended(): Promise<void>;
+}
+/** One start of the box's container: which, and when. A later start replaces it. */
+interface Started {
+  readonly id: string;
+  readonly at: number;
 }
 
 const globals = globalThis as unknown as Record<symbol, unknown>;
@@ -157,6 +173,9 @@ function hostOf(env: unknown): PassHost {
 const doorRequest = (path: string, body: unknown) =>
   new Request(`http://${DOOR_HOST}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
+const messageOf = (err: unknown) => String((err as { message?: unknown } | null)?.message ?? err);
+const sameTicket = (a: Ticket, b: Ticket) => JSON.stringify(a) === JSON.stringify(b);
+
 globals[Symbol.for(CONTAINER_PASSES_KEY)] ??= {
   placementOf: (_moduleId: string, job: string) => passJobs()[job]?.placement,
   launch: async (launch: Launch) => {
@@ -182,14 +201,19 @@ export class SubstratPassBox extends DurableObject {
     return c;
   }
 
-  /** Start one pass's container. A container still running for this run is an earlier pass: it is stopped first. */
+  /**
+   * Start one pass's container. A container still running for this run is an earlier pass: it is
+   * stopped, after this start is recorded, so its exit is never read as this pass's.
+   */
   async start(launch: Launch): Promise<void> {
     const c = this.container();
+    const { runtime, instance } = launch.placement;
+    const image = runtime === 'node24' ? MANAGED_NODE24 : c.images?.[runtime];
+    if (!image) throw new Error(`this deployment carries no image for the runtime '${runtime}'`);
+    const started: Started = { id: crypto.randomUUID(), at: Date.now() };
+    await this.ctx.storage.delete(['ended', 'reached']);
+    await this.ctx.storage.put({ launch, started });
     if (c.running) await c.destroy('a later pass of this run took over').catch(() => undefined);
-    const image = launch.placement.runtime === 'node24' ? MANAGED_NODE24 : c.images?.[launch.placement.runtime];
-    if (!image) throw new Error(`this deployment carries no image for the runtime '${launch.placement.runtime}'`);
-    await this.ctx.storage.delete('ended');
-    await this.ctx.storage.put('launch', launch);
     const exports = (this.ctx as unknown as { exports: Record<string, (options: { props: unknown }) => unknown> }).exports;
     const props = { tenantId: launch.tenantId, scopeId: launch.scopeId, ticket: launch.ticket };
     // The door first: a hostname intercept registered after the catch-all would receive nothing.
@@ -199,20 +223,67 @@ export class SubstratPassBox extends DurableObject {
     });
     await c.interceptAllOutboundHttp(egress);
     await c.interceptOutboundHttps('*', egress);
-    c.start({
-      image,
-      instance: launch.placement.instance,
-      enableInternet: false,
-      entrypoint: ['node', '-e', BOOT],
-      env: { NODE_EXTRA_CA_CERTS: INTERCEPT_CA },
-      labels: {
-        'substrat-tenant': launch.tenantId,
-        'substrat-scope': launch.scopeId,
-        'substrat-job': launch.ticket.job,
-        'substrat-run': launch.ticket.runId,
-      },
-    });
-    await this.ctx.storage.setAlarm(Date.now() + launch.placement.passDeadlineMs);
+    try {
+      c.start({
+        image,
+        instance,
+        enableInternet: false,
+        entrypoint: ['node', '-e', BOOT],
+        env: { NODE_EXTRA_CA_CERTS: INTERCEPT_CA },
+        labels: {
+          'substrat-tenant': launch.tenantId,
+          'substrat-scope': launch.scopeId,
+          'substrat-job': launch.ticket.job,
+          'substrat-run': launch.ticket.runId,
+        },
+      });
+    } catch (err) {
+      // The launch throws, so the kernel fails the pass with this: nothing is left for the alarm.
+      await this.ctx.storage.deleteAll();
+      throw new Error(`the container could not start (runtime '${runtime}', instance '${instance}', image '${image}'): ${messageOf(err)}`);
+    }
+    // #3995: a container that cannot start says so only here, and only some time later. The
+    // window's alarm covers a box evicted before it does.
+    c.monitor()
+      .then(
+        () => this.stopped(started.id, undefined),
+        (err: unknown) => this.stopped(started.id, err),
+      )
+      .catch((err: unknown) => console.error(JSON.stringify({ substrat: 'container-pass', runId: launch.ticket.runId, stopped: String(err) })));
+    await this.ctx.storage.setAlarm(started.at + Math.min(START_WINDOW_MS, launch.placement.passDeadlineMs));
+  }
+
+  /** The container reached its door (`GET /bundle`): it started, and the pass's deadline now holds. */
+  async reached(ticket: Ticket): Promise<void> {
+    const [launch, started] = await Promise.all([this.ctx.storage.get<Launch>('launch'), this.ctx.storage.get<Started>('started')]);
+    if (!launch || !started || !sameTicket(launch.ticket, ticket)) return;
+    if ((await this.ctx.storage.get<boolean>('ended')) === true || (await this.ctx.storage.get<boolean>('reached')) === true) return;
+    await this.ctx.storage.put('reached', true);
+    await this.ctx.storage.setAlarm(started.at + launch.placement.passDeadlineMs);
+  }
+
+  /**
+   * The container `started` stopped. Before its pass ended, that is the pass's end, and the reason is
+   * what the runtime gave: the pass fails now, not when its lease runs out.
+   */
+  private async stopped(id: string, err: unknown): Promise<void> {
+    const [launch, started] = await Promise.all([this.ctx.storage.get<Launch>('launch'), this.ctx.storage.get<Started>('started')]);
+    if (!launch || started?.id !== id || (await this.ctx.storage.get<boolean>('ended')) === true) return;
+    const reached = (await this.ctx.storage.get<boolean>('reached')) === true;
+    const why = err === undefined ? undefined : messageOf(err);
+    const error = reached
+      ? `the container stopped before its pass ended${why ? `: ${why}` : ''}`
+      : `the container could not start (runtime '${launch.placement.runtime}', instance '${launch.placement.instance}'): ${why ?? 'it stopped before it reached its door'}`;
+    await this.fail(launch, error);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** Fail the pass on its record. A pass that lost its lease since answers 409, which changes nothing. */
+  private async fail(launch: Launch, error: string): Promise<void> {
+    await hostOf(this.env)
+      .serveContainerPass(launch.tenantId, launch.scopeId, launch.ticket, doorRequest('/fail', { error }))
+      .catch((err: unknown) => console.error(JSON.stringify({ substrat: 'container-pass', runId: launch.ticket.runId, fail: String(err) })));
   }
 
   /** The pass committed or failed: stop its container once the last reply has landed. */
@@ -223,17 +294,23 @@ export class SubstratPassBox extends DurableObject {
 
   async alarm(): Promise<void> {
     const launch = await this.ctx.storage.get<Launch>('launch');
+    const started = await this.ctx.storage.get<Started>('started');
     const ended = (await this.ctx.storage.get<boolean>('ended')) === true;
+    const reached = (await this.ctx.storage.get<boolean>('reached')) === true;
     if (launch && !ended) {
-      // The deadline: fail the pass on its record. A pass that lost its lease since answers 409, which
-      // changes nothing, and the run's next pass is already some other box's business.
-      const deadline = `the pass ran past its ${Math.round(launch.placement.passDeadlineMs / 60_000)}-minute deadline`;
-      await hostOf(this.env)
-        .serveContainerPass(launch.tenantId, launch.scopeId, launch.ticket, doorRequest('/fail', { error: deadline }))
-        .catch((err: unknown) => console.error(JSON.stringify({ substrat: 'container-pass', runId: launch.ticket.runId, deadline: String(err) })));
+      // The start window, or the deadline: fail the pass on its record, and the run's next pass is
+      // some other box's business.
+      const { runtime, instance, passDeadlineMs } = launch.placement;
+      const waited = Math.round((Date.now() - (started?.at ?? Date.now())) / 1000);
+      await this.fail(
+        launch,
+        reached
+          ? `the pass ran past its ${Math.round(passDeadlineMs / 60_000)}-minute deadline`
+          : `the container could not start (runtime '${runtime}', instance '${instance}'): it did not reach its door within ${waited} s`,
+      );
     }
     const c = (this.ctx as unknown as { container?: PassContainer }).container;
-    if (c?.running) await c.destroy(ended ? 'the pass ended' : 'the pass ran past its deadline').catch(() => undefined);
+    if (c?.running) await c.destroy(ended ? 'the pass ended' : reached ? 'the pass ran past its deadline' : 'the container did not start').catch(() => undefined);
     await this.ctx.storage.deleteAll();
   }
 }
@@ -245,6 +322,7 @@ export class SubstratPassDoor extends WorkerEntrypoint {
       bundle: async () => {
         const job = passJobs()[ticket.job];
         if (!job) throw new Error(`this deployment carries no code for the job '${ticket.job}'`);
+        await boxOf(this.env, ticket.runId).reached(ticket);
         return job.source;
       },
       ended: async () => {

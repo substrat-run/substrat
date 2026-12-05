@@ -2,10 +2,14 @@
  * Hosted Run (src/studio-preview.ts, #2895): release the saved revision, bind it to the
  * studio's one preview tag, and relay any refusal in the plane's own words.
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
 	FramedSignInCache,
 	STALE_AUTH_NOTE,
+	followRelease,
+	releaseRevision,
+	studioAsyncBuild,
 	STUDIO_DATA_PREVIEW_TAG,
 	STUDIO_PREVIEW_TAG,
 	personPlane,
@@ -246,5 +250,53 @@ describe("sign in as… (#3145): the seeded slot's personas, and a ticket for on
 		expect(await (await readStudioPersonas(builder.cp, internal.cp, login(partitioned).fetchPreview, project, 'user-1', now)).json()).toEqual({ personas: [] });
 		expect((await studioSignIn(builder.cp, internal.cp, project, 'user-1', 'dev|ada', now)).status).toBe(409);
 		expect(internal.calls).toEqual([]);
+	});
+});
+
+describe('a studio release that follows an accepted build (STUDIO_ASYNC_BUILD)', () => {
+	const BUILD = '01JC8M3T6Q9V5W7X2Y4Z6A8B0C';
+	/** A plane that records each request's path and headers and answers one response. */
+	function recorder(status: number, body: unknown) {
+		const seen: Array<{ path: string; prefer: string | null }> = [];
+		const cp: ControlPlaneCall = async (path, init) => {
+			seen.push({ path, prefer: new Headers(init?.headers).get('prefer') });
+			return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+		};
+		return { cp, seen };
+	}
+
+	it('is off unless set to on, and only then asks the plane for an accepted build, passing its 202 through', async () => {
+		expect([undefined, '', 'true', '1', 'ON'].map(studioAsyncBuild)).toEqual([false, false, false, false, false]);
+		expect(studioAsyncBuild('on')).toBe(true);
+		const waited = recorder(201, { id: 'ver_1' });
+		await releaseRevision(waited.cp, project, 'ten_a', '1.0.0');
+		expect(waited.seen).toEqual([{ path: deploy, prefer: null }]);
+		const accepted = { buildId: BUILD, slug: 'acme/todo', status: `/verticals/acme%2Ftodo/deploy/${BUILD}?tenantId=ten_a` };
+		const asked = recorder(202, accepted);
+		const res = await releaseRevision(asked.cp, project, 'ten_a', '1.0.0', { async: true });
+		expect(asked.seen).toEqual([{ path: deploy, prefer: 'respond-async' }]);
+		expect(res.status).toBe(202);
+		expect(await res.json()).toEqual(accepted);
+	});
+
+	it("reads the build's progress in the team's own tenant, whatever the browser names", async () => {
+		const { cp, seen } = recorder(200, { state: 'building', buildId: BUILD });
+		const res = await followRelease(cp, 'ten_a', 'acme/todo', BUILD);
+		expect(seen).toEqual([{ path: `/verticals/acme%2Ftodo/deploy/${BUILD}?tenantId=ten_a`, prefer: null }]);
+		expect(await res.json()).toEqual({ state: 'building', buildId: BUILD });
+	});
+
+	it('refuses a slug or build id that is not one before the plane is asked', async () => {
+		const { cp, seen } = recorder(200, {});
+		for (const [slug, id] of [[null, BUILD], ['acme/todo?tenantId=ten_b', BUILD], ['acme/todo', '../../tenants'], ['acme/todo', `${BUILD}?tenantId=ten_b`]] as const) {
+			expect((await followRelease(cp, 'ten_a', slug, id)).status).toBe(400);
+		}
+		expect(seen).toEqual([]);
+	});
+
+	it('is asked for by the release alone: Run keeps building while its request waits', () => {
+		const worker = readFileSync(new URL('../src/worker.ts', import.meta.url), 'utf8');
+		expect(worker.match(/studioAsyncBuild\(c\.env\.STUDIO_ASYNC_BUILD\)/g)).toHaveLength(1);
+		expect(worker).toMatch(/releaseRevision\(cp, \{ \.\.\.project, revision: project\.baseRevision \}, team\.id, version, \{ async: studioAsyncBuild\(c\.env\.STUDIO_ASYNC_BUILD\) \}\)/);
 	});
 });

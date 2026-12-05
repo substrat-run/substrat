@@ -442,9 +442,10 @@ Usage:
                                               model.json, so it needs no login and no push.
                                               Writes a temp file unless --out places it
   substrat changeset [dir] [--base <ref>]     write a .changeset file whose bump is COMPUTED
-                    [--summary <text>]        from the diff of model.json, openapi.json and
-                    [--check] [--json]        PERMISSIONS.md against the merge-base: removed
-                                              or narrowed → major, added → minor, docs → patch;
+                    [--summary <text>]        from the diff of model.json, openapi.json,
+                    [--check] [--json]        PERMISSIONS.md and asyncapi.json against the
+                                              merge-base: removed or narrowed → major,
+                                              added → minor, docs → patch;
                                               permission changes are flagged for review.
                                               --check refuses a changeset declaring less than
                                               the computed bump (exit 1); --json prints the

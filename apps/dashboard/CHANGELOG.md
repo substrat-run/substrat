@@ -1,5 +1,31 @@
 # @substrat-run/dashboard
 
+## 0.51.4
+
+### Patch Changes
+
+- 0cd0ce5: A rerun pressed on a platform check run on GitHub has a tested acceptance boundary (`github-check-rerun.ts`), off by default and not yet wired to the webhook.
+- a0e1ffa: Separate the catalog's local bootstrap from its read. `ensureCatalog` makes the same writes in the same order, now from `builtinRegistration` and the pure `retirementWrites`. `catalogListing` lists a source through a `CatalogReader` that can only call `listVerticals`, and seeds nothing. No route uses it yet.
+- 8fff02f: The trace panel lists the lake's delivery events as a source when the control plane answers for them, and says a read that found no retry, dead letter or pause apart from a source that was not read. An answer without that source shows the panel as before.
+- Updated dependencies [dc779dc]
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [de4e1b6]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [227a670]
+- Updated dependencies [b317e75]
+- Updated dependencies [7c081e4]
+- Updated dependencies [fe47c84]
+  - @substrat-run/adapter-cloudflare@0.241.0
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/vertical-host@0.241.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.51.3
 
 ### Patch Changes

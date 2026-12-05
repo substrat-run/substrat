@@ -824,6 +824,7 @@ export type {
   DeliveryPass,
   DeliveryReceiver,
   DueDelivery,
+  EligibilityHold,
   FailureOutcome,
   HandOffAnswer,
   HandoffMarks,
