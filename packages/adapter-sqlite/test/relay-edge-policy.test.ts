@@ -2,6 +2,9 @@
  * K-74's receiver's half on the pure host: a subscribing app's declared policy, applied by the
  * sending broker as that app's own subscription (`relay.edges`), beside the relay for the rest.
  */
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createRelayTestNetwork,
@@ -127,7 +130,11 @@ describe('a subscribing app’s own receiver policy, as its own subscription (K-
     }
   });
 
-  it('refuses two edges for one app and type', () => {
+  it('refuses two edges for one app and type, and edges on a broker over a file', () => {
     expect(() => relayed(RELAY_SENDER, [edge, { ...edge, delivery: { attempts: 3 } }])).toThrow(/subscribes to 'relay.happened' twice/);
+    // Reopened with an edge added, a message it owed the relay would reach neither path.
+    const file = join(tmpdir(), `substrat-edges-${ulid()}.sqlite`);
+    expect(() => new InProcessDeliveryBroker({ file, relay: { ...net.seamsFor(RELAY_SENDER), edges: [edge] } })).toThrow(/in-memory broker/);
+    expect(existsSync(file)).toBe(false);
   });
 });

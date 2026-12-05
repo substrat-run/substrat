@@ -69,7 +69,7 @@ import {
   type WaitRecord,
 } from '@substrat-run/kernel';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
-import { assertDistinctEdges, relayEdgeReceiver, relayEdgeSubscription, routerWithout, type RelayEdge } from './relay-edges.js';
+import { assertDistinctEdges, assertEdgesInMemory, relayEdgeReceiver, relayEdgeSubscription, routerWithout, type RelayEdge } from './relay-edges.js';
 
 export interface InProcessDeliveryBrokerOptions {
   /** The database file; omitted, an in-memory database (lost with the process). */
@@ -95,7 +95,8 @@ export interface InProcessDeliveryBrokerOptions {
    *
    * `edges` (K-74): subscribing apps whose own receiver policy applies, each (app, type) its own
    * subscription (`relayEdgeSubscription`) under the `delivery` it declares, over the platform's.
-   * Fixed for the broker's life; an app no edge names goes by the relay, under `policy`.
+   * Fixed for the broker's life, so only on an in-memory broker (no `file`); an app no edge names
+   * goes by the relay, under `policy`.
    */
   relay?: Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput; edges?: readonly RelayEdge[] };
   /** A5: record every message owed under `SHADOW_RECEIVER`, and answer `deliveryComparison`. */
@@ -139,6 +140,8 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
     this.options = options;
+    // Checked before the file is opened, so a refused broker creates nothing.
+    assertEdgesInMemory(options.file, options.relay?.edges);
     this.db = new Database(options.file ?? ':memory:');
     this.now = options.now ?? Date.now;
     const sql = {

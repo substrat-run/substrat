@@ -17,8 +17,10 @@
  * Stated limits (dev and test only, where this broker runs):
  * - Edges are fixed when the broker is built. An app that starts subscribing later is carried by the
  *   relay, under the relay's policy.
- * - A broker over a `file` reopened with a different set of edges leaves what it owed a dropped edge
- *   pending: the store skips a receiver it was not given.
+ * - Edges are given to an in-memory broker only. A broker over a `file` outlives the edges it was
+ *   built with: reopened with an edge added, a message it already owed the relay would go to neither
+ *   (the store owes a new subscription only what it owes nobody, and the relay leaves the covered app
+ *   out); reopened with one dropped, what it owed that edge would stay pending. So it is refused.
  * - The relay's hop view (`relayHops`) does not list an edge's app. Its state is the store's:
  *   `queue()` and `deadLetters()`, under the edge's subscription name.
  *
@@ -44,6 +46,13 @@ export function assertDistinctEdges(edges: readonly RelayEdge[]): void {
     const name = relayEdgeSubscription(e);
     if (seen.has(name)) throw new Error(`relay: '${e.app}' subscribes to '${e.type}' twice — one edge is one subscription under one policy`);
     seen.add(name);
+  }
+}
+
+/** Refuse edges on a broker over a file: it outlives them (the limit above). */
+export function assertEdgesInMemory(file: string | undefined, edges: readonly RelayEdge[] | undefined): void {
+  if (file !== undefined && edges !== undefined && edges.length > 0) {
+    throw new Error('relay: edges are fixed for a broker’s life, and a broker over a file outlives them — give edges to an in-memory broker');
   }
 }
 
