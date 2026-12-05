@@ -362,7 +362,15 @@ import {
   type ConnectorEnv,
 } from './connectors.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
-import { checkConnectionSweeps, connectorSweepOwnerOf, ownsConnectionSweep, sweepOwnConnection, type ConnectorSweepOwner } from './connection-sweep.js';
+import {
+  checkConnectionSweeps,
+  connectorSweepOwnerOf,
+  connectorSweepReceiptOf,
+  connectorWakeEvidenceOf,
+  ownsConnectionSweep,
+  sweepOwnConnection,
+  type ConnectorSweepOwner,
+} from './connection-sweep.js';
 import {
   SCOPE_WAKE_CHECK_GRACE_MS,
   SCOPE_WAKE_EVENT_BATCH,
@@ -1112,11 +1120,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-69 (#3540), the copy alarm's probe: tenant ids, separated by commas or whitespace, whose copy
    * cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset (`scopeCopyOwnedByTenant`).
    * The directory hands only these tenants' copies to their objects, and those objects run only
-   * their copies. The pass's own sweep is unchanged and still runs over every tenant, these
-   * included, as their fallback. For these tenants alone, each handoff the object acknowledged and
-   * each copy the alarm or the pass looked at leaves a receipt: a `scopeCopyReceipt` log line, and
-   * where `TENANT_DUE_INDEX` is bound an evidence record (`copy-handoff`, `copy-alarm`, `copy-pass`)
-   * kept 90 days and read by staff at `GET /tenant-due/evidence`. Unset or empty, nothing changes.
+   * their copies. The pass hands them a copy already due too (`handOverSelectedCopies`), and its own
+   * sweep still runs over every tenant, these included, as their fallback: it skips only a copy whose
+   * handoff it just started. For these tenants alone, each handoff the object acknowledged or the pass
+   * made, and each copy the alarm or the pass looked at, leaves a receipt: a `scopeCopyReceipt` log
+   * line, and where `TENANT_DUE_INDEX` is bound an evidence record (`copy-handoff`,
+   * `copy-pass-handoff`, `copy-alarm`, `copy-pass`) kept 90 days and read by staff at
+   * `GET /tenant-due/evidence`. Unset or empty, nothing changes.
    */
   SCOPE_COPY_OWNER_TENANTS?: string;
   /** One `tenantId:scopeId` pair for a copy probe. The scheduled pass is still its fallback. */
@@ -3190,6 +3200,15 @@ function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQue
   return (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo).evidence(q);
 }
 
+/**
+ * The tenant due index wherever it is bound, whatever `TENANT_DUE_INDEX_NOTES` says: where a probe's
+ * receipts are kept (the copy probe's, the connector sweep's). Nothing notes into it through this.
+ */
+function boundTenantDueIndex(env: Env): TenantDueIndexDo | undefined {
+  const ns = env.TENANT_DUE_INDEX;
+  return ns ? (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo) : undefined;
+}
+
 /** K-69's safety net (#3540): the tenant due index, when `TENANT_DUE_INDEX_NOTES` is on. */
 function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
   if (env.TENANT_DUE_INDEX_NOTES !== 'on' || !env.TENANT_DUE_INDEX) return undefined;
@@ -3296,7 +3315,9 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
  * keys (the outcomes) are none of the coverage verdicts, so the evidence read's `reserve` sum never
  * includes them.
  */
-const COPY_RECEIPT_SOURCE = { handoff: 'copy-handoff', alarm: 'copy-alarm', pass: 'copy-pass' } as const;
+const COPY_RECEIPT_SOURCE = {
+  handoff: 'copy-handoff', passHandoff: 'copy-pass-handoff', alarm: 'copy-alarm', pass: 'copy-pass',
+} as const;
 type CopyReceiptPath = keyof typeof COPY_RECEIPT_SOURCE;
 
 /**
@@ -3315,9 +3336,8 @@ async function recordCopyReceipt(
 ): Promise<void> {
   const at = Date.now();
   console.log(JSON.stringify({ scopeCopyReceipt: path, tenantId, verdict, at: new Date(at).toISOString(), ...detail }));
-  const ns = env.TENANT_DUE_INDEX;
-  if (!ns) return;
-  const index = ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+  const index = boundTenantDueIndex(env);
+  if (!index) return;
   await recordTenantDueEvidence(index, {
     at,
     source: COPY_RECEIPT_SOURCE[path],
@@ -3378,6 +3398,43 @@ async function checkTenantCopyAlarms(env: Env): Promise<void> {
     after = page.at(-1)?.tenantId ?? after;
     if (page.length < limit) return;
   }
+}
+
+/**
+ * #3540, under a copy selector only: hand each selected tenant's due copies (the probe's, its one
+ * scope's) to the tenant's alarm, so a copy already due when the selector landed reaches the alarm
+ * too, where the directory's handoff fires only on a ledger write. Answers what this pass leaves to the
+ * alarm: the units whose handoff started a new row. A row the object already held has had its chance,
+ * so the pass's sweep takes that copy as the fallback. A failed handoff is logged and left to the sweep.
+ */
+async function handOverSelectedCopies(env: Env): Promise<ReadonlySet<string>> {
+  const left = new Set<string>();
+  const probe = scopeCopyProbeOf(env);
+  const units: { tenant: string; scope?: string; unit: string }[] = [...scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS)]
+    .filter((tenant) => scopeCopyOwnedByTenant(env, tenant))
+    .map((tenant) => ({ tenant, unit: tenant }));
+  if (probe && !units.some((u) => u.tenant === probe.tenantId)) units.push({ tenant: probe.tenantId, scope: probe.scopeId, unit: probe.unit });
+  if (units.length === 0) return left;
+  const directory = copyDueDirectory(env);
+  const nowMs = Date.now();
+  for (const { tenant, scope, unit } of units) {
+    let next: string | null;
+    let check: TenantDueCheck;
+    try {
+      next = await directory.nextScopeCopyDue(tenant, new Date(nowMs).toISOString(), scope);
+      if (next === null || Date.parse(next) > nowMs + OWNED_REAP_HORIZON_MS) continue;
+      check = await ensureTenantDueWork(env, tenant, [{ kind: 'copies', unit, dueAt: Date.parse(next) }]);
+    } catch (err) {
+      console.error('copy pass handoff failed', { tenantId: tenant, err });
+      continue;
+    }
+    if (check.started > 0) left.add(scope ? `${tenant}:${scope}` : tenant);
+    const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
+    await recordCopyReceipt(env, 'passHandoff', tenant, verdict, Date.parse(next), {
+      ...(scope ? { scopeId: scope } : {}), dueAt: next, started: check.started, held: check.held, overdue: check.overdue,
+    });
+  }
+  return left;
 }
 
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row, under `TENANT_DUE_INDEX_NOTES`. */
@@ -4420,10 +4477,14 @@ export function pausedConnectionsOf(value: string | undefined): ReadonlySet<stri
 function connectorSweepOptionsFor(
   env: Env, host: CloudflareScopeHost, writes: ReturnType<typeof pendingWrites>, owner: ConnectorSweepOwner, path: 'alarm' | 'pass',
 ): ConnectorSweepOptions {
-  const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(() => {
+  const index = boundTenantDueIndex(env);
+  const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(async () => {
     if (typeof owner === 'object' && e.kind === 'connector' && owner.connectionId === e.connectionId) {
       console.log('connector-sweep-pilot', { connectionId: e.connectionId, path, outcome: e.outcome });
     }
+    // #3376: a selected connection's outcome, kept as evidence beyond the log's week.
+    const receipt = index ? connectorSweepReceiptOf(owner, e, path, Date.now()) : undefined;
+    if (index && receipt) await recordTenantDueEvidence(index, receipt);
   }).catch(() => undefined));
   const recordFailure = (entry: Omit<OpsFailureInput, 'actor'>) =>
     writes.track(
@@ -4547,7 +4608,11 @@ export default {
           // Every tenant, those SCOPE_COPY_OWNER_TENANTS names included: the pass is their fallback,
           // and its receipt says when it settled one of their copies instead of their alarm (#3540).
           const onCopy = copyReceiptObserver(env, 'pass');
-          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef }, onCopy ? { onCopy } : {});
+          const left = await handOverSelectedCopies(env);
+          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef }, {
+            ...(onCopy ? { onCopy } : {}),
+            ...(left.size > 0 ? { skip: (copy: { tenantId: string; scopeId: string }) => left.has(copy.tenantId) || left.has(`${copy.tenantId}:${copy.scopeId}`) } : {}),
+          });
           if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
         }
       }
@@ -5051,6 +5116,8 @@ export default {
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
           const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
           console.log('connector-wake-check', check);
+          const index = boundTenantDueIndex(env);
+          if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
           only = sweepInPass;
         }
         if (only === undefined || only.length > 0) {

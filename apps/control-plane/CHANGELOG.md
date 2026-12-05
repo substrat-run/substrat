@@ -1,5 +1,28 @@
 # @substrat-run/control-plane
 
+## 0.19.43
+
+### Patch Changes
+
+- Updated dependencies [5a824ef]
+  - @substrat-run/control-plane-api@0.240.0
+  - @substrat-run/adapter-cloudflare@0.240.0
+  - @substrat-run/kernel@0.240.0
+  - @substrat-run/vertical-host@0.240.0
+
+## 0.19.42
+
+### Patch Changes
+
+- 8ce1f2e: Keep the connector sweep pilot's evidence for 90 days. Where the tenant due index is bound and `CONNECTOR_SWEEP_OWNER` selects a connection, each selected connection's sweep outcome is recorded under the path that ran it (`connector-alarm`, or `connector-pass` for the pass's fallback), and each checked pass's wake counts as `connector-wake`. Staff read them at `GET /tenant-due/evidence`. Unset, nothing is recorded.
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/adapter-cloudflare@0.239.0
+  - @substrat-run/control-plane-api@0.239.0
+  - @substrat-run/kernel@0.239.0
+  - @substrat-run/vertical-host@0.239.0
+
 ## 0.19.41
 
 ### Patch Changes
