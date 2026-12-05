@@ -2243,6 +2243,7 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/setup-github-ci': {
     summary: "One-click deploy: commit the workflow to a repo and store a push credential for this team as its secret",
+    // A conflicting repo link or occupied workflow path returns 409 before GitHub writes.
     input: z.object({
       repo: githubRepo,
       branch: z.string().min(1).max(200),

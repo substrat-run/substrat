@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { deployWorkflowYaml } from '../src/github.js';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
@@ -77,8 +78,9 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   /** Every project-repository association the plane was asked for (#2953), and its next answer. */
   let associations: Array<{ path: string; body: unknown }>;
   let association: Response | (() => Response);
+  let githubWrites: string[];
   /** Whether the fake repo already carries the deploy workflow on its branch. */
-  let workflowCommitted: boolean;
+  let workflowContent: string | null;
   /** The repo's stored link, as the link DO's `getLink` answers it. */
   let storedLink: Record<string, unknown> | null;
 
@@ -120,8 +122,9 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     minted = [];
     links = [];
     associations = [];
+    githubWrites = [];
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
-    workflowCommitted = false;
+    workflowContent = null;
     storedLink = null;
 
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
@@ -134,11 +137,20 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       const installation = /^\/app\/installations\/([^/]+)$/.exec(path);
       if (installation) return Response.json({ account: { login: `acct-${installation[1]}` } });
       if (path.endsWith('/actions/secrets/public-key')) return Response.json({ key: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), key_id: 'k1' });
-      if (path.includes('/actions/secrets/')) return new Response(null, { status: 201 });
-      if (path.includes('/contents/')) {
-        if (init?.method === 'PUT') return new Response(null, { status: 201 });
-        return workflowCommitted ? Response.json({ sha: 'blob-1' }) : new Response(null, { status: 404 });
+      if (path.includes('/actions/secrets/')) {
+        githubWrites.push(path);
+        return new Response(null, { status: 201 });
       }
+      if (path.includes('/contents/')) {
+        if (init?.method === 'PUT') {
+          githubWrites.push(path);
+          return new Response(null, { status: 201 });
+        }
+        return workflowContent === null
+          ? new Response(null, { status: 404 })
+          : Response.json({ type: 'file', sha: 'blob-1', encoding: 'base64', content: Buffer.from(workflowContent).toString('base64') });
+      }
+      if (path.endsWith('/contents')) return Response.json([]);
       if (path === '/installation/repositories') return Response.json({ repositories: [] });
       return new Response('unexpected GitHub call', { status: 500 });
     });
@@ -233,12 +245,12 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     // existed, both preview every PR today; re-running setup turns that off. Only an explicit
     // choice on an earlier run is kept.
     const legacy = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
-    for (const [committed, link, mode] of [
-      [true, null, 'on-request'],
-      [true, legacy, 'on-request'],
-      [true, { ...legacy, previews: 'every-pr' }, 'every-pr'],
+    workflowContent = deployWorkflowYaml({ branch: 'main', slug: 'helpdesk', cpUrl: 'https://plane.test/api', previews: 'every-pr' });
+    for (const [link, mode] of [
+      [null, 'on-request'],
+      [legacy, 'on-request'],
+      [{ ...legacy, previews: 'every-pr' }, 'every-pr'],
     ] as const) {
-      workflowCommitted = committed;
       storedLink = link;
       links = [];
       const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
@@ -256,7 +268,29 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(minted).toEqual([]);
     expect(links).toEqual([]);
     expect(associations).toEqual([]);
+    expect(githubWrites).toEqual([]);
   };
+
+  it.each([
+    ['another app', teamA, 'inventory'],
+    ['another team', teamB, 'helpdesk'],
+  ] as const)('refuses a link belonging to %s before minting a credential', async (_label, linkedTenant, slug) => {
+    storedLink = { tenantId: linkedTenant, slug, repo: 'acme/helpdesk' };
+    const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'new-branch' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining('already linked') });
+    untouched();
+  });
+
+  it('returns a conflict for a workflow targeting another app and leaves the repo and link alone', async () => {
+    workflowContent = deployWorkflowYaml({ branch: 'main', slug: 'inventory', cpUrl: 'https://plane.test/api' });
+    const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining('.github/workflows/substrat-deploy.yml') });
+    expect(githubWrites).toEqual([]);
+    expect(links).toEqual([]);
+    expect(associations).toEqual([]);
+  });
 
   it('a team the caller is not in is a 404, and nothing is minted or written', async () => {
     const res = await fromTab(teamA, 'POST', `/api/teams/${stranger}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
