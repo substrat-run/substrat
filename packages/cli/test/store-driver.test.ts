@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import type { StoreDriverDeployAttestationView } from '@substrat-run/control-plane-client';
 import {
   PYTHON_CODE_FORMS,
   STORE_RELEASE_MAX_BYTES,
@@ -321,6 +322,21 @@ describe('store-driver rollout and status, before and after a request (#2300)', 
       rollouts: [], rollbackTarget: 'a'.repeat(64), unfinishedRollback: 'a'.repeat(64),
     });
     expect(lines[1]).toBe(`  a rollback to ${'a'.repeat(64)} stopped part way: run \`substrat store-driver rollback\` again to finish it`);
+  });
+
+  it('prints where the attestation gate stands for the next rollout, and nothing for a plane that predates it', () => {
+    const base = { driver: 'graph', pins: [], current: null, rollouts: [], rollbackTarget: null, unfinishedRollback: null };
+    const gate: StoreDriverDeployAttestationView = { enforced: true, registrationDigest: 'd'.repeat(64), judged: true, reason: 'first', attestation: null };
+    const line = (deployAttestation: StoreDriverDeployAttestationView) => storeDriverStatusLines('graph', { ...base, deployAttestation }).at(-1);
+    expect(storeDriverStatusLines('graph', base)).toEqual(['graph: current none, rolls back to nothing']);
+    expect(line(gate)).toBe(
+      '  attestation gate (enforced): next rollout judged (no rollout has ended good), waits for `substrat store-driver rebuild --driver graph --deploy-finished` once no control-plane deploy is rolling out',
+    );
+    expect(line({ ...gate, reason: 'basisChanged', attestation: { actor: 'staff-1', at: '2026-12-05T10:00:00.000Z', registrationDigest: 'd'.repeat(64) } })).toBe(
+      '  attestation gate (enforced): next rollout judged (the isolation basis changed since the last good rollout), attested by staff-1 at 2026-12-05T10:00:00.000Z',
+    );
+    expect(line({ ...gate, enforced: false, reason: 'notFound' })).toMatch(/^ {2}attestation gate \(off\): next rollout judged \(the last good rollout is not among the audit rows read\), waits for/);
+    expect(line({ ...gate, judged: false, reason: null })).toBe('  attestation gate (enforced): next rollout not judged');
   });
 
   it('names a release by its sha256 only', () => {

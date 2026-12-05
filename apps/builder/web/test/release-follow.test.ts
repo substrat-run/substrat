@@ -57,6 +57,15 @@ describe('followRelease', () => {
 		expect(refused.count()).toBe(1);
 	});
 
+	it('stops before the next read once aborted, as the pane going away does', async () => {
+		const abort = new AbortController();
+		const r = reads(building);
+		const c = clock();
+		const following = followRelease(ID, { read: r.read, now: c.now, sleep: async (ms) => { await c.sleep(ms); if (r.count() === 2) abort.abort(new Error('stopped')); }, signal: abort.signal });
+		await expect(following).rejects.toThrow('stopped');
+		expect(r.count()).toBe(2);
+	});
+
 	it('gives up following once the bound has passed, and says the platform may still finish it', async () => {
 		const c = clock();
 		const r = reads(building);
