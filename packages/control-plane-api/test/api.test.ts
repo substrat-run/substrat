@@ -266,22 +266,22 @@ describe('control-plane API', () => {
 
   it('mirrors an identity link in and out — the builder-plane whoami feed', async () => {
     const principal = principalId.parse(ulid());
-    const link = { provider: 'authhero', externalId: 'auth0|mirror-user', principal };
+    const link = { provider: 'example-oidc', externalId: 'auth0|mirror-user', principal };
     const put = await json(`/tenants/${t1}/identities`, 'PUT', link);
     expect(put.status).toBe(204);
     // Idempotent: the dashboard re-mirrors on every load.
     expect((await json(`/tenants/${t1}/identities`, 'PUT', link)).status).toBe(204);
 
     // The link now answers exactly the read builder auth performs (userId → tenants).
-    expect(await host.admin.listIdentityTenants(staff, 'authhero', 'auth0|mirror-user')).toEqual([t1]);
+    expect(await host.admin.listIdentityTenants(staff, 'example-oidc', 'auth0|mirror-user')).toEqual([t1]);
 
     const del = await json(`/tenants/${t1}/identities/${principal}`, 'DELETE');
     expect(del.status).toBe(204);
-    expect(await host.admin.listIdentityTenants(staff, 'authhero', 'auth0|mirror-user')).toEqual([]);
+    expect(await host.admin.listIdentityTenants(staff, 'example-oidc', 'auth0|mirror-user')).toEqual([]);
   });
 
   it('rejects a malformed identity link at the Zod boundary with 400', async () => {
-    const res = await json(`/tenants/${t1}/identities`, 'PUT', { provider: 'authhero' });
+    const res = await json(`/tenants/${t1}/identities`, 'PUT', { provider: 'example-oidc' });
     expect(res.status).toBe(400);
   });
 
@@ -8577,8 +8577,8 @@ describe('control-plane API — staff tenant-pin resolution (#417)', () => {
 
   const staff = platformActorId.parse(ulid());
   const mqk = tenantId.parse(ulid());
-  const mqkSlug = 'authhero-mqk5x7';
-  const full = `${mqkSlug}/authhero-console`;
+  const mqkSlug = 'acme-mqk5x7';
+  const full = `${mqkSlug}/example-console`;
 
   const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const pinned = (pin: string) => ({ ...asStaff, 'x-substrat-tenant': pin });
@@ -8606,7 +8606,7 @@ describe('control-plane API — staff tenant-pin resolution (#417)', () => {
     app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth() });
 
     // The workspace, its prefixed vertical (as a pinned push lands it), and one version.
-    expect((await staffReq('/tenants', 'POST', { id: mqk, slug: mqkSlug, name: 'AuthHero' })).status).toBe(201);
+    expect((await staffReq('/tenants', 'POST', { id: mqk, slug: mqkSlug, name: 'Acme' })).status).toBe(201);
     await staffReq('/verticals', 'POST', { slug: full, name: 'Console', source: 'cli', ownerTenant: mqk });
     const enc = encodeURIComponent(full);
     expect((await staffReq(`/verticals/${enc}/versions`, 'POST', version(v1, full))).status).toBe(201);
@@ -8627,12 +8627,12 @@ describe('control-plane API — staff tenant-pin resolution (#417)', () => {
 
   it('resolves a bare slug to the pinned workspace’s prefixed registry id — the #417 repro', async () => {
     // Unpinned staff read of the bare slug: nothing (the pre-#417 symptom, unchanged).
-    expect((await (await staffReq('/verticals/authhero-console/versions')).json()).entries).toEqual([]);
+    expect((await (await staffReq('/verticals/example-console/versions')).json()).entries).toEqual([]);
     // Pinned by workspace SLUG: the bare slug reaches `<tenantSlug>/<slug>`.
-    const bySlug = (await (await req(pinned(mqkSlug))('/verticals/authhero-console/versions')).json()).entries;
+    const bySlug = (await (await req(pinned(mqkSlug))('/verticals/example-console/versions')).json()).entries;
     expect(bySlug.map((v: { id: string }) => v.id)).toEqual([v1]);
     // Pinned by workspace ID (the CLI accepts either).
-    const byId = (await (await req(pinned(mqk))('/verticals/authhero-console/versions')).json()).entries;
+    const byId = (await (await req(pinned(mqk))('/verticals/example-console/versions')).json()).entries;
     expect(byId.map((v: { id: string }) => v.id)).toEqual([v1]);
     // Idempotent: the full id under a pin is not double-prefixed.
     const fullRead = (await (await req(pinned(mqkSlug))(`/verticals/${encodeURIComponent(full)}/versions`)).json()).entries;
@@ -8641,13 +8641,13 @@ describe('control-plane API — staff tenant-pin resolution (#417)', () => {
 
   it('promotes and reads channels by bare slug under a pin — the whole manage surface resolves', async () => {
     const p = req(pinned(mqkSlug));
-    expect((await p('/verticals/authhero-console/channels/prod/promote', 'POST', { versionId: v1 })).status).toBe(200);
-    const channels = (await (await p('/verticals/authhero-console/channels')).json()).entries;
+    expect((await p('/verticals/example-console/channels/prod/promote', 'POST', { versionId: v1 })).status).toBe(200);
+    const channels = (await (await p('/verticals/example-console/channels')).json()).entries;
     expect(channels).toMatchObject([{ channel: 'prod', versionId: v1 }]);
     // The pointer landed on the PREFIXED lineage — the unpinned full id reads the same rows.
     const direct = (await (await staffReq(`/verticals/${encodeURIComponent(full)}/channels`)).json()).entries;
     expect(direct).toMatchObject([{ channel: 'prod', versionId: v1 }]);
-    const history = (await (await p('/verticals/authhero-console/channels/prod/history')).json()).entries;
+    const history = (await (await p('/verticals/example-console/channels/prod/history')).json()).entries;
     expect(history.length).toBe(1);
   });
 
@@ -8657,7 +8657,7 @@ describe('control-plane API — staff tenant-pin resolution (#417)', () => {
   });
 
   it('never redirects to a lineage that is not there — platform bare slugs and unknown pins are unchanged', async () => {
-    // `callout` is platform-owned and `authhero-mqk5x7/callout` does not exist: the pin is
+    // `callout` is platform-owned and `acme-mqk5x7/callout` does not exist: the pin is
     // irrelevant here (e.g. a stored default workspace) and must not break the read.
     const callout = (await (await req(pinned(mqkSlug))('/verticals/callout/versions')).json()).entries;
     expect(callout.map((v: { id: string }) => v.id)).toEqual([calloutV]);

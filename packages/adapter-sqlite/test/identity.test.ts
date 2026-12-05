@@ -25,7 +25,7 @@ describe('control-plane identity mapping', () => {
     host = new SqliteScopeHost({ dir });
     // K-23: a pool declares its topology before it may link. Both providers here
     // serve this one tenant, so both are tenant-bound.
-    for (const provider of ['better-auth', 'oidc:https://authhero.example']) {
+    for (const provider of ['better-auth', 'oidc:https://issuer.example']) {
       await host.admin.registerIdentityPool(staff, { provider, topology: 'tenant-bound', tenantId: t });
     }
   });
@@ -87,14 +87,14 @@ describe('control-plane identity mapping', () => {
   it('keys by provider — the same externalId under a different provider is distinct', async () => {
     const otto = principalId.parse(ulid());
     await host.admin.linkIdentity(staff, {
-      provider: 'oidc:https://authhero.example',
+      provider: 'oidc:https://issuer.example',
       externalId: 'ba-user-123', // same string, different provider
       principal: otto,
       tenantId: t,
       scopeId: s,
     });
     expect(
-      (await host.admin.resolveIdentity(t, 'oidc:https://authhero.example', 'ba-user-123'))?.principal,
+      (await host.admin.resolveIdentity(t, 'oidc:https://issuer.example', 'ba-user-123'))?.principal,
     ).toBe(otto);
     expect((await host.admin.resolveIdentity(t, 'better-auth', 'ba-user-123'))?.principal).toBe(elin);
   });

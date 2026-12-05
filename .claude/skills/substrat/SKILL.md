@@ -232,7 +232,7 @@ in plain language, so nothing there is a surprise:
      is no dev header and no second auth path. Real auth
      gates *exposing* the app, not *building* it — but if the app will be deployed for real
      users, wire the OIDC seam from the start: the standard is a **separate OIDC issuer**
-     (an Auth Server app in the same team, or an external issuer — Supabase/Auth0/AuthHero/
+     (an Auth Server app in the same team, or an external issuer — Supabase/Auth0/
      Keycloak), never per-app credential storage. The vertical is a pure OIDC **relying
      party** per `docs/architecture/vertical-auth-detach.md`: depend on
      `@substrat-run/vertical-auth`, bind its `IdentityDO` (the `sub → principal` directory,

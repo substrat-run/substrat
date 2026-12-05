@@ -123,6 +123,8 @@ jobs:
       - run: pnpm run lint:broker-delivery-lake
       # #3472: the rules the broker-to-lake pilot is signed off against (scripts/lake-pilot-check.mjs).
       - run: pnpm test:lake-pilot
+      # K-72 (#3707): the rules the TEST peer window's preflight judges by (scripts/peer-test-preflight.mjs).
+      - run: pnpm test:peer-preflight
       - run: node --test tools/preflight-pipelines.test.mjs
       # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
       # platform worker's own Env interface for one it declares "must be set" and
