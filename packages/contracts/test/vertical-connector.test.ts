@@ -393,7 +393,8 @@ describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', (
     ["a provider's status, its own code no taxonomy code", providerError, { status: 409, origin: 'provider' }],
     ["the vertical's refusal of a platform call, its key left in the message", verticalRefusal, { status: 403, origin: 'platform' }],
     ["a coded refusal, with the permission key it holds", coded, { status: 403, origin: 'platform', code: 'permission_denied', permission: 'organisation:record' }],
-    ['a transport failure (status 0), told apart by no one', Object.assign(new Error('socket hang up'), { status: 0 }), { origin: 'unknown' }],
+    // The drain reads any numeric status as the provider's; 0 is no HTTP status, so none is carried.
+    ['a transport failure carrying status 0, as the drain reads it', Object.assign(new Error('socket hang up'), { status: 0 }), { origin: 'provider' }],
     ['a thrown string', 'no', { origin: 'unknown' }],
   ])('reads %s', (_, thrown, facts) => {
     expect(connectorCallFailureOf(thrown)).toEqual(facts);
