@@ -172,9 +172,13 @@ export function createSubjectKeys(box: SecretBox, records: SubjectKeyRecords): S
         try {
           out.push(await dek.open(item.sealed));
         } catch {
-          // Sealed by a key this store cannot open — a rotated master key, or a dump from
-          // a different deployment. Reported as unreadable rather than thrown: one bad
-          // cell must not abort the restore of a whole scope.
+          // Sealed by a subject key this store does not hold: a dump from another
+          // deployment, whose key for the same subject is a different one. Reported as
+          // unreadable rather than thrown: one bad cell must not abort the restore of a
+          // whole scope. A WRAPPING key this host does not hold is not this case: it fails
+          // at the unwrap in `openDek`, outside this `try`, and throws. That is deliberate:
+          // a restore writes what this answers, so a `null` there would write every living
+          // subject's payload as erased, where a throw aborts and leaves the backup to retry.
           out.push(null);
         }
       }

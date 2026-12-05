@@ -212,6 +212,17 @@ alarm and clears itself without polling the provider.
   selected set when that read shows `connector-alarm` outcomes at the provider's interval, no
   `connector-pass` receipt after the first arm, and `connector-wake` with `started`, `overdue` and
   `fallback` at zero. With the switch unset, nothing is recorded.
+- **The walk's replacement (#3376), behind `CONNECTOR_SWEEP_CHECK`.** Unset (or `walk`), the pass
+  walks every connection as above. Set, each connection's object notes in the tenant due index when
+  its alarm is next due after every check and arm, and `null` when it clears (rows of its own, never
+  a tenant's, by the same stamp rule); a connection a tenant stores is armed at that write; and every
+  pass first reads the connections the index holds overdue past the hour, at most five pages of 100,
+  and `ensure`s those (`connector-index` in the evidence: `selected`, `held`, `started`, `overdue`,
+  `failed`, `truncated`, `readFailed`). Under `compare` the walk still runs on every pass after that
+  read, so whatever it still finds `started` or `overdue` is what the index missed. Under `index` it
+  runs only on the pass in the first quarter of each hour, as the fallback, and an object the index
+  read could not reach waits for it. Connections the platform mints (mail-in) are never upserted, so
+  the walk is what arms them.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
 - **One read per connection (#3376).** With the switch on, a vertical-defined connector whose
