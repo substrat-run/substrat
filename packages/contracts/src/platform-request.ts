@@ -287,7 +287,7 @@ export type EntitlementSelection = z.infer<typeof entitlementSelection>;
 
 /**
  * The `provision-tenant` intent kind (#412) — a MANAGER vertical (a console whose job is to
- * add tenants, e.g. the AuthHero console) asking the platform to create a NEW customer
+ * add tenants, e.g. an issuer console) asking the platform to create a NEW customer
  * tenant, its first scope running a (possibly different) vertical, and its entitlements.
  * Unlike `provision-sibling`, the target tenant does not exist yet, so the drained scope
  * proves nothing about it — admissibility is bounded on the MANAGER instead (a

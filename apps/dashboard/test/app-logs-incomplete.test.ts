@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -52,7 +52,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
   default: { request(path: string, init: RequestInit, env: unknown): Response | Promise<Response> };
 };
 
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 const staff = platformActorId.parse(ulid());
 
 describe('the app logs route forwards the plane’s logs-incomplete header (#2521)', () => {

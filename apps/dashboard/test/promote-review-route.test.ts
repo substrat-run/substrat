@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { migrationDigestOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
@@ -56,7 +56,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
 // one side moves without the other.
 export const REVIEW_WIRE_AGREES: (r: PromotionReview) => PromoteReviewWire = (r) => r;
 
-const PROVIDER = 'authhero';
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
 const staff = platformActorId.parse(ulid());
 const SLUG = 'acme/hr';
 

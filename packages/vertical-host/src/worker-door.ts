@@ -54,6 +54,12 @@
  * when the worker names `attachments`, the door serves and removes a file itself at
  * `/api/attachments/:attachmentId`, streamed and seekable, as the signed-in person.
  *
+ * A scope store is reached the way K-64 says, never from inside an operation (#3378). `storeCall(c,
+ * …)` is the common case of check, mint, call, record: the vertical's own operation checks the key
+ * and mints a one-use proof (`ctx.storeProof`), the door makes the call through the host's store door
+ * on the routed scope as the same caller, which spends the proof, and the call is the store-call line
+ * on the request (#2245). What the vertical records about the answer is a second operation of its own.
+ *
  * A vertical may take its people from another app of the tenant, its MASTER (#3161,
  * docs/rfc/dependent-people.md): it names `people`, and a person signed in here is let in as the
  * master says, through the person contract's door (`admitPerson`), never through the owner seat,
@@ -69,6 +75,7 @@ import {
   PEER_CLIENT_OPERATION,
   entityRef,
   errorCodeOf,
+  isStoreProofShape,
   peerClientAnswer,
   principalId,
   scopeId,
@@ -153,7 +160,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -495,6 +502,25 @@ type DoorHooks<E> = Required<
   >
 >;
 
+/**
+ * What {@link WorkerDoor.storeCall} makes: the operation that mints, and the store call it mints for.
+ * Every field is the route's own choice, written in route code. Never take `mint`, `binding` or
+ * `operation` from the request: which store operation a route makes is the app's decision, and the
+ * key the mint checks is what limits who may make it.
+ */
+export interface DoorStoreCall {
+  /** The vertical's own operation that calls `ctx.storeProof(binding, operation)` and returns the proof. */
+  mint: string;
+  /** Its input. */
+  mintInput?: unknown;
+  /** The store's binding, as `runtimeNeeds.scopeStores[].binding` declares it. */
+  binding: string;
+  /** The store operation. */
+  operation: string;
+  /** The store operation's input. */
+  input?: unknown;
+}
+
 export interface WorkerDoor<E extends object> {
   /**
    * `/api/auth/*` (the login round-trip), `/api/me`, `/api/claim-owner`, `/api/member-invites*` when
@@ -509,6 +535,24 @@ export interface WorkerDoor<E extends object> {
    * so a route never names whose files it reads. 401 for nobody. Serve one with `serveAttachment`.
    */
   attachments(c: Context<{ Bindings: E }>): Promise<ScopeAttachments>;
+  /**
+   * One scope-store call as the signed-in caller, K-64's check, mint, call, record for the common
+   * case (#3378). `mint` is the vertical's own operation, run on the caller's stub, that calls
+   * `ctx.storeProof(binding, operation)` and returns the proof: it checks the key the vertical
+   * declared for the store operation and records a proof in its committed transaction. The door then
+   * opens the host's store door (`getScopeStore`) on the routed scope as the same caller, which spends
+   * the proof before the store is reached, and answers what the store answered. The call is the
+   * store-call line on this request (#2245); what the vertical records about the answer is a second
+   * operation of its own. The routed scope only: a child's store is its parent's to reach. 401 for
+   * nobody; a mint that answers anything but a proof for this binding and operation is refused before
+   * the door. That check only catches a mis-wired mint early: the store door is the authority, and it
+   * spends the proof once, for this binding, operation, principal and scope, or refuses.
+   *
+   * The mint and the call are made as the same resolved principal, on the same routed scope. Neither
+   * the proof nor the mint's input is answered or logged: the answer is the store's, and the line
+   * carries the store call's binding, operation and outcome alone.
+   */
+  storeCall(c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown>;
   /**
    * The declared settings for one scope: delivered value, then binding, then default. Read them
    * here and never off `env`: a default rides as a binding every install of a script shares.
@@ -813,6 +857,26 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const who = principalId.parse(principal);
     return { node, subject, principal: who, scope: await scopeFor(c.env, node, who, subject, options) };
   };
+  /** K-64's common store call as the caller, once they have arrived as `scope` has them arrive (#3378). */
+  const storeCallOf = async (c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown> => {
+    // One resolution: the mint and the call are made as this principal, on this scope.
+    const { node, subject, principal, scope } = await signedIn(c);
+    await arrive(c.env, node, principal, subject, scope);
+    // Check and mint: the vertical's operation, in a transaction of its own that commits first.
+    const minted = (await scope.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
+    if (!minted || !isStoreProofShape(minted.proof) || minted.binding !== call.binding || minted.operation !== call.operation) {
+      throw substratError(
+        'internal',
+        `'${call.mint}' did not answer a store proof for '${call.operation}' on ${call.binding}: a mint operation returns what ctx.storeProof('${call.binding}', '${call.operation}') returned`,
+      );
+    }
+    // Call: the host's store door, on the routed scope, as the same caller. It is the authority: it
+    // spends the proof once, or refuses. The proof is handed to it and to nothing else.
+    const host = deps.hostFor(c.env);
+    if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
+    const store = await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding);
+    return store.invoke(call.operation, call.input, minted.proof);
+  };
   /** The caller's files, once they have arrived as `scope` has them arrive (#3139). */
   const attachmentsOf = async (c: Context<{ Bindings: E }>): Promise<ScopeAttachments> => {
     const { node, subject, principal, scope } = await signedIn(c);
@@ -1082,6 +1146,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     },
 
     attachments: attachmentsOf,
+
+    storeCall: storeCallOf,
 
     async caller(c) {
       const { node, subject, principal } = await callerOf(c.env, c.req.raw);

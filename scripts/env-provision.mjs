@@ -136,7 +136,7 @@ const PLACEHOLDER_BODY = ': not deployed yet';
 
 /**
  * The two tokens the bootstrap token mints, by permission-group NAME (resolved against the
- * account's own list, so a renamed group fails loudly here rather than minting a weaker token).
+ * account's own list, so an unavailable group fails loudly before a token can be minted).
  * `zones: 'all'` covers every zone in the account; `zones: 'saas'` only the SaaS zone.
  */
 const TOKENS = [
@@ -476,6 +476,20 @@ function resourcesOf() {
 
 // ── steps ────────────────────────────────────────────────────────────────────
 
+// Cloudflare's token catalogs have used both names for the same permissions.
+const PERMISSION_GROUP_ALIASES = new Map([
+  ['Cloudflare Pages Write', 'Pages Write'],
+  ['Containers Read', 'Workers Containers Read'],
+  ['Containers Write', 'Workers Containers Write'],
+]);
+
+function findPermissionGroup(groups, name, scope) {
+  const find = (label) =>
+    groups.find((group) => group.name.toLowerCase() === label.toLowerCase() && group.scopes.includes(scope));
+  const alias = PERMISSION_GROUP_ALIASES.get(name);
+  return find(name) ?? (alias ? find(alias) : undefined);
+}
+
 /** Which tokens endpoint the bootstrap token lives under: account-owned or user-owned. */
 async function tokenBase(token, account) {
   try {
@@ -520,7 +534,7 @@ async function untilVerifies(base, value, id) {
 async function ensureToken(ctx, spec) {
   const { bootstrap, base, account, groups, tokens } = ctx;
   const resolve = (name, scope) => {
-    const g = groups.find((x) => x.name.toLowerCase() === name.toLowerCase() && x.scopes.includes(scope));
+    const g = findPermissionGroup(groups, name, scope);
     if (g) return { id: g.id };
     const word = name.split(' ')[0].toLowerCase();
     const near = groups.filter((x) => x.name.toLowerCase().includes(word)).map((x) => x.name);
@@ -642,7 +656,7 @@ async function withProbeToken(ctx, needs, fn) {
   const pick = (scope, names) =>
     names
       .map((n) => {
-        const g = groups.find((x) => x.name.toLowerCase() === n.toLowerCase() && x.scopes.includes(scopeOf[scope]));
+        const g = findPermissionGroup(groups, n, scopeOf[scope]);
         if (!g) unreadable.add(n);
         return g && { id: g.id };
       })
@@ -804,7 +818,8 @@ async function main() {
   section('Bootstrap token');
   const base = await tokenBase(bootstrap, account);
   ok(`verifies (${base.startsWith('/user') ? 'user-owned' : 'account-owned'})`);
-  const groups = await cfAll(bootstrap, `${base}/permission_groups`);
+  // Both token endpoints return the whole permission catalog in one response.
+  const groups = (await cf(bootstrap, 'GET', `${base}/permission_groups`)).result ?? [];
   const tokens = await cfAll(bootstrap, base);
   const ctx = { bootstrap, base, account, groups, tokens };
   // The check mints (and deletes) a short-lived read-only token, so a dry run, which changes

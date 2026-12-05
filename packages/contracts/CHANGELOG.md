@@ -1,5 +1,18 @@
 # @substrat-run/contracts
 
+## 0.234.0
+
+### Minor Changes
+
+- 0cd0ce5: `checkRunExternalId` and `parseCheckRunExternalId`: a platform check run's `external_id` (`<buildId>:<stage>`), written and read back by one pair.
+- dbb0db4: `connectorCallFailureOf` reads a connector's caught error as the drain does (status, who refused, code), and a failed call answer may carry the permission key a platform refusal names, which `ConnectorCallFailed` keeps for the attribution.
+- 6330a09: The reconcile parity read splits the batched pass's receipts by why it wrote them (K-69, #3540). Each version row of `GET /verticals/:slug/reconcile-parity` carries `passReceiptKinds`: the installs whose pass receipt was a first receipt, a follow-up, behind on a receipt, or unjudged, each judged from the admin-log row before it on the install, with at most 200 such reads a reading. For the app left to the wake, only `behind` is work the wake owns. The kernel exports `SWITCH_ACTIONS`.
+- fe47c84: A trace can carry the broker's delivery events from the lake as an optional source (`sources.deliveries`), off unless the control plane passes `traceDeliveries: 'lake'`.
+
+### Patch Changes
+
+- cf6b19a: `judgeEgress` judges a call's host as its canonical name, so a trailing dot no longer gets a host past the platform deny list.
+
 ## 0.233.0
 
 ### Minor Changes
@@ -6722,7 +6735,7 @@ pull`, with one heuristic sweeping _both_ halves. Driving this surfaced a real g
 
 - 17eec41: Platform intent handlers for the manager-vertical capability (#412): `provision-tenant`
   and `set-entitlements`. A manager vertical (a console whose job is to add tenants — the
-  AuthHero console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
+  an issuer console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
   executes both kinds with `HostAdmin` authority. `provision-tenant` creates a NEW customer
   tenant, grants its entitlements, and materializes its first scope running the PAYLOAD's
   vertical exactly as a first install would (serving-deployment resolution, per-tenant store

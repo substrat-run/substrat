@@ -1,5 +1,23 @@
 # @substrat-run/vertical-host
 
+## 0.241.0
+
+### Minor Changes
+
+- de4e1b6: `workerDoor` gains `storeCall(c, { mint, mintInput, binding, operation, input })`, K-64's store call for the common case (#3378): it runs the vertical's own mint operation (which calls `ctx.storeProof`) as the signed-in caller, then the host's store door on the routed scope as the same caller, which spends the proof, and answers what the store answered. A mint that answers anything but a proof for that binding and operation is refused before the store is reached.
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.240.0
 
 ### Patch Changes

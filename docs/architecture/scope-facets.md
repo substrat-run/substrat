@@ -226,14 +226,29 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
-  Not carried, and waiting on an owner decision: scope work (its meter) and the control plane's
-  reads. In a supervised scope both stay off, the path every environment takes by default today.
+  Not carried, and waiting on an owner decision: scope work (its meter) and the scope's own reads
+  of the control plane (the directory a permission check reads over RPC when the control plane is
+  the scope's permission source). In a supervised scope both stay off, the path every environment
+  takes by default today. These are calls out of the scope; the control plane's calls into it are
+  the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
   real delivery broker and a real scope sweeper, with the control plane's answer to the kick given
-  by the suite. The control plane's own calls into a supervised scope, and scope work, are still to
-  be run against one in a suite of their own.
+  by the suite. The control plane's own calls run against a supervised scope in Todo's suite
+  (`demos/todo/test/workerd/supervised.test.ts`), through the generated app's `/internal/*` door
+  with the platform secret, as the control plane makes them: the export, a query, a record's
+  history, the applied migrations, the database size (the facet's, never the supervisor's), the
+  object id, the role state a promote judges, and the scope's journals answer from the facet; a
+  snapshot and an export restored into a fresh scope each land in a facet of their own and leave
+  the source as it was; and a delete reaps the facet, after which the scope answers as one never
+  provisioned here, and the supervisor keeps its marker table (its pinned tenant included) and no
+  alarm. A rewind's claim on the scope, held on the switch-holds object (in this script a
+  supervisor too), is released by the delete, which swallows a failure to release it, so the suite
+  reads the claims back. Not run: a point-in-time rewind and the bookmarks taken before a migration, which
+  are the facet's storage and which local workerd refuses; the paged copy and its capture, the
+  kept-copy and carried-copy verbs, and a subject's erasure. Scope work is still to be run against
+  a supervised scope.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)
@@ -307,10 +322,21 @@ handoff, the alarm that delivers it, a failed attempt's retry and the ack each s
 and a reset of the whole object; every request outside the pins is refused before it reaches a scope or
 the control plane; and both fences.
 
+**The packaged module.** What a supervised broker's facet would be loaded from is built by the CLI:
+`bundleBrokerFacet` in `@substrat-run/cli` bundles `definePlatformDeliveryBrokerFacet()` from the
+adapter-cloudflare and kernel the vertical pins, never the CLI's own, into one ES module exporting
+`BrokerFacet` and importing only `cloudflare:*` and node's builtins. The platform's broker reads no
+module of the app, so nothing of the vertical is rendered into it. A script hands that text to the
+supervisor as the `SUBSTRAT_BROKER_FACET` var, and `brokerFacetCodeFrom` in the adapter reads it as the
+supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
+(`vitest.broker-facet.config.ts`) loads its broker from that module, bundled from Todo's packages: a
+handoff, delivered by the alarm, and what the broker holds kept across a facet reload. Nothing calls
+the bundler in a push or a local run.
+
 Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and
 the delivery events') and the relay (#3469). Each is a binding the broker reads from its env, and a
 facet's env holds none, so the broker opens without them, as one in a script that binds none does
 today: its counts and delivery events are kept in the facet, bounded, and shipped nowhere. Carrying
 them is the supervisor writing on the facet's behalf, and waits on a decision, as scope work does
-(§7). Also not built: packaging the broker facet into an upload, the uploader supplying the supervisor,
-and the switch that would do either.
+(§7). Also not built: an upload or `substrat serve` carrying the packaged facet, the uploader
+supplying the supervisor, and the switch that would do either.

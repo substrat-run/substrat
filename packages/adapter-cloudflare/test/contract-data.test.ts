@@ -649,7 +649,7 @@ describe('scope-local entitlements — a CP-less hosted vertical (#304)', () => 
  */
 describe('identity-link projection — logins resolve scope-locally (#406)', () => {
   const staff = platformActorId.parse(ulid());
-  const PROVIDER = 'oidc:authhero-test';
+  const PROVIDER = 'oidc:example-test';
 
   describe('CP-full: link/unlink fan out into the tenant’s scopes', () => {
     let host: CloudflareScopeHost;
