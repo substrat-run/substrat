@@ -736,24 +736,27 @@ jobs:
             echo "── ${part}"
             pnpm --filter "${part%%#*}" run "${part#*#}"
           done
-      # The keys of every unit this shard just passed, handed to the `test` job, which adds them to
-      # the list. Only when the whole shard passed: one `pnpm -r` does not say which of its
-      # packages failed. A lost upload costs a re-run next time, never a wrong pass, so it cannot
-      # fail the shard.
-      - name: record what passed
-        if: success() && steps.scope.outputs.keys != ''
+      # The keys of every unit this shard tested, handed to the `test` job with the shard's outcome.
+      # A green shard's keys join the list. Any other outcome strikes them from it, so a unit that
+      # fails (the nightly run's, say, whose earlier pass is still listed) is not skipped by a later
+      # run until it passes again. Struck by the shard, not the unit: one `pnpm -r` does not say
+      # which of its packages failed, and a key struck needlessly costs one re-run. A lost upload
+      # costs the same and never a wrong pass, so it cannot fail the shard.
+      - name: record the outcome
+        if: always() && steps.scope.outputs.keys != ''
         env:
           KEYS: ${{ steps.scope.outputs.keys }}
           SHARD: ${{ matrix.shard }}
+          OUTCOME: ${{ job.status == 'success' && 'passed' || 'failed' }}
         run: |
-          mkdir -p "$RUNNER_TEMP/passed-now"
-          for key in $KEYS; do echo "$key $(date -u +%F)"; done > "$RUNNER_TEMP/passed-now/shard-$SHARD.txt"
-      - if: success() && steps.scope.outputs.keys != ''
+          mkdir -p "$RUNNER_TEMP/outcome"
+          for key in $KEYS; do echo "$key $(date -u +%F)"; done > "$RUNNER_TEMP/outcome/$OUTCOME-$SHARD.txt"
+      - if: always() && steps.scope.outputs.keys != ''
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: test-passed-${{ matrix.shard }}
-          path: ${{ runner.temp }}/passed-now/shard-${{ matrix.shard }}.txt
+          name: test-outcome-${{ matrix.shard }}
+          path: ${{ runner.temp }}/outcome/
           retention-days: 1
 
   # The CLI on Windows. `@substrat-run/cli` is the one package that runs on a builder's own
@@ -930,12 +933,14 @@ jobs:
     timeout-minutes: 5
     steps:
       # The list of keys that passed (tools/ci-scope.mjs, "Passed units"): the newest one in scope,
-      # plus what each green shard recorded in this run, an entry older than 14 days dropped
-      # (PASS_DAYS in tools/ci-scope.mjs, which judges the same age when a shard reads the list). Saved
+      # plus what each green shard recorded in this run, less every key a shard that did not pass
+      # tested, an entry older than 14 days dropped (PASS_DAYS in tools/ci-scope.mjs, which judges
+      # the same age when a shard reads the list). Restored here, at the run's end, so what another
+      # run saved meanwhile (a nightly run's strike, say) is merged rather than overwritten. Saved
       # under this run's own key, so the next run's shards restore it; GitHub's cache scopes mean a
       # push to main only ever reads what main saved, and a PR what it or main saved. Whatever the
-      # verdict below: a shard that recorded keys passed all of them. None of this can fail the
-      # verdict; a lost list costs a re-run, never a wrong pass.
+      # verdict below. None of this can fail the verdict; a lost list costs a re-run, never a
+      # wrong pass.
       - uses: actions/cache/restore@v6
         continue-on-error: true
         with:
@@ -945,22 +950,27 @@ jobs:
       - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
-          pattern: test-passed-*
-          path: ${{ runner.temp }}/passed-now
+          pattern: test-outcome-*
+          path: ${{ runner.temp }}/outcome
           merge-multiple: true
       - id: passed
         continue-on-error: true
         run: |
+          shopt -s nullglob
           list="$RUNNER_TEMP/test-passed/passed.txt"
           mkdir -p "$(dirname "$list")"
           touch "$list"
-          new=$(cat "$RUNNER_TEMP"/passed-now/*.txt 2>/dev/null | wc -l)
-          echo "passed: $new unit(s) recorded by this run's shards"
-          [ "$new" -gt 0 ] || exit 0
+          passed=("$RUNNER_TEMP"/outcome/passed-*.txt)
+          failed=("$RUNNER_TEMP"/outcome/failed-*.txt)
+          echo "passed: ${#passed[@]} shard(s) passed, ${#failed[@]} did not; their keys join or leave the list"
+          [ $(( ${#passed[@]} + ${#failed[@]} )) -gt 0 ] || exit 0
           cutoff=$(date -u -d '14 days ago' +%F)
-          cat "$list" "$RUNNER_TEMP"/passed-now/*.txt \
-            | awk -v cutoff="$cutoff" 'NF == 2 && $2 >= cutoff { if (!($1 in d) || $2 > d[$1]) d[$1] = $2 } END { for (k in d) print k, d[k] }' \
-            | sort > "$list.next"
+          # The failed files first, so every struck key is known before a line is kept.
+          awk -v cutoff="$cutoff" '
+            FILENAME ~ /\/failed-[0-9]+\.txt$/ { struck[$1] = 1; next }
+            NF == 2 && $2 >= cutoff { if (!($1 in d) || $2 > d[$1]) d[$1] = $2 }
+            END { for (k in d) if (!(k in struck)) print k, d[k] }
+          ' "${failed[@]}" "$list" "${passed[@]}" | sort > "$list.next"
           mv "$list.next" "$list"
           echo "passed: $(wc -l < "$list") key(s) in the list"
           echo "save=true" >> "$GITHUB_OUTPUT"

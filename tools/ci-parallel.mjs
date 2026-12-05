@@ -72,7 +72,8 @@ async function main(argv) {
   const jobs = at === -1 ? availableParallelism() : Number(argv[at + 1]);
   if (!Number.isInteger(jobs) || jobs < 1) {
     console.error('ci-parallel: --jobs takes a positive integer');
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
@@ -80,7 +81,8 @@ async function main(argv) {
   if (commands.length === 0) {
     // An empty list is a broken heredoc, not a pass.
     console.error('ci-parallel: no commands on stdin');
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   console.log(`ci-parallel: ${commands.length} commands, ${jobs} at a time`);
   const started = Date.now();
@@ -99,7 +101,9 @@ async function main(argv) {
     console.log(`\n── ${verdict(r)}: ${r.command}\n${r.output}`);
     console.log(`::error title=ci-parallel::${r.command} failed (exit ${r.code})`);
   }
-  process.exit(failed.length === 0 ? 0 : 1);
+  // Not process.exit(): on a pipe, stdout writes can still be queued, and exiting drops them,
+  // which would be the failures' output. Node exits on its own once they are written.
+  process.exitCode = failed.length === 0 ? 0 : 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.slice(2));
