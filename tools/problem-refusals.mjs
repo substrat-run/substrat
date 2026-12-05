@@ -199,9 +199,9 @@ export const ALLOWED = [
   {
     area: 'dev-issuer',
     path: 'packages/dev-issuer/src/issuer.ts',
-    sites: 3,
+    sites: 4,
     kind: 'protocol',
-    reason: '`/authorize`: a page for the person signing in — RFC 6749 §4.1.2.1 forbids redirecting a bad `redirect_uri` — and the persona picker',
+    reason: '`/authorize`: a page for the person signing in — RFC 6749 §4.1.2.1 forbids redirecting a bad `redirect_uri` — and the persona picker; `/register`: the client registration error body RFC 7591 §3.2.2 defines',
   },
   {
     area: 'vertical-host',
