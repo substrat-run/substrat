@@ -15,8 +15,9 @@
 // at all, the root importer, a line it does not recognise — falls back to everything
 // and says why. A gate that skips work must never guess.
 //
-// A push to main always runs everything, so if the graph ever lies the merge goes red
-// there instead of a PR going green forever.
+// A push to main selects everything, less each unit that already passed with identical
+// inputs ("Passed units" below), and the nightly run tests every unit with no exception, so
+// if the graph ever lies main goes red within a day instead of a PR going green forever.
 //
 //   node tools/ci-scope.mjs                   # the whole selection (checks job)
 //   node tools/ci-scope.mjs --shard 2 --of 3  # one test shard's slice of it
@@ -27,7 +28,9 @@
 // the run agrees on it no matter when it fetched. Outputs go to $GITHUB_OUTPUT when set.
 
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // ── Changed files ───────────────────────────────────────────────────────────
@@ -506,6 +509,70 @@ export function readersOf(files) {
   return [...new Set(READS.filter((r) => files.some((f) => r.paths.test(f))).map((r) => r.reader))].sort();
 }
 
+// ── Passed units ────────────────────────────────────────────────────────────
+//
+// A unit whose every input is byte for byte one that already passed is not run again. Its key
+// is a hash of all of them, read from the git tree, so it is the same key whichever run asks:
+//   - the trees of its package and of everything a shard builds for it (`buildNames`: nested
+//     apps, BUILD_READS), with all their workspace dependencies, declared in any group;
+//   - every file a READS entry says its package reads off disk;
+//   - every tracked file outside the packages that `classify` would widen on (tools/, scripts/,
+//     the workflows, the lockfile, the root configs, plugin/): a change to any of them is a new
+//     key for every unit, just as it runs everything in a PR;
+//   - the runtime (platform, architecture, node version) and KEY_VERSION.
+// It is therefore blind to exactly what the selection above is blind to: an edge no package.json
+// declares and READS does not list. The scheduled run, which never skips, is the net under both.
+//
+// Where a key comes from is the workflow's business: a list of keys that passed, restored from
+// GitHub's cache, whose scopes mean a run trusts only what passed on its own ref or its base.
+
+/** Bump to retire every recorded pass at once, as after a change to what a key covers. */
+export const KEY_VERSION = 1;
+
+/**
+ * The key of each unit (`unitsOf`'s `name`s), from data already read: `members` as
+ * `[{ name, dir, deps: [workspace name] }]`, `trees` mapping a member's dir to its git tree id,
+ * `files` mapping every tracked path to its blob id, and `runtime` naming what runs the tests.
+ */
+export function unitKeys(unitNames, { members, trees, files, runtime }) {
+  const byName = new Map(members.map((m) => [m.name, m]));
+  const global = [...files].filter(([path]) => !MEMBERS.test(path) && !INERT.test(path)).sort(([a], [b]) => (a < b ? -1 : 1));
+  const globalDigest = createHash('sha256').update(JSON.stringify(global)).digest('hex');
+  const keys = new Map();
+  for (const unit of unitNames) {
+    const { name } = parseUnit(unit);
+    const seen = new Set();
+    const queue = buildNames([name], members);
+    while (queue.length > 0) {
+      const next = queue.pop();
+      if (seen.has(next)) continue;
+      seen.add(next);
+      for (const dep of byName.get(next)?.deps ?? []) if (byName.has(dep)) queue.push(dep);
+    }
+    const dirs = [...seen].map((n) => byName.get(n)?.dir).filter(Boolean).sort();
+    const missing = dirs.filter((d) => !trees.has(d));
+    if (missing.length > 0) throw new Error(`no git tree for ${missing.join(', ')}: is it tracked?`);
+    const read = READS.filter((r) => r.reader === name)
+      .flatMap((r) => [...files].filter(([path]) => r.paths.test(path)))
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    const material = [KEY_VERSION, runtime, unit, globalDigest, dirs.map((d) => [d, trees.get(d)]), read];
+    keys.set(unit, createHash('sha256').update(JSON.stringify(material)).digest('hex'));
+  }
+  return keys;
+}
+
+/** Whether a run may skip what passed before: never the release PR or a scheduled run. */
+export function mayReusePasses(event, head) {
+  if (event === 'push') return true;
+  return event === 'pull_request' && !(head !== undefined && RELEASE_BRANCH.test(head));
+}
+
+/** The keys in a passed-list file (`<key> <date>` per line); none when it does not exist. */
+export function readPassed(path) {
+  if (path === undefined || !existsSync(path)) return new Set();
+  return new Set(readFileSync(path, 'utf8').split('\n').map((l) => l.split(' ')[0]).filter((k) => /^[0-9a-f]{64}$/.test(k)));
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
@@ -533,6 +600,24 @@ function workspace(filters) {
     .filter((p) => p.path !== root)
     .map((p) => ({ name: p.name, dir: p.path.slice(root.length + 1) }))
     .sort((a, b) => a.dir.localeCompare(b.dir));
+}
+
+/** What `unitKeys` reads, from HEAD's tree and each member's package.json. */
+function gitInputs(all) {
+  const files = new Map();
+  const trees = new Map();
+  for (const entry of splitNames(git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD'))) {
+    const tab = entry.indexOf('\t');
+    const [, type, id] = entry.slice(0, tab).split(' ');
+    (type === 'tree' ? trees : files).set(entry.slice(tab + 1), id);
+  }
+  const names = new Set(all.map((p) => p.name));
+  const members = all.map((p) => {
+    const manifest = JSON.parse(readFileSync(join(p.dir, 'package.json'), 'utf8'));
+    const declared = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((g) => Object.keys(manifest[g] ?? {}));
+    return { ...p, deps: [...new Set(declared)].filter((n) => names.has(n)) };
+  });
+  return { members, trees, files, runtime: `${process.platform}-${process.arch}-node${process.version}` };
 }
 
 // The changesets "Version packages" PR is the last gate before `pnpm publish -r`, and its
@@ -629,8 +714,24 @@ function main(argv) {
     const shards = assignShards(selection, of);
     if (!(index >= 0 && index < of)) throw new Error(`--shard ${shardArg} is outside 1..${of}`);
     for (const [i, names] of shards.entries()) console.log(`shard ${i + 1}/${of}: ${names.length} package(s)${i === index ? ' ← this job' : ''}`);
-    const mine = shards[index];
+    let mine = shards[index];
     for (const name of mine) console.log(`  ${name}`);
+    // `--passed <file>`: the keys that passed before (see "Passed units"). A unit holding one
+    // is not tested again; the keys of the rest are handed on, for the workflow to record.
+    const passedFile = arg('--passed');
+    if (passedFile !== undefined) {
+      const keys = unitKeys(mine, gitInputs(all));
+      const reuse = mayReusePasses(event, process.env.GITHUB_HEAD_REF || undefined);
+      const passed = reuse ? readPassed(passedFile) : new Set();
+      const skipped = mine.filter((unit) => passed.has(keys.get(unit)));
+      if (!reuse) console.log(`passed: a ${event} on ${process.env.GITHUB_HEAD_REF || 'this ref'} tests every unit again`);
+      else console.log(`passed: ${skipped.length} of ${mine.length} unit(s) passed before with these exact inputs, not run again`);
+      for (const unit of skipped) console.log(`  ${unit}  ${keys.get(unit).slice(0, 12)}`);
+      mine = mine.filter((unit) => !passed.has(keys.get(unit)));
+      outputs.keys = mine.map((unit) => keys.get(unit)).join(' ');
+      // The shard's build follows what is left to test, not the whole workspace.
+      if (skipped.length > 0) outputs.mode = 'scoped';
+    }
     const units = mine.map(parseUnit);
     const names = [...new Set(units.map((u) => u.name))];
     outputs.count = String(mine.length);
