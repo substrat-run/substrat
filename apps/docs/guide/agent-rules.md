@@ -29,14 +29,14 @@ Three layers. You only own the third.
    cross-tenant API), permissions (roles, grants, and a proof path for every decision),
    events + audit (every mutation emits a kernel-stamped event you cannot mislabel),
    migrations (journaled per module, applied lazily per scope).
-2. **Engines — compose or feed.** Headless, own invariants that cannot be violated
+2. **Published modules — compose or feed.** Headless, own invariants that cannot be violated
    (state machines that can't skip states, append-only entries). You either **compose**
-   an engine (import it; its in-scope functions run in *your* transaction) or **feed** it
-   (emit a fat event; it consumes — no import). Engines never import each other. Read an
-   engine's real surface from `node_modules/@substrat-run/engine-*/dist/index.d.ts` —
+   a published module (import it; its in-scope functions run in *your* transaction) or **feed** it
+   (emit a fat event; it consumes — no import). Published modules never import each other. Read a
+   published module's real surface from `node_modules/@substrat-run/engine-*/dist/index.d.ts` —
    never guess at it.
-3. **Your vertical — everything a user touches.** Vocabulary, price list, extra fields,
-   roles, screens. If your core noun isn't something an engine already owns, this is most
+3. **Your app — everything a user touches.** Vocabulary, price list, extra fields,
+   roles, screens. If your core noun isn't something a published module already owns, this is most
    of the app — a normal, supported outcome.
 
 ## Project layout
@@ -71,8 +71,8 @@ carries, compile-checked there — and both `server.ts` and the worker mount tha
 one derivation, so a route is live on both the moment it is declared. A route
 added to only one entrypoint is a surface that works in dev and 404s in production
 (or the reverse), which nothing catches until you deploy: the scenario tests call
-operations directly and never boot either host. A composed engine's operations
-carry no `http` of their own (an engine does not own a URL shape), so the vertical
+operations directly and never boot either host. A composed published module's operations
+carry no `http` of their own (a published module does not own a URL shape), so the app
 binds them with `defineEngineRoutes` beside its own declarations. What an
 entrypoint may still own is only what is genuinely its own — building a host,
 resolving a caller, and its own auth-shaped routes (`/api/auth/*` and `/api/me`
@@ -96,7 +96,7 @@ identity directory, and the owner seat the first person takes. Every route gets 
 first time a person reaches the scope, the door runs your join if you declare one
 (`substrat.entry.join`, an operation taking `{ displayName }`), then gives them every shape your
 `permissions` declare `bootstrap` with `holder: 'self'`, once. That is what the seed does
-locally, so a vertical with a join operation declares it there, or a hosted person is never
+locally, so an app with a join operation declares it there, or a hosted person is never
 joined. Anything else you decide about your people, such as member invites by address
 (`invites`: the roles, and your own operations to send and cancel one), goes in a module
 exporting `DOOR`, named by `substrat.entry.door`. A route an operation cannot express goes in
@@ -107,13 +107,13 @@ the API from 8891 or `ISSUER_PORT` to move the issuer from 8879.
 
 **A UI ships as declared assets.** If `app/` exists, `substrat.runtimeNeeds.assets` must
 point at its build output and `runtimeNeeds.build` must produce it — otherwise the deployed
-vertical serves the API and 404s on `/`, with every local gate green. Declare it in the same
+app serves the API and 404s on `/`, with every local gate green. Declare it in the same
 change that creates `app/`, not at deploy time. (`substrat push` refuses an undeclared UI,
 but by then you are already deploying.)
 
 Among the hooks `door.platform` passes, **`onConfigure` is the one you must not drop.** It is
 how per-instance settings reach the running app: the dashboard's Settings → Env
-and Identity tabs POST to `/internal/configure`, and a vertical that supplies no
+and Identity tabs POST to `/internal/configure`, and an app that supplies no
 hook answers **501** to that call for its whole life — the setting is saved, the
 dashboard reports `delivered: false`, and the app never sees it. That includes the
 `substrat:auth` issuer choice, i.e. the difference between a working login and
@@ -127,7 +127,7 @@ which is what `substrat push` uploads; package.json carries no copy.
 
 ## Declare what exists, then implement it
 
-A vertical declares its **entities** and its **operations** in two typed modules, and
+An app declares its **entities** and its **operations** in two typed modules, and
 the compiler checks the joins between them. This is not documentation of the code —
 it is the code's other half, and the reason a whole class of mistake stops being
 something a reviewer has to catch.
@@ -264,9 +264,9 @@ consumers). Rules 1–5 and 12 are enforced mechanically by `boundary-lint`.
    only, never the envelope, so this helper is the one way to join an event to the push
    that wrote it. Neither helper checks a permission; you do, before you call it.
 4. **Another module's tables are private.** Never `SELECT` from `workorder_*` etc. — use
-   the engine's exported in-scope functions. This is the rule with no runtime equivalent:
-   the shortcut *works* and silently welds you to an engine's private schema forever. Need
-   extra data on an engine entity? Add **your own side table keyed by the engine's id** —
+   the published module's exported in-scope functions. This is the rule with no runtime equivalent:
+   the shortcut *works* and silently welds you to a published module's private schema forever. Need
+   extra data on a published module entity? Add **your own side table keyed by the published module's id** —
    never a column upstream.
 5. **Time comes from `ctx.now()`.** Module code has no other clock — `new Date()` and
    `Date.now()` are banned exactly like `node:*`. It is the same instant for the whole
@@ -277,7 +277,7 @@ consumers). Rules 1–5 and 12 are enforced mechanically by `boundary-lint`.
 6. **Every operation checks a permission first.** `assertAllowed(await ctx.check(PERM))`
    is the first line.
 7. **Every mutation emits a fat event** — a consumer must never need a cross-module read.
-8. **Never fork an engine.** Extend by composition. If you must fork, the engine drew its
+8. **Never fork a published module.** Extend by composition. If you must fork, the published module drew its
    line wrong — that's design feedback, not a coding problem.
 9. **IDs are `ulid()`. Money is strings** via `@substrat-run/contracts` helpers
    (`moneyOf`, `mulMoney`, `addDecimal`, `compareDecimal`) — never floats.
@@ -297,10 +297,10 @@ consumers). Rules 1–5 and 12 are enforced mechanically by `boundary-lint`.
     with `=`, `+`, `-` or `@` as a formula even when it is quoted, so a name someone typed
     reaches whoever opens the export as a working link. `csvTable` writes it as text.
 
-## Swallowing an engine error requires `ctx.atomic`
+## Swallowing an error from a published module requires `ctx.atomic`
 
-An engine call composed inside your transaction has no boundary of its own. A `catch` that
-handles the failure and carries on therefore leaves you holding the engine's partial
+A call into a published module, composed inside your transaction, has no boundary of its own. A `catch` that
+handles the failure and carries on therefore leaves you holding the published module's partial
 writes — the rows its invariants were protecting — and then commits them. Give the call a
 boundary instead:
 
@@ -316,8 +316,8 @@ try {
 A succeeded `ctx.atomic` is still provisional: if the operation later throws, its writes go
 too. Sub-transactions nest but must not interleave — starting two concurrently throws.
 
-The line is whether the failure still reaches the caller. A catch that **swallows** an
-engine error — one that does not rethrow — is what needs the boundary, and outside
+The line is whether the failure still reaches the caller. A catch that **swallows** a
+published module error — one that does not rethrow — is what needs the boundary, and outside
 `ctx.atomic` `boundary-lint` rejects it with **no** escape hatch. A catch that always
 rethrows (`catch (e) { log(e); throw e }`) needs nothing, and neither does `try`/`finally`
 with no `catch`: the operation still fails and the whole transaction rolls back, which is
@@ -330,7 +330,7 @@ buried in an `if` block is not that, because the catch runs on past it.
 ## Declare every link edge
 
 `entityRelations` in the manifest must declare every edge you traverse — both your own
-(`bike → customer`) and the ones an engine makes on your behalf (`workorder → bike`). The
+(`bike → customer`) and the ones a published module makes on your behalf (`workorder → bike`). The
 adapter **rejects** a `ctx.link` for an undeclared edge, so a missing one fails loudly.
 This is also what lets a portal permission-walk reach the owner.
 
@@ -362,7 +362,7 @@ reference is the [todo demo](https://github.com/substrat-run/substrat/tree/main/
 Use the platform model host: `createModelHost` from `@substrat-run/vertical-host/model`,
 called from a route of your own (`src/entry-routes.ts`) outside any operation. Set `"usesModels": true` under `substrat` in
 `package.json` so a push binds `env.AI`, and pass it as `aiBinding`. It runs on platform-held
-credentials, so **never add a provider key** to a vertical. Locally, `substrat dev` gives the
+credentials, so **never add a provider key** to an app. Locally, `substrat dev` gives the
 same declaration real Workers AI through your `substrat login`, so a local server passes
 `env: process.env` and needs no Cloudflare token either. Reference:
 <https://substrat.net/reference/vertical-host> (the `createModelHost` section).
@@ -382,12 +382,12 @@ platform's build re-emits both from the revision you push and refuses the push w
 missing or differs by a byte. Change the source, re-emit, commit both; never edit them by hand.
 
 `boundary-lint` exits non-zero if it *couldn't do its job* (no module code found, no
-engines resolvable) — a pass that checked nothing is worse than no linter. Never wave that
+published modules resolvable) — a pass that checked nothing is worse than no linter. Never wave that
 through; fix the setup until it can see your code.
 
 A green scenario test does **not** mean the app works: the test calls operations directly
-and never exercises `server.ts`, its routes, or the principal picker. Before calling a
-vertical done, boot the server and drive the real flow over HTTP as two personas — one who
+and never exercises `server.ts`, its routes, or the principal picker. Before calling an
+app done, boot the server and drive the real flow over HTTP as two personas — one who
 should succeed and one who should be denied — and confirm the denial arrives as a denial
 (not a generic error).
 
@@ -395,10 +395,10 @@ should succeed and one who should be denied — and confirm the denial arrives a
 declares a **port** — never a path or a query. So the pane opens each server's bare origin,
 and no entry can deep-link a page underneath it: reaching one is a navigation you perform
 once the preview is up, not something configuration expresses. Do that without being asked.
-The page worth opening first on a vertical that serves the Scalar API reference is
+The page worth opening first on an app that serves the Scalar API reference is
 **`/api/docs`** — every operation, rendered from the OpenAPI document the platform serves
 beside it at `/api/openapi.json` (derived from the same operations as the routes), on the
-vertical's own origin, so a try-it request carries the session cookie you already have and
+app's own origin, so a try-it request carries the session cookie you already have and
 a 403 in the playground is the permission system working rather than a broken page.
 
 The `tests` entry is the one whose bare origin shows nothing: the vitest dashboard serves

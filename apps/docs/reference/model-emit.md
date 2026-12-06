@@ -113,7 +113,7 @@ journal never changes an answer, which matters because history is the one thing 
 append-only journal may not rewrite.
 
 Only **schema** statements are replayed. Your `INSERT`s do not change your schema, and
-skipping them is what lets an app's journal be read on its own when it hands data to an
+skipping them is what lets an app's journal be read on its own when it hands data to a
 published module whose tables live in a different journal. Foreign keys stay off, so a `REFERENCES`
 pointing at another module's table is created rather than refused.
 

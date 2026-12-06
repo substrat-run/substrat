@@ -182,7 +182,7 @@ how you run every non-production environment now that [there is only a `prod`
 channel](/concepts/deploying#the-one-channel-prod). From here a builder can, for an app they own
 (private **or** listed — publishing widens who may *install*, not who may preview their own code):
 
-- **Create a preview** of any pushed version — a fork of prod, or an `--empty` clean room for a
+- **Create a preview** of any pushed version — a fork of prod, or an `--empty` clean room for an
   app with no prod scope yet. The [PR-preview CI](/guide/deploying#deploy-from-ci) creates and
   updates these automatically; the list mirrors what the [`substrat preview`](/reference/cli#preview)
   CLI shows.

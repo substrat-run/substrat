@@ -29,7 +29,7 @@ unverified. See [What's missing](#what-s-missing).
 
 ## What it consumes
 
-The [protocol module](/engines/protocol/model) emits `protocol.signatures-requested` when a
+The [protocol module](/engines/protocol/model) emits `protocol.signatures-requested` when an
 app freezes a document and sends it for signature. This connector only answers when the
 event's `method` is `scrive` — an app asking for BankID through another provider emits the
 same event, and this must not answer for it.

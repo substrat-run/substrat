@@ -30,7 +30,7 @@ facts.
 ## What it consumes
 
 **Nothing, and that is the design** — the same shape as
-[Fortnox](/connectors/fortnox), and for the same reason. Nobody inside a scope initiates this. A
+[Fortnox](/connectors/fortnox), and for the same reason. Nobody inside a scope initiates this. An
 app does not *ask* for next year's maintenance plan the way it asks for a signature; the plan
 changes in Planima — a surveyor walks a roof and moves an action from 2031 to 2027 — and the
 platform finds out by looking.

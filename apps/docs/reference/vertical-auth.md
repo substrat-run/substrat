@@ -173,7 +173,7 @@ somebody signed in here.
 
 `IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, and the OIDC session-signing secret.
 Credentials belong to the configured OIDC issuer. It is one of the app's own DO classes, so it stays
-[sandbox-clean](/concepts/deploying): the platform refuses cross-script bindings, not a
+[sandbox-clean](/concepts/deploying): the platform refuses cross-script bindings, not an
 app's own.
 
 Its `sub → principal` mapping is **provider-agnostic** and used under both OIDC providers:
@@ -325,7 +325,7 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   later version that removes such a shape, moves its holder, or drops one of its keys unretired is
   refused the same way while any install bound it, or has not reported yet (an install built on an
   `adapter-cloudflare` or `vertical-host` that predates the report counts every table-held bootstrap
-  shape of its version as bound, until the app pushes on current releases of both). A
+  shape of its version as bound, until the app pushes on current releases of both). An
   app supplies `nodeFor`, `callerOf` (who is asking, 401 for nobody) and the host verb.
   There is no admin gate, because the kernel's bound is the key on the record. An erasure of
   the record, or of its person, unbinds too.

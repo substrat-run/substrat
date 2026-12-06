@@ -26,7 +26,7 @@ clones the monorepo, so prefer the URL unless you have a reason not to.
 
 **`/substrat`** — the guided build flow. It works out which of three situations you are in
 and routes accordingly: an existing Substrat app (read its rules and playbook), an
-empty directory (scaffold one first, then the same), or an existing project that is not a
+empty directory (scaffold one first, then the same), or an existing project that is not an
 app (say so, rather than improvise — Substrat is not a library you add to an app).
 
 **A `SessionStart` hook** — silent in any project that is not a Substrat app, so it

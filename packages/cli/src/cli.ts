@@ -253,7 +253,7 @@ Usage:
                                                "substrat": { "permissions" }, import it,
                                                derive the registry, print it with the
                                                digest promotion compares. No login, no
-                                               network; non-zero exit on any failure, so a
+                                               network; non-zero exit on any failure, so an
                                                app's CI gates its surface with the CLI
                                                instead of the CLI's internals. --json prints
                                                the registry as data instead of prose

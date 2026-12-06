@@ -81,7 +81,7 @@ themselves live in `@substrat-run/contracts`.
 
 Each list operation answers with a `Page<T>` — `{ entries, nextCursor }` — and the function
 behind it is the `…Page` twin, not the array-returning fold above it. Both stay exported on
-purpose: `listResources(ctx, kind?)` and `listReservations(ctx, window)` are in-scope folds a
+purpose: `listResources(ctx, kind?)` and `listReservations(ctx, window)` are in-scope folds an
 app calls inside its own transaction, where the bound is the app's (a club has eight
 courts, not eight thousand). The unbounded read that paging was introduced against is the
 invocable *endpoint*, and that is what the twins back.

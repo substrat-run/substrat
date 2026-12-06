@@ -87,7 +87,7 @@ Every adapter suite takes the same `(adapterName, makeFixture)` pair, except
 which is not an adapter suite at all — a store driver runs it against its runner, and the
 package holds it on the trivial driver in its own `test/`; the one thing that varies is which
 checker the fixture is built with, and the table says which and why. Every
-suite above is one an *adapter* runs. One more, `entityCheckConformanceSuite`, holds a
+suite above is one an *adapter* runs. One more, `entityCheckConformanceSuite`, holds an
 **app or published module** to its declarations rather than an adapter to the contract, and has
 [its own section](#the-entity-check-kit) below. The complete adapter wiring — every suite,
 with the reason beside each — is

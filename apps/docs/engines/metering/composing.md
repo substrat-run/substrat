@@ -105,7 +105,7 @@ well under a megabyte a day — because the high-volume plane is elsewhere by de
 a scope's ledger ever does grow heavy, the **close horizon is the archival seam**:
 everything behind it is frozen and will never be re-aggregated, so platform tooling can
 export pre-horizon entries to object storage as an evidence pack and prune the hot
-rows, keeping the period lines as the summary of record. That is host-side tooling — an
+rows, keeping the period lines as the summary of record. That is host-side tooling — a
 module cannot reach the network — and does not exist yet; it is noted here so nobody
 solves the growth question by moving the ledger *out* of the scope, which would forfeit
 the transactionality the dedupe and horizon invariants stand on.

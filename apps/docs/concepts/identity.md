@@ -300,7 +300,7 @@ presents the issuer's token as `Authorization: Bearer` instead, and the app veri
 signature and issuer. What else it checks depends on whose issuer it is.
 
 - **One of your team's auth servers.** Every app on the team signs in there, and so can any client
-  that registers itself. So a token that verifies says who signed it, not which app it is for. A
+  that registers itself. So a token that verifies says who signed it, not which app it is for. An
   app bound to a team auth server accepts only its **own** tokens: its own `id_token` (`aud` is
   its client id), a token issued to its client (`azp` or `client_id` is its client id), or an access
   token for its own MCP endpoint (`aud` is `https://<host>/api/mcp`, whichever client requested it).

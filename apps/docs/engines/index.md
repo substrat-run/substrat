@@ -191,7 +191,7 @@ contract: a page that has nothing to say is a finding, not an omission.
 Two conventions worth knowing before you read:
 
 **Modules have no endpoints.** They expose *operations* (named handlers invoked through a
-scope stub, each doing its own permission check) and *in-scope functions* (plain exports a
+scope stub, each doing its own permission check) and *in-scope functions* (plain exports an
 app calls inside its own transaction, where the caller owns the check). Any HTTP surface
 is generated from the manifest's `api` field, never hand-written. The split between those two
 surfaces **is** the extension model, which is why every module has a page for it.

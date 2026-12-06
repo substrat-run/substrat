@@ -84,7 +84,7 @@ What the platform hands back differs by capability, and the difference is worth 
   binding instead of a relay: the uploader appends `{ type: 'ai', name: 'AI' }` to the script's
   bindings *after* the allowlist check has run on the declared set, so an app still cannot
   declare `ai` for itself — it can only be handed one. It takes **both** halves to appear: the
-  platform willing to bind at all (a fleet kill-switch), and *this version* having asked. A
+  platform willing to bind at all (a fleet kill-switch), and *this version* having asked. An
   app that never declared it gets no binding and falls back to whatever key its own env
   carries. The credential stays the platform's — the binding runs on the platform's own AI
   account, and nothing about it is in the bundle — but the honest bound is that an app

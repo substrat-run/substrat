@@ -81,7 +81,7 @@ moved, used to read a field that had become `null` and render it — now the rea
 the seam. Reads name their columns for the same reason: `SELECT *` would publish whatever
 the physical table happens to hold.
 
-Every operation is a thin binding of one of these — a permission check plus one call — so a
+Every operation is a thin binding of one of these — a permission check plus one call — so an
 app that wants to report time *and* touch its own tables in one transaction composes
 `reportTime` inside its own operation. The four reporting-side functions (`assignWorkOrder`,
 `startWorkOrder`, `reportTime`, `reportMaterial`) take exactly the input their operation

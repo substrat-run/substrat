@@ -103,7 +103,7 @@ See [Failures are data](/concepts/api-design#_5-failures-are-data).
 ## Published module seam (`seam.ts`)
 
 "Parse, don't trust" in the other direction (#771): a value crossing a published module's published
-surface is parsed on the way **out**, not merely typed. The failure that catches is a
+surface is parsed on the way **out**, not merely typed. The failure that catches is an
 app compiled against 0.3 of a published module and running against 0.4, whose row shape moved — the
 app reads a field that is now `null` and the first symptom is wrong data on a screen
 rather than a throw.
@@ -299,7 +299,7 @@ The registry shapes (#31): `vertical` / `Vertical` (slug, `source`, `ownerTenant
 declared `envSpec`, install spec — entitlements/grants/capabilities/surfaces),
 `verticalVersion` (digests + admission status — so *push is not live*), the channel
 records promotion moves a scope between, and `verticalOwnerPeriod` — one period of a slug's
-ownership (#2501), which is what bills a past period to the builder who owned it then. A
+ownership (#2501), which is what bills a past period to the builder who owned it then. An
 app record also carries the `connectors` its latest push declared, and
 `verticalTraceSampling` the owner's Workers trace rates (#3358), which `effectiveTraceSampling`
 never lets fall below the environment's default. This is what turns the scope's nullable

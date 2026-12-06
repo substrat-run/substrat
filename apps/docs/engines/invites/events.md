@@ -19,7 +19,7 @@ outlives the row it describes, so an address leaked here is leaked for as long a
 history is kept.
 
 `invites.accepted` carries `{ invitationId, orgId, roleKey, principal }`. The
-`principal` is who accepted — a ULID, so it names nobody outside the platform, and a
+`principal` is who accepted — a ULID, so it names nobody outside the platform, and an
 app creating its own record for that person needs it. Without it the event would
 describe an acceptance by no one, which is precisely what the first app to consume
 it discovered.

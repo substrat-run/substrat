@@ -289,7 +289,7 @@ Substrat's admin surface — provisioning scopes, suspending tenants, granting e
 runs **outside** the module system, and this is worth understanding because it's a good test
 of whether the isolation story is real.
 
-A super-admin, by definition, acts across every tenant. So: could you just build it as a
+A super-admin, by definition, acts across every tenant. So: could you just build it as an
 app, with the platform as its own tenant?
 
 **No — and not because it would be dangerous. Because it would be inert.** An app's code

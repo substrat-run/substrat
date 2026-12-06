@@ -84,7 +84,7 @@ pnpm add @substrat-run/adapter-cloudflare
   host uses the platform hop; merely supplying a control plane does not select a direct
   binding. Calls carry a signed envelope to an approved store release. Backup, restore,
   erasure, reap and metering also reach the stores. The `graph` driver is registered, but no
-  release of it is approved yet, so this is implemented infrastructure rather than a store a
+  release of it is approved yet, so this is implemented infrastructure rather than a store an
   app can deploy today.
   See [Scope stores](/concepts/scope-stores) for the lifecycle, dropped bindings and limits.
 - **The delivery broker** — one Durable Object per (tenant, app, environment) that takes a scope's

@@ -171,7 +171,7 @@ The choice is per-scope, fixed at provisioning, and invisible to module code —
 scope-host contract is identical either way. On the pure-SQLite adapter both shapes are
 one SQLite file per scope.
 
-`storageShape` is not the only store an app can hold. Orthogonal to shape A/B, a
+`storageShape` is not the only store an app can hold. Orthogonal to shape A/B, an
 app's manifest can declare stores the platform mints for it, one per *tenant*:
 
 - **`tenantStores`** — one platform-minted store per tenant. `kind` defaults to
