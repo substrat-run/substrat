@@ -76,7 +76,8 @@ Then the dashboard reads the registry, not the map:
 - `createApp` reads `entitlements`/`ownerGrants` **from the registry row**, and installs by the
   vertical's declared `provides`/`requires` (§4).
 - **First-party verticals** (Documents, Meridian, Manyfold) become seeded rows —
-  `ownerTenant: null, listed: true` — written by `ensureCatalog` from their manifests. The
+  `ownerTenant: null, listed: true` — read from `CATALOG` and merged into the registry's rows at
+  read, written to no directory (`catalogRows`, #1343 phase 2). The
   `CATALOG` map shrinks to a *first-party seed list*, never a visibility/install **gate**.
 
 This step alone is what removes the recurring miss: a pushed, promoted, published vertical
