@@ -24,6 +24,7 @@
     "lint:skills": "node tools/skill-paths.mjs",
     "lint:permissions": "tsx tools/permission-diff.mts",
     "lint:schedule-sweeper": "tsx tools/schedule-sweeper.mts",
+    "lint:cold-app-build": "tsx tools/cold-app-build.mts",
     "lint:migration-fence": "tsx tools/migration-fence.mts",
     "lint:migration-ledger": "tsx tools/migration-ledger.mts",
     "test:migration-ledger": "tsx --test tools/migration-ledger.test.mts",
