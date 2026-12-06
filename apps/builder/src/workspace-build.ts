@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 
 /**
  * The pnpm arguments a source build runs at the workspace root before the vertical's own build:
@@ -22,7 +21,5 @@ export function dependencyBuildArgs(workspaceRoot: string, dir: string): string[
   const rel = relative(workspaceRoot, dir).split(sep).join('/');
   if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`the vertical (${dir}) is outside the workspace (${workspaceRoot})`);
   const under = rel === '' ? './**' : `./${rel}/**`;
-  void under; // REPRO ONLY: the old filter, to show cold-app-build red on it
-  const name = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string }).name;
-  return ['--filter', `${name}^...`, '--if-present', 'run', 'build'];
+  return ['--filter', `{${under}}^...`, '--if-present', 'run', 'build'];
 }
