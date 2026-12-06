@@ -39,7 +39,7 @@ const source = `
       }
       if (path === '/forget') {
         // K-63 (#3624): the master erased Björn. His two logins, his seat and the platform's copy of
-        // his name in scope-a go; his login and name in scope-b, and Ada's in scope-a, stay. A second
+        // his name and address in scope-a go; his login and name in scope-b, and Ada's in scope-a, stay. A second
         // call removes nothing.
         const people = identityPeopleStore(env.IDENTITY.get(env.IDENTITY.idFromName('tenant-forget')));
         const bjorn = '01JZ0000000000000000BJ0RN0';
@@ -49,8 +49,8 @@ const source = `
         await people.saveLogin('scope-a', 'ada', copy('01JZ00000000000000000ADA00'));
         await people.saveLogin('scope-b', 'bjorn', copy(bjorn));
         await people.saveSeated('scope-a', bjorn, ['writer']);
-        await people.saveProfile('scope-a', bjorn, { name: 'Björn' });
-        await people.saveProfile('scope-b', bjorn, { name: 'Björn' });
+        await people.saveProfile('scope-a', bjorn, { name: 'Björn', email: 'bjorn@example.com' });
+        await people.saveProfile('scope-b', bjorn, { name: 'Björn', email: 'bjorn@example.com' });
         const before = await people.isErased('scope-a', bjorn);
         await people.markErased('scope-a', bjorn);
         await people.markErased('scope-a', bjorn);
@@ -153,6 +153,6 @@ it("forgets a person the master erased in one scope, over the stub, and nothing 
     removed: { logins: 2, seats: 1, profiles: 1 },
     again: { logins: 0, seats: 0, profiles: 0 },
     gone: [null, null, [], null],
-    kept: ['01JZ00000000000000000ADA00', '01JZ0000000000000000BJ0RN0', { name: 'Björn' }],
+    kept: ['01JZ00000000000000000ADA00', '01JZ0000000000000000BJ0RN0', { name: 'Björn', email: 'bjorn@example.com' }],
   });
 });

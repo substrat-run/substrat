@@ -196,17 +196,18 @@ describe('a plugin that takes its people from Todo', () => {
 
 // K-63 (#3624): the master erases a person, and the platform reaches every dependent.
 describe('a person erased at Todo', () => {
-  it('loses their login, seat and the platform\'s copy of their name in Notes, and the erasure\'s receipt says so', async () => {
+  it('loses their login, seat and the platform\'s copy of their name and address in Notes, and the erasure\'s receipt says so', async () => {
     const erin = await member('erin');
     expect((await access(erin.principal, 'POST')).status).toBe(200);
     expect((await notesApp.request('/api/notes', as(erin.sub))).status).toBe(200);
     const held = () => ({
       logins: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_login WHERE principal = ?').get(erin.principal),
       seats: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_seat WHERE principal = ?').get(erin.principal),
-      profile: peopleDb.prepare('SELECT name FROM person_profile WHERE principal = ?').get(erin.principal) ?? null,
+      profile: peopleDb.prepare('SELECT name, email FROM person_profile WHERE principal = ?').get(erin.principal) ?? null,
     });
-    // Todo's answer to the profile question, kept by the platform beside the login (K-63).
-    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 }, profile: { name: 'erin' } });
+    // Todo's answer to the profile question, kept by the platform beside the login (K-63): the name
+    // and the address she joined Todo with.
+    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 }, profile: { name: 'erin', email: 'erin@example.com' } });
 
     const receipt = await eraseAtTodo(pair, people, erin.principal);
 

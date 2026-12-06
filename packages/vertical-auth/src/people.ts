@@ -27,10 +27,11 @@
  * outlives its expiry, so erasing a person has to remove their rows here too. When the master erases
  * a person, the platform asks this door to (`erasePerson`, K-63).
  *
- * A person's NAME is the contract's second question (`personProfileInput`), asked when a wiring
- * names it (`profile`), each time an admitted person's answer is renewed. The door keeps the answer
- * beside the login rows, in the platform's store and never the vertical's own tables: the profile
- * copy of K-63, which the same erasure removes. It is not authorisation. A master that does not
+ * A person's NAME and ADDRESS are the contract's second question (`personProfileInput`), asked when
+ * a wiring names it (`profile`), each time an admitted person's answer is renewed. The door keeps the
+ * answer beside the login rows, in the platform's store and never the vertical's own tables: the
+ * profile copy of K-63, which the same erasure removes. Module code reads it through the scope host
+ * (`ctx.personProfile`) and has no way to write it. It is not authorisation. A master that does not
  * answer it leaves the copy as it was and lets the person in all the same.
  */
 import {
@@ -326,10 +327,21 @@ export const PEOPLE_DDL: readonly string[] = [
   // K-63: who the master erased here. Pseudonymous ids only, and kept, as a subject key's tombstone is.
   `CREATE TABLE IF NOT EXISTS person_erased (scope_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (scope_id, principal))`,
   // K-63: the platform's profile copy, the master's latest answer to the profile question for a person
-  // it let in here. Personal data: removed with their login and seat rows when the master erases them.
+  // it let in here: their name, and their address when the master gives one. Personal data: removed
+  // with their login and seat rows when the master erases them. A table made before the address gets
+  // its column from `migratePeople`.
   `CREATE TABLE IF NOT EXISTS person_profile (scope_id TEXT NOT NULL, principal TEXT NOT NULL, name TEXT NOT NULL,
-    PRIMARY KEY (scope_id, principal))`,
+    email TEXT, PRIMARY KEY (scope_id, principal))`,
 ];
+
+/**
+ * The column {@link PEOPLE_DDL} cannot add to a `person_profile` made before the address (K-63): run
+ * after it, on every start. Safe to repeat.
+ */
+export function migratePeople(sql: RegistrySql): void {
+  const columns = [...sql.exec('PRAGMA table_info(person_profile)')].map((r) => r.name as string);
+  if (!columns.includes('email')) sql.exec('ALTER TABLE person_profile ADD COLUMN email TEXT');
+}
 
 /** A {@link PeopleStore} over the directory's own SQL seam. The caller runs {@link PEOPLE_DDL} first. */
 export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
@@ -383,8 +395,10 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
       return [...sql.exec('SELECT 1 AS erased FROM person_erased WHERE scope_id = ? AND principal = ?', scopeId, principal)].length > 0;
     },
     async profile(scopeId, principal) {
-      const row = [...sql.exec('SELECT name FROM person_profile WHERE scope_id = ? AND principal = ?', scopeId, principal)][0];
-      return row ? { name: row.name as string } : null;
+      const row = [...sql.exec('SELECT name, email FROM person_profile WHERE scope_id = ? AND principal = ?', scopeId, principal)][0];
+      if (!row) return null;
+      const email = row.email as string | null;
+      return email === null ? { name: row.name as string } : { name: row.name as string, email };
     },
     async saveProfile(scopeId, principal, profile) {
       if (profile === null) {
@@ -392,11 +406,13 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
         return;
       }
       sql.exec(
-        `INSERT INTO person_profile (scope_id, principal, name) VALUES (?, ?, ?)
-         ON CONFLICT(scope_id, principal) DO UPDATE SET name = excluded.name`,
+        // The whole answer replaces the copy: an address the master no longer gives is not kept.
+        `INSERT INTO person_profile (scope_id, principal, name, email) VALUES (?, ?, ?, ?)
+         ON CONFLICT(scope_id, principal) DO UPDATE SET name = excluded.name, email = excluded.email`,
         scopeId,
         principal,
         profile.name,
+        profile.email ?? null,
       );
     },
   };
