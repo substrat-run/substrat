@@ -255,7 +255,10 @@ export interface ScopeSweeperDo {
  * ```
  *
  * What `intervalMs` and `runJobs` still decide (#4010). `noteScope` runs no pass: a new scope waits
- * for the loop's next alarm, up to one `intervalMs`, or exactly one when it is the first on the roster.
+ * for the loop's next alarm. When `noteScope` arms the loop, that is one `intervalMs`. When an alarm
+ * is already pending (the loop is running, or `forgetScope` left one), it is whenever that alarm fires,
+ * which can be sooner. A scope noted during a running pass, after the pass read its roster, waits for
+ * the rest of that pass plus one `intervalMs`.
  *
  * - With `SUBSTRAT_PURGE_DUE=event` off (the binding the uploader adds from the control plane's
  *   `VERTICAL_PURGE_DUE`), the pass is the only driver of everything here, so `intervalMs` is the
@@ -266,7 +269,7 @@ export interface ScopeSweeperDo {
  *   from the alarm only if the scope has at least one `due: 'event'` schedule, again once a pass has
  *   reached it. Until then, and in a scope with no such schedule, job runs need `runJobs` on the pass.
  *   After that the pass is the net: it re-arms each scope's alarm and still runs cadence schedules
- *   and executor retries, so `intervalMs` remains their latency and a new scope's first-pass delay.
+ *   and executor retries, so `intervalMs` remains their latency.
  */
 export function defineScopeSweeperDO<Env>(
   config: ScopeSweeperDoConfig<Env>,
