@@ -111,7 +111,8 @@ export interface WireReadinessReport {
      * entry verifies version 1 only, every script whose record is unknown or not confirmed, and an
      * unknown confirming walk. A script uploaded without the entry verifies nothing and is not listed.
      * Advisory like the rest, and per page: `wireVersion2Preflight` folds a whole walk of pages into
-     * one fail-closed answer. The router's switch is its `WIRE_SIGN_VERSION`, which nothing here sets.
+     * one fail-closed answer. Both signers' switch is their own `WIRE_SIGN_VERSION` (the router's and
+     * the control plane's), which nothing here sets.
      */
     readonly version2: readonly WireBlocker[];
   };
