@@ -1,15 +1,16 @@
 /**
  * The local relay mesh (K-74), end to end over two real hosts: each app's broker relays through the
- * local router, and the receiving app's own broker applies the receiver policy it declares, as a
- * hosted broker does: its import subscription is where a delivery its scope cannot take dead-letters.
+ * local router, and each broker is given its app's imports with the receiver policy each declares,
+ * read from its registered modules as a hosted broker reads its deployed version's. That the receiving
+ * broker then gives up at the declared attempts is the shared relay suite's, on both adapters.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { moduleManifest, platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
+import { moduleManifest, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { RELAY_EVENT, RELAY_RECEIVER, RELAY_SENDER, relayReceiverMod, relaySenderMod, setUpRelayScopes, type RelayScopes } from '@substrat-run/contract-tests';
-import { importSubscription, ulid, type ModuleRegistration } from '@substrat-run/kernel';
+import { ulid, type ModuleRegistration } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '../src/index.js';
 import { localRelayMesh, type LocalRelayMesh } from '../src/vertical-broker.js';
 
@@ -29,7 +30,7 @@ describe('the local relay mesh (K-74)', () => {
   const hosts = { [RELAY_SENDER]: new SqliteScopeHost({ dir }), [RELAY_RECEIVER]: new SqliteScopeHost({ dir }) };
   hosts[RELAY_SENDER].registerModule(relaySenderMod);
   hosts[RELAY_RECEIVER].registerModule(declaringReceiver);
-  let clock = Date.parse('2026-12-05T10:00:00Z');
+  const clock = Date.parse('2026-12-05T10:00:00Z');
   let scopes: RelayScopes;
   let mesh: LocalRelayMesh;
 
@@ -57,19 +58,4 @@ describe('the local relay mesh (K-74)', () => {
     expect(await scopes.applied()).toContain(m.id);
   });
 
-  it('gives up in the receiving broker at the attempts the import declares, not at the platform’s eight', async () => {
-    const m = await scopes.emit();
-    await mesh.brokers[RELAY_SENDER]!.handOff([m]);
-    // The receiving scope stops taking deliveries: the hop lands, and the delivery to it fails.
-    await hosts[RELAY_RECEIVER].admin.suspendScope(staff, ids.tenantId as TenantId, ids.receiverScope);
-    for (let i = 0; i < 3; i++) {
-      await mesh.deliverDue();
-      clock += 60 * 60_000;
-    }
-    expect(
-      mesh.brokers[RELAY_RECEIVER]!.deadLetters()
-        .filter((d) => d.messageId.endsWith(m.id))
-        .map((d) => [d.receiver, d.attempts]),
-    ).toEqual([[importSubscription(RELAY_SENDER, RELAY_EVENT), 2]]);
-  });
 });
