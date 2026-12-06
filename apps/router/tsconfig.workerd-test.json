@@ -5,9 +5,9 @@
     "declaration": false,
     "declarationMap": false,
     "rootDir": ".",
-    // The workerd suite (`vitest.supervisor-relay.config.ts`): Workers types plus the pool's
+    // The workerd suites (`vitest.supervisor-relay.config.ts`, `vitest.request-body.config.ts`): Workers types plus the pool's
     // `cloudflare:test` module, and no node — the suite runs inside workerd.
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "supervisor-relay"]
+  "include": ["src", "supervisor-relay", "request-body"]
 }
