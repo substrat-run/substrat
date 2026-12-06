@@ -25,6 +25,10 @@
       "types": "./dist/egress-gate.d.ts",
       "default": "./dist/egress-gate.js"
     },
+    "./egress-deny": {
+      "types": "./dist/egress-deny.d.ts",
+      "default": "./dist/egress-deny.js"
+    },
     "./outbound-match": {
       "types": "./dist/outbound-match.d.ts",
       "default": "./dist/outbound-match.js"
