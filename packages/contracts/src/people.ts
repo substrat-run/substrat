@@ -71,16 +71,28 @@ export const personProfileInput = z.object({ id: z.string().min(1) });
 export type PersonProfileInput = z.infer<typeof personProfileInput>;
 
 /**
- * The master's answer to the profile question: the person's name, or null when it has none for
- * them (or nobody by that id). A name is personal data, so it is never kept in a dependent's own
- * tables: the platform keeps it, module code does not write it, and an erasure at the master
- * removes it (K-63).
+ * A person's profile as the master gives it (K-63): their name, and the address the master holds
+ * for them when it gives one. Both are personal data, so neither is kept in a dependent's own
+ * tables: the platform keeps them, module code reads them (`ctx.personProfile`) and never writes
+ * them, and an erasure at the master removes them.
+ *
+ * `email` is optional so a master that answers only a name stays on the contract, and a door from
+ * before the address keeps reading a newer master's answer (it drops the field).
+ */
+export const personProfile = z.object({
+  name: z.string().min(1),
+  email: z.string().min(1).optional(),
+});
+export type PersonProfile = z.infer<typeof personProfile>;
+
+/**
+ * The master's answer to the profile question: the person's profile, or null when it has none for
+ * them (or nobody by that id).
  */
 export const personProfileOutput = z.object({
-  profile: z.object({ name: z.string().min(1) }).nullable(),
+  profile: personProfile.nullable(),
 });
 export type PersonProfileOutput = z.infer<typeof personProfileOutput>;
-export type PersonProfile = NonNullable<PersonProfileOutput['profile']>;
 
 /**
  * How long a dependent keeps the master's answer, at most (K-63): 300 seconds. It is also the

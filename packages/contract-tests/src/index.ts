@@ -92,6 +92,12 @@ export {
 } from './broker-relay-scopes.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
+export {
+  personProfileContractSuite,
+  contractPersonProfiles,
+  PROFILED_PRINCIPAL,
+  MALFORMED_PROFILE_PRINCIPAL,
+} from './person-profile-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';

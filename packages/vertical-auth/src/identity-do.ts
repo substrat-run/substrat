@@ -58,7 +58,7 @@ import {
   type MemberBinding,
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
-import { PEOPLE_DDL, sqlPeopleStore, type LoginCopy } from './people.js';
+import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
 
@@ -112,9 +112,10 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     ctx.blockConcurrencyWhile(async () => {
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
       // Columns the DDL cannot add to a table that already exists (#925's `claim_until`,
-      // #1686's `invite.capability_id`).
+      // #1686's `invite.capability_id`, K-63's `person_profile.email`).
       migrateOwnerSeat(ctx.storage.sql as unknown as RegistrySql);
       migrateInvites(ctx.storage.sql as unknown as RegistrySql);
+      migratePeople(ctx.storage.sql as unknown as RegistrySql);
     });
   }
 
@@ -501,7 +502,10 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return sqlPeopleStore(this.registrySql).isErased(scopeId, principal);
   }
 
-  /** `PeopleStore.profile` (K-63): the platform's copy of a person's name, as the master last answered it. */
+  /**
+   * `PeopleStore.profile` (K-63): the platform's copy of a person's name and address, as the master
+   * last answered it. Also what a scope's `ctx.personProfile` reads, through the generated entry.
+   */
   async personProfile(scopeId: string, principal: string): Promise<PersonProfile | null> {
     return sqlPeopleStore(this.registrySql).profile(scopeId, principal);
   }

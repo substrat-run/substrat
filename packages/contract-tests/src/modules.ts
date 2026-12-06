@@ -3066,6 +3066,8 @@ export const addressMod: ModuleRegistration = {
     }) as OperationHandler<never, unknown>,
     'address/consumer-saw': ((ctx) =>
       ctx.sql.query<{ seen: string | null }>('SELECT seen FROM address_seen').map((r) => r.seen)) as OperationHandler<never, unknown>,
+    // K-63: the platform's profile copy of a person, as module code reads it (`personProfileContractSuite`).
+    'address/profile': ((ctx, input: { principal: PrincipalId }) => ctx.personProfile(input.principal)) as OperationHandler<never, unknown>,
   }),
   consumers: {
     'address.acted': ((ctx) => {
