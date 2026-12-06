@@ -235,9 +235,9 @@ export function ProjectMenu(props: {
 							}}
 						/>
 						{props.sourceProjects && <>
-						<label>Vertical
+						<label>App
 							<select value={slug} onChange={(e) => { setSlug(e.target.value); const v = verticals.find((v) => v.slug === e.target.value); if (v) setNewName(v.name); }}>
-								<option value="">New vertical</option>
+								<option value="">New app</option>
 								{verticals.filter((v) => !projects?.some((p) => p.slug === v.slug)).map((v) => <option key={v.slug} value={v.slug}>{v.name}</option>)}
 							</select>
 						</label>

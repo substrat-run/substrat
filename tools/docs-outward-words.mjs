@@ -14,12 +14,11 @@
  * It reads the PROSE of every living page under `apps/docs`: headings, paragraphs, lists,
  * tables, a frontmatter `title:` or `description:`. It never reads a fenced block, an
  * inline code span, a link target, an HTML or Vue tag, a URL or a `{#anchor}`, because
- * those are where the code's words belong. Not read at all:
- *
- *   - `changelog/` and `book/`: dated records. A week's entry says what that week said, and
- *     a book edition is rewritten whole, never page by page.
- *   - pages that carry a `<!-- GENERATED … -->` marker: their producer owns the words, and a
- *     gate of its own already refuses an edit here.
+ * those are where the code's words belong. A generated page is read like any other: its
+ * words come from its producer (`tools/problem-codes-emit.mts`, `tools/agent-rules-emit.mts`
+ * and the template's `AGENTS.md`), so a refusal there is fixed in the producer and re-emitted.
+ * Not read at all: `changelog/` and `book/`, which are dated records. A week's entry says
+ * what that week said, and a book edition is rewritten whole, never page by page.
  *
  * Mentioning a retired word is not using it: a word in italics or quotes (`*vertical*`,
  * "engine") passes, which is how the glossary names what it retires. So do the senses
@@ -156,7 +155,6 @@ export function retiredIn(prose) {
 
 /** Every retired word in a page's prose, with its 1-based line. */
 export function offences(markdown) {
-  if (/^(---[\s\S]*?\n---\n)?\s*<!-- GENERATED/.test(markdown)) return [];
   const found = [];
   classify(markdown).forEach(({ line, kind }, i) => {
     if (kind === 'fence' || kind === 'meta') return;
