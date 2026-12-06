@@ -73,6 +73,8 @@ import {
   emittedReportContractSuite,
   moduleLogContractSuite,
   verifiedEmailContractSuite,
+  personProfileContractSuite,
+  contractPersonProfiles,
   checkTallyContractSuite,
   delegationCeilingContractSuite,
   asyncLogContractSuite,
@@ -1503,6 +1505,19 @@ asyncLogContractSuite('adapter-sqlite', async () => {
 verifiedEmailContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-address-'));
   const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// K-63: the profile copy module code reads, through the reader a dev server hands this host.
+personProfileContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-profile-'));
+  const host = new SqliteScopeHost({ dir, personProfiles: contractPersonProfiles });
   return {
     host,
     cleanup: async () => {

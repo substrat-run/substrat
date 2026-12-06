@@ -18,9 +18,10 @@ notepad is the whole product, so the only thing on the page is who is let in. It
   [People owned by another app](/concepts/identity#people-owned-by-another-app).
 - **One person is one id in both apps.** The id Todo answers becomes the person's principal in
   Notes, so a note's `author_id` is the member's id in Todo.
-- **The platform keeps each person's name, not Notes.** Right after that answer the door asks
-  `todo/person-profile` what the person is called, and keeps the name beside their login, outside
-  Notes' own tables, so an erasure in Todo removes it too. Notes' operations cannot read it yet.
+- **The platform keeps each person's name and address, not Notes.** Right after that answer the door
+  asks `todo/person-profile` what the person is called, and keeps the name and the address beside
+  their login, outside Notes' own tables, so an erasure in Todo removes them too. Notes' operations
+  can read the copy (`ctx.personProfile`) and cannot write it; none of them shows it yet.
 - **The answer is kept for five minutes, and that is the bound.** Within it a request costs no
   call. After it the door asks again, so access given or taken away in Todo reaches Notes within
   five minutes, in both directions.

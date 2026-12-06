@@ -563,6 +563,7 @@ import {
   type ConsumerDelivery,
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
+import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
@@ -1919,7 +1920,13 @@ interface SystemDoorPass {
   readonly [SYSTEM_DOOR_PASSED]: true;
 }
 
-export function defineScopeDO(
+/**
+ * K-63: the read behind `ctx.personProfile` on this adapter, handed the scope object's env, since
+ * workerd constructs the object and only its env reaches the store the profile copy is kept in.
+ */
+export type ScopePersonProfiles<E = ScopeDoEnv> = (env: E, at: PersonProfileAt) => Promise<unknown>;
+
+export function defineScopeDO<E = ScopeDoEnv>(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
   /**
@@ -1930,11 +1937,25 @@ export function defineScopeDO(
    * #3466: `rpc: 'listed'` serves the scope behind a prototype holding only its listed RPC surface
    * and the runtime's hooks (`listedScopeObject`), so none of the class's internal helpers is RPC.
    * Opt-in: absent, the class is returned as before.
+   *
+   * K-63: `personProfiles` is where `ctx.personProfile` reads the platform's profile copy of a
+   * person, handed the object's env: for an app that takes its people from another, the tenant's
+   * identity directory in the same script, which the generated entry names. Absent, every read
+   * answers null.
    */
-  options: { permissions?: DeclaredPermissions; rpc?: 'listed' } = {},
+  options: { permissions?: DeclaredPermissions; rpc?: 'listed'; personProfiles?: ScopePersonProfiles<E> } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
-  const Scope = scopeClass(modules, bareOps, options, 'object');
+  const read = options.personProfiles;
+  const Scope = scopeClass(
+    modules,
+    bareOps,
+    {
+      ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
+      ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
+    },
+    'object',
+  );
   return options.rpc === 'listed' ? listedScopeObject(Scope) : Scope;
 }
 
@@ -1968,7 +1989,8 @@ type ScopeRuntime = 'object' | 'facet';
 function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
-  options: { permissions?: DeclaredPermissions },
+  // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
+  options: { permissions?: DeclaredPermissions; personProfiles?: ScopePersonProfiles },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   // At definition, not at construction: a worker whose module list drifted fails at its first
@@ -12089,6 +12111,12 @@ function scopeClass(
         // the event actor says what it is instead. Every other door passes its own value.
         principal: capabilityId ? (capabilityId as unknown as PrincipalId) : principal,
         verifiedEmail: verifiedEmail ?? null,
+        // K-63: the platform's profile copy, read for this scope only, through the one kernel function.
+        personProfile: (person: PrincipalId) =>
+          readPersonProfile(
+            options.personProfiles === undefined ? undefined : (at) => options.personProfiles!(this.env, at),
+            { tenantId, scopeId, principal: person },
+          ),
         pageContinuation: (list, query) => visibleContinuation(
           this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy()),
           { scopeId, principal: `${subject.kind}:${subject.id}`, operation: operation ?? 'kernel', list, query },

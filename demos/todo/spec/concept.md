@@ -272,3 +272,6 @@ _No lifecycle is declared: nothing here moves through stages._
   `todo/resolve-person`, under the same key (`people:resolve`, held only by the `notes` peer), and the
   platform keeps the answer beside the plugin's login copies and erases it when Todo erases the person.
   No key or role changed.
+- 2026-12-06: The profile answer also gives the address a member joined with (K-63's address). The
+  platform keeps it in the same copy as the name, the plugin's code reads it and cannot write it, and
+  Todo's erasure of the person removes it with the name. Same operation, same key; no key or role changed.

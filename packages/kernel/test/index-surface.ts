@@ -1073,6 +1073,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycle',
   'readLifecycleFlow',
   'readOperationSeries',
+  // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.
+  'readPersonProfile',
   // #3540: the purge lap a scope's alarm reads to tell a run that made progress from one that did not.
   'readPurgeLap',
   'readRequestMeterDayRows',

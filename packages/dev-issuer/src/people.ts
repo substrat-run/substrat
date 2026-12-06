@@ -21,6 +21,7 @@ import { verifiedEmailOf } from '@substrat-run/vertical-auth/oidc-rp-provider';
 import {
   PEOPLE_DDL,
   admitDelegated,
+  migratePeople,
   admitPerson,
   erasePerson,
   sqlPeopleStore,
@@ -121,14 +122,17 @@ export interface DevPeople {
 
 export function devPeople(opts: DevPeopleOptions): DevPeople {
   for (const stmt of PEOPLE_DDL) opts.db.exec(stmt);
-  const store = sqlPeopleStore({
-    exec(query, ...params) {
+  const peopleSql = {
+    exec(query: string, ...params: unknown[]) {
       const stmt = opts.db.prepare(query);
       if (stmt.reader) return stmt.all(...params) as Record<string, unknown>[];
       stmt.run(...params);
       return [];
     },
-  });
+  };
+  // A people file kept from before the address (K-63) gets its column.
+  migratePeople(peopleSql);
+  const store = sqlPeopleStore(peopleSql);
   const { tenantId, scopeId } = opts.node;
   const deps: PeopleDeps = {
     resolve: opts.resolve,
