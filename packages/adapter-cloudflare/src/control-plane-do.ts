@@ -1,4 +1,4 @@
-import { scopeCopyOwnedByTenant, scopeCopyProbeOf, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -147,6 +147,9 @@ import {
   switchesOwedOf,
   SWITCH_KINDS,
   SYSTEM_SWITCHES_DDL,
+  OLDEST_WRAPPED_SECRET_SQL,
+  SECRET_BOX_CANARY_DDL,
+  SECRET_BOX_CANARY_ID,
   forgetSwitchesOf,
   listSystemSwitchRecords,
   recordSwitchedOff,
@@ -1022,6 +1025,10 @@ export interface LifecycleTargetRow {
    * receipt was written), or null when there is no receipt or it was written before this was kept.
    */
   receipt_deployment: string | null;
+  /** #2016: whether that deployment answered that it holds a record of the scope's tenant (1), did not (0), or null with no receipt. */
+  tenant_recorded: number | null;
+  /** #2016: when the scope was last asked for that record, or null when never. */
+  asked_at: string | null;
 }
 
 /**
@@ -1442,6 +1449,9 @@ const DIRECTORY_DDL = `
     shredded_at  TEXT,
     PRIMARY KEY (scope_id, subject_id)
   );
+  -- #3464: the canary every seal opens first when the host is told a mode (kernel secret-box-canary.ts).
+  -- One row, sealed by the coordinator's SecretBox; this object holds only its ciphertext.
+  ${SECRET_BOX_CANARY_DDL}
   ${IMPERSONATION_DDL}
   ${SYSTEM_SWITCHES_DDL}
   ${MEMBERSHIP_FENCES_DDL}
@@ -2042,6 +2052,15 @@ export class ControlPlaneDO extends DurableObject {
 
   private async handOverScopeCopy(tenantId: string, scopeId: string, dueAt: number): Promise<void> {
     const env = this.env as ScopeCopyOwnerEnv;
+    // #3540: while a copy selector names this tenant, one line per copy-ledger write that hands copies
+    // over (a recorded copy, a confirmed move from an eligible source, a settle to eligible: the only
+    // callers of this method) saying what this instance saw. Workers Logs stamps it with the script version; an instance still on an earlier
+    // version sees no selector and writes none, so its absence is the trace a lost handoff leaves.
+    const seen = scopeCopySelectorSeen(env, tenantId, scopeId);
+    if (seen.names) {
+      console.log(JSON.stringify({ scopeCopyHandoff: seen.via, tenantId, scopeId, probe: seen.probe, named: seen.named,
+        dueAt: new Date(dueAt).toISOString() }));
+    }
     if (scopeCopyOwnedByTenant(env, tenantId)) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
       return;
@@ -4032,12 +4051,14 @@ export class ControlPlaneDO extends DurableObject {
     holder: string;
     actor: string;
     at: string;
+    registrationDigest?: string;
   }, audit?: AdminEntryInput): StoreDriverRolloutRecord {
+    const { registrationDigest, ...rest } = input;
     let row!: StoreDriverRolloutRecord;
     this.writeAndAudit(() => {
-      row = beginStoreDriverRolloutIn(this.kernelSql, { ...input, nowMs: Date.now() });
+      row = beginStoreDriverRolloutIn(this.kernelSql, { ...rest, nowMs: Date.now() });
       return true;
-    }, audit ? () => ({ ...audit, after: row }) : undefined);
+    }, audit ? () => ({ ...audit, after: registrationDigest === undefined ? row : { ...row, registrationDigest } }) : undefined);
     return row;
   }
 
@@ -4049,12 +4070,14 @@ export class ControlPlaneDO extends DurableObject {
     detail: string | null;
     walked?: readonly StoreDriverRolloutTarget[];
     at: string;
+    registrationDigest?: string;
   }, audit?: AdminEntryInput): StoreDriverRolloutRecord {
+    const { registrationDigest, ...rest } = input;
     let row!: StoreDriverRolloutRecord;
     this.writeAndAudit(() => {
-      row = finishStoreDriverRolloutIn(this.kernelSql, { ...input, nowMs: Date.now() });
+      row = finishStoreDriverRolloutIn(this.kernelSql, { ...rest, nowMs: Date.now() });
       return true;
-    }, audit ? () => ({ ...audit, action: row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', after: row }) : undefined);
+    }, audit ? () => ({ ...audit, action: row.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', after: registrationDigest === undefined ? row : { ...row, registrationDigest } }) : undefined);
     return row;
   }
 
@@ -5121,13 +5144,17 @@ export class ControlPlaneDO extends DurableObject {
    *
    * `environments` (D-83, #3530 step 5) is a router that dispatches a named environment's pair as a
    * scope that is no install: only it is answered with the pair (`readPeerCallTarget`).
+   *
+   * `explain` (#3707) is `PEER_READ_MODEL=on`, the one router that logs why it asked: a residency-pinned
+   * call's answer then says `pinned: true` (K-36), since it will never be published. Without it the
+   * answer is the row it always was, so `off`'s and `compare`'s answers are unchanged.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
@@ -5141,6 +5168,9 @@ export class ControlPlaneDO extends DurableObject {
         console.error('route read model: could not queue a peer-call miss for publishing', err);
       }
     }
+    // #3707: a pinned answer is never published, and only this read knows it is pinned. Said only to a
+    // router that asks (`on`), so every other router's answer is the row it always was.
+    if (opts?.explain === true && read.source.pinned) return { ...read.row, pinned: true };
     return read.row;
   }
 
@@ -7921,6 +7951,35 @@ export class ControlPlaneDO extends DurableObject {
     return pruned;
   }
 
+  // -- the SecretBox canary (#3464) ------------------------------------------
+  // The three row operations `guardSecretBox` needs, each one statement outside any transaction, as
+  // the subject keys' are. The crypto, and the decision, are the coordinator's.
+
+  readSecretBoxCanary(): { keyId: string; ciphertext: string } | undefined {
+    const row = (
+      this.sql
+        .exec('SELECT key_id, ciphertext FROM _substrat_secret_box_canary WHERE id = ?', SECRET_BOX_CANARY_ID)
+        .toArray() as unknown as { key_id: string; ciphertext: string }[]
+    )[0];
+    return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+  }
+
+  /** `OR IGNORE`: the first canary stays, and the coordinator reads back which one that is. */
+  insertSecretBoxCanary(row: { keyId: string; ciphertext: string; createdAt: string }): void {
+    this.sql.exec(
+      'INSERT OR IGNORE INTO _substrat_secret_box_canary (id, key_id, ciphertext, created_at) VALUES (?, ?, ?, ?)',
+      SECRET_BOX_CANARY_ID,
+      row.keyId,
+      row.ciphertext,
+      row.createdAt,
+    );
+  }
+
+  oldestWrappedSecret(): { keyId: string; ciphertext: string } | undefined {
+    const row = (this.sql.exec(OLDEST_WRAPPED_SECRET_SQL).toArray() as unknown as { key_id: string; ciphertext: string }[])[0];
+    return row ? { keyId: row.key_id, ciphertext: row.ciphertext } : undefined;
+  }
+
   // -- per-subject keys (#37) -------------------------------------------------
   // The three row operations `createSubjectKeys` needs. The crypto is the kernel's; what
   // lives here is storage, which is the only part that differs between adapters.
@@ -8182,6 +8241,8 @@ export class ControlPlaneDO extends DurableObject {
     /** #2016: only the served scopes whose deployment has not answered that it holds a record of
      *  the scope's tenant, whatever their kind, least recently asked first. */
     unrecorded?: boolean;
+    /** K-69 (#3540): with `unrecorded`, only the scopes never asked or last asked at or before this instant. */
+    askedBefore?: string;
     limit?: number;
   }): LifecycleTargetRow[] {
     const where = [
@@ -8216,6 +8277,10 @@ export class ControlPlaneDO extends DurableObject {
       params.push(...driftParams);
     }
     if (filter.unrecorded) where.push('COALESCE(r.tenant_recorded, 0) <> 1');
+    if (filter.askedBefore !== undefined) {
+      where.push('(a.asked_at IS NULL OR a.asked_at <= ?)');
+      params.push(filter.askedBefore);
+    }
     // #3119: the heal leaves out a scope backing off from the receipt it still wants, at the
     // deployment it still has. A transition's own delivery (scopeId, tenantId) never waits.
     if (filter.drift || filter.unrecorded) {
@@ -8239,7 +8304,8 @@ export class ControlPlaneDO extends DurableObject {
       .exec(
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
-                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment
+                ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
+                r.tenant_recorded, a.asked_at
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

@@ -1,5 +1,59 @@
 # @substrat-run/control-plane-api
 
+## 0.244.0
+
+### Patch Changes
+
+- a6f0dff: A push that asks for an answer at once (`substrat push --async-build`) with submitted source over 8 MiB of base64 (`ACCEPTED_SOURCE_BYTES_MAX`) is built while its client waits, as the deploy route already does when it cannot accept, instead of failing with a 502 when the builder could not keep the snapshot. The staff route `POST /verticals/:slug/builds` refuses such a snapshot with a 413.
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/kernel@0.244.0
+
+## 0.243.0
+
+### Minor Changes
+
+- 895ab40: `GET /store-drivers/:driver` reports where the first-rollout attestation gate stands for the driver's next rollout (`deployAttestation`), judged by the same function the gate uses, whether or not it is enforced; `substrat store-driver status` prints it as one line.
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+- Updated dependencies [895ab40]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/control-plane-client@0.14.0
+
+## 0.242.0
+
+### Minor Changes
+
+- 009aec8: The served version's declared outbound hosts as a platform binding (`SUBSTRAT_OUTBOUND_HOSTS`), written beside `SUBSTRAT_VERSION_ID` on a push and every in-place serve only when a control plane opts in with `servedOutboundBinding`; contracts gains its writer and reader.
+- fb6fde9: A store driver's rollout and rollback audit rows record the registration digest they were moved under (`registrationDigest` on `beginStoreDriverRollout` and `finishStoreDriverRollout`). With the first-rollout attestation gate on, a rollout is judged again after a deploy changes the driver's isolation basis, and needs an attestation written after the last good rollout.
+- 07bb24f: A store driver's first rollout can wait on a person's attestation that the deploy registering it has finished (`storeReleases.deployAttestation: 'enforce'`, off by default). The attestation is `store-driver rebuild --deploy-finished`, whose audit row now records the digest of the registration it was made under (`storeDriverRegistrationDigest`, `findStoreDriverDeployAttestation`).
+
+### Patch Changes
+
+- b1b1bce: control-plane-api: an upload carrying the pass box prepares each pinned runtime image for the Containers runtime first, and fails the push with Cloudflare's reason when it cannot.
+  adapter-cloudflare: the supplied pass box fails a pass whose container stops before it reaches its door, or has not reached it within two minutes, naming why, instead of leaving it to wait out its lease.
+- 5928fc6: The egress gate, packaged for no upload yet: contracts gains zero-import `./egress-gate` and `./outbound-match` subpaths (`matchesOutboundHost` moved unchanged into a module that imports nothing, still re-exported where it was), the gate imports through it, and the platform entry emitter builds it into a self-contained module that exports `defineEgressGate` alone.
+- 6c8586b: A keyed connector's failed dispatch, probe or bind answer is rethrown as `ConnectorCallFailed`, keeping its status, origin and code for the drain.
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
 ## 0.241.0
 
 ### Minor Changes
@@ -7341,7 +7395,7 @@ only`). Even relaxing that 403 wasn't enough, because `bindScopeVersion` hard-re
 
 - 17eec41: Platform intent handlers for the manager-vertical capability (#412): `provision-tenant`
   and `set-entitlements`. A manager vertical (a console whose job is to add tenants — the
-  AuthHero console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
+  an issuer console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
   executes both kinds with `HostAdmin` authority. `provision-tenant` creates a NEW customer
   tenant, grants its entitlements, and materializes its first scope running the PAYLOAD's
   vertical exactly as a first install would (serving-deployment resolution, per-tenant store
@@ -8795,7 +8849,7 @@ resolveVertical` resolution provisioning uses reaches it; a co-located host fall
     cascade included). `fetch` is injectable.
   - `sessionPlatformAuth(readSession, resolveActor)` + `staffAllowlist` — the real
     `PlatformActorAuth` for platform staff, split so the auth provider and the staff
-    roster are independent. Swapping the provider (e.g. to AuthHero) changes only the
+    roster are independent. Swapping the provider (e.g. to OIDC) changes only the
     session reader.
 
 ### Patch Changes

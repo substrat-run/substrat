@@ -116,8 +116,8 @@ describe('createD1TenantStores', () => {
 
 describe('tenantStoreDatabaseName', () => {
   it('is deterministic and D1-name-safe (lowercase, sanitized)', async () => {
-    const a = await tenantStoreDatabaseName('01J8XKA0000000000000000000', 'acme/authhero', 'AUTH_DB');
-    const b = await tenantStoreDatabaseName('01J8XKA0000000000000000000', 'acme/authhero', 'AUTH_DB');
+    const a = await tenantStoreDatabaseName('01J8XKA0000000000000000000', 'acme/oidc-issuer', 'AUTH_DB');
+    const b = await tenantStoreDatabaseName('01J8XKA0000000000000000000', 'acme/oidc-issuer', 'AUTH_DB');
     expect(a).toBe(b);
     expect(a).toMatch(/^[a-z0-9-]+$/);
     expect(a).toContain('tstore-');

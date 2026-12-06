@@ -207,9 +207,12 @@ The same call renders those operations a second way: an
 [MCP](https://modelcontextprotocol.io) endpoint at `${basePath}/mcp`, one tool per
 operation that declares `http`, dispatching through the same `resolveStub` and the same
 permission checks. On by default and zero rows of setup — `mcp: false` in the options
-turns it off, and `mcp: { path, serverInfo }` configures it. Per operation, `mcp: false`
-keeps a machine-facing route out of the tool list, and `mcp: { images: [...] }` answers the
-named output fields as [MCP image content](/concepts/mcp#answering-with-a-picture).
+turns it off, and `mcp: { path, serverInfo, instructions }` configures it (`instructions` is the
+handshake's guidance on using the tools together, text or a per-request function). Per
+operation, `mcp: false` keeps a machine-facing route out of the tool list,
+`mcp: { images: [...] }` answers the named output fields as
+[MCP image content](/concepts/mcp#answering-with-a-picture), and
+`mcp: { destructive, idempotent }` hints what a write does that its method cannot say.
 
 `mcpToolsOf(operations)` is exported so a vertical can see or assert its own tool surface
 without standing up a server. See [the MCP surface](/concepts/mcp).

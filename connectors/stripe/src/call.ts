@@ -1,4 +1,4 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import type { StripeScopeDoor, StripeState } from './connection.js';
 import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type StripeCallOptions } from './index.js';
@@ -44,6 +44,14 @@ import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type S
  * - both write that ledger by compare and swap as they run (a reference's claim, a checkout's landed
  *   status), which a hop's state snapshot cannot carry. So they run in the control plane's process,
  *   against the live state.
+ *
+ * A probe, a bind or a reconcile that fails answers `ok: false` with what the drain decides from
+ * beside its message: the status, who refused (#841) and the taxonomy code and permission key of a
+ * refusal that was the platform's (contracts' `connectorCallFailureOf`, read by the drain's own rules),
+ * as WooCommerce's and Bolagsverket's do. The platform rebuilds such an answer as the error it reads
+ * (`ConnectorCallFailed`), with the status and attribution the thrown error had. Only a `reconcile`
+ * still has its throw handed back in process (`rethrow`): its caller is the sweep's pass door, which
+ * reads the throw.
  */
 
 /** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
@@ -60,7 +68,10 @@ export interface StripeCallDeps {
   fetch: FetchLike;
   /** The configuration for a call that carries none. */
   options?: StripeCallOptions;
-  /** Throw what the connector threw instead of answering `ok: false`. */
+  /**
+   * In process only: a `reconcile` throws what the connector threw instead of answering `ok: false`.
+   * Every other role answers its failure with the facts the drain reads, whatever this says.
+   */
   rethrow?: boolean;
   /**
    * In process only: what a `reconcile` is served with, and without which it is refused: this
@@ -110,23 +121,19 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
     // handed; every provider call went through the platform's recorded `fetch`.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+    if (deps.rethrow && req.role === 'reconcile') throw e;
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
   }
 }
 
 async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptions, deps: StripeCallDeps): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeStripeSecret(req.secret, { ...options, fetch: deps.fetch, timeoutMs: STRIPE_PROBE_TIMEOUT_MS });
   if (req.role === 'probe') return probeStripeConnection({ secret: req.connection.secret, fetch: deps.fetch }, options);
-  // Read structurally: the contracts at this package's peer floor carry no `reconcile` role, so its
-  // type cannot name one (`lint:peer-floor`), while the contracts the platform runs parsed it whole.
-  const role: string = req.role;
-  if (role === 'reconcile') {
-    const call = req as unknown as StripeReconcileRequest;
+  if (req.role === 'reconcile') {
     if (!deps.landing) throw new ConnectorRefusal('reconcile is not served by the Stripe connector without its ledger and the scope’s door');
-    const { secret, ...connection } = call.connection;
+    const { secret, ...connection } = req.connection;
     const { state, scope } = deps.landing;
-    return reconcileStripeRecord({ connection, secret, fetch: deps.fetch, state, scopeId: call.scopeId, scope }, call.record, options);
+    return reconcileStripeRecord({ connection, secret, fetch: deps.fetch, state, scopeId: req.scopeId, scope }, req.record, options);
   }
   if (req.role === 'bind') {
     // The names only, never the values: an option is the declaring app's, and is refused, not echoed.
@@ -135,16 +142,6 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
     return { options: {} };
   }
   throw new ConnectorRefusal(`${req.role} is not served by the Stripe connector`);
-}
-
-/** The connection a call carries, as every role at this package's peer floor names it. */
-type CallConnection = Extract<ConnectorScriptCallRequest, { role: 'probe' }>['connection'];
-
-/** The half of the contract's `reconcile` call Stripe reads. */
-interface StripeReconcileRequest {
-  connection: CallConnection;
-  scopeId: string;
-  record: string;
 }
 
 /**

@@ -318,6 +318,97 @@ const token = (form: Record<string, string | string[]>) => {
   return app.fetch(new Request(`${ISSUER}/token`, { method: 'POST', body }));
 };
 
+/**
+ * What an MCP client (Claude Code, an inspector) does against a vertical's local `/api/mcp`: it
+ * finds this issuer through the endpoint's protected-resource document, registers itself, and
+ * signs in with the picker, naming the endpoint as the resource (RFC 7591, RFC 8707).
+ */
+describe('an MCP client signs in with no setup', () => {
+  const RESOURCE = mcpResourceOf('http://localhost:8891');
+  const REDIRECT = 'http://localhost:53682/callback';
+  const register = (body: unknown) =>
+    app.fetch(new Request(`${ISSUER}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+
+  it('registers, signs in for the endpoint, and gets a token the vertical admits, kept across a refresh', async () => {
+    const meta = (await (await app.fetch(new Request(`${ISSUER}/.well-known/oauth-authorization-server`))).json()) as Record<string, unknown>;
+    expect(meta.registration_endpoint).toBe(`${ISSUER}/register`);
+
+    const registered = await register({ redirect_uris: [REDIRECT], client_name: 'Claude Code', token_endpoint_auth_method: 'none' });
+    expect(registered.status).toBe(201);
+    const { client_id: clientId } = (await registered.json()) as { client_id: string };
+
+    const verifier = 'a-verifier-long-enough-for-pkce-0123456789abcdef';
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const challenge = btoa(String.fromCharCode(...digest)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const q = new URLSearchParams({
+      response_type: 'code', client_id: clientId, redirect_uri: REDIRECT, scope: 'openid offline_access',
+      code_challenge: challenge, code_challenge_method: 'S256', resource: RESOURCE, sub: 'dev|anna',
+    });
+    const code = new URL((await authorize(`${ISSUER}/authorize?${q.toString()}`)).headers.get('location') ?? '').searchParams.get('code') ?? '';
+    const issued = (await (
+      await token({ grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: REDIRECT, code_verifier: verifier, resource: RESOURCE })
+    ).json()) as { access_token: string; refresh_token: string };
+    expect(decodeJwt(issued.access_token)).toMatchObject({ aud: RESOURCE, azp: clientId, sub: 'dev|anna' });
+
+    const login = devLogin({
+      issuer: ISSUER,
+      directory: { listIdentityTenants: async () => [], resolveIdentity: async () => undefined },
+      actor: 'actor' as never,
+      provider: 'oidc:dev-issuer',
+    });
+    expect((await login.subject(new Headers({ authorization: `Bearer ${issued.access_token}`, host: 'localhost:8891' })))?.sub).toBe('dev|anna');
+
+    const refreshed = (await (await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token, client_id: clientId })).json()) as { access_token: string };
+    expect(decodeJwt(refreshed.access_token).aud).toBe(RESOURCE);
+  });
+
+  it.each([
+    ['a redirect /authorize would refuse', 'https://elsewhere.example/cb'],
+    ['a loopback redirect with a fragment (RFC 6749 §3.1.2)', `${REDIRECT}#frag`],
+  ])('refuses a registration naming %s', async (_label, uri) => {
+    const refused = await register({ redirect_uris: [uri] });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe('invalid_redirect_uri');
+  });
+
+  /** A code for `resource` (or for none), redeemed for `asked`, with `offline_access`. */
+  const redeemFor = async (
+    resource: string | undefined,
+    asked: string | undefined,
+  ): Promise<{ error?: string; access_token?: string; refresh_token?: string }> => {
+    const q = new URLSearchParams({ response_type: 'code', client_id: 'c', redirect_uri: REDIRECT, scope: 'openid offline_access', sub: 'dev|anna', ...(resource ? { resource } : {}) });
+    const location = new URL((await authorize(`${ISSUER}/authorize?${q.toString()}`)).headers.get('location') ?? '');
+    const error = location.searchParams.get('error');
+    if (error) return { error };
+    const code = location.searchParams.get('code') ?? '';
+    return (await (await token({ grant_type: 'authorization_code', code, client_id: 'c', redirect_uri: REDIRECT, ...(asked !== undefined ? { resource: asked } : {}) })).json()) as {
+      error?: string;
+      access_token?: string;
+      refresh_token?: string;
+    };
+  };
+  const OTHER = mcpResourceOf('http://localhost:8892');
+
+  it.each([
+    ['a resource that is not an absolute URI', 'api/mcp', undefined],
+    ['a resource with a fragment', `${RESOURCE}#x`, undefined],
+    ['a token request naming another resource than the code', RESOURCE, OTHER],
+    // Present but empty is not an omission: it does not fall back to the code's resource.
+    ['an empty resource at the token request', RESOURCE, ''],
+  ])('refuses %s as invalid_target', async (_label, resource, asked) => {
+    expect((await redeemFor(resource, asked)).error).toBe('invalid_target');
+  });
+
+  it('takes a resource named at the token request alone, and holds a refresh to it', async () => {
+    const issued = await redeemFor(undefined, RESOURCE);
+    expect(decodeJwt(issued.access_token ?? '').aud).toBe(RESOURCE);
+    for (const resource of [OTHER, '']) {
+      const refresh = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token ?? '', client_id: 'c', resource });
+      expect(((await refresh.json()) as { error: string }).error).toBe('invalid_target');
+    }
+  });
+});
+
 /** What `/dev/token` mints for a persona: an id_token whose `aud` is `audience`, no `azp`. */
 const idTokenFor = async (audience: string, sub = 'dev|anna') =>
   ((await (

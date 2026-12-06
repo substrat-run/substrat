@@ -31,7 +31,7 @@
  * Not a PR either: a per-PR preview is a GitHub Actions flow and exists only for GitHub
  * projects. That stays the separate "Create preview PR" step.
  */
-import { RESPOND_ASYNC, verticalSlug } from '@substrat-run/contracts';
+import { RESPOND_ASYNC, sourceDeployAccepted, sourceDeployProgress, verticalSlug } from '@substrat-run/contracts';
 import { FLOW_COOKIE } from '@substrat-run/oidc-rp';
 import { z } from 'zod';
 import { isBuildId } from './build-log.js';
@@ -153,7 +153,22 @@ export async function versionToRun(
 	project: StudioProject & { revision: string },
 	tenantId: string,
 	versionLabel: string,
-): Promise<{ versionId: string; built: boolean } | Response> {
+): Promise<{ versionId: string; built: boolean } | Response>;
+/** With `async`, a build the plane accepted is answered as `accepted`, for the caller to follow. */
+export async function versionToRun(
+	cp: ControlPlaneCall,
+	project: StudioProject & { revision: string },
+	tenantId: string,
+	versionLabel: string,
+	opts: { async?: boolean },
+): Promise<{ versionId: string; built: boolean } | { accepted: { buildId: string; slug: string } } | Response>;
+export async function versionToRun(
+	cp: ControlPlaneCall,
+	project: StudioProject & { revision: string },
+	tenantId: string,
+	versionLabel: string,
+	opts: { async?: boolean } = {},
+): Promise<{ versionId: string; built: boolean } | { accepted: { buildId: string; slug: string } } | Response> {
 	const lookup = await cp(
 		`/verticals/${encodeURIComponent(project.slug)}/builds/${encodeURIComponent(project.revision)}?tenant=${encodeURIComponent(tenantId)}`,
 	).catch(() => null);
@@ -161,8 +176,12 @@ export async function versionToRun(
 		const found = releasedVersion.safeParse(await lookup.json().catch(() => null));
 		if (found.success) return { versionId: found.data.id, built: false };
 	}
-	const released = await releaseRevision(cp, project, tenantId, versionLabel);
+	const released = await releaseRevision(cp, project, tenantId, versionLabel, opts);
 	if (!released.ok) return released;
+	if (opts.async && released.status === 202) {
+		const { buildId, slug } = sourceDeployAccepted.parse(await released.json());
+		return { accepted: { buildId, slug } };
+	}
 	return { versionId: releasedVersion.parse(await released.json()).id, built: true };
 }
 
@@ -180,15 +199,27 @@ export async function runStudioPreview(
 	project: StudioProject,
 	tenantId: string,
 	versionLabel: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	if (!project.revision) return refuse(409, 'save source before running a preview');
-	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel);
+	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel, opts);
 	if (run instanceof Response) return run;
+	// Accepted (STUDIO_ASYNC_BUILD): nothing is bound yet. The page follows the build at
+	// `followStudioPreview`, which binds it once a pinned read finds it published.
+	if ('accepted' in run) return json(202, { state: 'building', ...run.accepted } satisfies StudioPreviewBuilding);
 	// Only after the pinned lookup or deploy succeeded, so the slug is proven this team's.
-	const created = await cp(`/verticals/${encodeURIComponent(project.slug)}/previews`, {
+	return await bindStudioPreview(cp, project.slug, run.versionId, run.built);
+}
+
+/** Run's answer while an accepted build of it runs: the build to follow, and the slug its 202 named. */
+export type StudioPreviewBuilding = { state: 'building'; buildId: string; slug: string };
+
+/** Bind `versionId` to the studio's seeded clean-room slot, and answer the slot as the page shows it. */
+async function bindStudioPreview(cp: ControlPlaneCall, slug: string, versionId: string, built: boolean): Promise<Response> {
+	const created = await cp(`/verticals/${encodeURIComponent(slug)}/previews`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ tag: STUDIO_PREVIEW_TAG, versionId: run.versionId, empty: true, seed: true }),
+		body: JSON.stringify({ tag: STUDIO_PREVIEW_TAG, versionId, empty: true, seed: true }),
 	});
 	if (!created.ok) return created;
 	const ready = createdPreview.parse(await created.json());
@@ -197,9 +228,73 @@ export async function runStudioPreview(
 		url: ready.url,
 		versionId: ready.versionId,
 		reused: ready.reused,
-		built: run.built,
+		built,
 		...(ready.auth ? { authNote: ready.auth.note } : {}),
 	} satisfies StudioPreview);
+}
+
+/**
+ * Where a Run's accepted build has got to, and once it is published, the slot it is bound to. The
+ * progress is read in the team's own tenant (`followRelease`), and the version bound is the one
+ * that read answers, never one the page names: the slot's create carries no tenant pin, so the
+ * pinned read is what proves the version is this team's, as the pinned deploy does for a waited-for
+ * Run. A release of any vertical but the project's is refused and nothing is bound: the project's
+ * slug as it stands, or under the team's prefix, which is how the deploy route registers a bare
+ * slug the team does not already own.
+ *
+ * A `POST` (`/api/preview/follow/:buildId`), since it binds: a repeat, or two at once, rebinds the
+ * same `studio` tag, which the plane's create converges on (#1920), so no second slot is made.
+ *
+ * Answers the progress shape the page's follow loop reads (release-follow.ts): `building` and
+ * `publishing` as they come, `failed` with the platform's sentence, and `published` with the bound
+ * slot as its `release`.
+ */
+export async function followStudioPreview(
+	cp: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+	opts: { async?: boolean } = {},
+): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const bound = await bindStudioPreview(cp, project.slug, published.versionId, true);
+	if (!bound.ok) return bound;
+	return json(200, { state: 'published', buildId, release: await bound.json() });
+}
+
+/**
+ * Following a Run binds or copies, so it answers only while the studio asks for accepted builds:
+ * with `STUDIO_ASYNC_BUILD` off, no Run is ever answered with a build to follow, and a published
+ * build reached another way is not bound through this door.
+ */
+const FOLLOW_OFF = 'following an accepted build is switched off in this studio';
+
+/**
+ * The pinned read both follows stand on: the version a published build of the project's own
+ * vertical became, or the answer to give instead (the build still running or failed, as the plane
+ * answers it; a refusal; a release of another vertical, refused with nothing bound).
+ */
+async function publishedVersion(
+	cp: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+): Promise<{ versionId: string } | Response> {
+	const read = await followRelease(cp, team.id, slug, buildId);
+	if (!read.ok) return read;
+	const progress = sourceDeployProgress.safeParse(await read.json().catch(() => null));
+	if (!progress.success) return refuse(502, `the control plane answered build ${buildId}'s progress in a shape the studio does not know`);
+	const now = progress.data;
+	if (now.state !== 'published') return json(200, now);
+	const released = now.release.verticalSlug;
+	if (released !== project.slug && released !== `${team.slug}/${project.slug}`) {
+		return refuse(409, `build ${buildId} published a version of '${released}', not of this project's '${project.slug}', so nothing was bound`);
+	}
+	return { versionId: now.release.id };
 }
 
 /**
@@ -444,27 +539,109 @@ export async function runStudioDataPreview(
 	project: StudioProject,
 	tenantId: string,
 	versionLabel: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	if (!project.revision) return refuse(409, 'save source before running a preview');
 	// Asked before the build, which takes minutes: a person the plane would refuse learns it now,
 	// and leaves no released version behind. The create below still judges them.
 	const fork = await forkAvailability(asPerson, project);
 	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
-	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel);
+	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel, opts);
 	if (run instanceof Response) return run;
-	const created = await asPerson(`/verticals/${encodeURIComponent(project.slug)}/previews`, {
+	// Accepted (STUDIO_ASYNC_BUILD): nothing is copied yet; `followStudioDataPreview` does it as
+	// the person once a pinned read finds the build published.
+	if ('accepted' in run) return json(202, { state: 'building', ...run.accepted } satisfies StudioPreviewBuilding);
+	return await createDataPreview(asPerson, project.slug, run.versionId, run.built);
+}
+
+/**
+ * Fork the installed app's data into the studio's production-data slot at `versionId`, as the
+ * person. With `copy` (the follow only), the create takes a copy too large for one request in the
+ * background (#2450): the plane answers 202 with how far it got, and the same call repeated, with
+ * `poll` once a 202 named this version, continues that copy and never starts another. Without it
+ * the create is answered as before, once the copy is done.
+ */
+async function createDataPreview(
+	asPerson: ControlPlaneCall,
+	slug: string,
+	versionId: string,
+	built: boolean,
+	copy?: { poll: boolean },
+): Promise<Response> {
+	const created = await asPerson(`/verticals/${encodeURIComponent(slug)}/previews`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId: run.versionId }),
+		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId, ...(copy ? { async: true, ...(copy.poll ? { poll: true } : {}) } : {}) }),
 	});
 	if (!created.ok) return created;
+	if (copy && created.status === 202) {
+		const copying = copyingPreview.parse(await created.json());
+		return json(202, copying);
+	}
 	const ready = createdPreview.parse(await created.json());
 	return json(200, {
 		state: 'ready',
 		url: ready.url,
 		versionId: ready.versionId,
 		reused: ready.reused,
-		built: run.built,
+		built,
 		...(ready.auth ? { authNote: ready.auth.note } : {}),
 	} satisfies StudioPreview);
+}
+
+/** The plane's 202 while a job copies a preview's data (#2450): how far it got, and when to call again. */
+const copyingPreview = z.object({
+	copying: z.literal(true),
+	versionId: z.string().min(1),
+	progress: z.object({ pages: z.number(), rows: z.number(), attempt: z.number() }),
+	retryAfter: z.number(),
+});
+
+/**
+ * Where a production-data Run's accepted build has got to, and once it is published, the slot its
+ * version was forked into. The version is the one the team-pinned read found published, of the
+ * project's own vertical (`publishedVersion`), never one the page names. Whether the person may copy
+ * the installed app's data is asked again before the copy, since the build took minutes and they
+ * may have stopped being its owner meanwhile; and the copy is made as them, so the plane judges them
+ * once more. A person refused is answered 403 and nothing is copied.
+ *
+ * A `POST` (`/api/preview/data/follow/:buildId`), answered only while the switch is on. The copy
+ * may outlast one request: the plane's 202 is answered as `copying`, naming the version it copies,
+ * and the page's next follow echoes it; only when it is this build's version does the create say
+ * `poll`, continuing that copy and never starting another. Another version's copy is waited out. Every call names the one
+ * `studio-data` tag, which the plane's create converges on, so a repeat or two at once make no
+ * second slot.
+ */
+export async function followStudioDataPreview(
+	cp: ControlPlaneCall,
+	asPerson: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+	opts: { async?: boolean; copying?: string | null } = {},
+): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const fork = await forkAvailability(asPerson, project);
+	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
+	// A poll only continues the copy of THIS build's version, the one the pinned read found: what the
+	// page says the last 202 named decides nothing else. A 202 that named another version (another
+	// push's copy, being finished in the same slot) leaves this call free to start this one's own,
+	// as the CLI's create does (#2450).
+	const poll = opts.copying === published.versionId;
+	const created = await createDataPreview(asPerson, project.slug, published.versionId, true, { poll });
+	if (!created.ok) return created;
+	if (created.status === 202) {
+		const { versionId, progress, retryAfter } = copyingPreview.parse(await created.json());
+		return json(200, { state: 'copying', buildId, versionId, progress, retryAfter });
+	}
+	const slot = (await created.json()) as StudioPreview & { versionId?: string };
+	// The create named this build's version, so the slot it answers serves it; one serving any other
+	// is never shown as this build's.
+	if (slot.versionId !== published.versionId) {
+		return refuse(409, `the production-data slot answered version ${slot.versionId ?? 'none'}, not build ${buildId}'s ${published.versionId}, so it is not shown`);
+	}
+	return json(200, { state: 'published', buildId, release: slot });
 }

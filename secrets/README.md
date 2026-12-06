@@ -4,6 +4,12 @@ One flat env file per environment → every platform worker's secrets, dev and p
 Keep the filled files in a password manager; only the `.example` templates are committed
 (`secrets/*.env` is gitignored).
 
+Bringing up a whole new environment — the Cloudflare products and domains it needs, the
+bootstrap token, sign-in through the Auth Server, the GitHub App, what stays manual, and what it
+costs to run — is one guide: [Setting up a new Substrat environment](../apps/docs/platform/new-environment.md)
+([published](https://substrat.net/platform/new-environment)). This file stays the reference for
+the env files and `scripts/secrets.mjs`.
+
 ## Workers covered
 
 | Worker | Dir | Deployed name (prod / test) |
@@ -214,6 +220,16 @@ in the same run. It mints the lake's two standing tokens scoped to the lake's bu
 after it, and writes each stream's id (`CF_PIPELINE_*_STREAM_ID`) into this file, which the deploy
 and `secrets.mjs github` read. A lake that differs from its declaration stops the run: that is a
 person's [rebuild](#rebuilding-a-lake-table). A test env gets no lake: its deploy binds no stream.
+
+**Only the lake's read token.** A reader of the lake (`pnpm lake:smoke`, the seal census's
+queries, #3464) needs `R2_LAKE_SQL_TOKEN` and nothing else, so
+`node scripts/env-provision.mjs --env prod --confirm-prod --only-lake-read [--dry-run]` mints
+`substrat-prod-lake-sql` alone (Workers R2 SQL Read, Workers R2 Data Catalog Read and Workers R2
+Storage Bucket Item Read, on the lake's bucket) into `secrets/platform.prod.env`, and stops. It
+mints no deploy token, probes no feature, pushes nothing and writes no other key. The catalog
+token is not part of it, because it writes. A `substrat-prod-lake-sql` that already exists is
+reported and left alone: never updated, never rolled. If the file lacks its value, the run stops
+and says so.
 
 A token value it cannot find in the file is **rolled**, because Cloudflare never returns one.
 A generatable secret blank in the file but live on a worker is **kept**, never regenerated,

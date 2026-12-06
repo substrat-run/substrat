@@ -1,7 +1,7 @@
 import {
   CONNECTOR_CALL_MAX_USES,
+  connectorCallFailureOf,
   connectorScriptCallRequest,
-  type ConnectionActivitySource,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
@@ -49,6 +49,13 @@ import {
  * the ledger, live (a row holds its callback's capability token), and doors into the call's one scope
  * (`landing`). A reconcile without them is refused. What decides WHICH rows to reconcile (the sweep's
  * walk, the callback's token check) reads the ledger alone and opens nothing (`ScriveReturnDoor`).
+ *
+ * A call that failed answers `ok: false` with what the drain decides from (#3377): the HTTP status,
+ * who refused (#841) and the taxonomy code and permission key of a refusal that was the platform's
+ * (contracts' `connectorCallFailureOf`, read by the drain's own rules), so the control plane rebuilds the answer as the error the drain reads
+ * (`ConnectorCallFailed`) instead of having the throw handed back. A `reconcile` alone still throws
+ * when its in-process caller asks (`rethrow`): the return path's sweep steps over a record's failure
+ * and its callback answers one as a 5xx, both off the thrown error.
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -99,9 +106,10 @@ export interface ScriveCallDeps {
    */
   honourHeld?: boolean;
   /**
-   * In process only: throw what the connector threw instead of answering `ok: false`. The answer
-   * says only `refused` and a message, so the provider's status and who refused (#841) do not
-   * survive it, and the drain decides terminality and attribution from exactly those.
+   * In process only, and for a `reconcile` alone: throw what the connector threw instead of answering
+   * `ok: false`. The return path's callers read the throw (a sweep steps over the record, a callback
+   * answers a 5xx). Every other role answers its failure, carrying its status and who refused, and
+   * ignores this.
    */
   rethrow?: boolean;
 }
@@ -112,7 +120,8 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * Serve one call. A call the contract does not admit (malformed, another provider, a role Scrive does
  * not serve here, no provider base) is a 400 the platform reports as its own failure, never as the
  * tenant's credential being refused. A call that ran answers 200: a probe's verdict is its result,
- * and a dispatch that failed is `ok: false` (or, with `rethrow`, its error thrown).
+ * and a call that failed is `ok: false`, carrying its status and who refused (or, for a `reconcile`
+ * with `rethrow`, its error thrown).
  */
 export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promise<ScriveCallAnswer> {
   const parsed = connectorScriptCallRequest.safeParse(body);
@@ -156,49 +165,27 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
     // A probe and an activity read write no state; a dispatch and a reconcile write the ledger through the live door they were handed.
     return { status: 200, body: { ok: true, result, state: [], uses } };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses } };
+    if (deps.rethrow && req.role === 'reconcile') throw e;
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e) } };
   }
-}
-
-/** The connection a call carries, as every role at this package's peer floor names it. */
-type CallConnection = Extract<ConnectorScriptCallRequest, { role: 'probe' }>['connection'];
-
-/** The half of the contract's `reconcile` call Scrive reads. */
-interface ScriveReconcileCall {
-  connection: CallConnection;
-  scopeId: string;
-  record: string;
-}
-
-/** The half of the contract's `activity` call Scrive reads. */
-interface ScriveActivityCall {
-  connection: { secret: Record<string, string> };
-  source: ConnectionActivitySource;
-  live: boolean;
 }
 
 async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: FetchLike, deps: ScriveCallDeps): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeScriveSecret(req.secret, { fetch, baseUrl });
   if (req.role === 'probe') return probeScriveConnection({ secret: req.connection.secret, fetch }, { baseUrl });
-  // Read structurally: the contracts at this package's peer floor carry no `activity` role, so its
-  // type cannot name one (`lint:peer-floor`), while the contracts the platform runs parsed it whole.
-  const role: string = req.role;
-  if (role === 'activity') {
-    const call = req as unknown as ScriveActivityCall;
+  if (req.role === 'activity') {
     if (!deps.state) throw new ConnectorRefusal('activity is not served by the scrive connector without its ledger');
     return scriveConnectionActivity(
-      { state: deps.state, connection: { secret: call.connection.secret, fetch } },
-      { baseUrl, live: call.live, source: call.source },
+      { state: deps.state, connection: { secret: req.connection.secret, fetch } },
+      { baseUrl, live: req.live, source: req.source },
     );
   }
-  if (role === 'reconcile') {
-    const call = req as unknown as ScriveReconcileCall;
+  if (req.role === 'reconcile') {
     if (!deps.state || !deps.landing) throw new ConnectorRefusal('reconcile is not served by the scrive connector without its ledger and the scope’s doors');
-    const { secret, ...connection } = call.connection;
+    const { secret, ...connection } = req.connection;
     return reconcileScriveRecord(
-      { connection, secret, fetch, state: deps.state, scopeId: call.scopeId, scope: deps.landing.scope, attachments: deps.landing.attachments },
-      call.record,
+      { connection, secret, fetch, state: deps.state, scopeId: req.scopeId, scope: deps.landing.scope, attachments: deps.landing.attachments },
+      req.record,
       { baseUrl, ...(deps.honourHeld ? { honourHeld: true } : {}) },
     );
   }

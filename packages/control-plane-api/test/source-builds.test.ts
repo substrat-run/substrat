@@ -178,6 +178,8 @@ describe('platform source releases', () => {
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
       sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
+      // The snapshot below is 4 bytes of base64: exactly at the bound.
+      acceptedSourceBytesMax: 4,
     });
     const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
     const submit = (body: unknown, headers: Record<string, string> = asStaff) =>
@@ -194,6 +196,11 @@ describe('platform source releases', () => {
     expect(submitted.status, await submitted.clone().text()).toBe(202);
     expect(await submitted.json()).toMatchObject({ buildId: 'b2', slug: 'acme/demo' });
     expect(accept).toHaveBeenLastCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.1', snapshot: { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' } }));
+    // One file more is over the bound, counted across files: no waiting caller to build it for, so it is refused.
+    const over = { files: [...snapshot.files, { path: 'a.json', base64: 'e30=' }], directory: '.' };
+    const refused = await submit({ version: '1.0.1', snapshot: over, tenant: 'acme' });
+    expect(refused.status).toBe(413);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/8 bytes, more than the 4 a build is accepted for/) });
 
     expect((await submit({ version: '1.0.0', revision, snapshot, tenant: 'acme' })).status).toBe(400);
     expect((await submit({ version: '1.0.0', revision })).status).toBe(400);
@@ -214,7 +221,7 @@ describe('platform source releases', () => {
     const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
-      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy, acceptedSourceBytesMax: 4,
     });
     build.mockClear(); deploy.mockClear();
     const accepted = await push({ version: '1.0.1', revision }, asked);
@@ -232,6 +239,27 @@ describe('platform source releases', () => {
     expect(deploy).not.toHaveBeenCalled();
     // Asked for nothing, it still builds while its caller waits.
     expect((await push({ version: '1.0.3', revision })).status).toBe(201);
+  });
+
+  it('accepts submitted source up to the bound, and builds a larger snapshot while its caller waits', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy, acceptedSourceBytesMax: 4,
+    });
+    const asked = { ...builderHeaders, prefer: 'respond-async' };
+    const file = { path: 'package.json', base64: 'e30=' };
+    const atBound = await push({ version: '1.0.0', snapshot: { files: [file], directory: '.' } }, asked);
+    expect(atBound.status, await atBound.clone().text()).toBe(202);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(build).not.toHaveBeenCalled();
+
+    // One file more, and the preference is ignored: the tree builds and the version is answered.
+    const over = await push({ version: '1.0.1', snapshot: { files: [file, { ...file, path: 'a.json' }], directory: '.' } }, asked);
+    expect(over.status, await over.clone().text()).toBe(201);
+    expect(over.headers.get('preference-applied')).toBeNull();
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(build).toHaveBeenCalledTimes(1);
   });
 
   it('follows an accepted deploy for the tenant that pushed it, as a waited-for deploy would have answered (#2951)', async () => {

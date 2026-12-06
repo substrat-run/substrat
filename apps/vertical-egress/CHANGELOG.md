@@ -1,5 +1,32 @@
 # @substrat-run/vertical-egress
 
+## 0.2.101
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.2.100
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.2.99
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/contracts@0.235.0
+
 ## 0.2.98
 
 ### Patch Changes
@@ -1684,7 +1711,7 @@
 - 714ccf4: Cross-vertical HTTP now works: a dispatched vertical calling another vertical's public
   `*.substrat.run` API used to 522 at the same-zone edge, because a same-zone worker
   subrequest never re-enters the router (#442). The concrete casualty was OIDC — the
-  AuthHero console fetching its issuer's JWKS from another vertical on our own zone timed
+  OIDC console fetching its issuer's JWKS from another vertical on our own zone timed
   out, so every valid login 401'd.
 
   Adds `@substrat-run/vertical-egress`, a Workers-for-Platforms **outbound worker** bound

@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { defineScopeDO } from '../src/scope-do.js';
+import { defineScopeDO, defineScopeFacet } from '../src/scope-do.js';
 import { SCOPE_RPC_METHODS, SUPERVISOR_OWNED } from '../src/scope-facets.js';
 import { defineScopeSupervisorDO } from '../src/scope-supervisor-do.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -61,6 +61,27 @@ describe("a scope supervisor's RPC surface (Track B)", () => {
       );
     }
     expect(() => defineScopeSupervisorDO({ code, app: 'facets-fixture', forward: ['probe'] })).not.toThrow();
+  });
+
+  it('refuses every member of the class the facet runs, whatever object form the scope is served in', () => {
+    const code = { mainModule: 'facet.js', modules: { 'facet.js': '' }, compatibilityDate: '2026-07-01' };
+    const facetClass = defineScopeFacet([], {}).prototype as object;
+    // The object form behind only its listed surface (`rpc: 'listed'`): the private helpers are not on
+    // its prototype, so a refusal read off that form would let them through.
+    const listed = defineScopeDO([], {}, { rpc: 'listed' }).prototype as object;
+    expect(HELPERS.filter((name) => Object.prototype.hasOwnProperty.call(listed, name))).toEqual([]);
+    // The refusal reads the class the facet runs, so each of its members is refused all the same.
+    const members = Object.getOwnPropertyNames(facetClass);
+    expect(members).toEqual(expect.arrayContaining([...HELPERS, ...SCOPE_RPC_METHODS]));
+    const admitted = members.filter((name) => {
+      try {
+        defineScopeSupervisorDO({ code, app: 'facets-fixture', forward: [name] });
+        return true;
+      } catch (err) {
+        return !String(err).includes(`'${name}' is the scope class's own member`);
+      }
+    });
+    expect(admitted).toEqual([]);
   });
 
   it('refuses a private helper at the supervisor and at the facet, and the facet runs a listed or added method', async () => {

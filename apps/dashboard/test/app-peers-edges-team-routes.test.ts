@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, problemDetail, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -49,15 +49,15 @@ beforeAll(async () => {
   host = new SqliteScopeHost({ dir });
   shared.host = host;
   for (const module of MODULES) host.registerModule(module);
-  await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
+  await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
   for (const [i, id] of team.entries()) {
     const dashboardScope = scopeId.parse(ulid());
     const owner = principalId.parse(ulid());
     const node = await provisionDashboard(host, { tenantId: id, scopeId: dashboardScope, owner, slug: `team-${i}`, name: `Team ${i}` });
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'owner', principal: owner, tenantId: id, scopeId: dashboardScope });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'owner', principal: owner, tenantId: id, scopeId: dashboardScope });
     const viewer = principalId.parse(ulid());
     await host.admin.assignRole(staff, { principalId: viewer, roleKey: i === 0 ? 'viewer' : 'admin', node: { tenantId: id, scopeId: null } });
-    await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'viewer', principal: viewer, tenantId: id, scopeId: dashboardScope });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'viewer', principal: viewer, tenantId: id, scopeId: dashboardScope });
     await (await host.getScope(node.principal, node.tenantId, node.scopeId)).invoke('dashboard/provision-app', {
       appScopeId: appScope[i]!, verticalSlug: 'acme/widgets', name: `App ${i}`,
     });

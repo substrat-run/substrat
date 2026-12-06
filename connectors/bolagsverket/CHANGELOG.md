@@ -1,5 +1,11 @@
 # @substrat-run/connector-bolagsverket
 
+## 0.1.13
+
+### Patch Changes
+
+- c5c0932: The Bolagsverket connector's own script observes its calls against where the client secret may go (D-81): a request that carries the secret off its bound host is logged as a `credential-binding` line, never refused, and every call is still sent and recorded. The `@substrat-run/kernel` peer floor rises to 0.222.0, the first release with an observing `credentialBoundFetch`.
+
 ## 0.1.12
 
 ### Patch Changes

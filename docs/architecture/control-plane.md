@@ -1244,14 +1244,44 @@ cache, a promote, a moved binding, a suspended caller and a suspended tenant. A 
 host's admin calls, and called both ways through the router's own peer handler with the caller its
 dispatch set. `compare` keeps no empty read in memory, so it cannot show the 60 s an isolate under
 `on` holds a refusal after access is restored; that delay is a late answer, never a late revoke. In production the
-lines exist only while the router runs `compare`, and they are collected read-only:
+lines exist only while the router runs `compare`, and they are collected read-only, with an **unfiltered** tail. The
+lines are logged inside the router's `PeerCalls` RPC events, which `wrangler tail --search` does not match, so a
+`--search peer-read-model` tail captures nothing. The judge picks the lines out of everything else the tail holds:
 
 ```sh
-wrangler tail substrat-router --format json --search peer-read-model > peer.ndjson   # Ctrl-C to end the window
+wrangler tail substrat-router --format json > peer.ndjson   # unfiltered; Ctrl-C to end the window
 node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
 ```
 
 A window under `off` holds no line, and the report says `no-comparisons` rather than passing.
+
+**Under `on` the router says where each peer answer came from** (#3707). One line per peer call that
+reaches the read (`router: 'peer-read-model'`, `mode: 'on'`): the key, the source (`memory`, `kv` or
+`directory`), the decision's outcome alone (`dispatch` or `refused`) and the time. A `directory`
+answer carries the reason it was asked, the first that holds: `kv-error` (KV could not be read),
+`refusal` (never published), `environment` (a named environment's call, D-83), `pinned` (K-36: the
+directory says so only to `on`, which asks it with `explain`) or `unpublished` (a dispatch KV does not hold
+yet: the key's first ask, or one before the flush). A call refused on its depth or its declared
+`calls` reads nothing and writes no line. `off` and `compare` write exactly what they wrote before.
+`peerOnReadEvidence` judges a window of them: **established** only when the window holds a read, a
+dispatch was answered from memory and one from KV, KV never failed and no key stayed `unpublished`
+past D-77's five minutes (a run ends at a read from KV or a refusal). `memory` includes an answer an
+isolate remembered from the directory, as a route's does, which is why the dispatch from KV is
+required. Every directory fallback is listed by key and reason; a refusal, an environment's call and
+a pinned call are the directory's by design and are never a gap. The script judges a window holding
+any `on` line as `on`, or any window with `--on`, so an empty one fails as `no-reads`:
+
+```sh
+node apps/router/scripts/peer-read-evidence.mjs --on < peer.ndjson   # exit 0: on established
+```
+
+Before a window, `scripts/peer-test-preflight.mjs --tenant <team>` (read-only, a staff `substrat login`
+session for that environment's control plane) says whether the window can show anything: the
+directory publishes to its routing namespace, one tenant holds one live, primary, unpinned install
+of `todo` and of `notes` with a hostname each, each install's version declares the call to the
+other, and whether a router has asked for a peer answer yet. It prints the steps still owed, then
+the window's own (the switch, the collection, a call each way, the judge). The switch is a secret,
+so it is always the owner's step.
 
 ### 4.8 Tenant delete lifecycle ([#36](https://github.com/substrat-run/substrat/issues/36))
 
@@ -1968,7 +1998,7 @@ Two consequences:
    liability, not a milestone.
 2. **Platform-staff auth is a different regime from tenant-user auth.** Staff: SSO, MFA, no
    self-service signup, short sessions, a small closed population, plausibly its own IdP
-   tenant. Tenant users: the authhero path, self-service, org membership. Two jobs; only one
+   tenant. Tenant users: the tenant sign-in path, self-service, org membership. Two jobs; only one
    is on this critical path.
 
 Inverting the order means designing the admin's auth before knowing what the admin *does* —

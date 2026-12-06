@@ -24,6 +24,7 @@ import {
   CONNECTOR_PROBE_PATH,
   PROBLEM_CONTENT_TYPE,
   connectorBindResult,
+  connectorCallFailureOf,
   connectorCallRequest,
   connectorCallResponse,
   connectorConnectionSweepResult,
@@ -205,7 +206,9 @@ function errorText(e: unknown): string {
 
 /**
  * Serve one platform call into a vertical-defined connector (§6.3). Never throws: every failure
- * is an `ok: false` answer, and only a success carries state writes.
+ * is an `ok: false` answer, and only a success carries state writes. A failure the connector threw
+ * carries its HTTP status and who refused (`connectorCallFailureOf`, #3377); the platform settles a
+ * routed event by the status, and does not take the vertical's word for who refused.
  */
 export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps): Promise<ConnectorCallResponse> {
   const parsed = connectorCallRequest.safeParse(request);
@@ -261,7 +264,8 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     if (answer.success) return answer.data;
     return { ok: false, refused: false, error: errorText(`connector state writes exceed the call's limits: ${answer.error.issues[0]?.message ?? ''}`), uses };
   } catch (e) {
-    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses };
+    // #3377: what the platform reads off a throw (the status, who refused), read by its own rules.
+    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...connectorCallFailureOf(e) };
   }
 }
 
@@ -464,6 +468,10 @@ export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['hos
 export interface LocalConnectorTarget {
   slug: string;
   hosts: readonly string[];
+  /** The tenant the call is for, as the platform's target carries it: read only by {@link LocalConnectorCallsOptions.fetchFor}. */
+  tenantId?: string;
+  /** The scope a scoped call is for, `null` for a connection-level one: read only by {@link LocalConnectorCallsOptions.fetchFor}. */
+  scopeId?: string | null;
 }
 
 export interface LocalConnectorCallsOptions {
@@ -472,6 +480,13 @@ export interface LocalConnectorCallsOptions {
   host: ConnectorCallDeps['host'];
   /** What an admitted request is sent on. Default `globalFetch`. */
   fetch?: FetchLike;
+  /**
+   * What one call's admitted requests are sent on, chosen by its target: a recording per (tenant,
+   * app, scope), say (`devConnectorProfiles(...).networkFor` in `@substrat-run/adapter-sqlite`).
+   * Held to the declared hosts as `fetch` is. Opt-in, and not with `fetch`: absent, every call is
+   * sent on `fetch`, as before.
+   */
+  fetchFor?: (target: LocalConnectorTarget) => FetchLike;
 }
 
 /** One call, as the platform's transport makes it: the target, the request, and the HTTP answer. */
@@ -488,10 +503,12 @@ export function localConnectorCalls(options: LocalConnectorCallsOptions): LocalC
   type LocalEnv = { fetch: FetchLike };
   const app = new Hono<{ Bindings: LocalEnv }>();
   mountConnectorCalls(app, { connectors: options.connectors, hostFor: () => options.host, fetchFor: (env) => env.fetch });
+  if (options.fetch && options.fetchFor) throw new Error('localConnectorCalls: give `fetch` or `fetchFor`, not both — one network decides where a request goes');
   const network = options.fetch ?? globalFetch;
   return async (target, request) => {
     const path = isConnectionLevelConnectorRole(request.role) ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
-    const env: LocalEnv = { fetch: heldToOutbound(network, { hosts: target.hosts, slug: target.slug }) };
+    const sent = options.fetchFor ? options.fetchFor(target) : network;
+    const env: LocalEnv = { fetch: heldToOutbound(sent, { hosts: target.hosts, slug: target.slug }) };
     const response = await app.request(
       path,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },

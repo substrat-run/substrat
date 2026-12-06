@@ -81,7 +81,7 @@ a filter recipe over Fleet.
 
 ## Auth
 
-Login is [AuthHero OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
+Login is [OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
 [`@substrat-run/oidc-rp`](/reference/oidc-rp) relying party, then a **staff-roster lookup** — only
 a `PlatformActorId` on the control plane's `staff_actor` roster gets in. The session proves who you
 are; the roster decides whether you may act.

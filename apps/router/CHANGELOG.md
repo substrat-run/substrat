@@ -1,5 +1,50 @@
 # @substrat-run/router
 
+## 0.9.14
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+
+## 0.9.13
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+- Updated dependencies [b9b96c4]
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/adapter-cloudflare@0.243.0
+
+## 0.9.12
+
+### Patch Changes
+
+- Updated dependencies [3fcc046]
+- Updated dependencies [6cb7bde]
+- Updated dependencies [b1b1bce]
+- Updated dependencies [4d2d21c]
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [f9ebf17]
+- Updated dependencies [2126960]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [09c58dd]
+- Updated dependencies [1cd187c]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [5f53598]
+- Updated dependencies [b67a57d]
+  - @substrat-run/adapter-cloudflare@0.242.0
+  - @substrat-run/contracts@0.235.0
+
 ## 0.9.11
 
 ### Patch Changes
@@ -2374,7 +2419,7 @@
 - 714ccf4: Cross-vertical HTTP now works: a dispatched vertical calling another vertical's public
   `*.substrat.run` API used to 522 at the same-zone edge, because a same-zone worker
   subrequest never re-enters the router (#442). The concrete casualty was OIDC — the
-  AuthHero console fetching its issuer's JWKS from another vertical on our own zone timed
+  OIDC console fetching its issuer's JWKS from another vertical on our own zone timed
   out, so every valid login 401'd.
 
   Adds `@substrat-run/vertical-egress`, a Workers-for-Platforms **outbound worker** bound

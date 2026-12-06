@@ -67,6 +67,7 @@ import {
   type WireVerificationKeys,
 } from '../src/wire-signing.js';
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER } from '../src/invocation-record.js';
+import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeoHeaders } from '../src/routed-geo.js';
 import { wireAuthRecord } from '../src/control-plane.js';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH } from '../src/vertical-connector.js';
 import { BROKER_RELAY_PATH } from '../src/broker-relay.js';
@@ -1257,8 +1258,36 @@ describe('wireSignerOf: one signer decision for the router and the control plane
 describe('WIRE_UNSIGNED_HEADERS: the router headers listed as carrying no authority (RFC §5)', () => {
   const ID = '01JZ0000000000000000CVG001';
 
-  it('names exactly the field-coverage sample on a route and the parent request id on a call, spelled as their readers spell them', () => {
-    expect(WIRE_UNSIGNED_HEADERS).toEqual({ [FIELD_COVERAGE_HEADER]: 'route', [PARENT_REQUEST_ID_HEADER]: 'call' });
+  it('names exactly the field-coverage sample and the three geo headers on a route and the parent request id on a call, spelled as their readers spell them', () => {
+    expect(WIRE_UNSIGNED_HEADERS).toEqual({
+      [FIELD_COVERAGE_HEADER]: 'route',
+      [PARENT_REQUEST_ID_HEADER]: 'call',
+      [GEO_COUNTRY_HEADER]: 'route',
+      [GEO_REGION_HEADER]: 'route',
+      [GEO_CONTINENT_HEADER]: 'route',
+    });
+  });
+
+  it('hands on a geo header only on a route, and only as the code the router writes', () => {
+    const written = new Headers(routedGeoHeaders({ country: 'SE', region: 'AB', continent: 'EU' }));
+    expect(wireUnsignedHeadersOf('route', written)).toEqual([
+      [GEO_COUNTRY_HEADER, 'SE'],
+      [GEO_REGION_HEADER, 'SE-AB'],
+      [GEO_CONTINENT_HEADER, 'EU'],
+    ]);
+    expect(wireUnsignedHeadersOf('call', written)).toEqual([]);
+    const refused: [name: string, value: string][] = [
+      [GEO_COUNTRY_HEADER, 'se'],
+      [GEO_COUNTRY_HEADER, 'XX'],
+      [GEO_COUNTRY_HEADER, 'SE, US'],
+      [GEO_REGION_HEADER, 'AB'],
+      [GEO_REGION_HEADER, 'T1-AB'],
+      [GEO_REGION_HEADER, 'SE-ABCD'],
+      [GEO_CONTINENT_HEADER, 'Europe'],
+    ];
+    for (const [name, value] of refused) {
+      expect(wireUnsignedHeadersOf('route', new Headers({ [name]: value })), `${name}: ${value}`).toEqual([]);
+    }
   });
 
   it('hands on a listed header only on its own kind, and only as one ULID', () => {

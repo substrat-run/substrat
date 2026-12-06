@@ -1,12 +1,12 @@
 {
   "name": "@substrat-run/router",
-  "version": "0.9.11",
+  "version": "0.9.14",
   "private": true,
   "description": "The environment-wide router — hostname to (tenant, scope, surface), then dispatch (K-26)",
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.workerd-test.json --noEmit",
-    "test": "vitest run && vitest run -c vitest.supervisor-relay.config.ts",
+    "test": "vitest run && vitest run -c vitest.supervisor-relay.config.ts && vitest run -c vitest.request-body.config.ts",
     "dev": "wrangler dev",
     "cf:deploy": "node ../../tools/wrangler-config.mjs --app router && wrangler deploy -c wrangler.generated.jsonc --x-provision=false",
     "cf:deploy:test": "node ../../tools/wrangler-config.mjs --app router && wrangler deploy -c wrangler.generated.jsonc --env test --x-provision=false",
