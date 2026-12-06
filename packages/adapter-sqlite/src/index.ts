@@ -1004,6 +1004,7 @@ import {
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   refuseHeldEntity,
+  watchHeldTarget,
   type ProcessPass,
   type DeclaredJob,
   type JobDeclarations,
@@ -8178,11 +8179,15 @@ export class SqliteScopeHost implements ScopeHost {
             // #2387: the handler's own checks only. A guard that asked a key is not the handler
             // asking, so the tally starts here.
             checks.calls = 0;
+            // Process holds: an operation addressing a held entity is watched, so a write that
+            // changes rows and announces nothing is refused like one that emits (`process.ts`).
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
+            heldWatch?.assertUnchanged();
             // #119: the purge gate's AUTHORITATIVE read. Lifecycle, primacy and tenant live in the
             // directory, which this transaction does not cover and whose writers (a suspend, a
             // tenant status, a reclassification) do not take the scope's actor — so a hold could
@@ -16863,8 +16868,8 @@ export class SqliteScopeHost implements ScopeHost {
       // #1672: the COMPLETE parsed event — entity id, type and subject as well as payload.
       assertNoSecret('ctx.emit', input, minted);
       // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
-      // that process's own step.
-      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass);
+      // that process's own step or an operation the holding run admits.
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -17796,6 +17801,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_entity_type', 'hold_entity_type TEXT');
     this.ensureColumn(db, '_substrat_job_runs', 'hold_entity_id', 'hold_entity_id TEXT');
     this.ensureColumn(db, '_substrat_job_runs', 'hold_until', 'hold_until TEXT');
+    // process.ts: what a hold covers beyond its first entity. NULL = nothing more, right for every run there.
+    this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');

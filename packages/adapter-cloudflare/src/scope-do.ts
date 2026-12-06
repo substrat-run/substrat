@@ -491,6 +491,7 @@ import {
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   refuseHeldEntity,
+  watchHeldTarget,
   type ProcessPass,
   declaredJobsOf,
   jobRunDueAt,
@@ -4319,10 +4320,13 @@ function scopeClass(
             await this.runGuards(operation, ctx, parsed);
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
+            // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
+            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
+            heldWatch?.assertUnchanged();
             if (guardedRef && invokeOptions?.ifMatch !== undefined) {
               assertIfMatch(guardedRef, invokeOptions.ifMatch, seen ?? null);
             }
@@ -10358,6 +10362,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_entity_type TEXT',
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_entity_id TEXT',
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_until TEXT',
+        // process.ts: what a hold covers beyond its first entity. NULL = nothing more, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -12019,8 +12025,8 @@ function scopeClass(
         // #1672: the COMPLETE parsed event — entity id, type and subject as well as payload.
         assertNoSecret('ctx.emit', parsed, minted);
         // Process v0: a write announcing itself on an entity a process holds is refused, unless it
-        // is that process's own step.
-        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass);
+        // is that process's own step or an operation the holding run admits.
+        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass, operation);
         const full = domainEvent.parse({
           ...parsed,
           // #956: from the operation's instant, not a second reading of the clock.

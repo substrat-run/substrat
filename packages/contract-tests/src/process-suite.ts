@@ -23,7 +23,8 @@ import { PROCESS_MODULE_ID, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } f
 /**
  * Track C process v0 (`packages/kernel/src/process.ts`), against both adapters: a process job's run
  * records who started it, holds the entity its operation addresses, and runs each step as that
- * person, re-checked before the step.
+ * person, re-checked before the step. The hold covers the entities its declaration `holds`, admits what
+ * the lifecycle admits while it waits, and sees a write that announces nothing.
  *
  * A scope per test: `runDueJobs` drives a whole scope.
  */
@@ -55,7 +56,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
     };
     const call = async (s: ScopeId, as: PrincipalId, op: string, input: Record<string, unknown>) =>
       (await host.getScope(as, t, s)).invoke(op, input);
-    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string }, as: PrincipalId = starter) =>
+    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string; noteId?: string }, as: PrincipalId = starter) =>
       call(s, as, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', ...input }) as Promise<JobStarted>;
     const refusal = async (fn: () => Promise<unknown>) => {
       try {
@@ -78,6 +79,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       };
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-pair', rename);
       await host.admin.createTenant(staff, { id: t, slug: 'process', name: 'Process' });
       await host.admin.grantEntitlement(staff, t, 'process');
       await host.admin.defineRole(staff, t, { key: 'approver', permissions: [PROCESS_START_KEY as PermissionKey], source: 'vertical' });
@@ -96,8 +98,12 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
         startedBy: starter,
         hold: { entity: { entityType: 'pdoc', entityId: 'd1' }, until: expect.any(String) },
       });
-      // Another writer is refused while the process holds the document; a read is not.
-      expect(await refusal(() => call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'X' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      // Another writer is refused while the process holds the document — one that announces nothing
+      // too, and a comment this process does not admit; a read is not.
+      const held = { code: 'conflict', reason: ENTITY_HELD };
+      expect(await refusal(() => call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'X' }))).toEqual(held);
+      expect(await refusal(() => call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'X' }))).toEqual(held);
+      expect(await refusal(() => call(s, other, 'proc/comment-doc', { docId: 'd1' }))).toEqual(held);
       expect(await title(s)).toBe('A');
 
       expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
@@ -107,6 +113,19 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       // Done: the hold is gone with the run.
       await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
       expect(await title(s)).toBe('C');
+    });
+
+    it('holds the entities its declaration names beside the addressed one, and admits what the lifecycle admits while it waits', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-pair', noteId: 'n1' });
+      expect((await host.jobRuns(t, s))[0]).toMatchObject({ heldAlso: [{ entityType: 'pnote', entityId: 'n1' }] });
+      expect(await refusal(() => call(s, other, 'proc/edit-note', { noteId: 'n1' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      await call(s, other, 'proc/comment-doc', { docId: 'd1' });
+      // Another process on another document is refused for the note alone.
+      const second = { job: 'proc-pair', instance: 'i2', docId: 'd2', title: 'B', noteId: 'n1' };
+      expect(await refusal(() => call(s, starter, 'proc/start', second))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      await call(s, other, 'proc/edit-note', { noteId: 'n1' });
     });
 
     it('takes a hold only for someone who may write the entity, once per entity, and never joins another person’s process', async () => {
