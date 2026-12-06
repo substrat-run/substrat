@@ -22,6 +22,7 @@ import {
   peerInvokeHandler,
   type EnvironmentPeerCallOutcome,
 } from '../src/platform-drain.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from '../src/vertical-client.js';
 
 /**
@@ -195,7 +196,7 @@ describe('peerInvokeHandler (#1706)', () => {
       { tenantId: other, scopeId: elsewhere, vertical: 'acme/crm' },
       intent({ payload: { vertical: 'acme/absent', operation: 'x/y' } }),
     );
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { origin: 'platform', code: 'not_found' } });
     expect(String(outcome.error)).toMatch(/not installed in this tenant/);
     expect(calls).toHaveLength(0);
   });
@@ -231,7 +232,7 @@ describe('peerInvokeHandler (#1706)', () => {
 
   it('refuses a vertical calling itself', async () => {
     const outcome = await handler()(ctx, intent({ payload: { vertical: 'acme/board-room', operation: 'x/y' } }));
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'validation_failed' } });
     expect(String(outcome.error)).toMatch(/cannot peer-call itself/);
   });
 
@@ -240,8 +241,29 @@ describe('peerInvokeHandler (#1706)', () => {
       ctx,
       intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }),
     );
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'not_found' } });
     expect(String(outcome.error)).toMatch(/no deployment serves/);
+  });
+
+  // one-model §5.11: a door's refusal is the call's answer, not a fault to wait out for a hundred passes.
+  it("a refusal at the target's door settles at once with its code; its own credential's 401 and a 5xx stay pending", async () => {
+    const secret = 'the target said something private';
+    const answering = (status: number, code?: string) =>
+      ({
+        verticalInvoke: async () => {
+          throw new ControlPlaneError(status, secret, undefined, code ? { body: JSON.stringify({ code }) } : {});
+        },
+      }) as unknown as VerticalClient;
+    const request = () => intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+    expect(await handler({ client: answering(403, 'permission_denied') })(ctx, request())).toEqual({
+      status: 'failed',
+      error: secret,
+      failure: { origin: 'platform', code: 'permission_denied', permission: null },
+      withheld: "the call to 'acme/crm' (operation 'customer/list') was refused at its deployment",
+    });
+    for (const status of [401, 503]) {
+      expect(await handler({ client: answering(status) })(ctx, request())).toMatchObject({ status: 'pending' });
+    }
   });
 
   it('refuses a malformed payload rather than guessing at it', async () => {
@@ -281,7 +303,7 @@ describe('peerInvokeHandler (#1706)', () => {
         { ...ctx, versionId },
         intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }),
       );
-      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'permission_denied' } });
       expect(String(outcome.error)).toMatch(/substrat\.calls/);
       expect(calls).toHaveLength(0);
     });
@@ -372,7 +394,7 @@ describe('peerInvokeHandler (#1706)', () => {
     calls.length = 0;
 
     const outcome = await handler()(ctx, intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }));
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
     expect(String(outcome.error)).toMatch(/runs 2 instances/);
     expect(calls).toHaveLength(0);
 
@@ -389,7 +411,7 @@ describe('peerInvokeHandler (#1706)', () => {
     await host.admin.archiveScope(staff, t, second);
     calls.length = 0;
     const stale = await handler()(ctx, intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }));
-    expect(stale).toMatchObject({ status: 'failed' });
+    expect(stale).toMatchObject({ status: 'failed', failure: { code: 'precondition_failed' } });
     expect(String(stale.error)).toMatch(/bound instance.*unavailable/);
     expect(calls).toHaveLength(0);
     await host.admin.setPeerBinding(staff, t, caller, 'acme/crm', null); // leave the fixture as we found it
@@ -515,6 +537,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
     expect(await handler()(from(deskStaging), call())).toEqual({
       status: 'failed',
       error: "the call to 'acme/crm' (operation 'customer/list') was answered 403 forbidden",
+      failure: { origin: 'platform', code: 'forbidden', permission: null },
     });
     answer = async () => {
       throw new Error('rpc broke');

@@ -20,7 +20,7 @@ person in both directions.
 | Need | Use | Where it runs | What comes back |
 |---|---|---|---|
 | Current data or an immediate operation result | **Peer call** with `peerClient` | The caller's host, outside a module transaction | The target operation's result or refusal |
-| Ask another app to do work after your own write commits | **Queued peer request** with `ctx.requestPlatform` | An operation, consumer or schedule | An enqueue receipt; delivery happens later |
+| Ask another app to do work after your own write commits | **Queued peer request** with `ctx.requestPlatform` | An operation, consumer or schedule | A request id now; later the answer: done, or refused with a code |
 | React whenever another app records a particular fact | **Exported event + import handler** | The producer commits an event; the platform delivers it to the consumer | A local effect in the receiving app, tracked by a delivery journal |
 
 Every path stays inside one tenant. Preview and fork scopes cannot be either end. A peer
@@ -72,6 +72,28 @@ That intent commits with the caller's write. A rollback leaves no request. Deliv
 at-least-once, keyed by the request ID; the returned ID is not a customer list. The target
 is resolved **when delivery executes**, so changing a binding after enqueue changes where
 the queued call goes.
+
+The request id is the handle to the call's answer. Read the request back from your own journal
+and `peerInvokeAnswerOf` gives one of three outcomes:
+
+```ts
+import { PEER_INVOKE_KIND, isPlatformRequest, peerInvokeAnswerOf } from '@substrat-run/contracts';
+
+const request = ctx
+  .platformRequests({ kind: PEER_INVOKE_KIND })
+  .filter(isPlatformRequest)
+  .find((r) => r.id === requestId);
+const answer = request && peerInvokeAnswerOf(request);
+// { outcome: 'accepted', handle }  queued, not delivered yet
+// { outcome: 'done', result }      the CRM ran it; result is what its operation returned
+// { outcome: 'refused', code, reason }  it will not run, e.g. code 'not_found' when the
+//                                       CRM is not installed, 'permission_denied' when the
+//                                       call is not declared or the CRM's door said no
+```
+
+A refusal is not retried: the same call would be refused the same way. A call that could not
+be delivered (the CRM's deployment was down, say) is tried again and reads as accepted until it
+is delivered, or until the platform gives up, which reads as refused.
 
 For the manifests, host call and runnable two-host example, follow
 [peer setup](/guide/architecture#calling-another-vertical-the-peer-door). The same page
