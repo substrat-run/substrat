@@ -189,6 +189,15 @@ export type FetchVerticalModulesFn = (
 ) => Promise<VerticalBundle['modules']>;
 
 /**
+ * Delete one script from the namespace, with every Durable Object class it defines and their
+ * storage (D-83, #3530). Host-injected like `DeployVerticalFn`. `deleted: false` when the namespace
+ * holds no such script, so a retry after a delete that landed answers the same. The caller is the
+ * guard: this deletes whatever it is named, so it is reached only through
+ * `environmentScriptDeleteRefusal`.
+ */
+export type DeleteVerticalScriptFn = (scriptName: string) => Promise<{ deleted: boolean }>;
+
+/**
  * Download one static file's bytes back from a script already in the namespace — the
  * asset twin of {@link FetchVerticalModulesFn} (#578). The archive script is the bundle
  * store for assets exactly as it is for modules: the push uploaded the bytes to it, and
@@ -472,6 +481,12 @@ export function majorServingRefFor(slug: string, major: number): string {
 export function environmentServingRefFor(slug: string, id: string): string {
   if (!/^[0-9a-hjkmnp-tv-z]{26}$/i.test(id)) throw new Error(`not a ulid: ${id}`);
   return `${verticalScriptStem(slug)}_e${id.toLowerCase()}`;
+}
+
+/** Whether `ref` has the shape `environmentServingRefFor` mints for `slug`: an environment's own script. */
+export function isEnvironmentServingRef(slug: string, ref: string): boolean {
+  const prefix = `${verticalScriptStem(slug)}_e`;
+  return ref.startsWith(prefix) && /^[0-9a-hjkmnp-tv-z]{26}$/.test(ref.slice(prefix.length));
 }
 
 /** Serving-script migration tags are `v1`, `v2`, … — bumped only when a version adds
