@@ -131,7 +131,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
  * The members that call `writeAndAudit`: the 46 rfc §7.2 splits (19 G, 21 D, 2 L, 4 crossing), and the four
  * step 2 added afterwards (#3403's outbox shipping, #3406's window prune), which each object runs over its own,
  * and D-83's six (#3530 steps 3, 4 and 6) and K-63's one (#3624), each in the tenant's object, and K-65's two (#3539),
- * on the vertical's row in the registry.
+ * on the vertical's row in the registry, and #3374 (c)'s one, on a version's row there.
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
@@ -140,6 +140,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'registerIdentityPool', 'setIssueStatus'].map((m) => row(m, 'writeAndAudit → G', 'registry')),
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the vertical’s row in G.')),
+  row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('insertMarkupRowAndAudit', 'writeAndAudit → G', 'registry', 'none', 'The rfc counts it in G; a per-tenant markup row goes to D (§3.1), so a 3b caller routes by the row’s tenant.'),
   ...['setTenantName', 'putTenantStore', 'putBlobStore', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',

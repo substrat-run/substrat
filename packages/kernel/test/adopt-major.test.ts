@@ -7,6 +7,7 @@ import {
   releaseNoticeVersionIds,
   scriptMajorOf,
   type MajorsServed,
+  type NoticeVersionFacts,
 } from '../src/index.js';
 
 /** K-65 between majors (#3539 part 3): the rules a move, a bind and an install's notice are judged by. */
@@ -80,7 +81,7 @@ describe('crossMajorBindRefusal', () => {
 });
 
 describe('installReleaseNoticeOf', () => {
-  const versions = new Map([
+  const versions = new Map<string, NoticeVersionFacts>([
     ['v100', { version: '1.0.0', migrationDigest: 'g1' }],
     ['v105', { version: '1.0.5', migrationDigest: 'g1' }],
     ['v110', { version: '1.1.0', migrationDigest: 'g2' }],
@@ -94,6 +95,7 @@ describe('installReleaseNoticeOf', () => {
       running: { versionId: 'v110', version: '1.1.0', major: 1 },
       update: { from: { versionId: 'v100', version: '1.0.0' }, to: { versionId: 'v110', version: '1.1.0' }, badge: 'schema-change', at: null },
       newerMajor: { versionId: 'v200', version: '2.0.0', major: 2, endsAt: '2027-02-01T00:00:00.000Z' },
+      retirement: null,
     });
     expect(notice('app', 'v105')?.update?.badge).toBe('schema-change');
     const codeOnly = new Map(versions).set('v110', { version: '1.1.0', migrationDigest: 'g1' });
@@ -101,7 +103,14 @@ describe('installReleaseNoticeOf', () => {
   });
 
   it('tells an install whose pointer names what runs nothing, and one on the newest major of no newer one', () => {
-    expect(notice('app_m2', 'v200')).toEqual({ running: { versionId: 'v200', version: '2.0.0', major: 2 }, update: null, newerMajor: null });
+    expect(notice('app_m2', 'v200')).toEqual({ running: { versionId: 'v200', version: '2.0.0', major: 2 }, update: null, newerMajor: null, retirement: null });
+  });
+
+  it('tells an install the retirement date of the version it runs, and of no other (#3374 (c))', () => {
+    const at = '2027-04-01T00:00:00.000Z';
+    expect(notice('app', 'v100', new Map(versions).set('v110', { version: '1.1.0', migrationDigest: 'g2', retiresAt: at })).retirement)
+      .toEqual({ versionId: 'v110', version: '1.1.0', retiresAt: at });
+    expect(notice('app', 'v100', new Map(versions).set('v100', { version: '1.0.0', migrationDigest: 'g1', retiresAt: at })).retirement).toBeNull();
   });
 
   it('calls no update one whose pointer names another major, and names no version it could not read', () => {

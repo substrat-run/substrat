@@ -1197,6 +1197,8 @@ export interface ControlPlaneStub {
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
   admitVersion(id: string, audit: AdminEntry): Promise<void>;
   rejectVersion(id: string, note: string, audit: AdminEntry): Promise<void>;
+  /** #3374 (c): judged in the DO's unit, which fills the row's `before` and `after`. */
+  setVersionRetirement(verticalSlug: string, id: string, retiresAt: string, audit: AdminEntry): Promise<void>;
   bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
   /** #3638: the same bind, called through `reply`, so a named environment's checkpoint refusal arrives typed. */
   bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
@@ -8704,6 +8706,7 @@ export class CloudflareScopeHost implements ScopeHost {
         outbound,
         calls,
         bundleDigest: r.bundle_digest ?? null,
+        retiresAt: r.retires_at ?? null,
         createdAt: r.created_at,
       });
 
@@ -10241,6 +10244,11 @@ export class CloudflareScopeHost implements ScopeHost {
         // Judged in the DO's unit (#2528): an admitted version is refused, a rejected one is a no-op.
         await this.directory('rejectVersion', versionId, note,
           this.adminEntry(actor, 'rejectVersion', { tenantId: null }, null, { admission: 'rejected', note }));
+      },
+      setVersionRetirement: async (actor, verticalSlug: string, versionId: string, retiresAt: string) => {
+        // Judged in the DO's unit (#3374 (c)): at least 90 days out, never earlier. The DO fills the row.
+        await this.directory('setVersionRetirement', verticalSlug, versionId, retiresAt,
+          this.adminEntry(actor, 'setVersionRetirement', { tenantId: null }, null, null));
       },
       promoteVersion: async (
         actor,

@@ -272,6 +272,14 @@ most a setting or a vertical, never a key, a key id or a tenant.
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
   families. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
+- **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
+  it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
+  staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
+  `VERSION_RETIREMENT` is `on`, which it is not by default. The date is at least 90 days out, and it is
+  never moved earlier or cleared: a later date is accepted, and the same date again records nothing.
+  Each change is an admin-log row (`setVersionRetirement`, before and after). The date is shown, never
+  mailed: on the owner's version list on the app's Deployments tab, and in the release notice of
+  every install that runs the version. Nothing happens at the date yet.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the

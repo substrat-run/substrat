@@ -2563,6 +2563,15 @@ export interface HostAdmin {
   /** Reject a pending version, with the reason. Rejected is terminal: publish a new one. */
   rejectVersion(actor: PlatformActorId, versionId: string, note: string): Promise<void>;
   /**
+   * #3374 decision (c): set the date a version stops being served (`VerticalVersion.retiresAt`),
+   * for a version that holds the withdrawal of the shared credentials (K-58 step 7) back. Judged by
+   * `versionRetirementJudgement` in the unit that writes: at least `VERSION_RETIREMENT_MIN_DAYS` out,
+   * never earlier than a date already set; the same date again records nothing. `verticalSlug`
+   * confines it: a version of another vertical is `not_found`. Staff-only, audited
+   * (`setVersionRetirement`). Nothing is done at the date.
+   */
+  setVersionRetirement(actor: PlatformActorId, verticalSlug: string, versionId: string, retiresAt: string): Promise<void>;
+  /**
    * Publish/unpublish a vertical to the PUBLIC marketplace (marketplace-publish.md §5) — the
    * staff admission of a publish request. Flips the registry `listed` flag; `availableCatalog`
    * then offers it to every tenant (a private vertical shows only to its owner). Staff-only,

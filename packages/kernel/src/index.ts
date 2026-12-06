@@ -1531,6 +1531,8 @@ export {
   type NoticeVersionFacts,
   type ScriptMajor,
 } from './adopt-major.js';
+// #3374 decision (c): a version's retirement date, one rule both adapters judge it by.
+export { versionRetirementJudgement } from './version-retirement.js';
 export {
   PROVISIONED_VERSIONS_SQL,
   installsReconciledOf,

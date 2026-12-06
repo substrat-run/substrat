@@ -1077,6 +1077,7 @@ import {
   type ScopeStoreLifecycle,
   type ScopeStoreRunner,
   type StoreErasureReplay,
+  versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
@@ -2156,6 +2157,8 @@ interface VersionRow {
   origin_json: string | null;
   /** #3612: the sha256 the control plane took of the module bytes; null before it took one. */
   bundle_digest?: string | null;
+  /** #3374 (c): the version's retirement date; null when none is set. */
+  retires_at?: string | null;
   created_at: string;
 }
 
@@ -3200,6 +3203,8 @@ export class SqliteScopeHost implements ScopeHost {
         migrations_extracted TEXT,
         -- #3612: the sha256 the control plane took of the module bytes it stored. NULL = pushed before.
         bundle_digest     TEXT,
+        -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
+        retires_at        TEXT,
         created_at        TEXT NOT NULL,
         UNIQUE (vertical_slug, version)
       );
@@ -3748,6 +3753,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.ensureColumn(this.directory, 'vertical_versions', 'migration_digest_derived', 'migration_digest_derived INTEGER');
       this.ensureColumn(this.directory, 'vertical_versions', 'migrations_extracted', 'migrations_extracted TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'bundle_digest', 'bundle_digest TEXT');
+      this.ensureColumn(this.directory, 'vertical_versions', 'retires_at', 'retires_at TEXT');
     }
     this.applyDirectorySchema();
     // #2322: a migration's declared moves and discards, on a table created before they were carried.
@@ -10229,6 +10235,7 @@ export class SqliteScopeHost implements ScopeHost {
         outbound: outboundOfManifestJson(r.manifest_json),
         calls: callsOfManifestJson(r.manifest_json),
         bundleDigest: r.bundle_digest ?? null,
+        retiresAt: r.retires_at ?? null,
         createdAt: r.created_at,
       });
     // #2339: a version stored before the server derived migration digests is derived on its
@@ -12160,6 +12167,19 @@ export class SqliteScopeHost implements ScopeHost {
             .prepare("UPDATE vertical_versions SET admission = 'rejected', admission_note = ? WHERE id = ?")
             .run(note, versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'rejectVersion', { tenantId: null }, before, { admission: 'rejected', note }));
+      },
+      // #3374 (c): judged on the row this unit reads, so two writes cannot pass each other's judgement.
+      setVersionRetirement: async (actor, verticalSlug: string, versionId: string, retiresAt: string) => {
+        let row: { before: unknown; after: unknown } = { before: null, after: null };
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug, retires_at FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string; retires_at: string | null } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for vertical '${verticalSlug}'`);
+          const at = versionRetirementJudgement(versionId, v.retires_at, retiresAt, Date.now());
+          if (at === null) return false;
+          row = { before: { retiresAt: v.retires_at }, after: { versionId, retiresAt: at } };
+          return this.directory.prepare('UPDATE vertical_versions SET retires_at = ? WHERE id = ?').run(at, versionId).changes > 0;
+        }, () => this.recordAdmin(actor, 'setVersionRetirement', { tenantId: null }, row.before, row.after));
       },
       promotionImpact: async (actor, verticalSlug: string, channel, versionId: string): Promise<ExportBreak[]> => {
         const incoming = await readVersion(versionId);

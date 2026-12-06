@@ -285,6 +285,7 @@ import {
   tenantOwnerOf,
   type InstallsReconciled,
   type ServingPointer,
+  versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
@@ -666,6 +667,8 @@ export interface VersionRow {
   origin_json: string | null;
   /** #3612: the sha256 the control plane took of the module bytes; null before it took one. */
   bundle_digest?: string | null;
+  /** #3374 (c): the version's retirement date; null when none is set. */
+  retires_at?: string | null;
   created_at: string;
 }
 
@@ -1254,6 +1257,8 @@ const DIRECTORY_DDL = `
     migrations_extracted TEXT,
     -- #3612: the sha256 the control plane took of the module bytes it stored. NULL = pushed before.
     bundle_digest     TEXT,
+    -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
+    retires_at        TEXT,
     created_at        TEXT NOT NULL,
     UNIQUE (vertical_slug, version)
   );
@@ -1847,6 +1852,9 @@ export const REPLIED_METHODS = [
   'deleteVertical',
   'admitVersion',
   'rejectVersion',
+  // #3374 (c): refuses an unknown version with not_found, an earlier date with conflict, a sooner one
+  // with validation_failed. A new name, so a DO from before refuses it rather than writing nothing.
+  'setVersionRetirement',
   'setVerticalServing',
   // #2565: refuses a listed vertical's prod with forbidden (`unlistedOnly`) or conflict (an
   // auto-admitted version). A DO from before lists it not, so the current coordinator fails closed.
@@ -2893,6 +2901,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'migrations_extracted TEXT');
     // #3612: the sha256 the control plane took of the module bytes; NULL = pushed before.
     this.addColumn('vertical_versions', 'bundle_digest TEXT');
+    // #3374 (c): the version's retirement date; NULL = none set.
+    this.addColumn('vertical_versions', 'retires_at TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -5797,7 +5807,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec(
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
-                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, created_at,
+                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
@@ -5853,6 +5863,23 @@ export class ControlPlaneDO extends DurableObject {
       return this.sql.exec("UPDATE vertical_versions SET admission = 'rejected', admission_note = ? WHERE id = ?", note, id)
         .rowsWritten > 0;
     }, audit && (() => ({ ...audit, before, after: { admission: 'rejected', note } })));
+  }
+
+  /**
+   * #3374 (c): set a version's retirement date, judged by `versionRetirementJudgement` on the row this
+   * unit reads. A version of another vertical is `not_found`; the same date again records nothing.
+   */
+  setVersionRetirement(verticalSlug: string, id: string, retiresAt: string, audit?: AdminEntryInput): void {
+    let row: { before: unknown; after: unknown } = { before: null, after: null };
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug, retires_at FROM vertical_versions WHERE id = ?', id)
+        .toArray()[0] as { vertical_slug: string; retires_at: string | null } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for vertical '${verticalSlug}'`);
+      const at = versionRetirementJudgement(id, v.retires_at, retiresAt, Date.now());
+      if (at === null) return false;
+      row = { before: { retiresAt: v.retires_at }, after: { versionId: id, retiresAt: at } };
+      return this.sql.exec('UPDATE vertical_versions SET retires_at = ? WHERE id = ?', at, id).rowsWritten > 0;
+    }, audit && (() => ({ ...audit, ...row })));
   }
 
   private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {

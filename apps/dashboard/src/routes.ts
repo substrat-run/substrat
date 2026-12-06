@@ -445,6 +445,8 @@ export const deploymentVersion = z.object({
   /** Where the push came from; null for a push from before origin tracking. */
   // A push origin this dashboard cannot read is shown as an unknown one, not a failed list.
   origin: orNull(versionOrigin, 'deployments.versions.origin'),
+  /** #3374 (c): when the platform stops serving this version (K-58 step 7); null when no date is set. */
+  retiresAt: z.string().nullable(),
   createdAt: z.string(),
 });
 
@@ -906,6 +908,9 @@ export const appReleaseNoticeView = z.object({
   // a plane that predates it.
   update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.string(), at: z.string().nullish() }).nullable(),
   newerMajor: noticeVersion.extend({ major: z.number().nullable(), endsAt: z.string() }).nullable(),
+  // #3374 (c): the version the app runs stops being served at `retiresAt` (K-58 step 7). Null when
+  // it has no date, and from a plane that predates it.
+  retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
 });
 
 /** The running version and an available update's, each with one document the plane holds for it. */
