@@ -541,9 +541,9 @@ export const INDEX_VALUE_EXPORTS = [
   'brokerName',
   'bytesStream',
   'callReservedStoreOperation',
+  'callScopeStore',
   // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.
   'callTraceIdOf',
-  'callScopeStore',
   'canonicalInstant',
   // #3161: a delegated call's ceiling, which both adapters thread into every decision a call makes.
   'capCoverage',
