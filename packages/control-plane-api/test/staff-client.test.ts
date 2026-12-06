@@ -141,6 +141,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listVersions: [(c) => c.listVersions('v/1', { limit: 3 }), 'GET', '/verticals/v%2F1/versions?limit=3'],
   admitVersion: [(c) => c.admitVersion('v', 'ver1'), 'POST', '/verticals/v/versions/ver1/admit'],
   rejectVersion: [(c) => c.rejectVersion('v', 'ver1', 'no'), 'POST', '/verticals/v/versions/ver1/reject', { note: 'no' }],
+  setVersionRetirement: [(c) => c.setVersionRetirement('v', 'ver1', '2027-06-01T00:00:00.000Z'), 'POST', '/verticals/v/versions/ver1/retirement', { retiresAt: '2027-06-01T00:00:00.000Z' }],
   listChannels: [(c) => c.listChannels('v'), 'GET', '/verticals/v/channels'],
   setVerticalListed: [(c) => c.setVerticalListed('v', true), 'POST', '/verticals/v/listing', { listed: true }],
   setInstallsBlocked: [(c) => c.setInstallsBlocked('v', false), 'POST', '/verticals/v/install-block', { blocked: false }],

@@ -203,6 +203,9 @@ const REMAINING_FAMILIES: readonly {
   },
 ];
 
+/** #3374 (c): a retirement date `days` from now, as the hosts store it. */
+const retirementIn = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString();
+
 const entitlementsOf = async (host: ScopeHost, staff: PlatformActorId, t: TenantId) =>
   (await host.admin.listEntitlements(staff, t)).map((e) => [e.entitlementKey, e.plan]);
 
@@ -387,6 +390,21 @@ const CASES: DirectoryCase[] = [
         state: async () => (await host.admin.getVersion(staff, version))?.admission,
         changed: 'rejected',
         row: { before: { admission: 'pending' }, after: { admission: 'rejected', note: 'not this one' } },
+      };
+    },
+  },
+  {
+    action: 'setVersionRetirement',
+    write: { table: 'vertical_versions', verb: 'UPDATE' },
+    arrange: async (host, staff) => {
+      const slug = await newVertical(host, staff);
+      const version = await publish(host, staff, slug);
+      const at = retirementIn(120);
+      return {
+        call: () => host.admin.setVersionRetirement(staff, slug, version, at),
+        state: async () => (await host.admin.getVersion(staff, version))?.retiresAt ?? null,
+        changed: at,
+        row: { before: { retiresAt: null }, after: { versionId: version, retiresAt: at } },
       };
     },
   },
@@ -955,6 +973,30 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
           await host.admin.admitVersion(staff, auto);
           expect((await host.admin.getVersion(staff, auto))?.admissionNote).toBeNull();
           expect(await rowsSince(host, staff, 'admitVersion', since)).toEqual([]);
+        });
+      });
+
+      it('setVersionRetirement judges the date its own unit read: never earlier, and the same date records nothing', async () => {
+        await withFixture(async (fixture, host, staff) => {
+          const slug = await newVertical(host, staff);
+          const version = await publish(host, staff, slug);
+          const later = retirementIn(200);
+          const since = new Date().toISOString();
+          fixture.interleave(`UPDATE vertical_versions SET retires_at = '${later}' WHERE id = '${version}'`);
+          const refused = await refusalOf(host.admin.setVersionRetirement(staff, slug, version, retirementIn(120)));
+          expect(errorCodeOf(refused)).toBe('conflict');
+          await host.admin.setVersionRetirement(staff, slug, version, later);
+          expect((await host.admin.getVersion(staff, version))?.retiresAt).toBe(later);
+          expect(await rowsSince(host, staff, 'setVersionRetirement', since)).toEqual([]);
+        });
+      });
+
+      it('setVersionRetirement refuses a version of another vertical as unknown', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const version = await publish(host, staff, await newVertical(host, staff));
+          const refused = await refusalOf(host.admin.setVersionRetirement(staff, await newVertical(host, staff), version, retirementIn(120)));
+          expect(errorCodeOf(refused)).toBe('not_found');
+          expect((await host.admin.getVersion(staff, version))?.retiresAt ?? null).toBeNull();
         });
       });
 

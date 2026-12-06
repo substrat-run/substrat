@@ -1,5 +1,6 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
+import { versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
@@ -924,6 +925,13 @@ export interface ControlPlaneApiOptions {
    * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
    */
   bundleAdmission?: 'enforce';
+  /**
+   * #3374 decision (c): whether staff may set a version's retirement date
+   * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
+   * every install that runs the version. Absent ⇒ the route answers 501 and no date can be set (the
+   * default). A date already set is shown whatever this says.
+   */
+  versionRetirement?: 'on';
   /**
    * #2351: evaluates a bundle in an isolate with no bindings and reads the migrations it
    * registers (`loaderMigrationExtractor`). Given, a push whose declared migrations are not the
@@ -10702,7 +10710,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const none = { vertical: scope.vertical, running: null, update: null, newerMajor: null };
+    const none = { vertical: scope.vertical, running: null, update: null, newerMajor: null, retirement: null };
     if (!scope.vertical) return c.json(none);
     const slug = scope.vertical;
     const served = await majorsServedOf(c, slug);
@@ -10714,7 +10722,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const versions = new Map<string, NoticeVersionFacts>();
     await Promise.all(releaseNoticeVersionIds({ scope, served, history }).map(async (id) => {
       const v = await c.var.admin.getVersion(actor, id, slug);
-      if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest });
+      if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest, retiresAt: v.retiresAt ?? null });
     }));
     return c.json({ vertical: slug, ...installReleaseNoticeOf({ scope, served, versions, history }) });
   });
@@ -12067,6 +12075,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
     await c.var.admin.admitVersion(c.get('actor'), id);
+    return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
+  });
+
+  // #3374 decision (c): staff set the date a version stops being served, for a version that holds the
+  // withdrawal of the shared credentials (K-58 step 7) back. At least 90 days out, never moved
+  // earlier (`versionRetirementJudgement`, in the host's unit). Shown on the owner's version list and
+  // in every install's release notice; nothing is done at the date. Behind `versionRetirement`.
+  app.post('/verticals/:slug/versions/:id/retirement', async (c) => {
+    if (options.versionRetirement !== 'on') return refuseStatus(c, 501, 'version retirement dates are not switched on');
+    const slug = c.req.param('slug');
+    const id = c.req.param('id');
+    const { retiresAt } = await readJsonBody(c, versionRetirementInput);
+    await c.var.admin.setVersionRetirement(c.get('actor'), slug, id, retiresAt);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
 
