@@ -19,18 +19,19 @@ const [builtin, entry] = Object.entries(CATALOG)[0]!;
 
 describe('catalogRows', () => {
   it.each([
-    ['a builtin CATALOG names and no row stores reads as its registration', [], builtinRegistration(builtin, entry)],
+    ['a builtin CATALOG names and no row stores reads as its registration', [], builtinRegistration(builtin, entry), []],
     [
       'a stored builtin reads its spec from CATALOG and keeps a staff block',
       [row({ slug: builtin, source: 'builtin', name: entry.name, installsBlocked: true, entitlements: ['stale'], surfaces: [] })],
-      { ...builtinRegistration(builtin, entry), installsBlocked: true, surfaces: undefined },
+      { ...builtinRegistration(builtin, entry), installsBlocked: true },
+      ['surfaces'],
     ],
-    ['a builtin CATALOG no longer names is retired', [row({ slug: 'gone', source: 'builtin', listed: true })], { slug: 'gone', installsBlocked: true, listed: false }],
-    ['a pushed vertical is as stored', [row({ slug: 'acme/hr', source: 'cli', listed: true })], { slug: 'acme/hr', installsBlocked: false, listed: true }],
-  ])('%s', (_name, stored, expected) => {
+    ['a builtin CATALOG no longer names is retired', [row({ slug: 'gone', source: 'builtin', listed: true })], { slug: 'gone', installsBlocked: true, listed: false }, []],
+    ['a pushed vertical is as stored', [row({ slug: 'acme/hr', source: 'cli', listed: true })], { slug: 'acme/hr', installsBlocked: false, listed: true }, []],
+  ])('%s', (_name, stored, expected, absent: string[]) => {
     const read = catalogRows(stored).find((v) => v.slug === expected.slug);
     expect(read).toMatchObject(expected);
-    if ('surfaces' in expected) expect(read).not.toHaveProperty('surfaces');
+    for (const field of absent) expect(read).not.toHaveProperty(field);
   });
 });
 
