@@ -53,8 +53,8 @@
  *    `running` and is tried again on the backoff, and the run is marked compensating first
  *    (`PROCESS_COMPENSATING_STEP`), so every later pass only finishes the undoing and fails with
  *    the original reason: cleanup is never dropped, and a process half undone never goes on. A
- *    process whose hold has lapsed undoes NOTHING (`PROCESS_NOT_COMPENSATED_NOTE`, naming the
- *    steps): a compensation writes from what the process last saw, and others were free to change
+ *    process whose hold has lapsed undoes nothing more (`PROCESS_NOT_COMPENSATED_NOTE`, naming the
+ *    steps not undone and, apart from them, any an earlier pass undid under the hold): a compensation writes from what the process last saw, and others were free to change
  *    the entity since, so undoing could replace their change — the rule a lapsed hold follows for
  *    every step. Erasing the approver or
  *    the starter tombstones those rows and stops a live run there (`redactSubjectJobRuns`), as
@@ -163,10 +163,11 @@ export const PROCESS_UNFINISHED_NOTE = 'a process pass ended without finishing o
 
 /**
  * Added to the run's `last_error` when it failed with its hold already lapsed, followed by the steps
- * left as they are. A compensation writes from what the process last saw; once the hold lapsed,
+ * left as they are (`not undone: …`) and any an earlier pass undid while it still held the entity
+ * (`already undone: …`), so a person never undoes one of those twice. A compensation writes from what the process last saw; once the hold lapsed,
  * others were free to change the entity, and undoing would replace their change. A person judges.
  */
-export const PROCESS_NOT_COMPENSATED_NOTE = 'nothing was undone, because the hold had lapsed and others were free to change the entity since';
+export const PROCESS_NOT_COMPENSATED_NOTE = 'undoing stopped, because the hold had lapsed and others were free to change the entity since';
 
 /** The run's `last_error` while a compensation could not run; followed by its error. Retried on the backoff. */
 export const PROCESS_COMPENSATION_FAILED_NOTE = 'a compensation failed and will be tried again';

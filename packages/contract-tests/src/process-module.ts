@@ -9,12 +9,15 @@
  * - `proc-signed` — drafts the rename as the starter, waits for the `sign` approval (`pdoc:sign`), and
  *   publishes it as the approver. Its job holds `pdoc:write`, so the draft is undone as the app.
  * - `proc-lapsing` — `proc-signed` with a one-second hold, so a test can let it lapse after the draft.
+ * - `proc-twice` — `proc-lapsing` with a second undoable step after the draft, so a test can see an
+ *   undoing stop part-way when the hold lapses.
  * - `proc-once` — drafts, then takes a step that is not safe to repeat; the suite decides whether
  *   that step's outcome is known.
  *
  * `proc/start` starts any of them, holding the document `proc/rename-doc` addresses. `proc/rename-doc`
  * is the write a hold refuses, and answers the title it replaced, which is what a draft's
- * compensation restores (`proc/restore-doc`, which refuses `unavailable` while `proc/jam` is on);
+ * compensation restores (`proc/restore-doc`, which refuses `unavailable` while `proc/jam` is on, for
+ * every title or only the one it names);
  * `proc/read-doc` the read it never does. `proc/answer` and `proc/resolve` are a person answering a
  * process. Inert for every other suite.
  */
@@ -68,9 +71,9 @@ const operations = defineOperations(entities, PERMISSIONS)({
     emits: emits('pdoc.renamed'),
   },
   'proc/jam': {
-    summary: 'Make restoring a document fail, or let it succeed again',
+    summary: 'Make restoring a document fail (to one title, or any), or let it succeed again',
     permission: PROCESS_WRITE_KEY,
-    input: z.object({ on: z.boolean() }),
+    input: z.object({ on: z.boolean(), title: z.string().optional() }),
     output: docOut,
     emits: emits('pdoc.jammed'),
   },
@@ -146,6 +149,13 @@ export const processMod: ModuleRegistration = {
       process: { holdMs: 1_000, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
       permissions: [P(PROCESS_WRITE_KEY)],
     },
+    'proc-twice': {
+      version: 1,
+      start: { permission: P(PROCESS_START_KEY) },
+      payload,
+      process: { holdMs: 1_000, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
+      permissions: [P(PROCESS_WRITE_KEY)],
+    },
     'proc-once': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process, permissions: [P(PROCESS_WRITE_KEY)] },
   },
   migrations: [
@@ -169,15 +179,18 @@ export const processMod: ModuleRegistration = {
       }) as Handler,
       'proc/restore-doc': (async (ctx, i: { docId: string; title: string }) => {
         assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY), ref(i.docId)));
-        if (ctx.sql.query('SELECT 1 FROM process_jams').length > 0) throw substratError('unavailable', 'restoring is jammed');
+        if (ctx.sql.query("SELECT 1 FROM process_jams WHERE jam IN ('restore', ?)", [i.title]).length > 0) {
+          throw substratError('unavailable', 'restoring is jammed');
+        }
         const [row] = ctx.sql.query<{ title: string }>('SELECT title FROM process_docs WHERE id = ?', [i.docId]);
         ctx.sql.exec('UPDATE process_docs SET title = ? WHERE id = ?', [i.title, i.docId]);
         ctx.emit({ type: 'pdoc.renamed', schemaVersion: 1, entity: ref(i.docId), piiClass: 'none', payload: { docId: i.docId } });
         return { docId: i.docId, previous: row?.title ?? null };
       }) as Handler,
-      'proc/jam': (async (ctx, i: { on: boolean }) => {
+      'proc/jam': (async (ctx, i: { on: boolean; title?: string }) => {
         assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY)));
-        ctx.sql.exec(i.on ? "INSERT OR IGNORE INTO process_jams (jam) VALUES ('restore')" : 'DELETE FROM process_jams', []);
+        if (i.on) ctx.sql.exec('INSERT OR IGNORE INTO process_jams (jam) VALUES (?)', [i.title ?? 'restore']);
+        else ctx.sql.exec('DELETE FROM process_jams', []);
         ctx.emit({ type: 'pdoc.jammed', schemaVersion: 1, entity: ref('jam'), piiClass: 'none', payload: { docId: 'jam' } });
         return { docId: 'jam' };
       }) as Handler,

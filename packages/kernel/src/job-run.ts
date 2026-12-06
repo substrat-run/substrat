@@ -1494,11 +1494,20 @@ export async function runJobPass(options: {
       const compensations = compensationsOf(listed.row?.result ?? null);
       if (compensations.length === 0) return null;
       // A lapsed hold: others were free to change the entity since, and a compensation writes from
-      // what the process last saw. Nothing is undone; the run fails naming what was left, for a person.
+      // what the process last saw. Nothing more is undone; the run fails naming, for a person, the
+      // steps left and apart from them those an earlier pass already undid (still under the hold), so
+      // nobody undoes one of those a second time by hand.
       const holdUntil = run.hold_until ?? null;
       if (holdUntil !== null && holdUntil <= now()) {
-        const left = compensations.map((c) => `'${c.step}'`).join(', ');
-        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (steps ${left})`, PROCESS_REFUSAL_POLICY, undefined, now);
+        const left: string[] = [];
+        const undone: string[] = [];
+        for (const c of compensations) {
+          const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
+          held(done.held);
+          (done.row?.result != null ? undone : left).push(`'${c.step}'`);
+        }
+        const steps = `not undone: ${left.join(', ')}${undone.length > 0 ? `; already undone: ${undone.join(', ')}` : ''}`;
+        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (${steps})`, PROCESS_REFUSAL_POLICY, undefined, now);
       }
       // Marked before anything is undone: every later pass then only finishes this, and fails with
       // `reason`, even when what stopped the process has cleared in between.

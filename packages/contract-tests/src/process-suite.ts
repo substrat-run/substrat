@@ -127,6 +127,21 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
       host.registerJob(
         PROCESS_MODULE_ID as never,
+        'proc-twice',
+        drafted(async (pass, docId, next) => {
+          await pass.step(
+            'tag',
+            async () => (await pass.scope()).invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (tagged)` }),
+            undefined,
+            { compensate: (tag) => ({ operation: 'proc/restore-doc', input: { docId, title: tag.previous ?? '' } }) },
+          );
+          const signed = await pass.approval('sign');
+          await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        }),
+        { baseDelayMs: 0 },
+      );
+      host.registerJob(
+        PROCESS_MODULE_ID as never,
         'proc-signed',
         signedOff,
         // A failed compensation is due again at once, so a test need not wait out a backoff.
@@ -304,6 +319,30 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_NOT_COMPENSATED_NOTE) });
       expect(await title(s)).toBe('C');
+    });
+
+    it('names apart the steps it undid before its hold lapsed, so nobody undoes them twice', async () => {
+      const s = await newScope();
+      const node = { tenantId: t, scopeId: s };
+      await start(s, { job: 'proc-twice' });
+      await host.runDueJobs(t, s);
+      expect(await title(s)).toBe('B (tagged)');
+      // Undoing the tag succeeds; undoing the draft, back to 'A', is jammed and waits on the backoff.
+      await call(s, other, 'proc/jam', { on: true, title: 'A' });
+      await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await call(s, signer, 'proc/answer', { job: 'proc-twice', instance: 'i1', approved: true });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ retrying: 1 });
+      expect(await title(s)).toBe('B (draft)');
+
+      // The hold lapses before the retry: the draft is left, and the tag is named as already undone.
+      const until = Date.parse((await lastRun(s))!.hold!.until);
+      await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 20));
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({
+        status: 'failed',
+        lastError: expect.stringContaining(`${PROCESS_NOT_COMPENSATED_NOTE} (not undone: 'draft'; already undone: 'tag')`),
+      });
+      expect(await title(s)).toBe('B (draft)');
     });
 
     it('parks a step not safe to repeat when its outcome is unknown, until the starter says to run it again', async () => {
