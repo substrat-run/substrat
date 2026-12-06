@@ -103,7 +103,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
       // The step's write is the starter's: their door, their check, their name on the event.
       expect(await title(s)).toBe('B');
-      expect(await call(s, other, 'proc/renamed-by', { docId: 'd1' })).toEqual([starter]);
+      expect(await call(s, other, 'proc/renamed-by', { docId: 'd1' })).toEqual({ actors: [starter] });
       // Done: the hold is gone with the run.
       await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
       expect(await title(s)).toBe('C');
