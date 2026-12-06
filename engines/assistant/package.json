@@ -17,6 +17,10 @@
       "types": "./dist/files.d.ts",
       "default": "./dist/files.js"
     },
+    "./process": {
+      "types": "./dist/process.d.ts",
+      "default": "./dist/process.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
