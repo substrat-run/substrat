@@ -13,11 +13,21 @@
  *
  * `proc/start` starts any of them, holding the document `proc/rename-doc` addresses. `proc/rename-doc`
  * is the write a hold refuses, and answers the title it replaced, which is what a draft's
- * compensation restores; `proc/read-doc` the read it never does. `proc/answer` and `proc/resolve`
- * are a person answering a process. Inert for every other suite.
+ * compensation restores (`proc/restore-doc`, which refuses `unavailable` while `proc/jam` is on);
+ * `proc/read-doc` the read it never does. `proc/answer` and `proc/resolve` are a person answering a
+ * process. Inert for every other suite.
  */
 import { z } from 'zod';
-import { defineEntities, defineOperations, manifestEntities, manifestOperations, moduleManifest, operationInputsOf, type EntityRef } from '@substrat-run/contracts';
+import {
+  defineEntities,
+  defineOperations,
+  manifestEntities,
+  manifestOperations,
+  moduleManifest,
+  operationInputsOf,
+  substratError,
+  type EntityRef,
+} from '@substrat-run/contracts';
 import { assertAllowed, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import { testOperations } from './test-operations.js';
 
@@ -48,6 +58,20 @@ const operations = defineOperations(entities, PERMISSIONS)({
     input: z.object({ docId: z.string(), title: z.string() }),
     output: z.object({ docId: z.string(), previous: z.string().nullable() }),
     emits: emits('pdoc.renamed'),
+  },
+  'proc/restore-doc': {
+    summary: "Put a document's title back — a draft's compensation, refused while jammed",
+    permission: doc,
+    input: z.object({ docId: z.string(), title: z.string() }),
+    output: z.object({ docId: z.string(), previous: z.string().nullable() }),
+    emits: emits('pdoc.renamed'),
+  },
+  'proc/jam': {
+    summary: 'Make restoring a document fail, or let it succeed again',
+    permission: PROCESS_WRITE_KEY,
+    input: z.object({ on: z.boolean() }),
+    output: docOut,
+    emits: emits('pdoc.jammed'),
   },
   'proc/read-doc': {
     summary: 'Read a document — never refused by a hold',
@@ -116,7 +140,10 @@ export const processMod: ModuleRegistration = {
     },
     'proc-once': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process, permissions: [P(PROCESS_WRITE_KEY)] },
   },
-  migrations: [{ version: '0001-docs', sql: 'CREATE TABLE process_docs (id TEXT PRIMARY KEY, title TEXT NOT NULL)' }],
+  migrations: [
+    { version: '0001-docs', sql: 'CREATE TABLE process_docs (id TEXT PRIMARY KEY, title TEXT NOT NULL)' },
+    { version: '0002-jams', sql: 'CREATE TABLE process_jams (jam TEXT PRIMARY KEY)' },
+  ],
   ...testOperations(
     {
       'proc/add-doc': (async (ctx, i: { docId: string; title: string }) => {
@@ -131,6 +158,20 @@ export const processMod: ModuleRegistration = {
         ctx.sql.exec('UPDATE process_docs SET title = ? WHERE id = ?', [i.title, i.docId]);
         ctx.emit({ type: 'pdoc.renamed', schemaVersion: 1, entity: ref(i.docId), piiClass: 'none', payload: { docId: i.docId } });
         return { docId: i.docId, previous: row?.title ?? null };
+      }) as Handler,
+      'proc/restore-doc': (async (ctx, i: { docId: string; title: string }) => {
+        assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY), ref(i.docId)));
+        if (ctx.sql.query('SELECT 1 FROM process_jams').length > 0) throw substratError('unavailable', 'restoring is jammed');
+        const [row] = ctx.sql.query<{ title: string }>('SELECT title FROM process_docs WHERE id = ?', [i.docId]);
+        ctx.sql.exec('UPDATE process_docs SET title = ? WHERE id = ?', [i.title, i.docId]);
+        ctx.emit({ type: 'pdoc.renamed', schemaVersion: 1, entity: ref(i.docId), piiClass: 'none', payload: { docId: i.docId } });
+        return { docId: i.docId, previous: row?.title ?? null };
+      }) as Handler,
+      'proc/jam': (async (ctx, i: { on: boolean }) => {
+        assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY)));
+        ctx.sql.exec(i.on ? "INSERT OR IGNORE INTO process_jams (jam) VALUES ('restore')" : 'DELETE FROM process_jams', []);
+        ctx.emit({ type: 'pdoc.jammed', schemaVersion: 1, entity: ref('jam'), piiClass: 'none', payload: { docId: 'jam' } });
+        return { docId: 'jam' };
       }) as Handler,
       'proc/read-doc': (async (ctx, i: { docId: string }) => {
         assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY), ref(i.docId)));

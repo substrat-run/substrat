@@ -2,6 +2,7 @@ import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type Mod
 import { backoffAt, resolveRetryPolicy, type ExecutorRetryPolicy } from './connector-transport.js';
 import {
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
@@ -1268,6 +1269,18 @@ const stepOutcomeUnknown = (err: unknown): boolean => UNKNOWN_OUTCOME_CODES.has(
 
 const needsActionNote = (step: string, known: string): string => `${PROCESS_NEEDS_ACTION_NOTE}: step '${step}' ${known}`;
 
+/** Why a process marked compensating is failing, or null when it is not marked. */
+function compensatingReason(raw: string | null): string | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as { reason?: unknown };
+    if (typeof v.reason === 'string') return v.reason;
+  } catch {
+    // Unreadable: still compensating, for a reason no longer on the record.
+  }
+  return PROCESS_COMPENSATION_FAILED_NOTE;
+}
+
 /** An approval's answer as `ctx.jobs.approve` wrote it, or null when there is none to read. */
 function approvalOf(raw: string | null): { by: string; approved: boolean } | null {
   if (raw === null) return null;
@@ -1422,8 +1435,14 @@ export async function runJobPass(options: {
     halt.by ??= e;
     return e;
   };
-  /** A door, unless the pass has stopped: then nothing new may act, and replayed steps only remember. */
-  const opened = <T>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.reject(halt.by) : open());
+  /**
+   * Once the pass has stopped, a door is an INERT stub whose every call rejects with why: opening one
+   * still succeeds, so a handler that opens its door before its first step reaches the steps it
+   * remembers, and learns what to compensate, without anything acting.
+   */
+  const inert = <T extends object>(): T =>
+    new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
+  const opened = <T extends object>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.resolve(inert<T>()) : open());
   const approverDoors = new Map<string, Promise<ScopeStub>>();
   /** Process: the starter and the hold, re-checked before a step acts. */
   const refuseStep = async (): Promise<void> => {
@@ -1449,9 +1468,12 @@ export async function runJobPass(options: {
    * behalf, before the run is failed. Null when there was nothing to undo, or it is all undone; an
    * outcome when it could not be, which keeps the run `running` on the backoff so cleanup is retried.
    */
-  const compensate = async (): Promise<JobPassOutcome | null> => {
+  const compensate = async (reason: string): Promise<JobPassOutcome | null> => {
     if (!proc || compensations.length === 0) return null;
     try {
+      // Marked before anything is undone: every later pass then only finishes this, and fails with
+      // `reason`, even when what stopped the process has cleared in between.
+      held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
       const door = await proc.openCompensation(passToken);
       for (const c of [...compensations].reverse()) {
         await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
@@ -1682,7 +1704,14 @@ export async function runJobPass(options: {
 
     // Process v0: refused before the handler, a process still replays its remembered steps — never
     // acting, since every door and every new step throws the refusal — so what they did is undone.
-    const before = options.stepRefusal ? await options.stepRefusal() : null;
+    if (proc) {
+      // A process already compensating only finishes that, for the reason it was failing.
+      const marked = await store.beginStep(run.id, PROCESS_COMPENSATING_STEP, owner, leaseMs);
+      held(marked.held);
+      const reason = compensatingReason(marked.row?.result ?? null);
+      if (reason !== null) stop(new ProcessStepRefused(reason));
+    }
+    const before = !halt.by && options.stepRefusal ? await options.stepRefusal() : null;
     if (before !== null) {
       if (!proc) throw new ProcessStepRefused(before);
       stop(new ProcessStepRefused(before));
@@ -1709,7 +1738,7 @@ export async function runJobPass(options: {
     // Process: a park, or a refusal — whatever the handler threw or returned after it was said.
     const stoppedBy = halt.by;
     if (stoppedBy instanceof ProcessWaiting) return park(stoppedBy);
-    if (stoppedBy) return (await compensate()) ?? failOutcome(store, run, owner, stoppedBy.message, PROCESS_REFUSAL_POLICY, undefined, now);
+    if (stoppedBy) return (await compensate(stoppedBy.message)) ?? failOutcome(store, run, owner, stoppedBy.message, PROCESS_REFUSAL_POLICY, undefined, now);
     // #1834: the host's system door said wait, so the call did not run. The run keeps what the last
     // commit wrote (its attempts and its last error included); only when it is next due moves.
     if (deferral(err)) {
@@ -1728,7 +1757,7 @@ export async function runJobPass(options: {
     const policy = stepFailure?.policy ?? jobPolicy;
     // Process: a failure that ends the run undoes what came before it first.
     if ((stepFailure?.stepAttempts ?? run.attempts + 1) >= policy.maxAttempts) {
-      const undoing = await compensate();
+      const undoing = await compensate(message(err));
       if (undoing) return undoing;
     }
     return failOutcome(store, run, owner, message(err), policy, stepFailure?.stepAttempts, now);

@@ -48,7 +48,9 @@
  *    the pass so it may write the held entity, each keyed to the run so a replay is answered from
  *    the record. Each one done is written to the run's step ledger with the starter it acted for;
  *    the approval is written there with its approver. A compensation that fails keeps the run
- *    `running` and is tried again on the backoff: cleanup is never dropped. Erasing the approver or
+ *    `running` and is tried again on the backoff, and the run is marked compensating first
+ *    (`PROCESS_COMPENSATING_STEP`), so every later pass only finishes the undoing and fails with
+ *    the original reason: cleanup is never dropped, and a process half undone never goes on. Erasing the approver or
  *    the starter tombstones those rows and stops a live run there (`redactSubjectJobRuns`), as
  *    erasure stops any run holding the person's data: it compensates nothing.
  * 6. **Needs action** (§5.6). A step declared `repeatSafe: false` is marked started before it runs.
@@ -170,6 +172,13 @@ export const processApprovalStep = (name: string): string => `:approval:${name}`
 
 /** The step ledger row a compensation that ran is recorded in. */
 export const processCompensatedStep = (step: string): string => `:compensated:${step}`;
+
+/**
+ * The step ledger row a process writes before its first compensation, holding why it is failing.
+ * While it stands, every pass only finishes the compensations and fails the run with that reason,
+ * whatever it finds then: a process half undone never goes on.
+ */
+export const PROCESS_COMPENSATING_STEP = ':compensating';
 
 /** A step's ledger `last_error` while it is running and not safe to repeat. */
 export const PROCESS_STEP_STARTED = ':started';

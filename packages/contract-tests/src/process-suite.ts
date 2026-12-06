@@ -14,6 +14,7 @@ import {
   CANCELLED_JOB_NOTE,
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_STARTER_REFUSED_NOTE,
@@ -100,14 +101,19 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       };
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
-      /** Rename the document to a draft as the starter, undone by renaming it back as the app; then `finish`. */
+      /**
+       * Rename the document to a draft as the starter, undone by restoring it as the app; then `finish`.
+       * The door is opened BEFORE the first step, deliberately: a pass refused before its handler must
+       * still reach the steps it remembers through a door opened there.
+       */
       const drafted = (finish: (pass: JobPassContext, docId: string, title: string) => Promise<unknown>) => async (pass: JobPassContext) => {
         const { docId, title: next } = pass.payload as { docId: string; title: string };
+        const door = await pass.scope();
         await pass.step(
           'draft',
-          async () => (await pass.scope()).invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` }),
+          () => door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` }),
           undefined,
-          { compensate: (draft) => ({ operation: 'proc/rename-doc', input: { docId, title: draft.previous ?? '' } }) },
+          { compensate: (draft) => ({ operation: 'proc/restore-doc', input: { docId, title: draft.previous ?? '' } }) },
         );
         await finish(pass, docId, next);
         return { done: true };
@@ -119,6 +125,8 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
           const signed = await pass.approval('sign');
           await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
         }),
+        // A failed compensation is due again at once, so a test need not wait out a backoff.
+        { baseDelayMs: 0 },
       );
       host.registerJob(
         PROCESS_MODULE_ID as never,
@@ -257,6 +265,27 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
       expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
       expect(await title(s)).toBe('A');
+    });
+
+    it('finishes undoing a process whose compensation failed, even once what stopped it has cleared', async () => {
+      const s = await newScope();
+      const node = { tenantId: t, scopeId: s };
+      await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await answer(s, signer, true);
+      await call(s, other, 'proc/jam', { on: true });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ retrying: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'running', lastError: expect.stringContaining(PROCESS_COMPENSATION_FAILED_NOTE) });
+      expect(await title(s)).toBe('B (draft)');
+
+      // The refusal clears and so does the jam: the next pass undoes, and never publishes.
+      await host.admin.assignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await call(s, other, 'proc/jam', { on: false });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
+      expect(await title(s)).toBe('A');
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
     });
 
     it('parks a step not safe to repeat when its outcome is unknown, until the starter says to run it again', async () => {
