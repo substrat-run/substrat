@@ -28,6 +28,7 @@ export type {
   LifecycleRetryOwner,
 } from './host.js';
 export { defineScopeDO, defineScopeFacet } from './scope-do.js';
+export type { ScopePersonProfiles } from './scope-do.js';
 // Track B (#3466): the scope supervisor and its facet, switched — only an entry generated with
 // `substrat.entry.scopes: "supervised"` exports them, and no deployed vertical declares it.
 export {
