@@ -404,7 +404,9 @@ this plan would be revisited.
    the newest rollout that ended good was moved under another digest, or cannot be found among the
    newest rows; it then needs an attestation written after that rollout, so one from an earlier
    time under the same basis does not count again. A rollback is not judged, and does not stand in
-   for an attestation. Whether a basis change should hold a rollback too is an owner question)*.
+   for an attestation. The staff status read reports the verdict the gate acts on, from the same
+   function, as `deployAttestation`. Whether a basis change should hold a rollback too is an owner
+   question)*.
 
 **Hazards for the runbook.**
 
@@ -426,9 +428,6 @@ Each of these can follow the first implementation without weakening a decided an
   and sha256, so a reviewer sees what the digest covers without unpacking.
 - **A staff read of a stored release** (Q11). Until it exists, the approver reviews the bundle they
   hold and compares its `storeDriverReleaseDigest` with the stored sha256.
-- **`restore()`'s own branch for a revoked `from`.** Today the missing `returning` schema already
-  ends the request `diverged` with nothing returned, but the detail blames a schema drop. The
-  branch gives the right reason and names which verticals are on which release.
 - **`status` naming every script that still runs a revoked release**, and the revoke response
   naming the rollout that clears it.
 - **The canary after an emergency revoke.** An emergency revoke skips the canary move, and when
@@ -436,6 +435,10 @@ Each of these can follow the first implementation without weakening a decided an
   the next rollout moves it, the fleet rebuild ends `failing` on it.
 - **A two-person rule** (Q3), once a second person holds a staff sign-in.
 - **The `*.dist-info` exclusion** (Q7) and **a controlled build from source** (§4).
+
+`restore()`'s own branch for a revoked `from`, listed here until now, is built: since #2713 a failed
+attempt whose return target has no live approval ends `diverged` saying so, and names the verticals
+that may run the release it was moving to, instead of blaming a schema drop.
 
 ## 7. The D-63 sentences an amendment would change
 
