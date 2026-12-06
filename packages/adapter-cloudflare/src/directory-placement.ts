@@ -282,6 +282,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['vertical_versions', 'migration_digest_derived INTEGER'],
   ['vertical_versions', 'migrations_extracted TEXT'],
   ['vertical_versions', 'bundle_digest TEXT'],
+  ['vertical_versions', 'retires_at TEXT'],
   ['_substrat_entitlements', 'expires_at TEXT'],
   ['_substrat_entitlements', 'quota INTEGER'],
   ['_substrat_entitlements', 'plan TEXT'],

@@ -64,8 +64,8 @@ export const MOCK_MEMBERS: Member[] = [
   { id: 'm3', principal: null, email: 'priya@acme.com', role_key: 'member', status: 'invited', invitation_id: 'inv-priya', invited_by: 'dana@acme.com', invited_at: '2026-07-20T10:00:00Z', joined_at: null },
 ];
 
-/** The fields a sample leaves out: a private, owned vertical, unpinned, with versions that carry no schema change or origin. */
-const ver = (v: Omit<DeploymentVersion, 'schemaChange' | 'origin'> & Partial<DeploymentVersion>): DeploymentVersion => ({ schemaChange: false, origin: null, ...v });
+/** The fields a sample leaves out: a private, owned vertical, unpinned, with versions that carry no schema change, origin or retirement date. */
+const ver = (v: Omit<DeploymentVersion, 'schemaChange' | 'origin' | 'retiresAt'> & Partial<DeploymentVersion>): DeploymentVersion => ({ schemaChange: false, origin: null, retiresAt: null, ...v });
 const dep = (d: Omit<AppDeployments, 'listed' | 'owned' | 'boundVersionId' | 'nextCursor' | 'versions'> & Partial<AppDeployments> & { versions: DeploymentVersion[] }): AppDeployments => ({ listed: false, owned: true, boundVersionId: null, nextCursor: null, ...d });
 
 export const MOCK_DEPLOYMENTS: AppDeployments[] = [

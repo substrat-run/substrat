@@ -222,6 +222,7 @@ export interface DeploymentVersion {
   deploymentRef: string | null;
   schemaChange: boolean;
   origin: { source: "git" | "cli"; gitRepo?: string; gitCommit?: string; gitRef?: string; gate?: "passed" | "skipped" | "none"; checks?: { status: "passed"; ran: string[] } | { status: "none" } | { status: "skipped"; reason: string } } | null;
+  retiresAt: string | null;
   createdAt: string;
 }
 
@@ -985,7 +986,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/release-notice` — `dashboard/get-app-release-notice`
    */
-  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: string; at?: string | null } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null }>;
+  getAppReleaseNotice(input: { scopeId: string }): Promise<{ running: { versionId: string; version: string; major: number | null } | null; update: { from: { versionId: string; version: string }; to: { versionId: string; version: string }; badge: string; at?: string | null } | null; newerMajor: { versionId: string; version: string; major: number | null; endsAt: string } | null; retirement: { versionId: string; version: string; retiresAt: string } | null }>;
 
   /**
    * Schedule and freshness health for the version this app runs

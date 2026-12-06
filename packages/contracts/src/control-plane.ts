@@ -83,6 +83,7 @@ export const adminAction = z.enum([
   'setVerticalTenantProvisioner', // #412 — grant/revoke the tenant-provisioner capability (manager verticals)
   'setVerticalEmailSender', // #303 — grant/revoke the email-sender capability (relay-sends transactional mail)
   'setVerticalTraceSampling', // #3358 — the owner's Workers trace rate for the app's serving and preview scripts
+  'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its
