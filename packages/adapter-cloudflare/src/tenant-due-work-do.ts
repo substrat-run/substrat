@@ -30,11 +30,14 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * (#3540) is one platform hostname's heal back to `active` (#423), its unit the hostname, a kind of
  * its own so a deployment can hand it to the tenants apart from issuance. `lifecycle` (#3540) is the
  * retry of one scope's failed lifecycle delivery (#1713, #3119), its first delivery after a
- * directory restore, or a hold it acknowledged at a deployment that no longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
- * bookkeeping, so the run then finds nothing owed.
+ * directory restore, a hold it has not acknowledged, or one it acknowledged at a deployment that no
+ * longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
+ * bookkeeping, so the run then finds nothing owed. `gauge` (#3540) is one scope's storage-gauge reading
+ * (#1524), its unit the scope, handed over by the pass right after its drain woke the scope: before
+ * the reaps too, so a scope reaped in the same alarm is not read.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'gauge', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {

@@ -943,6 +943,24 @@ export interface StorageGaugeSweepOptions {
   storeReadTimeoutMs?: number;
   /** The instant the pass judges age against. Default the wall clock. */
   now?: () => string;
+  /**
+   * K-69 (#3540): who takes the readings, in place of the pass. Set, the phase still selects the
+   * scopes due exactly as it would read them (reached this pass or resting, stalest first, at most
+   * `batch`) and hands them to the owner instead of reading them, so each is read by its tenant's
+   * alarm moments after the drain woke it ({@link takeScopeStorageReading}). The pass records no
+   * attempt for them, so a scope whose handoff or reading was lost is due again on the next pass that
+   * reaches it, which is the check. The prune stays the pass's. Unset, the pass reads, as before.
+   */
+  owner?: StorageGaugeOwner;
+}
+
+/** K-69 (#3540): who reads the scopes the storage-gauge phase selects, when the pass does not. */
+export interface StorageGaugeOwner {
+  /**
+   * Make each scope's reading due on its owner, now. A throw is the owner's to log: the phase counts
+   * nothing handed over, records no error, and the next pass hands the same scopes over again.
+   */
+  handOver(scopes: readonly Scope[]): Promise<void>;
 }
 
 /**
@@ -1024,6 +1042,24 @@ export interface StorageGaugeSweepReport {
   recorded: number;
   /** Samples past retention deleted. */
   pruned: number;
+  /**
+   * K-69 (#3540): due scopes handed to the {@link StorageGaugeOwner} instead of read. Absent without
+   * an owner; 0 when the handoff threw.
+   */
+  handedOver?: number;
+}
+
+/**
+ * One scope's reading as the storage-gauge phase takes it (#1524): the attempt to record, how it
+ * counts, and the error that reaches the digest (absent for a read the deployment cannot make,
+ * `StorageReadUnsupported`, which is a standing condition).
+ */
+export interface ScopeStorageReadOutcome {
+  attempt: ScopeStorageReadingInput;
+  outcome: 'read' | 'failed' | 'skipped';
+  /** Reads the deployment cannot make, counted per read. */
+  unsupported: number;
+  error?: string;
 }
 
 /**
@@ -3575,71 +3611,28 @@ async function sweepStorageGauge(
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;
-      const attempts: ScopeStorageReadingInput[] = [];
-      await mapBounded(take, options.concurrency ?? 8, async (s) => {
-        const attempt = { tenantId: s.tenantId, scopeId: s.id, readAt: now() };
-        try {
-          const bytes = await gauge.read(s);
-          if (bytes === null) {
-            // Declined, not failed — but still an attempt, so it waits a day like any other
-            // rather than taking a slot ahead of every readable scope on every pass.
-            out.skipped += 1;
-            attempts.push({ ...attempt, bytes: null });
-            return;
+      if (gauge.owner) {
+        // K-69 (#3540): the tenant's alarm reads them; no attempt is recorded here (see `owner`).
+        out.handedOver = 0;
+        if (take.length > 0) {
+          try {
+            await gauge.owner.handOver(take);
+            out.handedOver = take.length;
+          } catch {
+            // The owner logged it; nothing was recorded, so the next pass hands them over again.
           }
-          if (!Number.isInteger(bytes) || bytes < 0) throw new Error(`not a size: ${String(bytes)}`);
-          // The store read and the attachment read are each their own: a failure of one must not
-          // throw away the database size just read, nor the other's reading, nor replace what the
-          // day already holds of it. A read the deployment cannot make is not a failure and not a
-          // size of 0: what it would measure is left as it is. Neither waits for the other, so a
-          // slow scope holds its slot for one deadline, not two.
-          const beside: Pick<ScopeStorageReadingInput, 'stores' | 'attachments'> = {};
-          const timeoutMs = gauge.storeReadTimeoutMs ?? STORE_READ_TIMEOUT_MS;
-          /** One read beside the database: its failure message, or nothing. */
-          const readBeside = async <T>(
-            read: ((scope: Scope) => Promise<T | null>) | undefined,
-            label: string,
-            keep: (value: T) => void,
-          ): Promise<string | undefined> => {
-            if (!read) return undefined;
-            try {
-              const value = await withinDeadline(read.call(gauge, s), timeoutMs, `${label} of ${s.id}`);
-              if (value !== null) keep(value);
-            } catch (err) {
-              if (!isUnsupported(err)) return message(err);
-              out.unsupported += 1;
-            }
-            return undefined;
-          };
-          // Listed in a fixed order, so a scope failing both always reports them the same way.
-          const failures = (
-            await Promise.all([
-              readBeside(gauge.readStores, 'scope store read', (stores) => {
-                beside.stores = stores;
-              }),
-              readBeside(gauge.readAttachments, 'attachment read', (attachments) => {
-                if (!Number.isInteger(attachments) || attachments < 0) throw new Error(`not a size: ${String(attachments)}`);
-                beside.attachments = attachments;
-              }),
-            ])
-          ).filter((failure): failure is string => failure !== undefined);
-          if (failures.length > 0) {
-            const error = failures.join('; ');
-            out.failed += 1;
-            attempts.push({ ...attempt, bytes, ...beside, error });
-            report.errors.push({ kind: 'storage', id: s.id, error });
-            return;
-          }
-          attempts.push({ ...attempt, bytes, ...beside });
-          out.read += 1;
-        } catch (err) {
-          out.failed += 1;
-          attempts.push({ ...attempt, bytes: null, error: message(err) });
-          if (isUnsupported(err)) out.unsupported += 1;
-          else report.errors.push({ kind: 'storage', id: s.id, error: message(err) });
         }
-      });
-      if (attempts.length > 0) out.recorded = (await admin.recordScopeStorage!(options.actor, attempts)).recorded;
+      } else {
+        const attempts: ScopeStorageReadingInput[] = [];
+        await mapBounded(take, options.concurrency ?? 8, async (s) => {
+          const r = await readScopeStorage(gauge, s, now());
+          attempts.push(r.attempt);
+          out[r.outcome] += 1;
+          out.unsupported += r.unsupported;
+          if (r.error !== undefined) report.errors.push({ kind: 'storage', id: s.id, error: r.error });
+        });
+        if (attempts.length > 0) out.recorded = (await admin.recordScopeStorage!(options.actor, attempts)).recorded;
+      }
     }
     if (typeof admin.pruneScopeStorage === 'function') {
       out.pruned = await admin.pruneScopeStorage(options.actor, gauge.pruneBatch ?? STORAGE_GAUGE_PRUNE_BATCH);
@@ -3650,6 +3643,96 @@ async function sweepStorageGauge(
     report.errors.push({ kind: 'storage', id: 'directory', error: message(err) });
   }
   return out;
+}
+
+/**
+ * One scope's storage reading (#1524): the database size, and beside it the scope's stores (#2212)
+ * and attachment bytes (#2501), each within `storeReadTimeoutMs`. Never throws: every failure is the
+ * attempt's error. The storage-gauge phase takes it for each scope it reads, and so does a tenant's
+ * alarm for each scope the phase handed it (K-69, #3540), so the two cannot read differently.
+ */
+export async function readScopeStorage(
+  gauge: Pick<StorageGaugeSweepOptions, 'read' | 'readStores' | 'readAttachments' | 'storeReadTimeoutMs'>,
+  s: Scope,
+  readAt: string,
+): Promise<ScopeStorageReadOutcome> {
+  const attempt = { tenantId: s.tenantId, scopeId: s.id, readAt };
+  let unsupported = 0;
+  try {
+    const bytes = await gauge.read(s);
+    if (bytes === null) {
+      // Declined, not failed — but still an attempt, so it waits a day like any other
+      // rather than taking a slot ahead of every readable scope on every pass.
+      return { attempt: { ...attempt, bytes: null }, outcome: 'skipped', unsupported };
+    }
+    if (!Number.isInteger(bytes) || bytes < 0) throw new Error(`not a size: ${String(bytes)}`);
+    // The store read and the attachment read are each their own: a failure of one must not
+    // throw away the database size just read, nor the other's reading, nor replace what the
+    // day already holds of it. A read the deployment cannot make is not a failure and not a
+    // size of 0: what it would measure is left as it is. Neither waits for the other, so a
+    // slow scope holds its slot for one deadline, not two.
+    const beside: Pick<ScopeStorageReadingInput, 'stores' | 'attachments'> = {};
+    const timeoutMs = gauge.storeReadTimeoutMs ?? STORE_READ_TIMEOUT_MS;
+    /** One read beside the database: its failure message, or nothing. */
+    const readBeside = async <T>(
+      read: ((scope: Scope) => Promise<T | null>) | undefined,
+      label: string,
+      keep: (value: T) => void,
+    ): Promise<string | undefined> => {
+      if (!read) return undefined;
+      try {
+        const value = await withinDeadline(read.call(gauge, s), timeoutMs, `${label} of ${s.id}`);
+        if (value !== null) keep(value);
+      } catch (err) {
+        if (!isUnsupported(err)) return message(err);
+        unsupported += 1;
+      }
+      return undefined;
+    };
+    // Listed in a fixed order, so a scope failing both always reports them the same way.
+    const failures = (
+      await Promise.all([
+        readBeside(gauge.readStores, 'scope store read', (stores) => {
+          beside.stores = stores;
+        }),
+        readBeside(gauge.readAttachments, 'attachment read', (attachments) => {
+          if (!Number.isInteger(attachments) || attachments < 0) throw new Error(`not a size: ${String(attachments)}`);
+          beside.attachments = attachments;
+        }),
+      ])
+    ).filter((failure): failure is string => failure !== undefined);
+    if (failures.length > 0) {
+      const error = failures.join('; ');
+      return { attempt: { ...attempt, bytes, ...beside, error }, outcome: 'failed', unsupported, error };
+    }
+    return { attempt: { ...attempt, bytes, ...beside }, outcome: 'read', unsupported };
+  } catch (err) {
+    const error = message(err);
+    if (isUnsupported(err)) return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported: unsupported + 1 };
+    return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported, error };
+  }
+}
+
+/**
+ * K-69 (#3540): one scope's storage reading taken and recorded by its tenant's alarm, for a scope the
+ * storage-gauge phase handed its {@link StorageGaugeOwner}. Read as the phase reads ({@link
+ * readScopeStorage}) and recorded in one directory call, as the phase records its batch. A reading
+ * that fails is recorded as its attempt and waits a day, as in the pass; only a directory write that
+ * fails throws, so the owner keeps the row and retries it. `scope` is the directory's record as the
+ * alarm reads it now: one that no longer holds a store (reaped since, `holdsStore`) is not read, and
+ * the answer is null.
+ */
+export async function takeScopeStorageReading(
+  admin: Pick<HostAdmin, 'recordScopeStorage'>,
+  actor: PlatformActorId,
+  gauge: Pick<StorageGaugeSweepOptions, 'read' | 'readStores' | 'readAttachments' | 'storeReadTimeoutMs' | 'now'>,
+  scope: Scope,
+): Promise<(ScopeStorageReadOutcome & { recorded: number }) | null> {
+  if (typeof admin.recordScopeStorage !== 'function') throw new Error('this host keeps no storage gauge');
+  if (!holdsStore(scope)) return null;
+  const r = await readScopeStorage(gauge, scope, (gauge.now ?? (() => new Date().toISOString()))());
+  const { recorded } = await admin.recordScopeStorage(actor, [r.attempt]);
+  return { ...r, recorded };
 }
 
 /** The newest attempt on record, as the run it leaves: `error` is null when it succeeded or none was made. */

@@ -14,6 +14,7 @@ import {
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
+import { GAUGE_HANDOFF_FRESH_MS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 
 const actor = platformActorId.parse(ulid());
@@ -462,6 +463,52 @@ describe('K-69 tenant due work', () => {
     await fire(t, handed, bindings);
     expect(delivered).toEqual([`${s}:suspended`]);
     expect(await failure()).toBeUndefined();
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it("takes a scope's storage reading on its tenant's alarm, not the pass, and drops a handoff gone stale (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const ref = `gauge-due-${s.toLowerCase()}`;
+    // Resting: the gauge reads a suspended scope on every pass that finds it due, with no drain.
+    await h.admin.suspendScope(actor, t, s);
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET vertical = 'todo', serving_ref = ? WHERE scope_id = ?", ref, s);
+    });
+    const asked: string[] = [];
+    const bindings = {
+      STORAGE_GAUGE_OWNER: 'tenant',
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: (script: string) => ({
+          fetch: async (url: string) => {
+            const path = new URL(url).pathname;
+            if (script !== ref || !path.endsWith('-size')) return new Response('not here', { status: 404 });
+            asked.push(path);
+            return Response.json({ bytes: path === '/internal/database-size' ? 8192 : 0 });
+          },
+        }),
+      },
+    };
+    const samples = async () => (await h.admin.listScopeStorage!(actor, { scopeId: s })).map((x) => x.bytes);
+
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(asked).toEqual([]);
+    expect(await samples()).toEqual([]);
+    const handed = (handoffs.get(t) ?? []).filter((i) => i.kind === 'gauge');
+    expect(handed).toEqual([expect.objectContaining({ kind: 'gauge', unit: s })]);
+
+    // A row the alarm reaches long after the pass woke the scope is dropped unread.
+    await fire(t, handed.map((i) => ({ ...i, dueAt: Date.now() - GAUGE_HANDOFF_FRESH_MS - 60_000 })), bindings);
+    expect(asked).toEqual([]);
+    expect(await samples()).toEqual([]);
+
+    await fire(t, handed, bindings);
+    expect(asked).toContain('/internal/database-size');
+    expect(await samples()).toEqual([8192]);
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });

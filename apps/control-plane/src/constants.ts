@@ -30,3 +30,12 @@ export const GATEWAY_PROVIDERS: readonly string[] = Object.entries(PROVIDERS)
 
 /** What a preview or a fork is told when it asks the email relay to send (#2005). */
 export const PREVIEW_EMAIL_REFUSAL = 'previews and forks cannot send email: this scope is a preview or a fork';
+
+/**
+ * K-69 (#3540): how long after the pass handed a scope's gauge reading over the alarm still reads it.
+ * The pass hands over a scope its drain just woke, so the reading is one more request to an awake
+ * object, as in the pass. A row older than this (a back-off, a lost alarm the nudge re-armed) is
+ * dropped unread rather than wake a scope that has gone idle: no attempt is recorded, so the next
+ * pass that reaches the scope hands it over again.
+ */
+export const GAUGE_HANDOFF_FRESH_MS = 15 * 60_000;
