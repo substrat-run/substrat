@@ -14,6 +14,7 @@ import {
   bundleDigestOf,
   liveOutsideConnectorApproval,
   outsideConnectorReleaseKey,
+  storeOutsideConnectorRelease,
 } from '../src/index.js';
 
 /**
@@ -145,6 +146,35 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
       const res = await call(method, `/connectors/outside/tampered/releases/${digest}${path}`, method === 'POST' ? review(true) : undefined);
       expect(res.status).toBe(409);
     }
+  });
+
+  it('writes the upload row on a retry whose first try stored the bytes and failed to record them', async () => {
+    let fail = true;
+    const admin = new Proxy(host.admin, {
+      get: (target, key, receiver) =>
+        key === 'recordOutsideConnectorRelease'
+          ? async (...args: Parameters<NonNullable<HostAdmin['recordOutsideConnectorRelease']>>) => {
+              if (fail) {
+                fail = false;
+                throw new Error('directory unreachable');
+              }
+              return target.recordOutsideConnectorRelease!(...args);
+            }
+          : Reflect.get(target, key, receiver),
+    });
+    const bytes = { get: async (k: string) => stored.get(k), put: async (k: string, v: Uint8Array) => void stored.set(k, v) };
+    const store = () => storeOutsideConnectorRelease({
+      admin, actor: person, bytes, provider: 'retried', compiledProviders: new Set(), body: upload({ provider: 'retried' }),
+    });
+    await expect(store()).rejects.toThrow('directory unreachable');
+    const { release, stored: recorded } = await store();
+    expect(stored.has(outsideConnectorReleaseKey('retried', release.digest))).toBe(true);
+    expect(recorded).toBe(true);
+    const rows = (await host.admin.auditLog(person, { action: 'uploadOutsideConnectorRelease' }))
+      .filter((r) => (r.after as { digest?: string }).digest === release.digest);
+    expect(rows).toHaveLength(1);
+    // Recorded now, the same upload again is a repeat.
+    expect((await store()).stored).toBe(false);
   });
 
   it('refuses (503) when the approvals cannot be read, never reading them as approved', async () => {

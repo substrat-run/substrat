@@ -153,7 +153,11 @@ const audit = (admin: HostAdmin): NonNullable<HostAdmin['recordOutsideConnectorR
 /**
  * Store an uploaded release (RFC §2): inert until a person approves its digest. The provider in the
  * path must be the manifest's, and must not be one a compiled connector registers (409). The bytes
- * go first, then one upload row; the same bytes again write nothing and answer the same digest.
+ * go first, then one upload row. Whether an upload is a repeat is decided by its ROW, not its bytes:
+ * a retry after the row's write failed finds the bytes and still writes the row, so a release never
+ * has bytes and no record of who uploaded it. An upload row naming the digest makes it a repeat,
+ * which writes nothing; one older than the scan reads as none and writes a second row, which is
+ * harmless. A log that cannot be read refuses (503).
  */
 export async function storeOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -174,14 +178,27 @@ export async function storeOutsideConnectorRelease(input: {
   const digest = await bundleDigestOf([...decoded.modules]);
   const key = outsideConnectorReleaseKey(input.provider, digest);
   const release: OutsideConnectorRelease = { ...decoded, provider: input.provider, digest };
-  if (await input.bytes.get(key)) return { release, stored: false };
-  await input.bytes.put(
-    key,
-    new TextEncoder().encode(JSON.stringify({
-      modules: decoded.modules.map((m) => ({ name: m.name, contentBase64: encodeBase64(m.content) })),
-      ...(decoded.sourceReferences.length ? { sourceReferences: decoded.sourceReferences } : {}),
-    })),
-  );
+  const recorded = await newestAdminRow<true>({
+    admin: input.admin,
+    actor: input.actor,
+    action: OUTSIDE_CONNECTOR_RELEASE_ACTIONS.upload,
+    max: OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+    unreadable: `the uploads of outside connector '${input.provider}' could not be read; try again shortly`,
+    match: (entry) => {
+      const after = entry.after as { provider?: unknown; digest?: unknown } | null;
+      return after?.provider === input.provider && after.digest === digest ? true : undefined;
+    },
+  });
+  if (!(await input.bytes.get(key))) {
+    await input.bytes.put(
+      key,
+      new TextEncoder().encode(JSON.stringify({
+        modules: decoded.modules.map((m) => ({ name: m.name, contentBase64: encodeBase64(m.content) })),
+        ...(decoded.sourceReferences.length ? { sourceReferences: decoded.sourceReferences } : {}),
+      })),
+    );
+  }
+  if (recorded) return { release, stored: false };
   await record(input.actor, { action: 'upload', provider: input.provider, digest, manifest: decoded.manifest, sourceReferences: decoded.sourceReferences });
   return { release, stored: true };
 }
