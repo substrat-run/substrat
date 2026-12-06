@@ -24,6 +24,7 @@ import {
   CONNECTOR_PROBE_PATH,
   PROBLEM_CONTENT_TYPE,
   connectorBindResult,
+  connectorCallFailureOf,
   connectorCallRequest,
   connectorCallResponse,
   connectorConnectionSweepResult,
@@ -205,7 +206,9 @@ function errorText(e: unknown): string {
 
 /**
  * Serve one platform call into a vertical-defined connector (§6.3). Never throws: every failure
- * is an `ok: false` answer, and only a success carries state writes.
+ * is an `ok: false` answer, and only a success carries state writes. A failure the connector threw
+ * carries its HTTP status and who refused (`connectorCallFailureOf`, #3377); the platform settles a
+ * routed event by the status, and does not take the vertical's word for who refused.
  */
 export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps): Promise<ConnectorCallResponse> {
   const parsed = connectorCallRequest.safeParse(request);
@@ -261,7 +264,8 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     if (answer.success) return answer.data;
     return { ok: false, refused: false, error: errorText(`connector state writes exceed the call's limits: ${answer.error.issues[0]?.message ?? ''}`), uses };
   } catch (e) {
-    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses };
+    // #3377: what the platform reads off a throw (the status, who refused), read by its own rules.
+    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...connectorCallFailureOf(e) };
   }
 }
 
