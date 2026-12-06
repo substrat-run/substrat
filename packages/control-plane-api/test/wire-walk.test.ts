@@ -328,11 +328,12 @@ describe('the fleet walk', () => {
     const held = v.scripts[1]!;
     const values = { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) };
     const before = (await recordsOf(v.slug))[held]!;
-    // A record one key behind the lists, so the walk has something to write.
+    // A script and its record one list behind, so the walk has something to write.
     await host.admin.recordWireAuth!(person, {
       deploymentRef: held, verticalSlug: v.slug, versionId: before.versionId,
       record: { ...before.record, routerKids: before.record.routerKids.slice(0, 1), perDeployment: values }, recordedAt: new Date().toISOString(),
     });
+    scripts.set(held, (scripts.get(held) ?? []).filter((b) => b.name !== WIRE_ROUTER_KEYS_VAR));
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10 })).find((s) => s.deploymentRef === held)?.action).toBe('updated');
     expect((await recordsOf(v.slug))[held]?.record).toMatchObject({ routerKids: kids.router, perDeployment: values });
 
@@ -355,7 +356,7 @@ describe('the fleet walk', () => {
     const before = (await recordsOf(v.slug))[serving]!;
     await host.admin.recordWireAuth!(person, { ...before, record: { ...before.record, upCalls: ['email-relay'] }, recordedAt: new Date().toISOString() });
     const rewrap = async (on: boolean, body: object) => {
-      const res = await app(on).request(`/verticals/${v.slug}/rewrap`, {
+      const res = await app(on).request(`/verticals/${encodeURIComponent(v.slug)}/rewrap`, {
         method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
       return { status: res.status, body: (await res.json()) as { scripts: { deploymentRef: string; action: string }[] } };
