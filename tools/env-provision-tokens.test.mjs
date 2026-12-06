@@ -149,6 +149,13 @@ for (const [why, file, verifies, said] of [
   });
 }
 
+test('--check-features is not held by the deploy-token gate: it mints only its probe', () => {
+  const r = provision({ args: ['--check-features'], stop: { mint: 'substrat-prod-probe' } });
+  assert.equal(r.status, 42, r.out);
+  assert.deepEqual(r.mints.map((m) => m.body.name), ['substrat-prod-probe']);
+  assert.doesNotMatch(r.out, /not minted/);
+});
+
 test('a dry run says a real run stops without the flag, and what the flag would mint', () => {
   const without = provision({ args: ['--dry-run'] });
   assert.equal(without.status, 0, without.out);

@@ -984,6 +984,10 @@ async function main() {
   const ctx = { bootstrap, base, account, groups, tokens };
   // Before the features check, which mints and deletes a probe token of its own.
   if (ONLY) return onlyToken(ctx);
+  // The check mints (and deletes) a short-lived read-only token, so a dry run, which changes
+  // nothing, leaves it out unless asked for by name. Alone, it stops before step 1 and mints no
+  // deploy token, so the gate below has nothing to refuse.
+  if (has('check-features')) return checkFeatures(ctx, res);
   // A gated mint (prod's deploy token without --mint-deploy-token) is refused here, before the
   // features check mints its probe token: a run that will stop at step 1 changes nothing first.
   // A dry run reaches step 1 and says the same there.
@@ -992,9 +996,6 @@ async function main() {
     const { refusal } = await adoptOrGate(ctx, spec);
     if (refusal) fail(`${spec.name} not minted, and nothing else was done: ${refusal}`);
   }
-  // The check mints (and deletes) a short-lived read-only token, so a dry run, which changes
-  // nothing, leaves it out unless asked for by name.
-  if (has('check-features')) return checkFeatures(ctx, res);
   if (DRY) {
     section('Cloudflare features this env needs');
     note('not checked in a dry run — `--check-features` checks them (it mints a 15-minute read-only token)');
