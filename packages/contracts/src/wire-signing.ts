@@ -62,10 +62,12 @@
  * built some other way, a call expectation with no replay policy (or a cache with no pinned
  * scope), and a nonce cache that cannot answer.
  *
- * Imports nothing but its siblings `scope-store-envelope.ts` and `invocation-record.ts`, which
- * import nothing, so an entry bundle that imports this subpath pulls in no schema and no zod.
+ * Imports nothing but its siblings `scope-store-envelope.ts`, `invocation-record.ts` and
+ * `routed-geo.ts`, which import nothing, so an entry bundle that imports this subpath pulls in no
+ * schema and no zod.
  */
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER, parentRequestIdOf } from './invocation-record.js';
+import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeo } from './routed-geo.js';
 import {
   base64UrlToBytes,
   bytesToBase64Url,
@@ -1216,20 +1218,27 @@ export function wireSignerOf(settings: { readonly sign?: unknown; readonly key?:
 
 /**
  * The headers the router adds that the envelope does not sign, listed by name as carrying no
- * authority (RFC §5, decided in step 2), with the kind of request each rides on and the check its
- * own reader applies: the field-coverage sample on a route (the dispatch id that arms the
- * per-response field walk, one ULID as vertical-host reads it) and a peer call's parent request id
- * on a call (which links the target's line to the request that made it, read by
- * {@link parentRequestIdOf}). Each is a claim its reader already treats as one: the walk's report
- * counts only when the router's own line names its dispatch id, and the parent id only relates two
- * lines. So when the envelope alone admits a request, the entry hands each on, on its own kind of
+ * authority (RFC §5), with the kind of request each rides on and the check its own reader applies:
+ * the field-coverage sample on a route (the dispatch id that arms the per-response field walk, one
+ * ULID as vertical-host reads it), a peer call's parent request id on a call (which links the
+ * target's line to the request that made it, read by {@link parentRequestIdOf}), and the client's
+ * coarse geo on a route (#3708: country, region and continent, each a code exactly as the router
+ * writes it, which is what `routedGeo` in `routed-geo.ts` gives back unchanged). Each is a claim
+ * its reader already treats as one: the walk's report counts only when the router's own line names
+ * its dispatch id, the parent id only relates two lines, and the geo is the edge's estimate of a
+ * network address, which the client moves with a VPN, so it is never more than a client could have
+ * chosen. So when the envelope alone admits a request, the entry hands each on, on its own kind of
  * request, when its value passes that check, and drops it otherwise, as it drops every other
- * `x-substrat-*` header the envelope did not sign. Signing them instead would take a new envelope
- * version (`substrat-wire/2`).
+ * `x-substrat-*` header the envelope did not sign. Signing them instead would take a third envelope
+ * version, since every deployed verifier already reads version 2's lines.
  */
 const UNSIGNED: readonly (readonly [name: string, kind: WireKind, valid: (value: string) => boolean])[] = Object.freeze([
   [FIELD_COVERAGE_HEADER, 'route', (value: string) => ULID.test(value)],
   [PARENT_REQUEST_ID_HEADER, 'call', (value: string) => parentRequestIdOf(value) !== undefined],
+  [GEO_COUNTRY_HEADER, 'route', (value: string) => routedGeo({ country: value }).country === value],
+  // A region is a code only beside its own country, which is its first two letters.
+  [GEO_REGION_HEADER, 'route', (value: string) => routedGeo({ country: value.slice(0, 2), region: value }).region === value],
+  [GEO_CONTINENT_HEADER, 'route', (value: string) => routedGeo({ continent: value }).continent === value],
 ]);
 
 /** The listed headers by name, each with the kind of request it rides on. */
