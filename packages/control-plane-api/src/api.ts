@@ -487,6 +487,8 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
+import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
 import {
   parseWireWalkCursor,
@@ -936,6 +938,12 @@ export interface ControlPlaneApiOptions {
    * default). A date already set is shown whatever this says.
    */
   versionRetirement?: 'on';
+  /**
+   * #3374 decision (c), Q2 = A: whether a person may APPLY the staff re-wrap
+   * (`POST /verticals/:slug/rewrap` with `apply: true`), which re-serves a never-rebuilt version's
+   * serving script with values of its own. Absent ⇒ only the dry run answers (the default).
+   */
+  versionRewrap?: 'on';
   /**
    * #2351: evaluates a bundle in an isolate with no bindings and reads the migrations it
    * registers (`loaderMigrationExtractor`). Given, a push whose declared migrations are not the
@@ -12424,10 +12432,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       kind === 'serving' ? options.traceSampling?.serving : options.traceSampling?.previews,
     );
     if (traceSampling !== undefined) bundle = { ...bundle, traceSampling };
-    const wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle });
+    let wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle });
     if (wire.refusal !== null) {
       console.error(JSON.stringify({ substrat: 'wire-upload', vertical: slug, deploymentRef: ref, withheld: wire.record.withheld, reason: wire.refusal }));
       recordFailure({ actor, operation: 'deploy.wire-upload', stage: wire.record.withheld, vertical: slug, message: `no key lists given to ${ref}: ${wire.refusal}` });
+    }
+    // Q10 (#3374 decision (c)): a script holding values of its own refuses every request no envelope
+    // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
+    // keeps the values' digests, which is what the control plane accepts the platform one against.
+    const own = bundle.ownLegacyValues;
+    if (own) {
+      if (wire.record.envelope === null || wire.record.withheld !== null) {
+        const why = wire.record.envelope === null ? `its entry would verify nothing (${wire.record.entrySkipped})` : `it would be given no key lists (${wire.record.withheld})`;
+        throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${why}; nothing was uploaded`);
+      }
+      const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
+      wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
     await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
     return wire;
@@ -12622,7 +12642,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     actor: PlatformActorId,
     slug: string,
     versionId: string,
-    opts: { earlierMajorEndsAt?: string; earlierMajor?: number } = {},
+    opts: { earlierMajorEndsAt?: string; earlierMajor?: number; ownLegacyValues?: VerticalBundle['ownLegacyValues'] } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
     const version = await admin.getVersion(actor, versionId, slug);
@@ -12746,6 +12766,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(supplyBroker ? { supplyBroker: true } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
+        // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
+        ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
         // from the RETAINED manifest, with no bytes. The runtime's asset store dedupes
         // per SCRIPT (not namespace-wide — the #578 finding), so the serving script only
@@ -18136,6 +18158,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Scripts remain, or another holder has the driver: post again.
     const again = ran.outcome === 'paused' || ran.outcome === 'held' || ran.outcome === 'busy';
     return c.json({ pass: ran, rebuild }, again ? 202 : 200);
+  });
+
+  // #3374 decision (c), Q2 = A: the staff re-wrap (`version-rewrap.ts`). A person's act, and a dry run
+  // unless the body says `apply: true`, which answers 501 while `versionRewrap` is off. Each of the
+  // vertical's serving scripts (the current one, then each earlier major's) whose record says its bundle
+  // makes up-calls with the shared credential is re-served in place, running the version it runs now,
+  // with values minted for that script alone. What the serve writes is audited as every serve's is
+  // (`setVerticalServing`, `recordWireAuth`); the values themselves are never answered, logged or kept.
+  app.post('/verticals/:slug/rewrap', async (c) => {
+    const actor = await byAPerson(c, { write: 'a re-wrap', person: 'the re-wrap is run by a person' });
+    const admin = c.var.admin;
+    if (!admin.listWireAuth || !admin.recordWireAuth || !options.deployVertical || !options.fetchVerticalModules) {
+      throw new ControlPlaneError(501, 'this control plane does not re-wrap scripts');
+    }
+    const slug = c.req.param('slug');
+    const { apply = false } = await readJsonBody(c, z.object({ apply: z.boolean().optional() }).strict());
+    if (apply && options.versionRewrap !== 'on') {
+      throw new ControlPlaneError(501, 'applying the re-wrap is off on this control plane (VERSION_REWRAP); a dry run is not');
+    }
+    const app = await verticalOf(admin, actor, slug);
+    if (!app) throw new ControlPlaneError(404, `unknown vertical '${slug}'`);
+    const serving = await admin.verticalServing(actor, slug);
+    const targets: { ref: string; versionId: string; earlierMajor?: number }[] = [
+      ...(serving ? [{ ref: serving.ref, versionId: serving.versionId }] : []),
+      ...(app.earlierMajors ?? []).map((m) => ({ ref: m.ref, versionId: m.versionId, earlierMajor: m.major })),
+    ];
+    const scripts: RewrapScript[] = [];
+    for (const target of targets) {
+      const base = { deploymentRef: target.ref, versionId: target.versionId, ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}) };
+      const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.ref, limit: 1 });
+      const plan = await rewrapPlanOf(options.wireUpload, { vertical: slug, deploymentRef: target.ref }, stored?.record);
+      if (plan !== 'would-rewrap' || !apply) {
+        scripts.push({ ...base, action: plan });
+        continue;
+      }
+      try {
+        await serveVersionInPlace(admin, actor, slug, target.versionId, {
+          ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
+          ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() },
+        });
+        scripts.push({ ...base, action: 'rewrapped' });
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : 'the serve failed';
+        recordFailure({ actor, operation: 'deploy.rewrap', stage: 'serve', vertical: slug, version: target.versionId, message: `${target.ref}: ${reason}` }, e);
+        scripts.push({ ...base, action: 'failed', reason });
+      }
+    }
+    console.log(JSON.stringify({ substrat: 'version-rewrap', vertical: slug, apply, scripts: scripts.map((s) => [s.deploymentRef, s.action]) }));
+    return c.json({ apply, precondition: REWRAP_PRECONDITION, scripts });
   });
 
   // RFC wire-signing follow-on 4: one pass of the fleet walk, which brings every script's key lists,

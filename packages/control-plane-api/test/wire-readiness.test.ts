@@ -282,7 +282,7 @@ describe('the readiness report', () => {
     // (RFC §4). The streamed upload is not one any more: it is signed with a stream marker, which each
     // script's own record says it verifies (RFC §3.6, Q5).
     expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toEqual([R.counters, R.nonceStore]);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly, R.perDeployment]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.
@@ -352,6 +352,9 @@ describe('the readiness report', () => {
     // Not a down-channel matter: signed-only is untouched.
     expect(r.signedOnly).toEqual([]);
     expectNothingSecret(r.pages);
+    // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
+    await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
+    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {

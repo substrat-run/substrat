@@ -282,6 +282,19 @@ most a setting or a vertical, never a key, a key id or a tenant.
   Each change is an admin-log row (`setVersionRetirement`, before and after). The date is shown, never
   mailed: on the owner's version list on the app's Deployments tab, and in the release notice of
   every install that runs the version. Nothing happens at the date yet.
+- **The re-wrap of a version that will not be pushed again** (#3374 decision (c), Q10). A person posts
+  `POST /verticals/:slug/rewrap` with `{}` for a dry run, which lists the app's serving scripts (the
+  current one, then each earlier major's) and what it would do to each: `would-rewrap` for a script
+  whose record says it makes up-calls with the shared credential, `already`, `not-needed`,
+  `no-record` (walk first) or `no-lists`. `{ "apply": true }` answers 501 unless the control plane's
+  `VERSION_REWRAP` is `on`, which it is not by default. Applied, each `would-rewrap` script is served
+  again in place, running the version it runs now, with the current platform entry and two values
+  minted for it alone in place of the two legacy credentials. Its capability record keeps their
+  digests, never the values, and the control plane accepts the platform one only for the scopes that
+  script serves. **Apply only once the router and the control plane sign every call they make to it**
+  (every answer says so): a script holding values of its own refuses a call no envelope proves. A
+  later ordinary push or serve of the script gives it the shared credentials again. An install routed
+  to a version's own archive script is not reached; the readiness report still names that script.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the

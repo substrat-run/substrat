@@ -2930,6 +2930,24 @@ export const wireAuthRecord = z
      */
     upCalls: z.array(z.enum(WIRE_UP_CALL_FAMILIES)).optional(),
     /**
+     * Q10 (RFC wire-signing, #3374 decision (c)): this upload gave the script values of its own in
+     * place of the two shared legacy credentials, and these are their SHA-256 digests, lowercase hex
+     * (`deploymentCredentialDigest`). Never the values. With them the entry satisfies the version's
+     * own legacy checks on every request an envelope proves, and the control plane accepts the
+     * platform one on this script's up-calls only, for the tenants and scopes the script serves.
+     * Absent on every other upload: the next ordinary upload of the script gives the shared
+     * credentials again and writes a record without it. A walk, which changes no secret, carries it
+     * forward. Only beside lists given and an entry that verifies, since a script holding them
+     * refuses every request no envelope proves.
+     */
+    perDeployment: z
+      .object({
+        routerDigest: z.string().regex(/^[0-9a-f]{64}$/),
+        platformDigest: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .strict()
+      .optional(),
+    /**
      * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
      * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
      * which every record written before version 1 could be refused is. Only beside lists given. The walk
@@ -2964,6 +2982,9 @@ export const wireAuthRecord = z
     const none = r.audience === null && r.routerKids.length === 0 && r.platformKids.length === 0 && r.state === 'legacy-only';
     if (r.withheld === null ? !given : !none) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: 'lists given (an audience, both lists, a state) or withheld with a reason: exactly one' });
+    }
+    if (r.perDeployment && (r.withheld !== null || r.envelope === null)) {
+      ctx.addIssue({ code: 'custom', path: ['perDeployment'], message: 'per-deployment values only beside lists given and an entry that verifies' });
     }
     if (r.streamMarker !== undefined && r.envelope === null) {
       ctx.addIssue({ code: 'custom', path: ['streamMarker'], message: 'the stream marker is verified only by an entry that verifies an envelope' });

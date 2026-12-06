@@ -111,6 +111,12 @@ export interface VerticalBundle {
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller
    *  that knows no version (a test fake) still deploys, and the script stamps NULL. */
   versionId?: string;
+  /**
+   * Q10 (#3374 decision (c)): values minted for this script alone, uploaded in place of the two shared
+   * legacy credentials the uploader injects into every script (`legacyCredentialNames`). Only the staff
+   * re-wrap sets them, and the upload's capability record keeps their digests, never them.
+   */
+  ownLegacyValues?: { readonly router: string; readonly platform: string };
   /** Static files served from the edge, with the routing config that decides how paths
    *  resolve against them (#340). Absent ⇒ the script serves no static assets.
    *  `recoverContent` is the re-serve's escape hatch (#578): the runtime's asset store
