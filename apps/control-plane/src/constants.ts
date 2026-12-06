@@ -33,9 +33,10 @@ export const PREVIEW_EMAIL_REFUSAL = 'previews and forks cannot send email: this
 
 /**
  * K-69 (#3540): how long after the pass handed a scope's gauge reading over the alarm still reads it.
- * The pass hands over a scope its drain just woke, so the reading is one more request to an awake
- * object, as in the pass. A row older than this (a back-off, a lost alarm the nudge re-armed) is
- * dropped unread rather than wake a scope that has gone idle: no attempt is recorded, so the next
- * pass that reaches the scope hands it over again.
+ * The pass hands over an active scope its drain just woke, so the reading is one more request to an
+ * awake object, as in the pass. A row older than this (a back-off, a lost alarm the nudge re-armed) is
+ * dropped unread rather than wake an active scope that has gone idle: no attempt is recorded, so the
+ * next pass that reaches the scope hands it over again. A resting scope that holds a store is the
+ * exception, as in the pass: nothing else wakes it, so its daily reading does, fresh row or not.
  */
 export const GAUGE_HANDOFF_FRESH_MS = 15 * 60_000;
