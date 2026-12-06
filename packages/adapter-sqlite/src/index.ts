@@ -1005,6 +1005,7 @@ import {
   processStepRefusal,
   refuseHeldEntity,
   type ProcessPass,
+  type ProcessPassHooks,
   type DeclaredJob,
   type JobDeclarations,
   type JobDriveReport,
@@ -6140,6 +6141,8 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     purge: boolean,
     options?: ScopeStubOptions,
+    /** Process: a compensation's stub (`processHooks`), marked with its pass, never handed on. */
+    processPass?: ProcessPass,
   ): Promise<ScopeStub> {
     // The scheduler's door (#383) — mirror of getConnectorScope. The module must be
     // registered on this host (a schedule can only invoke its own vertical's ops),
@@ -6158,7 +6161,7 @@ export class SqliteScopeHost implements ScopeHost {
     if (refusal) throw substratError('conflict', refusal, { reason: SCOPE_GATE_REASONS.notActive });
     const rt = this.runtime(tenantId, scopeId);
     await this.applyPendingMigrations(rt);
-    return this.buildStub(tenantId, scopeId, rt, { kind: 'system', id: moduleId }, options, undefined, purge);
+    return this.buildStub(tenantId, scopeId, rt, { kind: 'system', id: moduleId }, options, undefined, purge, null, undefined, processPass);
   }
 
   /**
@@ -8673,18 +8676,37 @@ export class SqliteScopeHost implements ScopeHost {
    * Process v0: the starter's door for one process pass — the person's own door (`personDoor`, so
    * every lifecycle gate a request meets), marked with the pass so its writes may touch the entity
    * the run holds. A run with no starter has no door; its step refusal fails it before any invoke.
+   * `as` is an approver's, for the step they approved (`pass.approval(name).scope()`).
    */
-  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeStub> {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     const row = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
     // The person door's gates, then the same stub it builds, with the pass on it.
-    const starter = run.started_by as PrincipalId;
-    await this.personDoor(starter, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
+    const person = as ?? (run.started_by as PrincipalId);
+    await this.personDoor(person, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
     const rt = this.runtime(tenantId, scopeId);
-    return this.buildStub(tenantId, scopeId, rt, asPrincipal(starter), undefined, undefined, false, null, undefined, {
+    return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, undefined, {
       runId: run.id,
       owner: run.lease_owner,
     });
+  }
+
+  /**
+   * Process: what a process pass needs beyond its starter's door — the approvals its job declares, an
+   * approver's door, and the module's system door for compensations, each marked with the pass.
+   */
+  private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
+    return {
+      approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      openAs: (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openCompensation: async () => {
+        if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+        return this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false, undefined, {
+          runId: run.id,
+          owner: run.lease_owner,
+        });
+      },
+    };
   }
 
   /** Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's expiry. */
@@ -9028,6 +9050,7 @@ export class SqliteScopeHost implements ScopeHost {
       openScope: (run) =>
         this.isProcessRun(run) ? this.processDoor(run, tenantId, scopeId) : this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => this.processStepRefusalOf(rt, run) : undefined),
+      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId) : undefined),
       openSystemScope: (run) => this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
       // #3443: the run's module's files, through the same gate `getSystemAttachments` opens.
       openAttachments: (run) => this.getSystemAttachments(run.module_id as ModuleId, tenantId, scopeId),

@@ -49,7 +49,16 @@ import {
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
-import { assertProcessDeclaration, ENTITY_HELD, holdEntityOf, holdingRunOf, type ProcessDeclaration } from './process.js';
+import {
+  assertProcessDeclaration,
+  ENTITY_HELD,
+  holdEntityOf,
+  holdingRunOf,
+  PROCESS_STEP_ABANDONED,
+  PROCESS_STEP_STARTED,
+  processApprovalStep,
+  type ProcessDeclaration,
+} from './process.js';
 import type { OutcomeEventStamp } from './email-intent.js';
 import { assertQueueSafe, type JobRunRow } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
@@ -118,6 +127,26 @@ export interface JobStarted {
   version: number;
 }
 
+/** What `ctx.jobs.approve` is handed besides the job's name. */
+export interface JobApproveInput {
+  /** The process's instance. Default `'default'`. */
+  instance?: string;
+  /** The approval, as the process declares it. */
+  approval: string;
+  /** True approves; false denies, which fails the process (and compensates what it did). */
+  approved: boolean;
+}
+
+/** What `ctx.jobs.resolve` is handed besides the job's name. */
+export interface JobResolveInput {
+  /** The process's instance. Default `'default'`. */
+  instance?: string;
+  /** The step that needs action: the name the run's `last_error` gives. */
+  step: string;
+  /** `retry` runs the step again; `abandon` fails the process, compensating what came before it. */
+  outcome: 'retry' | 'abandon';
+}
+
 /** `ctx.jobs`. */
 export interface JobVerbs {
   /**
@@ -125,6 +154,17 @@ export interface JobVerbs {
    * operation's transaction: it commits with the operation or not at all.
    */
   start(job: string, input?: JobStartInput): Promise<JobStarted>;
+  /**
+   * Answer one of a live process's declared approvals, as the caller: checked with the approval's
+   * key on the entity the run holds, never by the person who started it, once. The answer commits
+   * with the operation, and the run is due at once.
+   */
+  approve(job: string, input: JobApproveInput): Promise<{ runId: string }>;
+  /**
+   * Say what becomes of a process step that needs action (`PROCESS_NEEDS_ACTION_NOTE`): only the
+   * person who started the process, while they hold its start key. The run is due at once.
+   */
+  resolve(job: string, input: JobResolveInput): Promise<{ runId: string }>;
 }
 
 const JOB_NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -156,6 +196,9 @@ export function declaredJobsOf(
       }
       for (const key of declaration.permissions ?? []) {
         if (!keys.has(key)) throw new Error(`${where} holding '${key}', which its manifest does not declare`);
+      }
+      for (const [approval, { permission }] of Object.entries(declaration.process?.approvals ?? {})) {
+        if (!keys.has(permission)) throw new Error(`${where} approved ('${approval}') by '${permission}', which its manifest does not declare`);
       }
       if (declaration.process) assertProcessDeclaration(where, declaration.process);
       out.set(name, { moduleId, name, declaration });
@@ -205,8 +248,131 @@ export interface JobVerbDeps {
 
 const VERB = 'ctx.jobs.start';
 
+/** A live process run, as the answering verbs read it. */
+interface LiveProcessRun {
+  id: string;
+  started_by: string | null;
+  hold_entity_type: string | null;
+  hold_entity_id: string | null;
+}
+
+/**
+ * The live run of process `job` an answer is for: declared a process, answered by a person in their
+ * own call, running, and not in a pass's hands (`process_busy`, see `process.ts`).
+ */
+function liveProcessRun(deps: JobVerbDeps, verb: string, job: string, instance: unknown): { declared: DeclaredJob; run: LiveProcessRun } {
+  deps.assertWrites(verb);
+  const declared = deps.jobs.get(job);
+  if (!declared?.declaration.process) {
+    throw substratError('validation_failed', `${verb}: '${job}' is not a process a module this host registers declares`, {
+      reason: 'job_not_a_process',
+    });
+  }
+  if (deps.subject.kind !== 'principal') {
+    throw substratError('forbidden', `${verb}: only a person answers a process`, { reason: 'process_answer_not_principal' });
+  }
+  if (deps.onBehalf) {
+    throw substratError('forbidden', `${verb}: a call made on someone's behalf does not answer a process for them`, {
+      reason: 'process_answer_not_own',
+    });
+  }
+  const key = instance ?? 'default';
+  if (typeof key !== 'string' || key.length === 0 || key.length > MAX_INSTANCE_LENGTH) {
+    throw substratError('validation_failed', `${verb}: instance is a non-empty string of at most ${MAX_INSTANCE_LENGTH} characters`, {
+      reason: 'job_instance_invalid',
+    });
+  }
+  const [run] = deps.sql.query<LiveProcessRun & { lease_owner: string | null; next_attempt_at: string | null }>(
+    `SELECT id, started_by, hold_entity_type, hold_entity_id, lease_owner, next_attempt_at FROM _substrat_job_runs
+      WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
+      ORDER BY id DESC LIMIT 1`,
+    [declared.moduleId, job, key],
+  );
+  if (!run) throw substratError('not_found', `${verb}: no '${job}' process is running for this instance`, { reason: 'process_not_running' });
+  // While a pass holds the live lease, its claim may already have read the ledger: an answer now
+  // could be buried by the park that pass is about to write. Refused, to be tried again.
+  if (run.lease_owner !== null && run.next_attempt_at !== null && run.next_attempt_at > deps.now) {
+    throw substratError('conflict', `${verb}: the '${job}' process is taking a step; try again in a moment`, { reason: 'process_busy' });
+  }
+  return { declared, run };
+}
+
+/** Make a parked run due at once: an answer it waited for has landed. */
+function wake(deps: JobVerbDeps, runId: string): void {
+  deps.sql.exec(`UPDATE _substrat_job_runs SET next_attempt_at = NULL, updated_at = ? WHERE id = ? AND status = 'running'`, [deps.now, runId]);
+}
+
 export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
   return {
+    async approve(job, input) {
+      const verb = 'ctx.jobs.approve';
+      const { declared, run } = liveProcessRun(deps, verb, job, input?.instance);
+      const name = input?.approval;
+      const approval = typeof name === 'string' ? declared.declaration.process!.approvals?.[name] : undefined;
+      if (!approval) {
+        throw substratError('validation_failed', `${verb}: '${job}' declares no approval '${String(name)}'`, {
+          reason: 'process_approval_not_declared',
+        });
+      }
+      if (typeof input.approved !== 'boolean') {
+        throw substratError('validation_failed', `${verb}: approved is true or false`, { reason: 'process_approval_invalid' });
+      }
+      const by = String(deps.subject.id);
+      if (run.started_by === by) {
+        throw substratError('forbidden', `${verb}: the person who started a process does not approve it`, { reason: 'process_self_approval' });
+      }
+      const held: EntityRef | undefined =
+        run.hold_entity_type !== null && run.hold_entity_id !== null
+          ? { entityType: run.hold_entity_type, entityId: run.hold_entity_id }
+          : undefined;
+      assertAllowed(await deps.check(approval.permission, held));
+      const step = processApprovalStep(name as string);
+      const answered = deps.sql.query(`SELECT 1 FROM _substrat_job_steps WHERE run_id = ? AND step = ? AND result IS NOT NULL`, [run.id, step]);
+      if (answered.length > 0) {
+        throw substratError('conflict', `${verb}: '${String(name)}' was already answered`, { reason: 'process_approval_answered' });
+      }
+      deps.sql.exec(
+        `INSERT INTO _substrat_job_steps (run_id, step, result, attempts, last_error, recorded_at) VALUES (?, ?, ?, 0, NULL, ?)
+         ON CONFLICT (run_id, step) DO UPDATE SET result = excluded.result, recorded_at = excluded.recorded_at`,
+        [run.id, step, JSON.stringify({ by, approved: input.approved, at: deps.now }), deps.now],
+      );
+      wake(deps, run.id);
+      return { runId: run.id };
+    },
+
+    async resolve(job, input) {
+      const verb = 'ctx.jobs.resolve';
+      const { declared, run } = liveProcessRun(deps, verb, job, input?.instance);
+      if (run.started_by !== String(deps.subject.id)) {
+        throw substratError('forbidden', `${verb}: only the person who started a process says what becomes of its step`, {
+          reason: 'process_resolve_not_starter',
+        });
+      }
+      assertAllowed(await deps.check(declared.declaration.start.permission));
+      const step = input?.step;
+      const outcome = input?.outcome;
+      if (typeof step !== 'string' || (outcome !== 'retry' && outcome !== 'abandon')) {
+        throw substratError('validation_failed', `${verb}: a step name, and an outcome of 'retry' or 'abandon'`, { reason: 'process_resolve_invalid' });
+      }
+      const waiting = deps.sql.query(
+        `SELECT 1 FROM _substrat_job_steps WHERE run_id = ? AND step = ? AND result IS NULL AND last_error = ?`,
+        [run.id, step, PROCESS_STEP_STARTED],
+      );
+      if (waiting.length === 0) {
+        throw substratError('conflict', `${verb}: step '${step}' of this process does not need action`, { reason: 'process_step_not_waiting' });
+      }
+      if (outcome === 'retry') {
+        deps.sql.exec(`DELETE FROM _substrat_job_steps WHERE run_id = ? AND step = ?`, [run.id, step]);
+      } else {
+        deps.sql.exec(`UPDATE _substrat_job_steps SET last_error = ?, recorded_at = ? WHERE run_id = ? AND step = ?`, [
+          PROCESS_STEP_ABANDONED, deps.now, run.id, step,
+        ]);
+      }
+      deps.sql.exec(`UPDATE _substrat_job_runs SET last_error = NULL WHERE id = ?`, [run.id]);
+      wake(deps, run.id);
+      return { runId: run.id };
+    },
+
     async start(job, input = {}) {
       deps.assertWrites(VERB);
       const declared = deps.jobs.get(job);

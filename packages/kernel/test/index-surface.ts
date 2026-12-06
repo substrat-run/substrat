@@ -292,10 +292,16 @@ export const INDEX_VALUE_EXPORTS = [
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
+  'PROCESS_APPROVAL_DENIED_NOTE',
+  'PROCESS_COMPENSATION_FAILED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
+  'PROCESS_NEEDS_ACTION_NOTE',
   'PROCESS_NO_STARTER_NOTE',
   'PROCESS_STARTER_REFUSED_NOTE',
+  'PROCESS_STEP_ABANDONED_NOTE',
+  'PROCESS_UNFINISHED_NOTE',
+  'PROCESS_WAIT_RECHECK_MS',
   'PROVISIONED_VERSIONS_SQL',
   'PROVISION_RECONCILE_BATCH',
   // #3540: a scope's purge alarm never re-arms sooner than this after a run without progress; the Durable Object reads it.

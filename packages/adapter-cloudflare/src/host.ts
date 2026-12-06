@@ -521,6 +521,7 @@ import {
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
   type ProcessPass,
+  type ProcessPassHooks,
   type DeclaredJob,
   type JobDeclarations,
   attachmentTextJob,
@@ -4456,14 +4457,38 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * Process v0: the starter's door for one process pass — a person's stub, as `getScope` builds it
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
-   * touch the entity the run holds.
+   * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ScopeStub {
+  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): ScopeStub {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     return this.buildStub(
-      tenantId, scopeId, run.started_by as PrincipalId, undefined, undefined, undefined, undefined, undefined, undefined, null,
+      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
       undefined, undefined, { runId: run.id, owner: run.lease_owner },
     );
+  }
+
+  /**
+   * Process: what a process pass needs beyond its starter's door — the approvals its job declares, an
+   * approver's door, and the module's system door (`door`, the pass's own) for compensations, each
+   * marked with the pass.
+   */
+  private processHooks(
+    run: JobRunRow,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    door: (pass: object) => Promise<SubjectDoor>,
+  ): ProcessPassHooks {
+    return {
+      approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      openAs: async (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openCompensation: async (pass) => {
+        if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+        return this.buildStub(
+          tenantId, scopeId, undefined, undefined, await door(pass), undefined, undefined, undefined, undefined, null,
+          undefined, undefined, { runId: run.id, owner: run.lease_owner },
+        );
+      },
+    };
   }
 
   async runDueJobs(
@@ -4526,6 +4551,7 @@ export class CloudflareScopeHost implements ScopeHost {
           ? this.processDoor(run, tenantId, scopeId)
           : this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => stub.processStepCheck(run.id, tenantId, scopeId) : undefined),
+      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId, (pass) => doorFor(run, pass)) : undefined),
       openSystemScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       openAttachments: async (run, pass) =>
         this.systemAttachmentsThrough(await doorFor(run, pass), run.module_id as ModuleId, tenantId, scopeId),
