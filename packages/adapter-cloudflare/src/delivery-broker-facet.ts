@@ -14,15 +14,21 @@
  * - the live receiver (A5) reads an intent's state from its scope and asks the control plane to drain
  *   it, as `definePlatformDeliveryBrokerDO`'s does from the script's env;
  * - the lake receiver (A6) reads an event's state and asks the control plane to ship it;
- * - the staff comparison reads each scope's witness.
+ * - the staff comparison reads each scope's witness;
+ * - the telemetry dataset and the two lake streams, the counts' and the delivery events' (#3474,
+ *   #3472): each one the supervisor's script binds, it names in the facet's env (`BROKER_CARRIED_KEY`),
+ *   and the broker hands what it would have written to the handle. Points are held through the call
+ *   and handed on at its end; a ship resolves once the supervisor's stream has the rows, as one
+ *   straight to the stream does. What the supervisor does not bind is off, as in a script binding none.
  *
- * Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts'
- * and the delivery events') and the relay (#3469). Each is a binding the broker reads from its env as
- * an object; the facet's env holds none, so its broker opens without them, as a script that binds
- * none does today. The counts and delivery events are still kept in the facet, bounded.
+ * Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds no relay, so its
+ * broker opens without one.
  */
 import {
   DeliveryFailure,
+  type BrokerPoint,
+  type BrokerStateReport,
+  type BrokerTelemetrySink,
   lakeEventReceiver,
   liveIntentReceiver,
   type BrokerMessage,
@@ -33,7 +39,7 @@ import {
   type WitnessReader,
 } from '@substrat-run/kernel';
 import { brokerClass, type DeliveryBrokerDOClass, type DeliveryBrokerOptions } from './delivery-broker-do.js';
-import type { BrokerAsk, BrokerFacetEnv } from './broker-facet-seam.js';
+import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv } from './broker-facet-seam.js';
 
 /**
  * The broker class built for a facet, with `defineDeliveryBrokerDO`'s options over `BrokerFacetEnv`.
@@ -54,6 +60,24 @@ export function unwrapAsk<T>(answer: BrokerAsk<T>): T {
 }
 
 /**
+ * #3474: a facet broker's telemetry, held until the call ends and then handed to the supervisor in one
+ * batch (`flush`), so a pass is one hop rather than one per point.
+ */
+export function handleTelemetrySink(env: BrokerFacetEnv): BrokerTelemetrySink & { flush(): Promise<void> } {
+  let held: (BrokerPoint | BrokerStateReport)[] = [];
+  return {
+    point: (p) => void held.push(p),
+    state: (r) => void held.push(r),
+    flush: async () => {
+      if (held.length === 0) return;
+      const batch = held;
+      held = [];
+      await env.platform().telemetry(batch);
+    },
+  };
+}
+
+/**
  * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s recorder, live
  * receiver, lake receiver and witness, each reaching out through the supervisor. The overrides are a
  * fixture's levers (shorter waits, a policy that retries sooner); production passes none.
@@ -65,12 +89,19 @@ export function definePlatformDeliveryBrokerFacet(
     livePolicy?: DeliveryPolicyInput;
     timing?: Partial<BrokerTiming>;
     random?: () => number;
+    now?: () => number;
   } = {},
 ): DeliveryBrokerDOClass<BrokerFacetEnv> {
   return defineDeliveryBrokerFacet({
     shadow: true,
     ...(overrides.timing ? { timing: overrides.timing } : {}),
     ...(overrides.random ? { random: overrides.random } : {}),
+    ...(overrides.now ? { now: overrides.now } : {}),
+    // What the supervisor carries (#3474, #3472), through its handle; the rest is off.
+    telemetry: (env) => (brokerCarriedOf(env).has('telemetry') ? handleTelemetrySink(env) : null),
+    lake: (env) => (brokerCarriedOf(env).has('counts') ? { ship: (rows) => env.platform().shipCounts(rows) } : null),
+    deliveryLake: (env) =>
+      brokerCarriedOf(env).has('delivery-events') ? { ship: (records) => env.platform().shipDeliveryEvents(records) } : null,
     live: {
       receiver: (env) =>
         liveIntentReceiver({

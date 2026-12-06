@@ -33,12 +33,27 @@
  * witness, a drain or a lake ship. Each is pinned to this broker's tenant, and a scope is reachable
  * only once a handoff from it has passed through this supervisor (`#admit`), so a facet can never
  * read a scope of another tenant that shares the app's `SCOPE` namespace.
+ *
+ * **What is observed** goes through the same handle (#3474, #3472): with the telemetry dataset, the
+ * counts' lake stream or the delivery events' stream bound on this script, the facet is told which
+ * (`BROKER_CARRIED_KEY`, a constant beside its name) and hands what it would have written to the
+ * handle, which writes it here. Every point, row and event must be this broker's: a count row is
+ * rebuilt from the pins and must match, and anything naming another tenant, app or environment
+ * refuses the whole batch. Unbound, nothing is carried and the facet's broker runs as one whose
+ * script binds none.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import { PRODUCTION_ENVIRONMENT } from '@substrat-run/contracts';
 import {
+  brokerDataPoint,
   brokerIdsOf,
+  brokerLakeRows,
   DeliveryFailure,
+  type BrokerDeliveryEventRecord,
+  type BrokerLakeRow,
   type BrokerMessage,
+  type BrokerPoint,
+  type BrokerStateReport,
   type DeliveryWitness,
   type DriveAnswer,
   type EventLakeState,
@@ -48,6 +63,7 @@ import {
   type LakeShipAnswer,
 } from '@substrat-run/kernel';
 import {
+  BROKER_CARRIED_KEY,
   BROKER_FACET,
   BROKER_FACET_CLASS,
   BROKER_READ_METHODS,
@@ -56,10 +72,13 @@ import {
   brokerRpcMethods,
   holdsBrokerData,
   type BrokerAsk,
+  type BrokerCarried,
   type BrokerPlatformHandle,
   type BrokerScopeRead,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
+import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
+import { brokerTelemetryDataset } from './broker-telemetry.js';
 import { askControlPlaneToDrain, askControlPlaneToShip, type PlatformBrokerEnv, type ScopeDeliveryRpc } from './delivery-broker-platform.js';
 import { servedBySupervisor } from './scope-facets.js';
 
@@ -207,6 +226,19 @@ function askFailed(err: unknown): BrokerAsk<never> {
   };
 }
 
+/** What this script binds for a broker to be observed by, and so what its facet is told is carried. */
+export function brokerCarriedBy(env: unknown): BrokerCarried[] {
+  return [
+    ...(brokerTelemetryDataset(env) ? (['telemetry'] as const) : []),
+    ...(brokerLakeStream(env) ? (['counts'] as const) : []),
+    ...(brokerDeliveryLakeStream(env) ? (['delivery-events'] as const) : []),
+  ];
+}
+
+/** An environment as every record spells production's: none. */
+const namedEnvironment = (environment: unknown): unknown =>
+  environment === undefined || environment === null || environment === PRODUCTION_ENVIRONMENT ? null : environment;
+
 /**
  * What a broker facet may ask its supervisor for during one call (`BrokerPlatformHandle`). Built per
  * call and passed with it. Every request is pinned to this broker's tenant and to a scope whose
@@ -266,6 +298,54 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
     } catch (err) {
       return askFailed(err);
     }
+  }
+
+  /** Refuse `what` unless it names this broker's tenant, app and environment. */
+  #own(what: string, r: { tenantId?: unknown; app?: unknown; environment?: unknown } | undefined): void {
+    if (!r || r.tenantId !== this.#pins.tenantId) throw new Error(`broker supervisor: ${what} refused: it names another tenant than this broker's`);
+    if (r.app !== this.#pins.app) throw new Error(`broker supervisor: ${what} refused: it names another app than this broker's`);
+    if (namedEnvironment(r.environment) !== namedEnvironment(this.#pins.environment)) {
+      throw new Error(`broker supervisor: ${what} refused: it names another environment than this broker's`);
+    }
+  }
+
+  async telemetry(records: (BrokerPoint | BrokerStateReport)[]): Promise<void> {
+    const dataset = brokerTelemetryDataset(this.#env);
+    if (!dataset) throw new Error('broker supervisor: telemetry refused: this script binds no telemetry dataset');
+    const all = Array.isArray(records) ? records : [];
+    // Every record first: a batch naming anything else writes nothing.
+    for (const r of all) this.#own('telemetry', r);
+    for (const r of all) dataset.writeDataPoint(brokerDataPoint(r));
+  }
+
+  async shipCounts(rows: BrokerLakeRow[]): Promise<void> {
+    const stream = brokerLakeStream(this.#env);
+    if (!stream) throw new Error('broker supervisor: a count ship refused: this script binds no counts stream');
+    const all = Array.isArray(rows) ? rows : [];
+    for (const r of all) {
+      // The row as this broker's pins build it from its own count, or the batch is refused: its key
+      // and its row both name the tenant, app and environment, and the lake keeps the latest per key.
+      const c = JSON.parse(typeof r?.row === 'string' ? r.row : 'null') as Record<string, unknown> | null;
+      if (c?.tenant_id !== this.#pins.tenantId) throw new Error('broker supervisor: a count ship refused: it names another tenant than this broker\'s');
+      const [rebuilt] = brokerLakeRows(
+        [{ day: c.day, tenantId: c.tenant_id, scopeId: c.scope_id, channel: c.channel, receiver: c.receiver, outcome: c.outcome, n: c.n, shipped: 0 } as Parameters<typeof brokerLakeRows>[0][number]],
+        this.#pins.app,
+        r.capturedAt,
+        this.#pins.environment,
+      );
+      if (JSON.stringify(rebuilt) !== JSON.stringify(r)) {
+        throw new Error('broker supervisor: a count ship refused: a row is not the one this broker builds for its count');
+      }
+    }
+    await pipelineBrokerLakeSink(stream).ship(all);
+  }
+
+  async shipDeliveryEvents(records: BrokerDeliveryEventRecord[]): Promise<void> {
+    const stream = brokerDeliveryLakeStream(this.#env);
+    if (!stream) throw new Error('broker supervisor: a delivery event ship refused: this script binds no delivery events stream');
+    const all = Array.isArray(records) ? records : [];
+    for (const r of all) this.#own('a delivery event ship', { tenantId: r?.tenant_id, app: r?.app, environment: r?.environment });
+    await pipelineBrokerDeliveryEventSink(stream).ship(all);
   }
 }
 
@@ -389,7 +469,10 @@ export function defineDeliveryBrokerSupervisorDO(
 
     #facet(pins: BrokerPins): FacetStub {
       const release = this.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
-      const id = `${release}:broker:${pins.name}`;
+      // Every constant the entry compiles in is in the id, since the loader caches an isolate's code
+      // under it: the name, and what is carried when anything is.
+      const carried = brokerCarriedBy(this.env);
+      const id = `${release}:broker:${pins.name}${carried.length ? `:${carried.join(',')}` : ''}`;
       return this.ctx.facets.get(BROKER_FACET, () => {
         const worker = this.env.SCOPE_LOADER.get(id, () => this.#code(pins));
         return { class: worker.getDurableObjectClass(BROKER_FACET_CLASS) };
@@ -398,6 +481,7 @@ export function defineDeliveryBrokerSupervisorDO(
 
     #code(pins: BrokerPins): WorkerLoaderWorkerCode {
       const code = typeof options.code === 'function' ? options.code(this.env) : options.code;
+      const carried = brokerCarriedBy(this.env);
       if (FACET_ENTRY_MODULE in code.modules) throw new Error(`broker bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
       return {
         compatibilityDate: code.compatibilityDate,
@@ -407,6 +491,7 @@ export function defineDeliveryBrokerSupervisorDO(
           ...code.modules,
           [FACET_ENTRY_MODULE]: brokerFacetEntrySource(code.mainModule, code.className ?? BROKER_FACET_CLASS, {
             SUBSTRAT_BROKER_NAME: pins.name,
+            ...(carried.length ? { [BROKER_CARRIED_KEY]: carried.join(',') } : {}),
           }),
         },
         env: {},
