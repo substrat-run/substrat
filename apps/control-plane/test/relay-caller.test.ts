@@ -8,6 +8,7 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
+import { platformCallRefusalFor } from '../src/relay-caller.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -454,6 +455,24 @@ describe('the relay holds a proven caller to its own scope', () => {
         expect((await direct('/internal/email/send', mail(t, s), own)).status, `${t}/${s}`).toBe(403);
       }
       expect(sent).toHaveLength(before + 1);
+    });
+
+    // Last in the file: it moves this isolate's window ahead of the clock the cases above ran on.
+    it('a value no record holds costs the directory one read of the held digests a minute, and no scope read', async () => {
+      const reads = { held: 0, scope: 0 };
+      const known = await deploymentCredentialDigest('known-value');
+      const values = {
+        held: async () => (reads.held++, new Map([[known, { vertical, deploymentRef: 'held-script' }]])),
+        servingScript: async () => (reads.scope++, undefined),
+      };
+      const call = (v: string, at: number) =>
+        platformCallRefusalFor(new Request('https://cp.test/x', { headers: { 'x-substrat-platform': v } }), { PLATFORM_SECRET: SECRET }, { proofSuffices: false }, { tenantId: tA, scopeId: sA }, values, at);
+      const t0 = Date.now() + 10 * 60_000;
+      for (let i = 0; i < 5; i++) expect((await call(`not-held-${i}`, t0 + i))?.status).toBe(403);
+      expect(reads).toEqual({ held: 1, scope: 0 });
+      // A held value reads the scope, and is refused for one its script does not serve.
+      expect((await call('known-value', t0 + 10))?.status).toBe(403);
+      expect(reads).toEqual({ held: 1, scope: 1 });
     });
   });
 });

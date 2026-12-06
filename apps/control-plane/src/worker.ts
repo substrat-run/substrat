@@ -26,11 +26,12 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallRefusalFor, relayCallerOf, scopeNamedBy, type DeploymentValueLookup, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, platformCallRefusalFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
+  LIST_PAGE_MAX,
   PRODUCTION_ENVIRONMENT,
   parsePlatformBaseDomains,
   personaIssuerUrl,
@@ -2898,23 +2899,41 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
 }
 
 /**
- * Q10 (#3374 decision (c)): the per-deployment value's digest on the capability record of the script
- * serving the named scope — its `servingRef`, else its bound version's script. An unknown, inactive
- * or vertical-less scope, and a record of another vertical, hold none.
+ * Q10 (#3374 decision (c)): the directory reads behind a per-deployment platform value
+ * (`platformCallRefusalFor`). `held` pages the capability records holding values, which the caller
+ * reads at most once a minute per isolate; `servingScript` reads the named scope, and its bound
+ * version when no `servingRef` names its script. An unknown, inactive or vertical-less scope has none.
  */
-function deploymentValueLookup(env: Env): DeploymentValueLookup {
-  return async (named) => {
-    const t = tenantId.safeParse(named.tenantId);
-    const s = scopeId.safeParse(named.scopeId);
-    if (!t.success || !s.success) return undefined;
-    const admin = hostFor(env).admin;
-    const scope = await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
-    if (!scope || scope.status !== 'active' || !scope.vertical) return undefined;
-    const ref = scope.servingRef
-      ?? (scope.verticalVersionId ? (await admin.getVersion(SWEEP_ACTOR, scope.verticalVersionId, scope.vertical))?.deploymentRef : undefined);
-    if (!ref || !admin.listWireAuth) return undefined;
-    const [row] = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, verticalSlug: scope.vertical, deploymentRef: ref, limit: 1 });
-    return row?.deploymentRef === ref ? row.record.perDeployment?.platformDigest : undefined;
+const DEPLOYMENT_VALUE_PAGES_MAX = 20;
+function deploymentValuesFor(env: Env): DeploymentValues {
+  return {
+    held: async () => {
+      const admin = hostFor(env).admin;
+      const digests = new Map<string, { vertical: string; deploymentRef: string }>();
+      if (!admin.listWireAuth) return digests;
+      let cursor: string | undefined;
+      for (let page = 0; page < DEPLOYMENT_VALUE_PAGES_MAX; page++) {
+        const rows = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, perDeployment: true, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+        for (const row of rows) {
+          const digest = row.record.perDeployment?.platformDigest;
+          if (digest) digests.set(digest, { vertical: row.verticalSlug, deploymentRef: row.deploymentRef });
+        }
+        if (rows.length < LIST_PAGE_MAX) break;
+        cursor = rows.at(-1)!.deploymentRef;
+      }
+      return digests;
+    },
+    servingScript: async (named) => {
+      const t = tenantId.safeParse(named.tenantId);
+      const s = scopeId.safeParse(named.scopeId);
+      if (!t.success || !s.success) return undefined;
+      const admin = hostFor(env).admin;
+      const scope = await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
+      if (!scope || scope.status !== 'active' || !scope.vertical) return undefined;
+      const ref = scope.servingRef
+        ?? (scope.verticalVersionId ? (await admin.getVersion(SWEEP_ACTOR, scope.verticalVersionId, scope.vertical))?.deploymentRef : undefined);
+      return ref ? { vertical: scope.vertical, deploymentRef: ref } : undefined;
+    },
   };
 }
 
@@ -5477,7 +5496,7 @@ export default {
     // the global secret can at most accelerate a scope's own pending work — never act across it.
     app.post('/internal/drain-scope', async (c) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(raw), deploymentValueLookup(c.env));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(raw), deploymentValuesFor(c.env));
       if (unauthorized) return unauthorized;
       const body = raw as {
         tenantId?: unknown;
@@ -5615,7 +5634,7 @@ export default {
     // presents; that half goes with step 7 of K-58's rollout.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: true }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: true }, scopeNamedBy(body), deploymentValuesFor(c.env));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -5652,7 +5671,7 @@ export default {
     // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
     app.post('/internal/email/send', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -5756,7 +5775,7 @@ export default {
     // in the scope's spine, and with it in every export, backup, and PITR window).
     app.post('/internal/connections/upsert', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -5826,7 +5845,7 @@ export default {
       (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValueLookup(c.env));
+        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
         if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -5931,7 +5950,7 @@ export default {
     // signed state, so neither hop takes the other's word for it.
     app.post('/internal/connections/connect-url', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6002,7 +6021,7 @@ export default {
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValueLookup(c.env));
+        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
         if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6047,7 +6066,7 @@ export default {
     app.post('/internal/mail-in/address', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);

@@ -1,5 +1,5 @@
 import { PLATFORM_SECRET_HEADER, RELAY_CALLER_HEADER, relayCaller, scopeId, type RelayCaller, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { assertPlatformCall, deploymentCredentialDigest, PlatformCallError, secretMatches } from '@substrat-run/contracts/wire-auth';
+import { assertPlatformCall, deploymentCredentialDigest, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { refuse } from './problem.js';
 
 /**
@@ -79,17 +79,41 @@ export function platformCallRefusal(
   }
 }
 
-/**
- * Q10 (#3374 decision (c), K-58 step 7): the digest of the per-deployment platform value held by the
- * script that serves the scope a body names, or `undefined` when that script holds none (or the scope
- * is unknown, inactive or another tenant's). The control plane's half of the re-wrap's bridge.
- */
-export type DeploymentValueLookup = (named: { tenantId: string; scopeId: string }) => Promise<string | undefined>;
+/** A script holding Q10's per-deployment values, as its capability record names it. */
+export interface DeploymentScript {
+  readonly vertical: string;
+  readonly deploymentRef: string;
+}
 
-/** How long one isolate keeps an accepted per-deployment value, so every up-call does not re-read the directory. */
-const ACCEPTED_FOR_MS = 60_000;
+/**
+ * Q10 (#3374 decision (c), K-58 step 7): the two directory reads the control plane's half of the
+ * re-wrap's bridge makes. `held` answers every per-deployment platform digest the capability records
+ * hold, with the script holding each; `servingScript` answers the script that serves a scope, or
+ * `undefined` for one unknown, inactive, vertical-less or another tenant's.
+ */
+export interface DeploymentValues {
+  held(): Promise<ReadonlyMap<string, DeploymentScript>>;
+  servingScript(named: { tenantId: string; scopeId: string }): Promise<DeploymentScript | undefined>;
+}
+
+/**
+ * How long one isolate keeps what it read: the set of held digests, and each value it accepted. A
+ * value is therefore accepted up to this long after a re-wrap gives it (on an isolate that read the
+ * set before), and up to this long after a later upload drops it (on one that accepted it).
+ */
+const HELD_FOR_MS = 60_000;
 const ACCEPTED_MAX = 1_000;
 const accepted = new Map<string, number>();
+let held: { readonly until: number; readonly digests: Promise<ReadonlyMap<string, DeploymentScript>> } | null = null;
+
+/** The held digests, read at most once per `HELD_FOR_MS` per isolate however many calls ask. */
+function heldDigests(values: DeploymentValues, nowMs: number): Promise<ReadonlyMap<string, DeploymentScript>> {
+  if (!held || held.until <= nowMs) {
+    const digests = values.held().catch(() => new Map<string, DeploymentScript>());
+    held = { until: nowMs + HELD_FOR_MS, digests };
+  }
+  return held.digests;
+}
 
 /**
  * The relay's platform check with Q10's per-deployment values beside the shared credential.
@@ -97,22 +121,26 @@ const accepted = new Map<string, number>();
  * A version never rebuilt calls up with the shared credential under its old header. The owner's
  * bridge for it (decision (c), Q2 = A) re-uploads its script with a value minted for that script
  * alone in the same place, and records only the value's digest on the script's capability record.
- * This accepts such a value **only for a scope the script serves**: the scope the body names is read
- * from the directory, its serving script (`servingRef`, else its bound version's `deploymentRef`)
- * names the record, and the presented value's digest must be that record's. A value is therefore
- * never accepted for another deployment's scope, nor for another tenant's, and the route still holds
- * the named scope to `checkRelayCaller` as before.
+ * This accepts such a value **only for a scope the script serves**: the presented value's digest must
+ * be one a record holds, and the scope the body names must be served by that record's script
+ * (`servingRef`, else its bound version's script). A value is therefore never accepted for another
+ * deployment's scope, nor for another tenant's, and the route still holds the named scope to
+ * `checkRelayCaller` as before.
+ *
+ * **No per-call read for an unknown value.** The held digests are read at most once a minute per
+ * isolate, however many calls ask, and a digest outside them is refused with no directory read: the
+ * routes are on the public origin, and a caller with no credential must not make the directory work.
+ * The scope is read only for a digest a record holds, which takes holding the value.
  *
  * Everything else is `platformCallRefusal` unchanged: a proof where the route lets it suffice, then
- * the shared credential. An accepted value is kept for a minute per isolate (`ACCEPTED_FOR_MS`), so a
- * value a later upload drops can still pass for up to that long on an isolate that saw it.
+ * the shared credential.
  */
 export async function platformCallRefusalFor(
   request: Request,
   env: { PLATFORM_SECRET?: string },
   { proofSuffices }: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
-  lookup: DeploymentValueLookup,
+  values: DeploymentValues,
   nowMs: number = Date.now(),
 ): Promise<Response | undefined> {
   const refusal = platformCallRefusal(request, env, { proofSuffices });
@@ -120,13 +148,15 @@ export async function platformCallRefusalFor(
   const presented = request.headers.get(PLATFORM_SECRET_HEADER);
   if (!presented) return refusal;
   const digest = await deploymentCredentialDigest(presented);
+  const holder = (await heldDigests(values, nowMs)).get(digest);
+  if (!holder) return refusal;
   const key = `${named.tenantId}/${named.scopeId}/${digest}`;
   const until = accepted.get(key);
   if (until !== undefined && until > nowMs) return undefined;
-  const expected = await lookup(named);
-  if (!expected || !secretMatches(digest, expected)) return refusal;
+  const serving = await values.servingScript(named);
+  if (!serving || serving.vertical !== holder.vertical || serving.deploymentRef !== holder.deploymentRef) return refusal;
   if (accepted.size >= ACCEPTED_MAX) accepted.clear();
-  accepted.set(key, nowMs + ACCEPTED_FOR_MS);
+  accepted.set(key, nowMs + HELD_FOR_MS);
   return undefined;
 }
 
