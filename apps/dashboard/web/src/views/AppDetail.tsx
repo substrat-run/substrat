@@ -467,6 +467,17 @@ function OwnerSeatCard({ teamId, scopeId, seat, onClaimed, canClaim }: { teamId:
       <Eyebrow>Owner seat</Eyebrow>
       {seat === undefined ? (
         <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Checking who owns this instance…</div>
+      ) : seat.peopleFrom ? (
+        // K-63: this app takes its people from another app of the team, so it has no seat of its
+        // own and its door refuses a claim link. Ahead of `state`, which its directory may still
+        // read as `unclaimed`.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, flexWrap: 'wrap' }}>
+          <Pill kind="neutral">from {seat.peopleFrom}</Pill>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            This app takes its people from <span style={mono}>{seat.peopleFrom}</span>, so it has no owner seat of its own to claim.
+            Who can use it is managed in <span style={mono}>{seat.peopleFrom}</span>.
+          </span>
+        </div>
       ) : seat.state === 'claimed' ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
           <Pill kind="success">claimed</Pill>
