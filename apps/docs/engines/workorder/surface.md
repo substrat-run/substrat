@@ -1,19 +1,19 @@
 ---
-description: "The work-order engine's two surfaces: operations invoked through a scope stub, and in-scope functions a vertical calls inside its own transaction — plus its permission keys and entitlement."
+description: "The work-order module's two surfaces: operations invoked through a scope stub, and in-scope functions an app calls inside its own transaction — plus its permission keys and entitlement."
 ---
 
 # Operations, functions & permissions
 
-An engine has **no endpoints**. It exposes two surfaces, and the difference between them is
+A module has **no endpoints**. It exposes two surfaces, and the difference between them is
 the whole extension model:
 
 - **Operations** — named handlers invoked through a scope stub. Each is a default binding
   that does its own permission check.
-- **In-scope functions** — plain exports a vertical calls *inside its own operation*, in the
-  same transaction, where the vertical owns the permission check.
+- **In-scope functions** — plain exports an app calls *inside its own operation*, in the
+  same transaction, where the app owns the permission check.
 
 HTTP is derived, never authored: a manifest may point at an emitted OpenAPI spec via its
-`api` field. Nothing in the engine speaks HTTP.
+`api` field. Nothing in the module speaks HTTP.
 
 ## Operations
 
@@ -32,13 +32,13 @@ HTTP is derived, never authored: a manifest may point at an emitted OpenAPI spec
 the customer-portal walk work — see [Composing](./composing#portal-reads).
 
 ::: tip There is no `workorder/create` operation — and that is the design
-The engine registers no `create`. Creation is the in-scope function `createWorkOrder(ctx, …)`
-only, because **the vertical must price and label the order first**: it arrives from a
+The module registers no `create`. Creation is the in-scope function `createWorkOrder(ctx, …)`
+only, because **the app must price and label the order first**: it arrives from a
 felanmälan, a booking, a ticket. `demos/handlebar` reaches it through `bike-shop/create-repair`.
 
-The hole is deliberate and load-bearing — the engine owns the state machine, the vertical
-owns vocabulary and pricing, and the engine leaves a gap exactly where the vertical belongs.
-It's also why an engines-only scope can't do anything on its own:
+The hole is deliberate and load-bearing — the module owns the state machine, the app
+owns vocabulary and pricing, and the module leaves a gap exactly where the app belongs.
+It's also why a modules-only scope can't do anything on its own:
 *configuration is dynamic; composition is code.*
 :::
 
@@ -72,17 +72,17 @@ None of these check permissions — that is the caller's job, by design. Calling
 own operation without `assertAllowed(await ctx.check(…))` first is a bug the linter won't
 catch for you.
 
-**What they return is parsed, not asserted.** Every value crossing back out of this engine
-goes through the schema the engine publishes — `workOrder`, `timeEntry`, `materialLine` —
-the same schema you point your own operation's `output` at. Engine surfaces evolve
+**What they return is parsed, not asserted.** Every value crossing back out of this module
+goes through the schema the module publishes — `workOrder`, `timeEntry`, `materialLine` —
+the same schema you point your own operation's `output` at. Module surfaces evolve
 additively (D-28), but that rule is held by review; the parse is what makes the failure it
-prevents *loud*. A vertical compiled against 0.3 and running against 0.4, whose row shape
+prevents *loud*. An app compiled against 0.3 and running against 0.4, whose row shape
 moved, used to read a field that had become `null` and render it — now the read throws at
 the seam. Reads name their columns for the same reason: `SELECT *` would publish whatever
 the physical table happens to hold.
 
 Every operation is a thin binding of one of these — a permission check plus one call — so a
-vertical that wants to report time *and* touch its own tables in one transaction composes
+app that wants to report time *and* touch its own tables in one transaction composes
 `reportTime` inside its own operation. The four reporting-side functions (`assignWorkOrder`,
 `startWorkOrder`, `reportTime`, `reportMaterial`) take exactly the input their operation
 declares and parse it on the way in.
@@ -102,7 +102,7 @@ Declared in the manifest with descriptions — fuel for the
 | `workorder:close` | Close a completed work order |
 
 `workorder:create` is declared even though no operation binds it: `createWorkOrder` is
-composed by verticals, which check this key themselves.
+composed by apps, which check this key themselves.
 
 Typical role shapes: a *technician* gets `read` + `report`; a *coordinator* adds `create` +
 `assign` + `complete`; closing (the bookkeeping-facing act) can be reserved for back-office.

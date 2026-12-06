@@ -16,13 +16,13 @@
  */
 
 export const aria =
-  'Vertical code reaches a scope host through the kernel API only. The host hands out ' +
+  'App code reaches a scope host through the kernel API only. The host hands out ' +
   'capability stubs for individual scopes, each with its own database and ACL and its own ' +
   'serialized executor. Every scope emits kernel-stamped events into one shared event spine.';
 
 export const vertical = {
   tag: 'your code',
-  title: 'Vertical',
+  title: 'App',
   sub: 'TypeScript · often AI-built',
 } as const;
 
@@ -68,7 +68,7 @@ export const caption =
  */
 export function alt(): string {
   return [
-    '**Diagram — the topology, adapter-neutral.** Vertical code reaches data one way, ' +
+    '**Diagram — the topology, adapter-neutral.** App code reaches data one way, ' +
       'and every scope feeds one spine.',
     '',
     `1. **${vertical.title}** (${vertical.tag}, ${vertical.sub}) reaches the host by ` +

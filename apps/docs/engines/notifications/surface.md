@@ -11,7 +11,7 @@
 | `notifications/my-deliveries` | `notifications:self` | What became of each notification sent to the caller, newest first |
 | `notifications/send-digests` | `notifications:send-digests` | Send each person whose digest is due one mail of what was held for it |
 
-Engines declare no HTTP paths. A composing vertical binds operations with
+Modules declare no HTTP paths. A composing app binds operations with
 `defineEngineRoutes`. Registered handlers check the permissions above.
 
 ## In-scope functions
@@ -31,5 +31,5 @@ administrator's operation.
 - `notifications:self` manages the caller's address and topic preferences and reads
   their history.
 - `notifications:read` reads the scope's delivery log.
-- `notifications:send-digests` belongs to the engine's system principal for its
+- `notifications:send-digests` belongs to the module's system principal for its
   15-minute schedule. The manifest declares `holder: 'system'`; no person's role holds it.

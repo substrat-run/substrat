@@ -2,7 +2,7 @@
 description: "Choose between peer calls, queued requests and event imports, with the permissions, transaction boundaries and recovery behavior of each."
 ---
 
-# Cross-vertical communication
+# Cross-app communication
 
 Two apps in the same tenant can work together while keeping separate databases and permissions.
 A board-room app might read a customer's current details from a CRM, or keep its own index
@@ -28,8 +28,8 @@ acts as the calling **app**, not as the person using that app: the person's sess
 permissions do not cross the boundary. The one exception is an app calling its own plugin as the
 signed-in person ([identity](/concepts/identity#calling-a-plugin-as-the-person)). Neither app gets SQL access to the other's tables.
 
-Engines composed inside **one** scope are a different case: a vertical can call their
-functions in its own transaction. See [engine composition](/engines/#star-topology-engines-never-talk-to-each-other).
+Published modules composed inside **one** scope are a different case: an app can call their
+functions in its own transaction. See [published module composition](/engines/#star-topology-engines-never-talk-to-each-other).
 
 ## A call asks for a result
 
@@ -117,7 +117,7 @@ Only payloads classified `piiClass: 'none'` may cross. Keep personal details beh
 producer's permission-checked operations, and do not put them into an exported event just
 because another app wants a convenient copy. Delivery matches the event's type **and** schema
 version. A withheld event is recorded with its reason, without handing its payload to the
-handler. Cause chains are bounded at eight cross-vertical hops.
+handler. Cause chains are bounded at eight cross-app hops.
 
 The PII label is a producer declaration, not a sanitizer. Export a deliberately non-personal
 fact, such as the business category used for a count, rather than a copied customer profile.
@@ -144,7 +144,7 @@ up, behind, paused, unresolved and unavailable; a failed read is not an empty ba
 ## Instance selection and deployment changes
 
 Peer calls can use a caller-instance binding when a tenant has several instances of the
-target. Event delivery currently requires a unique primary instance of each vertical.
+target. Event delivery currently requires a unique primary instance of each app.
 **A peer binding does not choose the source of an event stream.** An unresolved event edge
 needs its instance topology corrected, not a retry of the peer-binding UI.
 
@@ -156,4 +156,4 @@ unless the break is acknowledged.
 
 See [export/import declarations](/guide/architecture#between-verticals-exports-and-imports),
 [peer permissions](/concepts/permissions#another-app-of-the-same-tenant-peers), and the
-[cross-vertical contract suite](/reference/contract-tests) for the underlying contracts.
+[cross-app contract suite](/reference/contract-tests) for the underlying contracts.

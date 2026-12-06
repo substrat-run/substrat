@@ -35,16 +35,16 @@ better than Substrat at what they set out to do, and the third column says so.
 | **Ruby on Rails** | The reference full-stack framework | Maturity, ecosystem, hiring pool, twenty years of answers. Rails + a good team beats Substrat on almost any *single*-tenant app | Rails gives you conventions, and conventions erode with every edit. No tenancy, permissions, audit or GDPR machinery below the app — that is yours to build and keep correct |
 | **Wasp** | Rails-for-TypeScript: a declarative spec compiled to a React/Node/Prisma app | Excellent DX, MIT, no hosting lock-in, strong AI-coding compatibility, and a SaaS template that gets you selling | Convergent instinct — a typed spec the compiler checks; our [`model.ts`](/concepts/model) rhymes with theirs — and opposite depth. Wasp is a framework you deploy; Substrat is a runtime that *enforces*. We keep their perks (deterministic generation, pre-vetted auth, local run, migrations) rather than trading them away for the guarantees |
 | **Supabase** | Backend-as-a-service with row-level security | Better DX, bigger ecosystem, far better for app-shaped products | App-shaped, not vertical-SaaS-shaped. RLS is precisely the surface builders and LLMs misconfigure most |
-| **Convex** | Reactive TypeScript backend — database, functions, scheduling and sync in one runtime — with sandboxed **Components** as installable backend modules | The closest architectural peer here, and ahead of us on axes we care about: reactivity as a primitive, a component catalogue that ships today, transactions that span component calls, SOC 2 Type II + HIPAA, and a backend you can self-host. Their DX is better than ours and it isn't close | Convex closed the RLS hole the same way we did, so the difference isn't enforcement — it's *shape*. No tenancy tree, no scope-per-customer, no audit spine below the API, no erasure machinery. Their components are technical primitives (workflow, rate limiter, aggregate); a [domain engine](/engines/) that owns a work order's state machine is a different animal |
-| **MakerKit / ShipFast / Open SaaS** | Boilerplates, one-time purchase | Unbeatable economics *if* the guarantees can be conventions | Guarantees erode with every edit; no nested tenancy, no provisioning, no engines |
+| **Convex** | Reactive TypeScript backend — database, functions, scheduling and sync in one runtime — with sandboxed **Components** as installable backend modules | The closest architectural peer here, and ahead of us on axes we care about: reactivity as a primitive, a component catalogue that ships today, transactions that span component calls, SOC 2 Type II + HIPAA, and a backend you can self-host. Their DX is better than ours and it isn't close | Convex closed the RLS hole the same way we did, so the difference isn't enforcement — it's *shape*. No tenancy tree, no scope-per-customer, no audit spine below the API, no erasure machinery. Their components are technical primitives (workflow, rate limiter, aggregate); a [domain module](/engines/) that owns a work order's state machine is a different animal |
+| **MakerKit / ShipFast / Open SaaS** | Boilerplates, one-time purchase | Unbeatable economics *if* the guarantees can be conventions | Guarantees erode with every edit; no nested tenancy, no provisioning, no published modules |
 | **Lovable / Bolt / Replit** | Prompt-to-app | Enormous distribution, polish, iteration speed | They generate the dangerous parts too. Their remedy is *scanning* — checking policies exist, not that they hold. Here you bring your own model and your own agent, on code that runs locally |
-| **Base44, Floot** | AI-native app builders with auth/roles as platform primitives | The nearest AI-native articulation of the same idea, with real products and real users | Single-app shaped — no tenancy tree, no engines, no B2B SaaS shape — and weak portability. Substrat code boots on SQLite with no platform in the loop |
+| **Base44, Floot** | AI-native app builders with auth/roles as platform primitives | The nearest AI-native articulation of the same idea, with real products and real users | Single-app shaped — no tenancy tree, no published modules, no B2B SaaS shape — and weak portability. Substrat code boots on SQLite with no platform in the loop |
 | **Retool / Superblocks** | Internal tools with governance | Owns the internal-tool shape outright — genuinely better there | No nested tenancy for *selling* SaaS; runtime-locked |
 | **OutSystems / Mendix / Power Apps** | Enterprise low-code | Genuinely solve permissions, audit and governance as a hosted platform — and prove the willingness to pay | A proprietary visual model: agent-hostile, internal-app-shaped, single-level tenancy, no usable eject |
 | **Microsoft Dataverse** | Proprietary data platform with runtime-enforced security roles | The most mature RBAC in this table by a distance — row *and* column security, business-unit hierarchies, team ownership, audit built in | Business units are org structure *inside one tenant*, not tenancy for selling SaaS to many customers; per-user licensing lands on your customer, which breaks vertical-SaaS economics |
 | **Salesforce / ServiceNow** | The top of the market | Ecosystem, certifications, integrator army, indemnification | Proprietary runtime, enterprise pricing, no real exit. Apex defaults to *system* mode — enforcement contingent on the developer |
 | **Odoo / Frappe** | Platform-with-modules | The biggest module ecosystems on earth; a real business today | You inherit their ORM, worldview and upgrade treadmill; single-org shaped |
-| **Medusa v2** | E-commerce with strict module isolation | Independently converged on the module/engine model, shipping in production | E-commerce-scoped, no native multi-tenancy, no enforcement layer around the modules |
+| **Medusa v2** | E-commerce with strict module isolation | Independently converged on the published-module model, shipping in production | E-commerce-scoped, no native multi-tenancy, no enforcement layer around the modules |
 | **Baseplate.dev** | Deterministic codegen you eject from | Zero lock-in — literally its proudest feature | The exact opposite pole: they generate the foundation and leave; we *are* the foundation and stay |
 | **DIY: WorkOS + Nango + Inngest + Stripe** | Assemble it yourself | Best-in-class at each piece; no platform bet | Every seam between them is yours to keep correct forever, and none of them enforces anything about the code above |
 
@@ -91,7 +91,7 @@ template gives you correct code *once*, and every edit after that, human or AI, 
 it. Nothing at runtime stops the fifth iteration of a handler from querying across tenants.
 Substrat's guarantees are enforced by the substrate on every call, not printed into a
 starting point. Templates also stop at the single-app shape — no nested tenancy, no
-provisioning, no shared domain engines.
+provisioning, no shared domain modules.
 
 ### Prompt-to-app
 
@@ -116,7 +116,7 @@ builders and LLMs misconfigure most; the isolation is real *if* every policy is 
 Substrat's isolation is not a policy you author — [the API for reaching a
 scope](/concepts/scope-host) *is* the isolation mechanism, and its secure default is deny.
 BaaS is also app-shaped rather than vertical-SaaS-shaped: no nested tenancy tree, no module
-system, no domain engines.
+system, no domain modules.
 
 ### Reactive backends with modules
 
@@ -127,7 +127,7 @@ Convex reached the same conclusion we did — [that RLS is a ticking
 timebomb](https://stack.convex.dev/why-convex-doesnt-need-row-level-security), because
 authorization split into a second language in a second place is a thing you have to get
 right twice and update twice — and closed the hole the same way, by putting every database
-access behind server functions. Their Components are the nearest mechanism to our engines
+access behind server functions. Their Components are the nearest mechanism to our published modules
 from the other direction: mini-backends with private tables the host app cannot read,
 an explicit API, runtime validation of arguments *and* return values, and calls that commit
 as sub-transactions inside the caller's.
@@ -136,7 +136,7 @@ So the difference is shape rather than enforcement. Convex is built for one app:
 no tenancy tree, no scope per customer, no audit spine below the API, no erasure machinery,
 and authorization is a convention you repeat in every function rather than a check whose
 absence fails a lint. And their catalogue holds *technical* primitives — workflow, rate
-limiter, aggregate, migrations — where a [domain engine](/engines/) owns a business
+limiter, aggregate, migrations — where a [domain module](/engines/) owns a business
 invariant like a state machine that cannot skip a state. If your product is one app that
 wants live data, Convex is an excellent answer and a better developer experience than ours.
 
@@ -173,8 +173,8 @@ upgrade cadence; apps extend each other by inheritance and share one database, s
 platform is a single-organization shape — reseller multi-tenancy is something integrators
 build themselves, per tenant. Frappe's everything-is-a-DocType metadata model is the
 dynamic-schema approach Substrat [deliberately avoids](/concepts/modules): modules own their
-own typed tables and migrations instead. The engine model draws the opposite boundary from
-an Odoo app — see [what an engine is *not*](/engines/#what-an-engine-is-not).
+own typed tables and migrations instead. The published module model draws the opposite boundary from
+an Odoo app — see [what a published module is *not*](/engines/#what-an-engine-is-not).
 
 ### Medusa
 
@@ -182,7 +182,7 @@ an Odoo app — see [what an engine is *not*](/engines/#what-an-engine-is-not).
 
 The one neighbor Substrat resembles by convergence rather than contrast. Medusa v2's modules
 are strictly isolated, associate through link tables instead of foreign keys, and carry
-per-module migrations — independently arriving at the same engine model, and shipping in
+per-module migrations — independently arriving at the same published module model, and shipping in
 production. It validates the architecture. The differences are scope and layer: Medusa is
 e-commerce-shaped, runs one instance per tenant rather than native multi-tenancy, and has no
 enforcement layer around the modules. Substrat generalizes the module isolation and wraps it
@@ -195,7 +195,7 @@ in [nested tenancy](/concepts/tenancy) and runtime enforcement.
 Every ingredient Substrat bundles exists as an excellent standalone product, and a capable
 team can wire them together. What that assembly doesn't give you is the *seam*: identity,
 tenancy, permissions, events, and integrations enforced as one coherent substrate, with
-domain engines on top and one audited path through all of it. You own the glue — and the
+domain modules on top and one audited path through all of it. You own the glue — and the
 glue between governance systems is exactly where the catastrophic mistakes live. Substrat is
 the opinionated bundle where the seams are the product.
 

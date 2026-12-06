@@ -1,13 +1,13 @@
 # @substrat-run/vertical-auth
 
-Pluggable authentication for a vertical — **one interface the application codes against**, and
+Pluggable authentication for an app — **one interface the application codes against**, and
 three interchangeable implementations behind it. It is the concrete form of the
-[identity seam](/concepts/identity) for verticals, the counterpart to
+[identity seam](/concepts/identity) for apps, the counterpart to
 [`@substrat-run/oidc-rp`](/reference/oidc-rp), which serves the platform's own surfaces.
 
-A vertical scaffolded with `create-substrat` gets sign-in from `workerDoor`
+An app scaffolded with `create-substrat` gets sign-in from `workerDoor`
 (`@substrat-run/vertical-host/worker-door`), which is built on this package: it calls
-`instanceAuthFor`, mounts the login, session and owner-claim routes, and leaves the vertical
+`instanceAuthFor`, mounts the login, session and owner-claim routes, and leaves the app
 without any session handling or owner-claim logic of its own.
 
 ## The `AuthProvider` contract
@@ -31,7 +31,7 @@ interface AuthSubject {
 
 `delegation` is set only on a **delegated** bearer: another app of the team calling this app's
 MCP endpoint for the user, with a token the team auth server minted by token exchange. It is
-admitted only when the vertical opts in with `instanceAuthFor({ …, delegation: { actors } })`,
+admitted only when the app opts in with `instanceAuthFor({ …, delegation: { actors } })`,
 and only through the MCP endpoint's channel: `resolve(headers, url, { delegated: mcpChannelOf(c) })`,
 with `mcpChannelOf` from `@substrat-run/vertical-host`. `actors` is the acting apps' client ids: a
 list, or a function of the install's delivered wiring (`{ identity, config }`) that returns one,
@@ -51,15 +51,15 @@ directory below), which is what lets the implementation swap without touching th
 about the address; `undefined` is the provider saying nothing — what an OIDC issuer that
 never emits `email_verified` looks like, and what a session minted before the field existed
 looks like for the rest of its life. Both OIDC providers
-carry the issuer's `email_verified` claim through unchanged. Nothing in this package gates on it: a vertical's invites are claimed by
-token, not by address. A vertical that does key something on an address should ask
+carry the issuer's `email_verified` claim through unchanged. Nothing in this package gates on it: an app's invites are claimed by
+token, not by address. An app that does key something on an address should ask
 [`identifyEmail`](/reference/oidc-rp#an-address-is-an-identifier-only-when-the-issuer-verified-it)
 from `@substrat-run/oidc-rp`, the rule the platform's own apps use: only `true` passes, and
 `undefined` is refused like `false` (#1359).
 
-## `instanceAuthFor` — what a vertical actually mounts
+## `instanceAuthFor` — what an app actually mounts
 
-A vertical does not pick a provider at build time. One serving script runs every install, and
+An app does not pick a provider at build time. One serving script runs every install, and
 each install may have been given a different issuer in the dashboard, so the provider is a
 function of *this scope's* delivered configuration. `instanceAuthFor` is that whole step —
 read the delivered config, parse `substrat:auth`, resolve the declared settings, and hand
@@ -85,7 +85,7 @@ const instance = await instanceAuthFor({
 | `identity` | the parsed `substrat:auth` choice, or `null` when nothing usable was delivered |
 | `sessionSecret` | the tenant's DO-minted session-signing secret |
 | `settings` | the declared env spec, resolved **delivered > binding > manifest default** |
-| `config` | the whole delivered map, for a vertical's own non-declared keys |
+| `config` | the whole delivered map, for an app's own non-declared keys |
 | `provider()` | the `AuthProvider` this instance's configuration selects |
 
 Three things it owns, each of which a caller assembling this by hand gets wrong:
@@ -130,7 +130,7 @@ The composition is OIDC-only; `provider()` selects one of these two providers.
 
 `oidcAuthProvider` is discovery-driven: the issuer URL is the only wired-in value, and the ID
 token is signature-verified against the issuer's JWKS. `oidcRpAuthProvider` runs
-Authorization-Code + PKCE through [`@substrat-run/oidc-rp`](/reference/oidc-rp), so verticals
+Authorization-Code + PKCE through [`@substrat-run/oidc-rp`](/reference/oidc-rp), so apps
 and the platform share one verifier rather than two copies of the security-critical path.
 With neither — no usable delivered OIDC choice, and no `AUTH_PROVIDER=oidc` with an
 `OIDC_ISSUER` — the composition fails closed: `provider()` throws `AuthConfigError` with a
@@ -172,9 +172,9 @@ somebody signed in here.
 ## The identity directory
 
 `IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, and the OIDC session-signing secret.
-Credentials belong to the configured OIDC issuer. It is one of the vertical's own DO classes, so it stays
+Credentials belong to the configured OIDC issuer. It is one of the app's own DO classes, so it stays
 [sandbox-clean](/concepts/deploying): the platform refuses cross-script bindings, not a
-vertical's own.
+app's own.
 
 Its `sub → principal` mapping is **provider-agnostic** and used under both OIDC providers:
 
@@ -198,14 +198,14 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   revoked, and its use is recorded on the scope's event log. The directory records which
   capability is the current link, so minting again retires the earlier one.
   `mintOwnerClaimLink` mints the capability, records it and revokes the previous one in one call,
-  so the vertical's `mintOwnerClaim` hook is a one-liner. `mountOwnerClaim`, from
+  so the app's `mintOwnerClaim` hook is a one-liner. `mountOwnerClaim`, from
   `@substrat-run/vertical-auth/owner-claim-routes`, is the redemption route
   (`POST /api/claim-owner`): it checks the secret is the current link, exchanges it, and binds the
   signed-in subject, with one refusal for every failure. A closed window is not a lost instance:
   the seat stays pending — `needsSetup` keeps saying so, and `ownerSeat` says *why* — until a
   claim binds it.
 - `mountSession`, from `@substrat-run/vertical-auth/session-route`, is `GET /api/me`, the read
-  every screen makes first. The vertical supplies how a request resolves to a principal and any
+  every screen makes first. The app supplies how a request resolves to a principal and any
   fields of its own. The route answers `{ principal, display, email }` with those fields beside
   it, `{ status: 'needs-setup', firstSignInOpen }` while the owner seat is unclaimed, or 401, and
   reports the login's place to the identity pool. `display` is the issuer's name, else the email,
@@ -242,7 +242,7 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   invitee's verified `sub` to that principal. The inviter is not re-checked at accept, but the
   link is: if what the invited principal holds (its role keys, direct and narrowed grants) has
   changed since the link was minted, the link is revoked and refused. A role's definition is
-  not part of that, since it is the vertical's code. An invite naming an address is for that
+  not part of that, since it is the app's code. An invite naming an address is for that
   address: accepting it is refused, before the scope is asked, for a session whose issuer did not
   verify that address, so a forwarded link opens nothing and its use stays for the person named.
   Addresses are compared Unicode-normalised (NFC), with ASCII letters lowercased; other letters
@@ -261,9 +261,9 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   subpath, is the pair of routes a door mounts to make and withdraw such invites
   (`POST /api/member-invites` and `POST /api/member-invites/:principal/withdraw`): the worker door
   when it is given `invites`, and a dev server through `@substrat-run/dev-issuer`'s
-  `devMemberInvites`. An invite runs the vertical's `send` as the inviter before it records the row
-  anything admits by, so an invite the vertical refuses never admits anyone; a withdrawal asks the
-  platform's bound and runs the vertical's `cancel` before it takes the platform's half. `GET /api/invites` shows each invite's
+  `devMemberInvites`. An invite runs the app's `send` as the inviter before it records the row
+  anything admits by, so an invite the app refuses never admits anyone; a withdrawal asks the
+  platform's bound and runs the app's `cancel` before it takes the platform's half. `GET /api/invites` shows each invite's
   `link` (`open`, `used`, `expired`, or `revoked` with its reason), so a dead link never
   reads as open. Withdrawing the invite revokes the link first, then removes
   the row. An invite
@@ -271,7 +271,7 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   `POST /api/invites/:principal/revoke`, `POST /api/accept-invite` — are written once as
   `mountInviteRoutes(app, deps)` from `@substrat-run/vertical-auth/invite-routes` — a
   subpath, because it is the one module here that imports `hono` at runtime, and the root
-  import must stay free of it for a consumer that wants only an `AuthProvider`. A vertical
+  import must stay free of it for a consumer that wants only an `AuthProvider`. An app
   supplies only what is its own: how a request resolves to a scope, what "admin" means (its
   `requireAdmin` returns the `{ principal }` it admitted), which roles a teammate may be
   invited at, its directory, the host's `assignScopeRoleBounded`, `revokeScopeRole`,
@@ -286,7 +286,7 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   capability verbs, or a gate that names no caller refuses both routes rather than running
   them unbounded. Every error the mount raises itself is an
   `HTTPException` — a body that is not JSON or does not fit the route's schema is a 400
-  naming the problem, never a bare `SyntaxError` or `ZodError` — so the vertical's own
+  naming the problem, never a bare `SyntaxError` or `ZodError` — so the app's own
   `onError` renders them with no branch for this mount; what its own deps throw passes
   through untouched. The grant and the invite row live in two Durable Objects, so when the
   row cannot be written after the role was granted the mount revokes the link and the grant
@@ -325,8 +325,8 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   later version that removes such a shape, moves its holder, or drops one of its keys unretired is
   refused the same way while any install bound it, or has not reported yet (an install built on an
   `adapter-cloudflare` or `vertical-host` that predates the report counts every table-held bootstrap
-  shape of its version as bound, until the vertical pushes on current releases of both). A
-  vertical supplies `nodeFor`, `callerOf` (who is asking, 401 for nobody) and the host verb.
+  shape of its version as bound, until the app pushes on current releases of both). A
+  app supplies `nodeFor`, `callerOf` (who is asking, 401 for nobody) and the host verb.
   There is no admin gate, because the kernel's bound is the key on the record. An erasure of
   the record, or of its person, unbinds too.
 - `mountBindLinkRoutes(app, deps)`, from the same subpath, binds someone who is **already a
@@ -347,15 +347,15 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   presenter (`exchangeCapability` with `{ mode: 'bind', presenter }`), and answers
   `{ principal, bound }`. It answers 400 for every refusal: a link addressed to someone else, used,
   revoked or expired, a presenter who is no longer a member, a record bound meanwhile, a minter who
-  has lost the key, or the vertical's own UNIQUE index on its binding column refusing a second
+  has lost the key, or the app's own UNIQUE index on its binding column refusing a second
   record for that person. That last one rolls back with the use untaken.
   An owner binding themselves mints to their own principal and accepts. A link is single use. The
   unbind route on its record withdraws a pending one, and the erasure of the member it names
   revokes it (a used or expired link is left as it reads). The kernel does not limit how many
-  records of one type a member holds. A vertical that wants one per person refuses the mint itself
-  and can add a UNIQUE index on the binding column, which this route answers as a refusal. A vertical supplies `nodeFor`, `callerOf`
+  records of one type a member holds. An app that wants one per person refuses the mint itself
+  and can add a UNIQUE index on the binding column, which this route answers as a refusal. An app supplies `nodeFor`, `callerOf`
   and the two host verbs.
-- `membersHook({ roles, directory })`, from the same subpath, is what a vertical hands
+- `membersHook({ roles, directory })`, from the same subpath, is what an app hands
   [`vertical-host`](/reference/vertical-host)'s `members` to let the dashboard manage its
   members. `roles` is the list it gives `mountInviteRoutes`. Both doors mint an invite with
   the one `mintMemberInvite`, so a dashboard invite is accepted at the app's own
@@ -373,5 +373,5 @@ not a label-count heuristic.
 ## Runtime
 
 Workers-targeted: `jose` + Web Crypto, no `node:*`. `IdentityDO` extends the
-`cloudflare:workers` `DurableObject` base, and the vertical's worker bundles this package and
+`cloudflare:workers` `DurableObject` base, and the app's worker bundles this package and
 re-exports the DO class so wrangler can see it.

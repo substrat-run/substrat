@@ -1,6 +1,6 @@
 # @substrat-run/model-emit
 
-Build-time tooling over a vertical's [model](/concepts/model): the DDL your entities
+Build-time tooling over an app's [model](/concepts/model): the DDL your entities
 already describe, the reader that checks a migration journal against them, and the planner
 that says what one new journal entry would have to contain.
 
@@ -12,7 +12,7 @@ It is a **dev dependency**. Nothing here runs inside a scope — it produces tex
 
 ## Why it exists
 
-A vertical declares its entities once:
+An app declares its entities once:
 
 ```ts
 export const entities = defineEntities({
@@ -70,7 +70,7 @@ emit-sql: cannot map thing.blob (zod kind 'array') to a column —
   map it explicitly, or model the field as one this understands
 ```
 
-This is deliberate. A production vertical once shipped 18 events carrying
+This is deliberate. A production app once shipped 18 events carrying
 `entityId: undefined` because its emitter *defaulted* instead of refusing — applied
 uniformly, silently, eighteen times. For anything reaching a migration, absent has to be
 loud.
@@ -113,8 +113,8 @@ journal never changes an answer, which matters because history is the one thing 
 append-only journal may not rewrite.
 
 Only **schema** statements are replayed. Your `INSERT`s do not change your schema, and
-skipping them is what lets a vertical's journal be read on its own when it hands data to an
-engine whose tables live in a different journal. Foreign keys stay off, so a `REFERENCES`
+skipping them is what lets an app's journal be read on its own when it hands data to an
+published module whose tables live in a different journal. Foreign keys stay off, so a `REFERENCES`
 pointing at another module's table is created rather than refused.
 
 A journal whose schema statements **do not apply** now throws, naming the statement. That
@@ -198,12 +198,12 @@ good), its triggers, including the search-index ones, and anything whose foreign
 references it. A `CHECK` the model cannot declare, such as `qty >= 0`, is left alone.
 `journalChecks` is the reader behind it.
 
-### A vertical composed of surfaces has more than one journal
+### An app composed of surfaces has more than one journal
 
-A vertical assembled from surfaces ships one concatenated migration list built from several
+An app assembled from surfaces ships one concatenated migration list built from several
 journals, and the kernel runs it in the order it is handed — it never sorts by version. So
 **which journal an entry goes into is the execution order**, and the counter belongs to the
-vertical rather than to any one journal. Say so:
+app rather than to any one journal. Say so:
 
 ```ts
 const journals = {
@@ -216,7 +216,7 @@ const plan = planMigration(entities, journals.billing, { journals, surface: 'bil
 
 `entities` stays the **whole** model — parent edges resolve against the full registry, and a
 one-surface slice would read every other surface's tables as dropped. Three things change,
-and nothing changes for a vertical that passes no options:
+and nothing changes for an app that passes no options:
 
 | | one journal | a set |
 |---|---|---|
@@ -264,11 +264,11 @@ an existing journal to your registry.
 ## Licence
 
 Apache-2.0, unlike the AGPL runtime packages. Substrat's line is whether a package is the
-substrate you *run to serve* (kernel, adapters, engines) or something you *build with*
+substrate you *run to serve* (kernel, adapters, published modules) or something you *build with*
 (contracts, templates, the CLI). A generator is the second.
 
 ## See also
 
-- [The model](/concepts/model) — what a vertical declares, and what the compiler checks
+- [The model](/concepts/model) — what an app declares, and what the compiler checks
 - [`@substrat-run/contracts`](/reference/contracts) — `defineEntities`, `jsonColumn`, `emitModel`
 - [The deploy model](/concepts/deploying) — where migrations actually run

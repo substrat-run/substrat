@@ -111,9 +111,9 @@ export default withMermaid(defineConfig({
     nav: [
       { text: 'Guide', link: '/guide/what-is-substrat', activeMatch: '/guide/' },
       { text: 'Concepts', link: '/concepts/tenancy', activeMatch: '/concepts/' },
-      { text: 'Engines', link: '/engines/', activeMatch: '/engines/' },
+      { text: 'Modules', link: '/engines/', activeMatch: '/engines/' },
       { text: 'Connectors', link: '/connectors/', activeMatch: '/connectors/' },
-      { text: 'Verticals', link: '/verticals/', activeMatch: '/verticals/' },
+      { text: 'Apps', link: '/verticals/', activeMatch: '/verticals/' },
       { text: 'Elements', link: '/elements/', activeMatch: '/elements/' },
       { text: 'Platform', link: '/platform/', activeMatch: '/platform/' },
       { text: 'Reference', link: '/reference/contracts', activeMatch: '/reference/' },

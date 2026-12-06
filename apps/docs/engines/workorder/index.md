@@ -1,9 +1,9 @@
-# Work-order engine
+# Work-order module
 
-`@substrat-run/engine-workorder` — one engine covering **work orders, time reporting, and
+`@substrat-run/engine-workorder` — one module covering **work orders, time reporting, and
 material reporting**. One state machine, append-only reporting, and a billable snapshot
-frozen at completion. It deliberately knows nothing about pricing (the vertical's job) or
-invoicing (a sibling engine, reached only via events).
+frozen at completion. It deliberately knows nothing about pricing (the app's job) or
+invoicing (a sibling module, reached only via events).
 
 ## At a glance
 
@@ -15,7 +15,7 @@ invoicing (a sibling engine, reached only via events).
 | **Emits** | 7 events, `workorder.created` → `workorder.closed` ([events](./events)) |
 | **Consumes** | nothing — it is a source, not a sink |
 | **Permissions** | 6 (`workorder:create` · `read` · `assign` · `report` · `complete` · `close`) |
-| **Status** | product seed (0.x) — surfaces change until the first vertical ships |
+| **Status** | product seed (0.x) — surfaces change until the first app ships |
 
 ## What it owns
 
@@ -31,12 +31,12 @@ Details and the tables behind them: [Domain model & invariants](./model).
 
 ## What it will not do
 
-- **Pricing** — no price lists, no rates, no ROT/tax logic. Verticals price; the engine
+- **Pricing** — no price lists, no rates, no ROT/tax logic. Apps price; the module
   records quantities and freezes what it's handed.
 - **Invoicing** — it emits `workorder.completed`; what happens next is the
-  [invoicing engine](/engines/invoicing/)'s business.
+  [invoicing module](/engines/invoicing/)'s business.
 - **Scheduling** — assignment is a field, not a calendar. Dispatch/scheduling is a future
-  sibling engine.
+  sibling module.
 
 ## Is this a good match?
 
@@ -46,12 +46,12 @@ Details and the tables behind them: [Domain model & invariants](./model).
 | You need a defensible record of *who did what, when* | You only need a task list — a to-do table is cheaper |
 | Time and/or material get reported against the job | The billable unit isn't labour or parts |
 | The job's completion is a **business event** others react to | Nothing downstream cares that work finished |
-| Your pricing is yours and shouldn't live in shared machinery | You want the engine to price for you — it won't, by design |
+| Your pricing is yours and shouldn't live in shared machinery | You want the module to price for you — it won't, by design |
 
 The clarifying question: **does your domain have a moment where work is finished and priced,
-and does anything care?** If yes, this engine owns that moment. If your answer is "we just
-track status", you want a table, not an engine.
+and does anything care?** If yes, this module owns that moment. If your answer is "we just
+track status", you want a table, not a module.
 
-Note the scope call: work orders, time, and material are **one** engine, not three. Time
-entries have no meaning outside their work order, and two engines needing chatty synchronous
-talk are one engine drawn wrong.
+Note the scope call: work orders, time, and material are **one** module, not three. Time
+entries have no meaning outside their work order, and two modules needing chatty synchronous
+talk are one module drawn wrong.

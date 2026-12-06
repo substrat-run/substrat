@@ -11,7 +11,7 @@
 
 ## Consumed
 
-**None.** `consumes` is empty: this engine is a pure producer. An invitation is started by
+**None.** `consumes` is empty: this module is a pure producer. An invitation is started by
 a call, never by another module's event.
 
 All payloads are `piiClass: 'none'` and **contain no identifier**. The event spine
@@ -20,14 +20,14 @@ history is kept.
 
 `invites.accepted` carries `{ invitationId, orgId, roleKey, principal }`. The
 `principal` is who accepted — a ULID, so it names nobody outside the platform, and a
-vertical creating its own record for that person needs it. Without it the event would
-describe an acceptance by no one, which is precisely what the first vertical to consume
+app creating its own record for that person needs it. Without it the event would
+describe an acceptance by no one, which is precisely what the first app to consume
 it discovered.
 
 ## `member.add-requested` is the interesting one
 
-The engine cannot write a membership tuple. Membership is tenant-wide directory state,
-outside this scope's transaction — so the engine *asks*, and a privileged
+The module cannot write a membership tuple. Membership is tenant-wide directory state,
+outside this scope's transaction — so the module *asks*, and a privileged
 [executor](/concepts/events#the-connector-seam) effects it.
 
 ```ts
@@ -48,6 +48,6 @@ consumes it: it assigns `roleKey` at the tenant node, bounded by the inviter. `o
 invitation's own key, and joins the person to nothing.
 
 This is also why acceptance is atomic in the way that matters. `ctx.emit` commits with
-the engine's own write, so an accept that fails leaves no event and therefore no
+the module's own write, so an accept that fails leaves no event and therefore no
 membership. An in-scope cross-database write could not offer that — it could land in
 the directory and then be orphaned by the scope's rollback.

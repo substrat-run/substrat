@@ -51,8 +51,8 @@ without editing the script. Today that comes to:
 | Product | What the platform uses it for | Where to turn it on (the script's own text) |
 |---|---|---|
 | Workers Paid plan | every worker; always checked | Workers & Pages → Plans → Workers Paid |
-| Workers for Platforms | the dispatch namespace every vertical is uploaded into (`dispatch_namespaces`) | Workers & Pages → Workers for Platforms (on top of Workers Paid) |
-| Containers | the builder's sandbox, and the job passes a vertical's push can create ([D-85](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md)) | Workers & Pages → Containers (needs Workers Paid) |
+| Workers for Platforms | the dispatch namespace every app is uploaded into (`dispatch_namespaces`) | Workers & Pages → Workers for Platforms (on top of Workers Paid) |
+| Containers | the builder's sandbox, and the job passes an app's push can create ([D-85](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md)) | Workers & Pages → Containers (needs Workers Paid) |
 | R2 | scope and directory backups, store releases, review sources, inbound mail | R2 Object Storage → Purchase / enable R2 |
 | D1 | the staff roster (`AUTH_DB`) | Storage & Databases → D1 |
 | Workers Analytics Engine | the router, egress, connector-call and scope-work datasets | Workers & Pages → Analytics Engine → Enable |
@@ -152,7 +152,7 @@ so a run can be repeated at any time. What each step does:
 |---|---|
 | 0. Features | The products above, through a 15-minute read-only token deleted afterwards. A missing one stops the run before anything is created. |
 | Env file | Creates `secrets/platform.<env>.env` from `secrets/platform.prod.env.example` if it is missing, and writes the account id. |
-| 1. Tokens | Mints `substrat-<env>-deploy` (wrangler deploys, D1 migrations, provisioning and CI; kept in the env file, never pushed to a worker) and `substrat-<env>-control-plane` (what the running control plane calls Cloudflare with: vertical pushes, tenant stores, custom hostnames, telemetry, container applications). Each is found by name; one whose permissions drifted is updated in place. A value is rolled only when the file does not hold one that still verifies, because Cloudflare never returns a token's value. Production's deploy token is never rolled without `--roll-prod-deploy-token`. |
+| 1. Tokens | Mints `substrat-<env>-deploy` (wrangler deploys, D1 migrations, provisioning and CI; kept in the env file, never pushed to a worker) and `substrat-<env>-control-plane` (what the running control plane calls Cloudflare with: app pushes, tenant stores, custom hostnames, telemetry, container applications). Each is found by name; one whose permissions drifted is updated in place. A value is rolled only when the file does not hold one that still verifies, because Cloudflare never returns a token's value. Production's deploy token is never rolled without `--roll-prod-deploy-token`. |
 | 2. Resources | Reads each app's `wrangler.jsonc` block for this environment and creates what it binds: D1 databases, R2 buckets, KV namespaces (titled `substrat-<binding>[-<env>]`), dispatch namespaces, and for the router's wildcard a proxied DNS record and an advanced certificate order. Writes the ids the committed configs leave as placeholders (`CF_D1_AUTH_DB_ID…`, `CF_KV_ROUTES_ID…`, `CF_SAAS_ZONE_ID`) into the env file. A certificate can take minutes to validate. |
 | 2b. Lakes (production only) | The Tier-2 lakes production's control plane binds: two standing tokens scoped to the lake bucket, each lake through `scripts/lake-provision.mjs` under a 30-minute token deleted after it, and each stream's id into the env file. A lake that differs from its declaration stops the run: that is a person's rebuild ([`secrets/README.md`, "Rebuilding a lake table"](https://github.com/substrat-run/substrat/blob/main/secrets/README.md#rebuilding-a-lake-table)). |
 | 3. Placeholder scripts | The platform workers bind each other in a cycle, and Cloudflare refuses a binding to a script that does not exist, so each missing worker gets a placeholder that answers 503 until a real deploy replaces it. |
@@ -385,7 +385,7 @@ The run names these at its end, and none of them is automated:
 7. **The dashboard**: sign in as someone else; their first sign-in creates their tenant.
 8. **The CLI**: `substrat login --cp https://<console host>/api`, then `substrat whoami`.
 9. **The builder**: sign in as staff.
-10. **A vertical end to end**: push one (the [deploy guide](/guide/deploying)) and open its
+10. **An app end to end**: push one (the [deploy guide](/guide/deploying)) and open its
     platform hostname under the router's wildcard.
 11. **Production only**: `pnpm lake:check` compares each lake with its declaration.
 
@@ -418,13 +418,13 @@ usage.
 | Component | Included a month | Beyond that | What uses it | Source (modified) |
 |---|---|---|---|---|
 | Workers (the platform's own workers) | 10 M requests, 30 M CPU ms | $0.30 per M requests, $0.02 per M CPU ms; static assets free | control plane, dashboard, builder, social relay; the control plane's `*/15` cron | [Workers](https://developers.cloudflare.com/workers/platform/pricing/) (2026-12-03) |
-| Workers for Platforms | 20 M requests, 60 M CPU ms, 1,000 scripts | $0.30 per M requests, $0.02 per M CPU ms, $0.02 per script a month | every routed request: **one** billed request across router → vertical → egress, CPU across all three | [WfP](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/pricing/) (2026-12-03) |
+| Workers for Platforms | 20 M requests, 60 M CPU ms, 1,000 scripts | $0.30 per M requests, $0.02 per M CPU ms, $0.02 per script a month | every routed request: **one** billed request across router → app → egress, CPU across all three | [WfP](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/pricing/) (2026-12-03) |
 | Durable Objects (SQLite) | 1 M requests, 400,000 GB-s, 25 B rows read, 50 M rows written, 5 GB-month | $0.15 per M requests (each RPC call and alarm); $12.50 per M GB-s (128 MB billed per object); $0.001 per M rows read; $1.00 per M rows written (each `setAlarm` is one, deletes count); $0.20 per GB-month | the directory, every scope, the builder's agents | [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) (2026-11-13) |
-| D1 | 25 B rows read, 50 M written, 5 GB, 100,000 databases | $0.001 per M read, $1.00 per M written, $0.75 per GB-month, $0.10 per database a month | the staff roster; a per-tenant database a vertical declares | [D1](https://developers.cloudflare.com/d1/platform/pricing/) (2026-10-30) |
+| D1 | 25 B rows read, 50 M written, 5 GB, 100,000 databases | $0.001 per M read, $1.00 per M written, $0.75 per GB-month, $0.10 per database a month | the staff roster; a per-tenant database an app declares | [D1](https://developers.cloudflare.com/d1/platform/pricing/) (2026-10-30) |
 | R2 (Standard) | 10 GB-month, 1 M Class A, 10 M Class B | $0.015 per GB-month, $4.50 per M Class A, $0.36 per M Class B; no egress charge; 100,000 buckets, then $0.10 each a month | backups, store releases, review sources, inbound mail, the lake; per-tenant buckets | [R2](https://developers.cloudflare.com/r2/pricing/) (2026-10-30) |
 | Workers KV | 10 M reads, 1 M writes, deletes and lists, 1 GB, 1,000 namespaces | $0.50 per M reads, $5.00 per M writes, $0.50 per GB-month, $0.10 per namespace | the routing read model; the router reads it only when its memory misses | [KV](https://developers.cloudflare.com/kv/platform/pricing/) (2026-11-24) |
 | Workers Analytics Engine | 10 M data points, 1 M read queries | $0.25 per M data points, $1.00 per M queries. **Not billed yet**, the page says | router (one point per resolved request), egress, connector calls, scope work | [Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/pricing/) (2026-04-23) |
-| Workers Logs (Cloudflare Observability) | 50 GB ingested and 10 GB-month stored a billing cycle, shared with traces and container logs | $0.25 per GB ingested, $0.10 per GB-month; seven days' retention. Applies from 2026-12-01 | every worker and vertical; **logs are never sampled** (below) | [Observability](https://developers.cloudflare.com/observability/pricing/) (2026-11-11) |
+| Workers Logs (Cloudflare Observability) | 50 GB ingested and 10 GB-month stored a billing cycle, shared with traces and container logs | $0.25 per GB ingested, $0.10 per GB-month; seven days' retention. Applies from 2026-12-01 | every worker and app; **logs are never sampled** (below) | [Observability](https://developers.cloudflare.com/observability/pricing/) (2026-11-11) |
 | Containers | 25 GiB-hours memory, 375 vCPU-minutes, 200 GB-hours disk; 1 TB egress in North America and Europe | $0.0000025 per GiB-s, $0.000020 per vCPU-s, $0.00000007 per GB-s; egress $0.025 per GB there | the builder's sandbox (`standard-3`, at most 50 instances); job passes | [Containers](https://developers.cloudflare.com/containers/platform/pricing/) (2026-11-13) |
 | Workers AI | 10,000 Neurons a day | $0.011 per 1,000 Neurons | the dashboard's AI explanations | [Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/) (2026-11-18) |
 | Email Service | 3,000 sent; receiving unlimited | $0.35 per 1,000 sent | mail the platform sends; inbound mail | [Email Service](https://developers.cloudflare.com/email-service/platform/pricing/) (2026-11-24) |
@@ -477,20 +477,20 @@ alarm in place of a pass over every scope, so that a tenant at rest costs storag
   2026-11-25). The target is about **$0.00005 a month**, storage only
   ([D-79](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-079-a-tenant-at-rest-costs-storage-only-and-every-platform-change-is-held-to-that.md), awaiting ratification).
 - **Stored data**: Durable Object storage at $0.20 per GB-month for each scope's data, plus any
-  per-tenant D1 database or R2 bucket a vertical declares, free up to 100,000 of each on the
+  per-tenant D1 database or R2 bucket an app declares, free up to 100,000 of each on the
   account and $0.10 a month each beyond.
 - **A custom domain**: $0.10 a month above the first 100 on the account, and at most 50,000.
 - **Active tenants, measured**: the four with live traffic in November 2026 cost about $1.90,
   $2.80, $4.10 and $44 a month at list price, preview forks excluded (RFC §5.6). Preview forks
   are a separate and larger cost, tracked in
   [#3316](https://github.com/substrat-run/substrat/issues/3316).
-- **Apps, not tenants, add scripts**: each vertical version is a script in the dispatch
+- **Apps, not tenants, add scripts**: each app version is a script in the dispatch
   namespace, $0.02 a month beyond 1,000.
 
 ### What scales per request
 
 A request to a tenant's hostname costs, beyond the allowances: one Workers for Platforms request
-($0.30 per million) for the whole router → vertical → egress chain, the CPU of all three ($0.02
+($0.30 per million) for the whole router → app → egress chain, the CPU of all three ($0.02
 per million ms), the scope's Durable Object (a request at $0.15 per million, its duration, and
 the rows it writes at $1.00 per million), a KV read ($0.50 per million) only when the router's
 memory misses the route, one Analytics Engine data point, and its log lines. Modelled in the RFC

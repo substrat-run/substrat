@@ -64,8 +64,8 @@ The owner seat of a hosted scope (#925) is here as well: `ownerSeat` / `OwnerSea
 `claimed` | `unclaimed` | `unknown`, the bound `owner`, whether the plain first-sign-in
 path is still `open` and until when, and whether a `claimLink` is outstanding — and
 `ownerClaimLink` / `OwnerClaimLink`, the freshly minted `claimUrl` + `expiresAt` that
-rides one exchange from the vertical through the control plane to the dashboard and is
-persisted by nobody (the vertical keeps only its hash).
+rides one exchange from the app through the control plane to the dashboard and is
+persisted by nobody (the app keeps only its hash).
 
 The control plane's operator reads and acts have their shapes here too: `deliveryRedriveInput` /
 `deliveryRedriveAudit` (a dead-lettered delivery sent again, and its audit row), `ACCESS_LOG_METHODS`
@@ -100,23 +100,23 @@ The failure vocabulary, one closed taxonomy for every layer (D-22 / RFC 9457):
 
 See [Failures are data](/concepts/api-design#_5-failures-are-data).
 
-## Engine seam (`seam.ts`)
+## Published module seam (`seam.ts`)
 
-"Parse, don't trust" in the other direction (#771): a value crossing an engine's published
+"Parse, don't trust" in the other direction (#771): a value crossing a published module's published
 surface is parsed on the way **out**, not merely typed. The failure that catches is a
-vertical compiled against engine 0.3 and running against 0.4, whose row shape moved — the
-vertical reads a field that is now `null` and the first symptom is wrong data on a screen
+app compiled against 0.3 of a published module and running against 0.4, whose row shape moved — the
+app reads a field that is now `null` and the first symptom is wrong data on a screen
 rather than a throw.
 
-`engineSeam(name)` binds both halves to the name one engine answers under, in one line
-(#970 — four engines previously carried byte-identical copies that differed only in that
+`engineSeam(name)` binds both halves to the name one published module answers under, in one line
+(#970 — four published modules previously carried byte-identical copies that differed only in that
 name):
 
 ```ts
 const { returns, columnsOf } = engineSeam('engine-workorder');
 ```
 
-- `returns(schema, surface, value)` — parses a value against the schema the engine
+- `returns(schema, surface, value)` — parses a value against the schema the published module
   publishes, or refuses to publish it. Parse **always**, including bulk reads: dev-only
   validation is absent exactly where the version skew lives. Every read behind the helper
   is one row or one page, so the parsed set is bounded by construction.
@@ -126,7 +126,7 @@ const { returns, columnsOf } = engineSeam('engine-workorder');
 
 A mismatch throws **`internal`**, deliberately, not `validation_failed`: the caller's input
 was already parsed and is not what went wrong, a 400 would blame the caller for a fault on
-the engine's side, and `toProblem` drops `internal`'s detail from the body — so the drift is
+the published module's side, and `toProblem` drops `internal`'s detail from the body — so the drift is
 logged rather than handed to a client that can do nothing with it.
 
 ## Pagination (`pagination.ts`)
@@ -227,7 +227,7 @@ record its refusal is about. Read through `HostAdmin.listRefusals`. See
 - `domainEvent` — the full kernel-stamped envelope.
 - `actor` — who acted: a `PrincipalId`, `{ system: ModuleId }` (a schedule),
   `{ connection }` (a connector's callback), `{ capability }` (whoever held a shared
-  secret) or `{ vertical, scope }` (another vertical of the same tenant). On a call an app
+  secret) or `{ vertical, scope }` (another app of the same tenant). On a call an app
   made *for* a person, `actor` stays the person and the envelope's `delegation` stamp names
   the app; a history entry and a denial carry the same stamp.
 
@@ -251,7 +251,7 @@ kernel derives a per-scope FTS5 index from the result), UI contributions, `envSp
 (`envVarSpec[]` — the declared environment that the Dashboard's Env form renders from; a non-secret setting may opt in to `previewCarry`, re-delivered to a preview on every push, and a secret or `kind: 'model'` setting may not),
 `schedules` (`scheduleSpec[]` — recurring work: `{ operation, cadence: { everyMinutes },
 input?, permissions }` the platform sweep runs on every live scope under a system actor),
-`peers` (other verticals that may call this one, and the keys each holds), `delegations`
+`peers` (other apps that may call this one, and the keys each holds), `delegations`
 (apps that may act for a person here, and the keys each is capped to),
 and `freshness` (`freshnessSpec[]` — freshness expectations: `{ eventType, within: { hours } }`,
 hours by design; the `eventType` must be in the module's own `events.emits ∪ consumes`, or
@@ -263,7 +263,7 @@ is how long the message is worth delivering after its commit (past it, a deliver
 and is not resent), and `repeatSafe: false` says a second delivery is not harmless outside the
 platform. The broker sends such a message to dead letter when it cannot tell whether the
 receiver applied it. The next send then requires an explicit resend. A `429` confirms the receiver
-declined the attempt, so the broker can still send after the requested wait. Each vertical's
+declined the attempt, so the broker can still send after the requested wait. Each app's
 `asyncapi.json` states the policy, re-emitted by `pnpm lint:asyncapi --check`,
 with each message's payload as JSON Schema: `eventPayloadSchemasOf(operations)` converts every
 operation's `emits` payload the way `exportedEventSchemasOf` converts an exported one for
@@ -293,14 +293,14 @@ the running app selects its provider.
 | 'system' | 'capability', id }`, or `{ kind: 'vertical', id, scope }`. `systemGrant` grants a permission to a module's system principal
 (`{ moduleId, permission, node, … }`), the scheduler analogue of `connectionGrant`.
 
-## Vertical & version registry (`registry.ts`)
+## App & version registry (`registry.ts`)
 
 The registry shapes (#31): `vertical` / `Vertical` (slug, `source`, `ownerTenant`,
 declared `envSpec`, install spec — entitlements/grants/capabilities/surfaces),
 `verticalVersion` (digests + admission status — so *push is not live*), the channel
 records promotion moves a scope between, and `verticalOwnerPeriod` — one period of a slug's
 ownership (#2501), which is what bills a past period to the builder who owned it then. A
-vertical record also carries the `connectors` its latest push declared, and
+app record also carries the `connectors` its latest push declared, and
 `verticalTraceSampling` the owner's Workers trace rates (#3358), which `effectiveTraceSampling`
 never lets fall below the environment's default. This is what turns the scope's nullable
 `vertical` string into a pinnable record. See [The platform layer](/concepts/platform).
@@ -317,7 +317,7 @@ stores stay in `tenantStores` and blobs stay in `blobStores`. It also carries
 key, description, holder? }], ownerGrants? }` declarations. When present, the control plane
 recomputes the registry's key rows at publish and refuses a disagreement; absence keeps older
 CLI manifests readable and publishable. These declarations are builder-supplied. The next step
-of #2446 will verify known engine manifests; third-party modules remain author-asserted.
+of #2446 will verify known published module manifests; third-party modules remain author-asserted.
 The registry also carries `delegations` (`permissionRegistryDelegation`, #3161): a widening is a
 permission change the promote checkpoint acknowledges, and `pushedDelegationProblems` refuses a
 copy that says other than the modules declare. `delegationsOf` reads them back from a stored
@@ -327,9 +327,9 @@ One schema, two parses, no drift.
 ## Connections (`connections.ts`)
 
 The integrations hub's store (#101): `connection` / `Connection` and `connectionStatus`,
-keyed on **(tenant, vertical, provider)** so one vendor's host code never reaches
+keyed on **(tenant, app, provider)** so one vendor's host code never reaches
 another's credential. A `provider` is a lowercase slug, or `<namespace>.<name>` for a
-[vertical-defined connector](#vertical-defined-connectors-vertical-connector-ts). A connection
+[connector that runs in the app's worker](#vertical-defined-connectors-vertical-connector-ts). A connection
 is tenant-owned unless `ownerScopeId` names the scope that made it through the connection relay
 (#2732): the owner is part of the live key, so two scopes can connect the same account and each
 hold its own, and only the owning scope binds it. `connectionRevoke` takes one key back from a
@@ -338,15 +338,15 @@ connection on one scope while the connection stays live, and `connectionSendTest
 mail. `connectionConsent` is what a connection's consent covers as the provider reports it
 (#2422), apart from whether its credential works. Everything here is metadata — the sealed credential never appears in these shapes. See [The connector seam](/concepts/events#the-connector-seam).
 
-## Vertical-defined connectors (`vertical-connector.ts`)
+## Connectors that run in an app's worker (`vertical-connector.ts`) {#vertical-defined-connectors-vertical-connector-ts}
 
-The vocabulary a vertical's own connector shares with the platform (D-64): the declaration
+The vocabulary an app's own connector shares with the platform (D-64): the declaration
 (`verticalConnectorDeclaration`, a `<namespace>.<name>` provider), the call the platform makes
-into the vertical's worker (`connectorCallRequest`) and the vertical's answer
+into the app's worker (`connectorCallRequest`) and the app's answer
 (`connectorCallResponse`), each parsed on both ends. The platform keeps the sealed credential,
-the bindings and the connector state, and hands the vertical one connection's worth per call.
+the bindings and the connector state, and hands the app one connection's worth per call.
 `connectorCallTarget` (`connector-call-target.ts`) is where the router dispatches one such call.
-A first-party connector deployed as its own platform script (`firstPartyConnectorProvider`, a
+A connector deployed as its own platform script (`firstPartyConnectorProvider`, a
 plain slug) takes the same call as `connectorScriptCallRequest`, with the deployment's
 `connectorScriptConfig` and never a configuration of its own, dispatched by
 `connectorScriptCallTarget` with the connector's declared egress as the outbound policy.
@@ -357,10 +357,10 @@ into the `ok: false` answer rather than throwing.
 
 ## Inbound mail (`mail-in.ts`)
 
-What a vertical sees of a message mailed to one of its scopes (#2611) and what crosses the relay
+What an app sees of a message mailed to one of its scopes (#2611) and what crosses the relay
 when a scope asks for, rotates or gives up its address: `mailInAddress`, `mailInChange`,
 `mailInRelayRequest` / `mailInRelayResult`. An address is a capability for one scope, backed by
-its own `mail-in` connection; a vertical opts in by declaring a `mail-in` landing.
+its own `mail-in` connection; an app opts in by declaring a `mail-in` landing.
 `MAIL_IN_MAX_MESSAGES_PER_HOUR` and `MAIL_IN_MAX_BYTES_PER_DAY` are an address's abuse limits,
 refused at SMTP time. A team acts on its apps' addresses through the control plane with
 `mailInAddressAct`, and reads a scope's `mailInStanding`.
@@ -384,7 +384,7 @@ first, bounded by `SCOPE_DUMP_SAMPLE_MAX_ROWS`, #3232) and `scopeCopyEstimate` (
 would move, read before it starts). `directoryCopyByReference` / `directoryCopyReferenceCheck` are
 how the directory's daily copy carries an append-only table by reference (#3325).
 
-## Cross-vertical events (`vertical-events.ts`)
+## Cross-app events (`vertical-events.ts`)
 
 The edge between two apps of a tenant (#1705): the producer's release (`exportReadInput`,
 `exportedBatch`, `exportedEvent`, and `withheldEvent` with its `withheldReason`, a row named
@@ -405,14 +405,14 @@ request's outcome reaches its K-62 record operation as `relayResumeInput`.
 
 ## Routing (`routing.ts`)
 
-The hostname map (K-26): `RouteTarget` (`hostname → (tenant, scope, vertical, surface,
+The hostname map (K-26): `RouteTarget` (`hostname → (tenant, scope, app, surface,
 region)` — what the environment router resolves), `hostnameBinding` / `HostnameStatus`
 and its issuance/DNS records, plus `declaredSurface` and `surfaceName` (a scope fronts
 many surfaces — storefront + back office — from one database).
 
 ## OpenAPI (`openapi.ts`)
 
-`ApiCatalog` / `ApiOperationDoc` and the builder that renders a vertical's operation
+`ApiCatalog` / `ApiOperationDoc` and the builder that renders an app's operation
 catalog — the same Zod schemas its handlers parse — as an OpenAPI 3.1 document, so the
 published contract cannot drift from the enforcement (D-22).
 
@@ -453,14 +453,14 @@ The one fact a platform-provided model call produces, and the meter built from i
   `vertical`, `version`, `operation`. Five is the smallest per-request metadata limit
   among the providers we route through, so a sixth key would drop silently on the wire and
   break the reconciliation join for that provider only.
-- `MODEL_USAGE_KIND` (`'model-usage'`) — the platform-intent kind a vertical raises to hand
+- `MODEL_USAGE_KIND` (`'model-usage'`) — the platform-intent kind an app raises to hand
   a line to the platform's ledger (`ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload:
   line })`). The drain refuses a line whose attribution names a different tenant or scope
   than the one being drained, and records it under the intent's own id, which is what makes
   a retried drain write nothing twice.
 - `modelUsageEntry` / `ModelUsageEntry` — a line as the ledger holds it, plus the
   platform's two stamps (`id`, `requestId`).
-- `modelUsageSummary` / `modelUsageSummaryRow` — meter 3, one row per (tenant, vertical,
+- `modelUsageSummary` / `modelUsageSummaryRow` — meter 3, one row per (tenant, app,
   model). Money is folded with `addDecimal`, never floated, and `unpriced` counts the calls
   the rate card did not know: shown beside the money, never folded into it as $0. Calls
   priced at zero for now are left out of `billedUsd` and reported as `zeroRatedCalls` and
@@ -499,17 +499,17 @@ otherwise and at most `DOWNLOAD_LINK_MAX_TTL_SECONDS`, served under `DOWNLOAD_LI
 
 ## File sources (`file-source.ts`)
 
-The vocabulary a vertical sees of a provider that holds files, whichever provider it is (#2499).
+The vocabulary an app sees of a provider that holds files, whichever provider it is (#2499).
 The first provider is the Microsoft 365 channel-files connector, which re-exports these under its
 own names; a second lands on the same words.
 
-- `fileSourceChange` / `FileSourceChange` — the change a sync lands through the vertical's own
+- `fileSourceChange` / `FileSourceChange` — the change a sync lands through the app's own
   operation, one per invoke: `upsert` (new or changed, with `previousPath` on a move and a
   `content` state saying whether bytes follow), `content` (the bytes landed as an attachment, with
   the attachment it `replaces`) or `delete` (`deleted`, or `moved-out` without saying where). Every
   change is keyed by `itemId`, delivery is at least once, and a delete is only ever on that item's
   own answer — never cascaded from a folder.
-- `fileSourceWriteRequest` / `FileSourceWriteRequest` — the payload of the event a vertical emits
+- `fileSourceWriteRequest` / `FileSourceWriteRequest` — the payload of the event an app emits
   to write attachments into its bound folder. `conflict` (`fileSourceConflict`: `replace`,
   `rename` or `fail`) is required; it is never a default and the provider never picks.
 - `fileSourceUpsertAnswer` — what the landing operation answers to an `upsert` whose `content` is
@@ -522,7 +522,7 @@ See [connections §6.3](https://github.com/substrat-run/substrat/blob/main/docs/
 
 ## Calendar sources (`calendar-source.ts`)
 
-The vocabulary a vertical sees of a provider that holds calendars and task lists, whichever
+The vocabulary an app sees of a provider that holds calendars and task lists, whichever
 provider it is (#3562). The first to land it is the [iCal connector](/connectors/ics); the Google
 connectors land the same words.
 
@@ -548,12 +548,12 @@ collected value is nullable; `device` and `geo` are always present and `device.k
 `unknown` when the parser could not tell. There is no IP address. A host builds one with `clientContextOf(headers,
 geo?)` and hands it to an operation as **input**; module code has no request to read.
 The Cloudflare read of `request.cf` is normalised once, in
-[`cloudflareClientContext`](/reference/adapter-cloudflare) — a vertical sees this shape
+[`cloudflareClientContext`](/reference/adapter-cloudflare) — an app sees this shape
 on every runtime.
 
 ## Routed geo (`routed-geo.ts`)
 
-`RoutedGeo` — the coarse geo the [router](/platform/router) asserts to a vertical as
+`RoutedGeo` — the coarse geo the [router](/platform/router) asserts to an app as
 `x-substrat-geo-country` (ISO 3166-1 alpha-2), `x-substrat-geo-region` (ISO 3166-2) and
 `x-substrat-geo-continent`, codes only. `routedGeo` normalises any input to codes,
 `routedGeoHeaders` writes the headers (the router's writer, and a local test's), and
@@ -562,7 +562,7 @@ on every runtime.
 
 ## Subpaths that import nothing
 
-The platform bundles an entry module in front of every deployed vertical (#1893), and this
+The platform bundles an entry module in front of every deployed app (#1893), and this
 package's root would bring every schema, and zod, with it. So what that entry and the
 router need has subpaths of its own, each importing nothing at run time but one another:
 
@@ -570,28 +570,28 @@ router need has subpaths of its own, each importing nothing at run time but one 
 |---|---|
 | `@substrat-run/contracts/wire-headers` | the wire header names (`PLATFORM_SECRET_HEADER`, `LIVE_MODE_HEADER`, …), also exported from the root |
 | `@substrat-run/contracts/invocation-record` | the invocation record the router meters a request by, and `invocationLevelOf`, also exported from the root |
-| `@substrat-run/contracts/wire-auth` | `assertPlatformCall`, `PlatformCallError` and `secretMatches`: is the platform itself calling? It **fails closed with no configuration at all** — an unset secret is a refusal, never a bypass, because an open provisioning endpoint lets a stranger mint tenants inside a vertical. Its callers are verticals (through [`@substrat-run/vertical-host`](/reference/vertical-host), which re-exports the first two), the control plane and the social relay. `secretMatches` is the constant-time compare behind it and behind `readRoutedNode` |
-| `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to a vertical, so that a deployment holds public keys only. Proposed in RFC wire-signing. It has two versions (`WIRE_ENVELOPE_VERSIONS`): `substrat-wire/2` adds the caller app, caller scope and actor (K-66), and the verifier reads both. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the router headers listed as carrying no authority (the field-coverage sample, a peer call's parent request id, and the three client geo headers), and `wireUnsignedHeadersOf` the ones a request of a kind hands on (each only in the form its reader checks: one ULID, or a geo code as the router writes it); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
+| `@substrat-run/contracts/wire-auth` | `assertPlatformCall`, `PlatformCallError` and `secretMatches`: is the platform itself calling? It **fails closed with no configuration at all** — an unset secret is a refusal, never a bypass, because an open provisioning endpoint lets a stranger mint tenants inside an app. Its callers are apps (through [`@substrat-run/vertical-host`](/reference/vertical-host), which re-exports the first two), the control plane and the social relay. `secretMatches` is the constant-time compare behind it and behind `readRoutedNode` |
+| `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to an app, so that a deployment holds public keys only. Proposed in RFC wire-signing. It has two versions (`WIRE_ENVELOPE_VERSIONS`): `substrat-wire/2` adds the caller app, caller scope and actor (K-66), and the verifier reads both. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the router headers listed as carrying no authority (the field-coverage sample, a peer call's parent request id, and the three client geo headers), and `wireUnsignedHeadersOf` the ones a request of a kind hands on (each only in the form its reader checks: one ULID, or a geo code as the router writes it); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
 | `@substrat-run/contracts/routed-geo` | the client geo the router asserts on a route (`GEO_COUNTRY_HEADER`, `GEO_REGION_HEADER`, `GEO_CONTINENT_HEADER`, `ROUTED_GEO_HEADERS`), `routedGeo`, the one normaliser that judges what the router writes and what a reader reads, `routedGeoHeaders` and `routedGeoFromHeaders`; also exported from the root |
 | `@substrat-run/contracts/trace-sink` | `TraceSink`, the slot a host reads it from (`TRACE_SINK_KEY`), the plain types of a trace's head and steps, and the shared time axis (`markTraceStart`, `traceOffsetMs`) every recorder stamps a step with. `substrat dev` installs a sink; a host with none records nothing. The matching schemas (`requestTrace`, `traceStep`) are in the root |
 
 ## Versioning
 
 The package is semver'd and every event and manifest carries explicit schema versions.
-Pre-1.0, shapes change without notice; from the first shipped vertical onward, breaking
+Pre-1.0, shapes change without notice; from the first shipped app onward, breaking
 changes to emitted schemas are CI-diffed and linted.
 
 ## The model
 
-One TypeScript module declares a vertical's entities, operations and permissions; the
+One TypeScript module declares an app's entities, operations and permissions; the
 compiler checks the joins between them. Full walkthrough in
 [The model](/concepts/model).
 
 | export | what it does |
 |---|---|
 | `defineEntities` | declares entities — `table`, `fields`, `parents`, `key`, `erasable`, `outsideText`, `erasure`. `parents` is checked against the map's own keys; `key`, `erasable` and `outsideText` against each entity's own fields, and neither of the last two may ride an event payload |
-| `defineOperations(entities, permissions, engines?)` | declares operations against those entities, a declared permission set, and any composed engine registries |
-| `manifestOperations(ops, { permissions, checksDeclaredElsewhere?, consumes?, delivery? })` | the operation half of the manifest — descriptions supplied, the permission key set and `events.emits` derived; a key checked but owned by a composed engine is listed under `checksDeclaredElsewhere` with its owner, and both an undescribed key and a stale exemption are load errors. `delivery` is the sender's declaration per emitted type, merged by `deliveryDeclaredBy` |
+| `defineOperations(entities, permissions, engines?)` | declares operations against those entities, a declared permission set, and any composed published module registries |
+| `manifestOperations(ops, { permissions, checksDeclaredElsewhere?, consumes?, delivery? })` | the operation half of the manifest — descriptions supplied, the permission key set and `events.emits` derived; a key checked but owned by a composed published module is listed under `checksDeclaredElsewhere` with its owner, and both an undescribed key and a stale exemption are load errors. `delivery` is the sender's declaration per emitted type, merged by `deliveryDeclaredBy` |
 | `deliveryDeclaredBy(ops, delivery)` | `events.emits` with each declared type's `delivery`; refuses a type no operation emits, a `{ field }` key some emitter's payload lacks, and a key that is the event's subject (a key is kept where no erasure rewrites it) |
 | `manifestEntities(entities, refs)` | composes the entity-referencing manifest fragments; derives `entityRelations` from each entity's `parents` |
 | `permissionsUsedBy` · `eventsEmittedBy` | derive the manifest's `permissions` and `events.emits` from the operations |

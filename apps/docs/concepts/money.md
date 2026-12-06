@@ -1,7 +1,7 @@
 # Money
 
 Substrat ships **one money representation** and one sanctioned way to compute with it,
-because "every engine invents its own money handling" is how reconciliation dies.
+because "every published module invents its own money handling" is how reconciliation dies.
 
 ## The representation
 
@@ -36,7 +36,7 @@ addDecimal('10.1', '0.2');   // '10.3' — plain decimal strings
 compareDecimal(a, b);        // -1 | 0 | 1
 ```
 
-This is the **only** sanctioned way engines compute with money. If you find yourself
+This is the **only** sanctioned way published modules compute with money. If you find yourself
 calling `parseFloat` on an amount, stop.
 
 ## Why it's this strict
@@ -44,10 +44,10 @@ calling `parseFloat` on an amount, stop.
 The system's standing integrity guarantee is that **reported totals reconcile with
 transactional truth** — a reconciliation job continuously verifies that sums derived
 from the event stream match the balances in scope databases. That guarantee is only as
-good as the weakest arithmetic in any engine, which is why the arithmetic lives in
-`@substrat-run/contracts` and not in each engine's utils file.
+good as the weakest arithmetic in any published module, which is why the arithmetic lives in
+`@substrat-run/contracts` and not in each published module's utils file.
 
-You can see the discipline in the engines: the work-order engine sums billable lines
-with `addMoney`; the invoicing engine stores `amount`/`currency` as separate columns and
+You can see the discipline in the published modules: the work-order module sums billable lines
+with `addMoney`; the invoicing module stores `amount`/`currency` as separate columns and
 totals lines with `addDecimal`. Same primitives, same rounding, same results —
 reconcilable by construction.

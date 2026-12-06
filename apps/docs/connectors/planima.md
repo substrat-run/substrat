@@ -2,7 +2,7 @@
 
 Reads a **maintenance plan** out of [Planima](https://planima.se/) — facilities, buildings,
 components, and the costed actions a property owner intends to carry out in a given year — and
-lands it into a scope through the consuming vertical's own operation.
+lands it into a scope through the consuming app's own operation.
 
 ::: warning Not yet verified against a live account
 Everything below is written from [Planima's published OpenAPI
@@ -31,7 +31,7 @@ facts.
 
 **Nothing, and that is the design** — the same shape as
 [Fortnox](/connectors/fortnox), and for the same reason. Nobody inside a scope initiates this. A
-vertical does not *ask* for next year's maintenance plan the way it asks for a signature; the plan
+app does not *ask* for next year's maintenance plan the way it asks for a signature; the plan
 changes in Planima — a surveyor walks a roof and moves an action from 2031 to 2027 — and the
 platform finds out by looking.
 
@@ -63,7 +63,7 @@ already fetched against a rate limit that only allows ten requests every ten sec
 
 ## How a binding comes into existence
 
-**Declare it, and the platform makes it.** The consuming vertical names the landing in its module
+**Declare it, and the platform makes it.** The consuming app names the landing in its module
 manifest:
 
 ```ts
@@ -74,9 +74,9 @@ connections: [
 ```
 
 On the connector pass after a Planima connection appears — pasted into the dashboard's door, or
-stored by the vertical's own relay — the platform grants that connection `plan:record` on every
-primary, active install of the vertical in the tenant, and binds it with these options, through
-`bindPlanimaScope` and its grant check. The landing is part of the vertical's permission registry,
+stored by the app's own relay — the platform grants that connection `plan:record` on every
+primary, active install of the app in the tenant, and binds it with these options, through
+`bindPlanimaScope` and its grant check. The landing is part of the app's permission registry,
 so `PERMISSIONS.md` shows it and a change to it is acknowledged at promote. See
 [connection landings](/concepts/permissions#a-provider-s-connections-connection-landings) for the
 rules.
@@ -93,7 +93,7 @@ hour) grants and binds. A connection created before the declaration is bound on 
 ## Bind a hosted connection by hand
 
 The declaration is the normal path. A staff or service operator can still bind a connection
-directly — for a vertical that declares nothing, or to narrow one install to one organization —
+directly — for an app that declares nothing, or to narrow one install to one organization —
 without handling its token:
 
 ```sh
@@ -112,12 +112,12 @@ reports `permissionHeld` from each target scope's live grants. If a target canno
 remains in the response with `permissionInspectionError` and no `permissionHeld` value.
 
 This door does **not** grant permissions. The connection must already hold the landing key — from
-a declaration, or from the vertical's own relay. A missing or undelivered grant returns 409 before a
-binding is written. The scope must be active, primary, and run the connection's vertical.
+a declaration, or from the app's own relay. A missing or undelivered grant returns 409 before a
+binding is written. The scope must be active, primary, and run the connection's app.
 Tenant-service and builder credentials cannot use this staff/service route. Binding changes are
 audited with the request actor and target scope.
 
-For hosted verticals, deploy a version of `@substrat-run/vertical-host` that serves
+For hosted apps, deploy a version of `@substrat-run/vertical-host` that serves
 `/internal/connector-grants` before binding: the platform reads permissions from the deployment
 serving the scope. An older deployment fails explicitly; the control plane's placeholder scope
 cannot stand in for it.
@@ -224,7 +224,7 @@ actions as they arrive, and commits or swaps on `final`. Every page of one sync 
 What lands is neutral Planima fact: a component, a year, a price, a status string. What a business
 *means* by any of it — which status counts as committed spend, which category rolls into which
 budget line, whether a deferred action still books — is vocabulary, and vocabulary is the
-vertical's layer. A connector that mapped statuses to budget states would be a vertical wearing a
+app's layer. A connector that mapped statuses to budget states would be an app wearing a
 connector's clothes, and the second customer who categorises differently would have to fork it.
 
 One consequence worth naming: **`status` is passed through unmapped and unvalidated.** Planima
@@ -239,7 +239,7 @@ moved to a status added last week.
   and held up by a mock that shares its assumptions. `connector-fortnox` shipped two wrong
   premises that way.
 - **No outbound half.** Planima can create and update organizations, facilities, buildings and
-  components; this connector uses none of it. That is a deliberate first cut — no vertical has
+  components; this connector uses none of it. That is a deliberate first cut — no app has
   asked for a write path, and adding one forfeits the read-only-token argument above. When one
   does, it belongs behind an event and a dispatch, in the shape `connector-scrive` already has.
 - **Projects, categories and component types are not synced.** `GET /projects`,

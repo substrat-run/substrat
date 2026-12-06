@@ -17,7 +17,7 @@
 export const aria =
   'A tenant is a billing and identity boundary containing one or more scopes. Each scope is ' +
   'its own database and its own consistency domain, with its own kind, jurisdiction and bound ' +
-  'vertical version. Nothing joins across the boundary between two scopes.';
+  'app version. Nothing joins across the boundary between two scopes.';
 
 export const tenant = {
   tag: 'billing · identity · the contract',

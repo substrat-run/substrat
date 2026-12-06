@@ -23,9 +23,9 @@ a fresh host.
 | suite | what it holds the adapter to | runs against |
 |---|---|---|
 | `scopeHostContractSuite` | the scope-host contract — isolation, serialization, the spine, snapshots, connectors | `UNSAFE_allowAllChecker`, so a failure is never a permission failure in disguise |
-| `permissionContractSuite` | the tuple checker — roles, grants, orgs, identity, the audit and access logs | the **default** checker; the whole point is the real engine |
+| `permissionContractSuite` | the tuple checker — roles, grants, orgs, identity, the audit and access logs | the **default** checker; the whole point is the real published module |
 | `scheduleContractSuite` | registered schedules firing under the system actor | the **default** checker, so the system grant resolves for real |
-| `atomicContractSuite` | `ctx.atomic` — a caught engine error discards that region's writes and nothing else | the **default** checker; the K-34 assertion needs a real authorization |
+| `atomicContractSuite` | `ctx.atomic` — a caught published module error discards that region's writes and nothing else | the **default** checker; the K-34 assertion needs a real authorization |
 | `searchContractSuite` | the derived FTS index — triggers, tokenizers, read-after-write, and a fork that searches without a re-index | `UNSAFE_allowAllChecker`; what the index answers, not who may ask |
 | `listContractSuite` | `ctx.page` — from a declaration of sortable and filterable columns, a keyset walk that never skips or repeats a row, with a count that matches the filter (#811) | `UNSAFE_allowAllChecker`; a page is a read, and the operation's own `assertAllowed` gates it |
 | `inputParseContractSuite` | an operation's declared `input` is parsed by the **host**, before the guards and the handler, on every path into a scope — `stub.invoke`, not only HTTP (#893) | the **default** checker; the fixture's handlers run a real `ctx.check` |
@@ -44,9 +44,9 @@ a fresh host.
 | `capabilityExpiryContractSuite` | the expiry *transitions* the capability suite cannot reach without waiting — a capability's `expiresAt`, a session's TTL and a platform `become`, each beside the step before it runs out (#1672) | the **default** checker, on a `manualClock` the suite advances. **SQLite only** — see below |
 | `jobRunContractSuite` | the resumable-run driver — a run stops and carries on: a step that committed before an interrupted pass is not repeated, starting a live run returns that run, and a subject erasure reaches a run's payload, cursor and step output (#1577, #1632) | the **default** checker; a job's steps act through the system door |
 | `systemSwitchContractSuite` | the schedule kill switch — `revokeFromSystem` turns one module's scheduled work off on one scope, and `restoreToSystem` makes it fire again on the next pass (#1666) | the **default** checker; what the switch stops is a system principal's own `ctx.check` |
-| `peerContractSuite` | the peer door — one vertical of a tenant calling another's operations as `{ vertical, scope }`: exactly the keys the target declared, on the spine as itself, refused on the next call after a revoke, tenant-bound, and no person crossing (#1706) | the **default** checker; a peer holding exactly its declared keys is the claim |
+| `peerContractSuite` | the peer door — one app of a tenant calling another's operations as `{ vertical, scope }`: exactly the keys the target declared, on the spine as itself, refused on the next call after a revoke, tenant-bound, and no person crossing (#1706) | the **default** checker; a peer holding exactly its declared keys is the claim |
 | `verticalResolutionContractSuite` | `HostAdmin.resolveVerticalInstance` — the kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory (#1706) | the **default** checker |
-| `verticalEventsContractSuite` | cross-vertical event delivery between two deployments — same tenant only, exported types only, only `piiClass: 'none'` carried, one effect per event and module, a watermark that only moves forward, backfill, and a cut at the hop cap (#1705) | the **default** checker on both deployments; its authority claims are about real grants |
+| `verticalEventsContractSuite` | cross-app event delivery between two deployments — same tenant only, exported types only, only `piiClass: 'none'` carried, one effect per event and module, a watermark that only moves forward, backfill, and a cut at the hop cap (#1705) | the **default** checker on both deployments; its authority claims are about real grants |
 | `deliveryPolicyContractSuite` | K-74's delivery policy, on the broker itself — retries as each receiver's policy, the pause after a run of failures with one probe after it, a 429's slow-down that spends no attempt, dead letter with resend, discard and expiry, ordering per receiver and key so a poisoned message stops only its own lane, the queue read that says per receiver and per delivery what is owed and why it waits, and its two moves: a waiting message sent now never past its lane, and a pause ended now still with one probe (#3470, #3877) | no checker: the broker is driven directly, on a clock the fixture moves, so a pause or an expiry is judged without a real wait |
 | `emittedReportContractSuite` | the per-request record's scope half — `onEmitted` reports only what the operation itself emitted, not its consumers' events, a rolled-back sub-transaction's, a failed call's or a replay's; and `ScopeStub.subjectKind` (#1746) | the **default** checker |
 | `moduleLogContractSuite` | `ctx.log` — the tenant, scope, operation, invocation and actor the **host** stamps on a module's line, so a reader can trust those fields without trusting the module (#1746, #1747) | the **default** checker |
@@ -88,7 +88,7 @@ which is not an adapter suite at all — a store driver runs it against its runn
 package holds it on the trivial driver in its own `test/`; the one thing that varies is which
 checker the fixture is built with, and the table says which and why. Every
 suite above is one an *adapter* runs. One more, `entityCheckConformanceSuite`, holds a
-**vertical or engine** to its declarations rather than an adapter to the contract, and has
+**app or published module** to its declarations rather than an adapter to the contract, and has
 [its own section](#the-entity-check-kit) below. The complete adapter wiring — every suite,
 with the reason beside each — is
 [`packages/adapter-sqlite/test/contract.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/contract.test.ts),
@@ -228,7 +228,7 @@ adapter gets it wrong:
 **Connections and connectors**
 - a connection is a subject that opens the door and confers nothing: no memberships, no
   roles, a grant is a separate act;
-- it cannot reach a scope outside its own tenant or vertical, and stops working the moment
+- it cannot reach a scope outside its own tenant or app, and stops working the moment
   it is revoked;
 - credentials seal at rest and never come back out.
 
@@ -322,7 +322,7 @@ adapter gets it wrong:
 ## The entity-check kit
 
 The suites above hold an **adapter** to the contract. The same package also ships the kit
-that holds a **vertical or engine** to its own permission declarations — the evidence
+that holds an **app or published module** to its own permission declarations — the evidence
 behind the `CONFORMANCE.md` each one checks in beside its `PERMISSIONS.md`.
 
 The problem it exists for (#747): an operation declares what its permission checks against
@@ -394,7 +394,7 @@ export const conformance = declareEntityChecks({
 ```
 
 The test file passes that same object through as the suite's options, with a fixture the
-vertical supplies:
+app supplies:
 
 ```ts
 entityCheckConformanceSuite(conformance.subject, conformance.operations, async () => ({
@@ -412,9 +412,9 @@ Two more options cover shapes the plain form cannot:
   creates the target, fresh per case, and grants the same keys on it. What it does **not**
   assert is that the handler checks the co-entity at all — that is the operation's own
   claim, proved where its scenario is written.
-- **`refEntityType`** (#896) — an engine narrowing to a `refFrom` ref the caller supplies
+- **`refEntityType`** (#896) — a published module narrowing to a `refFrom` ref the caller supplies
   whole has no entity type of its own to name; the harness names one and `createEntity`
-  makes it. An engine that cares which noun it was handed has a finding, not a fixture
+  makes it. A published module that cares which noun it was handed has a finding, not a fixture
   problem.
 
 ### What it reports rather than drives

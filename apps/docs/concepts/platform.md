@@ -1,6 +1,6 @@
 # The platform layer
 
-A Substrat vertical is not a SaaS product that happens to share some libraries. It is an
+A Substrat app is not a SaaS product that happens to share some libraries. It is an
 application deployed **onto a platform** — and the platform below it owns tenancy, routing,
 custom domains, identity, entitlements, and the event history tier. This page is about that
 layer: what it gives you, what it deliberately does *not* share, and why the boundary falls
@@ -20,12 +20,12 @@ still designed-and-unbuilt is called out where it appears.
 
 ## One platform, N deployments
 
-Each vertical gets **its own kernel-runtime deployment**, hosting that vertical's scopes.
-Different verticals are separate deployments with separate storage namespaces. It's tempting
-to read that as *every vertical re-erects the whole platform*. It doesn't — and the split
+Each app gets **its own kernel-runtime deployment**, hosting that app's scopes.
+Different apps are separate deployments with separate storage namespaces. It's tempting
+to read that as *every app re-erects the whole platform*. It doesn't — and the split
 between what's shared and what isn't is the design:
 
-| | Shared — the platform owns it | Per-vertical |
+| | Shared — the platform owns it | Per-app |
 |---|---|---|
 | **Routing** | Resolves `hostname → (tenant, scope, vertical, surface)`, then dispatches | The surfaces a manifest declares |
 | **Custom domains** | Hostname issuance, DNS validation, certificate lifecycle | — |
@@ -36,50 +36,50 @@ between what's shared and what isn't is the design:
 | **Copies** | Snapshots, forks, per-PR previews, per-scope PITR, directory backup/restore | — |
 | **The outside world** | Connections and their sealed credentials, the outbound egress seam and its public-read class (D-86), the email relay, inbound mail on the platform's receiving subdomain ([mail-in](/connectors/mail-in)) | The declared allowlist, the connectors a manifest requires, and [connectors it ships itself](/connectors/your-own) |
 | **Admin** | Directory, audit log, access log, ops-failure log; the [console](/platform/console) and the builder [dashboard](/platform/dashboard) | — |
-| **Execution** | — | **The scope's code**: kernel + engines + your modules, and their migrations |
+| **Execution** | — | **The scope's code**: kernel + published modules + your modules, and their migrations |
 
-Everything a vertical would hate to rebuild is already shared. The only per-vertical thing
+Everything an app would hate to rebuild is already shared. The only per-app thing
 is *the code that runs inside a scope*.
 
 > **The scope's code is the app binary; the platform beneath it is one platform.**
 
-So building a second vertical does not mean standing up a second Substrat. It means shipping
+So building a second app does not mean standing up a second Substrat. It means shipping
 a second binary onto the same substrate — new modules, new vocabulary, new screens, against
 the same tenancy, the same permission model, the same event spine, the same domains
 machinery.
 
 The platform also implements the deployment and lifecycle machinery for
-[scope stores](/concepts/scope-stores): separate objects a vertical declares by binding
+[scope stores](/concepts/scope-stores): separate objects an app declares by binding
 and driver. Their storage is included in full scope dumps, erasure, reaping and the
 storage meter. **Hosted scope stores are not available yet.** One driver is registered,
-`graph`, and it serves only the verticals its registration names. Store-driver releases
-have their own rollout and rollback, separate from a vertical's code release, and a release
+`graph`, and it serves only the apps its registration names. Store-driver releases
+have their own rollout and rollback, separate from an app's code release, and a release
 is used only once staff have approved it. None is approved yet, so a hosted push declaring
 a graph store passes the push check and is refused before anything is uploaded.
 
 ## Why the deployments don't merge
 
-The obvious follow-up: if the platform is shared anyway, why not run every vertical's modules
+The obvious follow-up: if the platform is shared anyway, why not run every app's modules
 in **one** deployment and let entitlements decide which are active per scope?
 
 It's a coherent design — it's how ordinary multi-tenant SaaS works — and it is rejected, for
 one reason that dominates the others:
 
-- **Migrations would be globally ordered across unrelated verticals.** Every scope would
-  carry every vertical's modules, and module registration order is a
-  [migration-ordering contract](/concepts/modules). A change to *another* vertical's
+- **Migrations would be globally ordered across unrelated apps.** Every scope would
+  carry every app's modules, and module registration order is a
+  [migration-ordering contract](/concepts/modules). A change to *another* app's
   migration list would touch *your* scopes.
 - **Blast radius would merge.** A bad deploy of someone else's module code would take down
   your scopes.
-- **Upgrades would go lockstep.** A shared binary means every vertical upgrades together —
-  so you could not stay on engine v2 while another vertical moves to v3. Verticals on
+- **Upgrades would go lockstep.** A shared binary means every app upgrades together —
+  so you could not stay on v2 of a published module while another app moves to v3. Apps on
   Substrat are often owned by *different companies*. Forcing one to upgrade because another
   shipped is the forced-upgrade treadmill that has degraded every extensible business
   platform that tried it.
 
 The shared-bundle alternative also trades a **structural** guarantee for a **configuration**
 guarantee — isolation would hold because the entitlement config says so, rather than because
-nothing is addressable. Substrat consistently refuses that trade: vertical code never gets a
+nothing is addressable. Substrat consistently refuses that trade: app code never gets a
 raw handle to the storage namespace, it gets a
 [capability stub](/concepts/scope-host) for one scope, so cross-scope access isn't *denied* —
 it's *unreachable*.
@@ -125,13 +125,13 @@ when 32 are pending, and a batch has to be written against that limit.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
 :::
 
-A vertical sometimes needs a privileged action it structurally cannot perform: provision a
+An app sometimes needs a privileged action it structurally cannot perform: provision a
 sibling scope (a new Manyfold "site"), send mail, reach a third party. The obvious design is
-an upward call — the vertical holds a platform credential and invokes the control plane. It
-is rejected for the same reason the shared bundle above is: a credential in vertical code is
+an upward call — the app holds a platform credential and invokes the control plane. It
+is rejected for the same reason the shared bundle above is: a credential in app code is
 a configuration guarantee, and the whole point is that the reach should not exist.
 
-Instead the vertical **enqueues an intent** into its own scope, and the platform comes and
+Instead the app **enqueues an intent** into its own scope, and the platform comes and
 gets it:
 
 ```ts
@@ -145,22 +145,22 @@ const id = ctx.requestPlatform({
 - The row lands in this scope's `_substrat_platform_requests` spine table, **atomic with the
   operation** — if the handler throws, the intent never happened.
 - Origin fields (`id`, `requestedAt`, `requestedBy`) are stamped kernel-side, exactly as an
-  event envelope is. The vertical cannot claim to be someone else.
+  event envelope is. The app cannot claim to be someone else.
 - The platform's drain reads that scope's DO, so it **knows the tenant inherently** — the
   tenant is not in the payload and cannot be forged into it.
 - `kind` selects the platform-side handler, which validates the payload. To the kernel the
   payload is opaque, like an event's.
 - A scope may hold at most `MAX_PENDING_PLATFORM_REQUESTS` (32) pending intents; past that
-  `requestPlatform` throws. A stuck or runaway vertical cannot flood the drain.
+  `requestPlatform` throws. A stuck or runaway app cannot flood the drain.
 
-Authorization is the vertical's; isolation is the platform's. That split is why the intent is
-enqueued *after* the vertical's own `ctx.check`.
+Authorization is the app's; isolation is the platform's. That split is why the intent is
+enqueued *after* the app's own `ctx.check`.
 
-On a hosted request, the vertical flags a newly queued intent in its response, naming the
+On a hosted request, the app flags a newly queued intent in its response, naming the
 scope the intent went into. The router then asks the control plane to drain in the
 background. The control plane always drains the scope the router resolved, and drains the
 named one too when both are live installs (active, not a preview or a fork) of the same
-tenant and vertical. It re-derives both from the directory, so the flag carries no
+tenant and app. It re-derives both from the directory, so the flag carries no
 authority. This usually reduces the wait to seconds without holding up the response. If
 that notification fails, the durable intent stays queued for the control plane's periodic
 sweep.
@@ -181,7 +181,7 @@ The platform runs one recurring pass — the **platform sweep** — that does ev
 scheduled work the system has, in a fixed order: reconciling stragglers' migrations,
 draining retryable effects and pending platform intents, sampling scope storage for the
 stored gauge, re-running the provision hook where a scope's bound version has moved past
-the one it was provisioned against, running each vertical's declared
+the one it was provisioned against, running each app's declared
 [`schedules`](/concepts/modules#recurring-work-schedules), judging its declared freshness
 expectations, reaping expired previews and long-archived scopes and lapsed tenants,
 reconciling connectors, draining each scope's domain events to Tier 2 through the injected
@@ -195,10 +195,10 @@ deployment configures the recorder; the rest report through the pass's own summa
 *the scheduler's unit of work*; it holds no timer of its own. A deployment with a directory
 drives it: a node server calls `startPlatformSweeper` at boot, the hosted control plane runs
 it from a 15-minute cron, and `definePlatformSweeperDO` is the alarm-driven trigger for a
-Cloudflare deployment that holds its own directory. A vertical deployed into the dispatch
+Cloudflare deployment that holds its own directory. An app deployed into the dispatch
 namespace (which does not honour `wrangler` crons) does not run the platform sweep at all. It
 runs a **scope sweeper** (`defineScopeSweeperDO`, bound as `SWEEPER`; the uploader supplies
-one when the vertical declares schedules and exports none). That sweeper is a singleton
+one when the app declares schedules and exports none). That sweeper is a singleton
 alarm that walks its own roster of scopes and runs `drainDue` and the due schedules for
 each.
 
@@ -224,12 +224,12 @@ drain reads only events not yet marked. So a path that runs later skips what ano
 already shipped. A send whose mark is lost is sent again, so the stream can receive an event
 more than once. Turning a switch off hands the scope back to the pass straight away.
 
-Because module operations run in the vertical's own runtime — where its code and its
-scopes' data live — a vertical's **schedules** run there, in that vertical's sweeper, not in
+Because module operations run in the app's own runtime — where its code and its
+scopes' data live — an app's **schedules** run there, in that app's sweeper, not in
 the control plane (whose scope storage is empty by design). The control plane's pass does
-the platform-side work instead: it reaches each scope over the vertical's `/internal`
+the platform-side work instead: it reaches each scope over the app's `/internal`
 surface to drain its intents, sample its storage, reconcile its provision and reap it. For
-each vertical that declares schedules, its sweeper enumerates its live scopes and invokes
+each app that declares schedules, its sweeper enumerates its live scopes and invokes
 each due operation under a system actor, recording per-scope outcomes and stepping over any
 failure rather than letting it sink the pass. A schedule fires no more often than its
 cadence, tracked per scope; a fork or snapshot is skipped, so a test copy never runs real
@@ -238,18 +238,18 @@ recurring side effects.
 ### Heavy work in a container {#container-passes}
 
 Work a worker cannot do, such as an hour of audio encoding, is a [job run](/concepts/attachments)
-whose passes the platform runs in a container (D-85). The vertical declares the job on its module
+whose passes the platform runs in a container (D-85). The app declares the job on its module
 as usual, and places it in `package.json` under `substrat.jobs`: a curated runtime (`node24`, or
 `node24-ffmpeg`), an instance size, a pass deadline and the entry whose default export is
 `containerPass(handler)` from `@substrat-run/kernel/container-pass`. `substrat push` bundles each
-entry into the release, and the upload adds the platform's pass box to the vertical's own script, so
-a vertical deploys no service and builds no image. A pass carries what it imports and nothing more
+entry into the release, and the upload adds the platform's pass box to the app's own script, so
+an app deploys no service and builds no image. A pass carries what it imports and nothing more
 (a pass that does nothing is about 10 KB), up to 5 MB each; a large tool belongs in the runtime
 image. `substrat push --check` bundles every pass the same way, so a pass over the cap, or one that
 does not bundle, is refused there in the push's own words.
 
 The scope's drive claims a run and hands its pass to the box, which starts a container with no
-network of its own. The pass reaches its run only through one door, served by the vertical's own
+network of its own. The pass reaches its run only through one door, served by the app's own
 scope host: its payload, its steps' memos, its files (as `system:<module>`, holding only the keys
 the job declares, listed in `PERMISSIONS.md`), and its end, which writes `job.run-ended` with the
 run's result. A pass past its deadline is failed and its container destroyed, and the run retries
@@ -267,52 +267,52 @@ uncached today (a DO-cached variant is an open benchmark).
 
 A module's handlers are registered with the deployment, but an invocation whose tenant
 lacks its key is refused as `not_found` before the handler runs. A revoke or expiry therefore
-takes effect at the operation boundary without redeploying the vertical. A module's own
+takes effect at the operation boundary without redeploying the app. A module's own
 declared schedule, invoked through its system door, is the exception: its system grant is
 the switch, so background cleanup does not stop when a tenant's entitlement expires.
 
 **The flag also carries a plan.** An entitlement is not only an on/off SKU: a grant carries
-a `plan` (the tier), a `quota` and an `expiresAt`, which a vertical reads at request time
+a `plan` (the tier), a `quota` and an `expiresAt`, which an app reads at request time
 through `ctx.entitlement(key)` / `ctx.entitlements()` to gate features and enforce quota
 *within* a module it already holds. Entitlements are an operation gate **and** a
 feature/plan surface. The kernel enforces two things itself: presence (the gate above)
 and **expiry**, which fails closed at the gate exactly as a revoke would; `quota` and `plan`
-are expression only — the vertical
-reads the number and enforces its own meaning. For a **hosted** vertical these are read from a
+are expression only — the app
+reads the number and enforces its own meaning. For a **hosted** app these are read from a
 **scope-local projection**, so gating a feature needs no control-plane binding. It is the same
 mechanism as the operation gate and, like it, **uncached today** (a DO-cached variant is the open
 benchmark).
 
-## Why the admin console isn't a vertical
+## Why the admin console isn't an app
 
 Substrat's admin surface — provisioning scopes, suspending tenants, granting entitlements —
 runs **outside** the module system, and this is worth understanding because it's a good test
 of whether the isolation story is real.
 
 A super-admin, by definition, acts across every tenant. So: could you just build it as a
-vertical, with the platform as its own tenant?
+app, with the platform as its own tenant?
 
-**No — and not because it would be dangerous. Because it would be inert.** A vertical's code
+**No — and not because it would be dangerous. Because it would be inert.** An app's code
 reaches data through exactly one path: a capability stub for one `(tenant, scope)` pair that
 the kernel minted for it. It holds no handle to the storage namespace and no way to name a
-scope it wasn't invoked for — including, in production, scopes belonging to *other verticals'
-deployments*, which it cannot address at all. An admin vertical would sit there with no way
+scope it wasn't invoked for — including, in production, scopes belonging to *other apps'
+deployments*, which it cannot address at all. An admin app would sit there with no way
 to reach the thing it exists to manage. To give it that reach you'd have to build a
 privileged out-of-band path — which is the control plane, arrived at by a longer road.
 
 This is the isolation guarantee doing its job on its own author. The interesting half:
 *record-keeping* about tenants — who they are, which plan, what staff did — is ordinary
-scope-shaped data, and can perfectly well be a vertical on Substrat like any other. It's
+scope-shaped data, and can perfectly well be an app on Substrat like any other. It's
 *acting* across tenants that cannot be.
 
 ## What this means for you
 
-- **Don't build tenancy, domains, audit, or identity.** They're below you. Verticals that
+- **Don't build tenancy, domains, audit, or identity.** They're below you. Apps that
   rebuild them are a smell that the kernel drew a line wrong. Authentication in particular is
   a swappable edge adapter — see [authentication &amp; identity](/concepts/identity).
 - **Your scopes carry your code only.** Your migrations are ordered against your modules and
-  the engines you depend on — never against a stranger's vertical.
-- **You upgrade on your schedule.** Per-vertical deployments exist so that engine versions,
+  the published modules you depend on — never against a stranger's app.
+- **You upgrade on your schedule.** Per-app deployments exist so that published module versions,
   migrations, and blast radius stay yours.
 - **Declare an `entitlementKey` and mean it.** It is the unit at which your module is sold,
   licensed, and switched off.

@@ -57,7 +57,7 @@ export const platform: Box = {
   tag: 'platform · the only thing that acts',
   title: 'The control plane drains the scope',
   sub: [
-    "reads the rows itself, through the vertical's /internal routes",
+    "reads the rows itself, through the app's /internal routes",
     "so a kick can speed up a scope's own work, never forge it",
   ],
 };

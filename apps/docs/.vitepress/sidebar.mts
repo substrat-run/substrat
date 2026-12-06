@@ -181,7 +181,7 @@ export function guideSidebar() {
     {
       text: 'Ship',
       items: [
-        { text: 'Deploying a vertical', link: '/guide/deploying' },
+        { text: 'Deploying an app', link: '/guide/deploying' },
         { text: 'Environments & previews', link: '/guide/environments-and-previews' },
         { text: 'Ask the docs', link: '/guide/support' },
       ],
@@ -196,7 +196,7 @@ export function guideSidebar() {
         { text: 'Permissions', link: '/concepts/permissions' },
         { text: 'Authentication & identity', link: '/concepts/identity' },
         { text: 'Events & audit', link: '/concepts/events' },
-        { text: 'Cross-vertical communication', link: '/concepts/cross-vertical' },
+        { text: 'Cross-app communication', link: '/concepts/cross-vertical' },
         { text: 'Snapshots & test copies', link: '/concepts/snapshots' },
         { text: 'The deploy model', link: '/concepts/deploying' },
         { text: 'Reads & scaling', link: '/concepts/reads' },
@@ -211,9 +211,9 @@ export function guideSidebar() {
       ],
     },
     {
-      text: 'Engines',
+      text: 'Published modules',
       items: [
-        { text: 'What is an engine?', link: '/engines/' },
+        { text: 'What is a published module?', link: '/engines/' },
         engineSidebar('workorder', 'Work orders'),
         engineSidebar('booking', 'Bookings'),
         engineSidebar('invoicing', 'Invoicing'),
@@ -243,9 +243,9 @@ export function guideSidebar() {
       ],
     },
     {
-      text: 'Verticals',
+      text: 'Apps',
       items: [
-        { text: 'What is a vertical?', link: '/verticals/' },
+        { text: 'What is an app?', link: '/verticals/' },
         { text: 'Handlebar (bike workshop)', link: '/verticals/handlebar' },
         { text: 'Kallkälla (coffee shop)', link: '/verticals/shop' },
         { text: 'Meridian (HR)', link: '/verticals/meridian' },

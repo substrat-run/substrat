@@ -58,11 +58,11 @@ export const flows: Record<string, Flow> = {
   },
   notifications: {
     title: 'One notification · three responsibilities',
-    aria: 'The vertical names the occasion and recipients. The notifications engine applies preferences and records the delivery with an email intent in the same transaction. After commit the platform sends mail and emits an outcome that settles the delivery.',
+    aria: 'The app names the occasion and recipients. The notifications module applies preferences and records the delivery with an email intent in the same transaction. After commit the platform sends mail and emits an outcome that settles the delivery.',
     steps: [
-      { owner: 'VERTICAL · BUSINESS MEANING', title: 'A repair was assigned', layer: 'vertical',
+      { owner: 'APP · BUSINESS MEANING', title: 'A repair was assigned', layer: 'vertical',
         lines: ['Choose topic, recipients and wording.', 'Use the event id as the occasion’s key.'] },
-      { owner: 'ENGINE · IN THE SAME TRANSACTION', title: 'Decide and record the notification', layer: 'engine',
+      { owner: 'MODULE · IN THE SAME TRANSACTION', title: 'Decide and record the notification', layer: 'engine',
         lines: ['Apply preferences; render the template.', 'Delivery row + email intent commit together.'] },
       { owner: 'PLATFORM · AFTER COMMIT', title: 'Send, then report the outcome', layer: 'kernel',
         lines: ['Send through the configured mail provider.', 'Sent, refused or dead-lettered settles the row.'] },
@@ -75,7 +75,7 @@ export const flows: Record<string, Flow> = {
     aria: 'A person starts a turn. The host acquires a run lease, calls a model outside the transaction and records events. A proposed change waits for the person’s approval of exact input. The host must claim that approved call before executing and recording its result.',
     steps: [
       { owner: 'PERSON · ASSISTANT:USE', title: 'Start a turn', layer: 'vertical',
-        lines: ['Append the person’s message.', 'The engine opens a turn on their thread.'] },
+        lines: ['Append the person’s message.', 'The published module opens a turn on their thread.'] },
       { owner: 'HOST · ASSISTANT:RUN', title: 'Take the lease and run the model', layer: 'engine',
         lines: ['One run may write at a time.', 'Model calls happen outside transactions.'] },
       { owner: 'PERSON · EXACT APPROVAL', title: 'Review the proposed change', layer: 'vertical',
@@ -83,8 +83,8 @@ export const flows: Record<string, Flow> = {
       { owner: 'HOST · CHECK BEFORE EXECUTING', title: 'Claim once, execute, record', layer: 'engine',
         lines: ['Changed input or a second claim is refused.', 'The target still checks its own permissions.'] },
     ],
-    edges: ['short engine calls record progress', 'a gated tool call pauses for approval', 'only the approved call may be claimed'],
-    caption: 'The engine records and gates the turn. The host runs it. The execution claim cannot make an external effect atomic with the conversation record. Host integration is still to come.',
+    edges: ['short published module calls record progress', 'a gated tool call pauses for approval', 'only the approved call may be claimed'],
+    caption: 'The published module records and gates the turn. The host runs it. The execution claim cannot make an external effect atomic with the conversation record. Host integration is still to come.',
   },
 };
 

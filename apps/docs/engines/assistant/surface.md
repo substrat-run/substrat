@@ -17,7 +17,7 @@
 | `assistant/append-events` | `assistant:run` | Append the assistant's events to a thread, fenced by the lease (host only) |
 | `assistant/claim-execution` | `assistant:run` | Claim the one execution of an approved tool call (host only) |
 
-Engines declare no HTTP paths. A composing vertical binds operations with
+Modules declare no HTTP paths. A composing app binds operations with
 `defineEngineRoutes`. Registered handlers check the permissions above.
 
 ## In-scope functions
