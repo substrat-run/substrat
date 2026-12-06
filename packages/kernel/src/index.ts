@@ -1160,6 +1160,7 @@ export {
 export {
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
+  APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
   checkpointSideIn,
@@ -1174,6 +1175,7 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
@@ -1183,6 +1185,7 @@ export {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
+  setEnvironmentPeerRecordingIn,
   setEnvironmentServingIn,
   environmentServeChangeAudit,
   type CheckpointSide,

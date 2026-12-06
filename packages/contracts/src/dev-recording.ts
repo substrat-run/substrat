@@ -121,6 +121,15 @@ function scrubBody(body: RecordedBody, secrets: readonly string[]): RecordedBody
   }
 }
 
+/**
+ * A JSON value scrubbed as a recording's JSON body is: a field whose name says it carries a credential
+ * redacted, every e-mail address and every string in `secrets` replaced. The peer recordings of D-83
+ * (`peer-recording.ts`) scrub an operation's input and result with it, and a live input before matching.
+ */
+export function scrubJsonValue(value: unknown, options: ScrubOptions = {}): unknown {
+  return scrubJson(value, [...(options.secrets ?? [])].sort((a, b) => b.length - a.length));
+}
+
 /** A copy of `recording` fit to leave the data directory, marked `scrubbed`. See the module note for its limits. */
 export function scrubRecording(recording: ConnectorRecording, options: ScrubOptions = {}): ConnectorRecording {
   const secrets = [...(options.secrets ?? [])].sort((a, b) => b.length - a.length);

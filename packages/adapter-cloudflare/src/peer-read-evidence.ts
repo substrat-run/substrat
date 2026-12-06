@@ -142,7 +142,7 @@ export interface PeerReadEvidence {
 const isString = (v: unknown): v is string => typeof v === 'string';
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isDecision = (v: unknown): v is PeerCallDecision =>
-  isObject(v) && (v['outcome'] === 'dispatch' || v['outcome'] === 'refused');
+  isObject(v) && (v['outcome'] === 'dispatch' || v['outcome'] === 'refused' || v['outcome'] === 'recorded');
 
 /**
  * The directory's answer for a key, as segments compare it: the decision without `depth`. Depth is

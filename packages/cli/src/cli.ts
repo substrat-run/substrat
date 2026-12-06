@@ -26,7 +26,7 @@
  */
 import { bindConnectionScope, listConnectionBindings } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { ask } from './prompt.js';
 import { doctor } from './doctor.js';
 import { loadConfig, saveConfig, resolveAuth } from './config.js';
@@ -73,7 +73,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerRecording } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -91,7 +91,7 @@ import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
-import { devConnectorMode } from '@substrat-run/contracts';
+import { devConnectorMode, peerRecording, scrubPeerRecording, type PeerRecording } from '@substrat-run/contracts';
 import {
   listVerticalHostnames,
   bindSurfaceHostname,
@@ -436,6 +436,11 @@ Usage:
                                               give the environment connections of its own (a
                                               provider's sandbox, say) or take that back. It never
                                               uses production's; without its own it is inert
+  substrat environment record <name> <app> <file>|--remove [--slug <s>]
+                                              answer the environment's calls to <app> from a
+                                              recording while <app> has no environment <name>;
+                                              scrubbed before it is sent. Answered only while the
+                                              router is switched to (D-83)
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1634,14 +1639,16 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment add <name> [--slug <slug>]\n' +
     '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
-    '       substrat environment effects <name> own-connections|none [--slug <slug>]';
+    '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
+    '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
   const isServe = sub === 'serve';
   const isEffects = sub === 'effects';
+  const isRecord = sub === 'record';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe && !isEffects) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord) {
     console.error(usage);
     process.exit(1);
   }
@@ -1678,6 +1685,35 @@ async function cmdEnvironment(): Promise<void> {
         : effects === 'none'
           ? `✓ '${name}' causes no outside effects again; its own connections stay, unused`
           : `✓ '${name}' may make, bind and use connections of its own; it never uses production's`,
+    );
+    return;
+  }
+  if (isRecord) {
+    // D-83 (#3530): a recording a person gives one environment, scrubbed here before it leaves.
+    const target = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const remove = argv.includes('--remove');
+    const file = argv[4] && !argv[4].startsWith('--') ? argv[4] : undefined;
+    if (!target || (remove ? file !== undefined : file === undefined)) {
+      console.error(usage);
+      process.exit(1);
+    }
+    let recording: PeerRecording | null = null;
+    if (file !== undefined) {
+      const parsed = peerRecording.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+      if (!parsed.success) {
+        console.error(`${file} is not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+        process.exit(1);
+      }
+      recording = scrubPeerRecording(parsed.data);
+    }
+    const r = await setEnvironmentPeerRecording({ controlPlaneUrl, header, slug, name, target, recording });
+    console.log(
+      !r.changed
+        ? `'${name}' already held ${remove ? 'no recording' : 'this recording'} for '${target}'`
+        : remove
+          ? `✓ '${name}''s calls to '${target}' are no longer answered from a recording`
+          : `✓ '${name}''s calls to '${target}' are answered from ${recording!.calls.length} recorded call(s) while '${target}' has no ` +
+            `environment '${name}'. The scrub removed credentials and e-mail addresses only: read what you recorded.`,
     );
     return;
   }

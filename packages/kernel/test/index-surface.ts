@@ -21,6 +21,7 @@ export const INDEX_VALUE_EXPORTS = [
   'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
   'APP_ENVIRONMENT_EFFECTS_COLUMNS',
+  'APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
   'ASYNC_LINES_PER_PASS',
@@ -704,6 +705,7 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentOfScopeIn',
   // D-83 (#3530 step 5): an edge per environment. Which instance answers a peer call from a scope that
   // is no install; both adapters' resolvePeerInstance and the hosted peerCallTarget apply it.
+  'environmentPeerRecordingIn',
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
@@ -1291,6 +1293,7 @@ export const INDEX_VALUE_EXPORTS = [
   'setDirectoryLakeCapture',
   // #3530 step 6: an environment given connections of its own, recorded by both adapters' directories.
   'setEnvironmentEffectsIn',
+  'setEnvironmentPeerRecordingIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
   'setFindingStatus',

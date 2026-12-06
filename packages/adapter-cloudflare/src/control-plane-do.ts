@@ -134,6 +134,7 @@ import {
   environmentServeChangeAudit,
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
+  setEnvironmentPeerRecordingIn,
   connectionReachIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
@@ -402,6 +403,7 @@ import type {
   EnvironmentServeAcknowledgement,
   EnvironmentServeChange,
   EnvironmentEffects,
+  PeerRecording,
   ConnectionReach,
   TenantStatus,
   PeerInstanceResolution,
@@ -1927,6 +1929,8 @@ export const REPLIED_METHODS = [
   'claimEnvironmentServe',
   // #3530 step 6: an environment given connections of its own, with its admin row.
   'setEnvironmentEffectsAndAudit',
+  // D-83 (#3530): an environment's recording for an app with no pair, with its admin row.
+  'setEnvironmentPeerRecordingAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -2925,6 +2929,9 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('app_environments', 'effects TEXT');
     // D-83 with K-65: the scripts a listed app's environment left for a newer major (`APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS`).
     this.addColumn('app_environments', 'earlier_majors TEXT');
+    // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from
+    // (`APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS`); NULL reads as none.
+    this.addColumn('app_environments', 'peer_recordings TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5109,6 +5116,30 @@ export class ControlPlaneDO extends DurableObject {
     return { changed: out!.changed, before: out!.before };
   }
 
+  /**
+   * D-83 (#3530): give a named environment a recording for `target`, or take it away (kernel
+   * `setEnvironmentPeerRecordingIn`), with its admin row in the same transaction. No row when nothing
+   * changed. The row names the target and whether a recording is held, never the recording.
+   */
+  setEnvironmentPeerRecordingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    recording: PeerRecording | null,
+    audit: AdminEntryInput,
+  ): { changed: boolean; had: boolean } {
+    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentPeerRecordingIn(this.kernelSql, input, target, recording);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: { recorded: out!.had },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, target, recorded: recording !== null },
+    }));
+    return { changed: out!.changed, had: out!.had };
+  }
+
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
   connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach {
     return connectionReachIn(this.kernelSql, tenantId, scopeId);
@@ -5165,16 +5196,20 @@ export class ControlPlaneDO extends DurableObject {
    * `explain` (#3707) is `PEER_READ_MODEL=on`, the one router that logs why it asked: a residency-pinned
    * call's answer then says `pinned: true` (K-36), since it will never be published. Without it the
    * answer is the row it always was, so `off`'s and `compare`'s answers are unchanged.
+   *
+   * `recorded` (D-83, #3530) is a router switched to answer a named environment with no pair from its
+   * recording (`ENVIRONMENT_RECORDED_PEER_CALLS`): only it is handed the recording, on that answer alone.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
+      recorded: opts?.recorded === true,
     });
     if (opts?.publish === true && this.routePublisher) {
       // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded.

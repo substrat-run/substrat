@@ -43,9 +43,10 @@
  * **An edge between two apps is bound per environment** (D-83's second position, #3530 step 5). A
  * peer call made by a named environment's scope is answered by the scope of the SAME environment of
  * the target app (`environmentPeerResolutionIn`), never by production's install and never by a
- * preview no environment names. A target app with no environment of that name answers nothing: the
- * record's "answered from recorded calls" is not built, so an environment with no pair has no edge.
- * Production's calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
+ * preview no environment names. A target app with no environment of that name has no pair, and its
+ * calls are answered from the recording a person gave the environment for that app
+ * (`setEnvironmentPeerRecordingIn`, `environmentPeerRecordingIn`), or answer nothing. Production's
+ * calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
  *
  * The queued leg (`peer-invoke`) reaches the same pair by the same rule, placed through the router's
  * peer transport by the control plane while it is switched on (`ENVIRONMENT_QUEUED_PEER_CALLS`); off,
@@ -57,8 +58,12 @@
  */
 import {
   ENVIRONMENT_CHECKPOINT_REASON,
+  PEER_RECORDINGS_PER_ENVIRONMENT_MAX,
   PRODUCTION_ENVIRONMENT,
+  canonicalJson,
   environmentName,
+  peerRecording,
+  verticalSlug,
   substratError,
   type AppEnvironment,
   type ConnectionReach,
@@ -68,12 +73,13 @@ import {
   type EnvironmentServeChange,
   type EnvironmentServing,
   type PeerInstanceResolution,
+  type PeerRecording,
   type Scope,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
-import { peerVerticalSpellings, type PeerTenant } from './peer.js';
+import { peerVerticalSpellings, samePeerVertical, type PeerTenant } from './peer.js';
 import type { SwitchSql } from './system-switch.js';
 
 /** Directory-owned, on both adapters. One row per named environment; production has none. */
@@ -121,6 +127,17 @@ export const APP_ENVIRONMENT_EFFECTS_COLUMNS = ['effects TEXT'] as const;
  * every private app's, which reads as none.
  */
 export const APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS = ['earlier_majors TEXT'] as const;
+
+/**
+ * D-83 (#3530): the recordings a named environment's calls to an app with no pair are answered from, a
+ * JSON object from the target app's name to a scrubbed `PeerRecording`, ALTERed onto `app_environments`
+ * by both adapters (and copied into the K-68 objects' column list). NULL on every row from before it,
+ * which reads as none: the environment's unpaired calls answer nothing, as they did.
+ */
+export const APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS = ['peer_recordings TEXT'] as const;
+
+const peerRecordingsOfColumn = (v: string | null | undefined): Record<string, PeerRecording> =>
+  v ? (JSON.parse(v) as Record<string, PeerRecording>) : {};
 
 const earlierMajorsOfColumn = (v: string | null | undefined): EnvironmentEarlierMajor[] =>
   v ? (JSON.parse(v) as EnvironmentEarlierMajor[]) : [];
@@ -199,14 +216,19 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
     createdAt: null, createdBy: null,
   };
   const rows = sql.all(
-    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors
+    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors,
+            peer_recordings
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
-  ) as unknown as ({ name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null } & ServingRow)[];
+  ) as unknown as ({
+    name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null; peer_recordings: string | null;
+  } & ServingRow)[];
   return [
     production,
     ...rows.map((r): AppEnvironment => {
       const preview = previewOf(scopes, vertical, r.name);
+      // Only when there is one, so an environment given none reads as it did before.
+      const recorded = Object.keys(peerRecordingsOfColumn(r.peer_recordings)).sort();
       return {
         tenantId, vertical, name: r.name, production: false,
         scopeIds: preview ? [preview.scope_id as ScopeId] : [],
@@ -214,6 +236,7 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
         serving: servingOfRow(r),
         effects: effectsOfColumn(r.effects),
         earlierMajors: earlierMajorsOfColumn(r.earlier_majors),
+        ...(recorded.length > 0 ? { peerRecordings: recorded } : {}),
       };
     }),
   ];
@@ -725,8 +748,9 @@ export function namedEnvironmentScopeIn(
  *   tenant whose scope may act as it. Registered under a spelling of the peer name
  *   (`peerVerticalSpellings`, #2252), the exact spelling first, as production's rule picks.
  * - `not-installed` for every other caller that is not an install: a named environment whose pair the
- *   target app does not have (never production's install in its place: "answered from recorded
- *   calls" is not built), a preview no environment names, a fork, a snapshot, and an environment's
+ *   target app does not have (never production's install in its place: such a call is answered from
+ *   the environment's recording, `environmentPeerRecordingIn`, or refused), a preview no environment
+ *   names, a fork, a snapshot, and an environment's
  *   preview that is not active or not pinned. A peer binding is never read for these: a binding names
  *   an install, and only an install may hold one.
  */
@@ -751,6 +775,99 @@ export function environmentPeerResolutionIn(
     }
   }
   return notInstalled;
+}
+
+/**
+ * Give a named environment a recording to answer its calls to `target` from while `target` has no
+ * environment of its name (D-83, #3530), or take it away (`recording: null`), in the caller's one
+ * directory transaction with its admin row. A choice a person makes per environment, as connections of
+ * its own are: production is never answered from a recording, so naming it is `not_found`, as is a name
+ * that is no environment. A recording that is not scrubbed is refused (`validation_failed`), and so is a
+ * sixteenth-plus target (`conflict`). `changed: false`, with nothing written, when the row already holds
+ * the same recording for `target`, or none is there to take away.
+ */
+export function setEnvironmentPeerRecordingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  target: string,
+  recording: PeerRecording | null,
+): { changed: boolean; had: boolean; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const parsedTarget = verticalSlug.safeParse(target);
+  if (!parsedTarget.success) {
+    throw substratError('validation_failed', `'${target}' is not an app name: ${parsedTarget.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  let next: PeerRecording | null = null;
+  if (recording !== null) {
+    const parsed = peerRecording.safeParse(recording);
+    if (!parsed.success) {
+      throw substratError('validation_failed', `not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+    }
+    if (!parsed.data.scrubbed) {
+      throw substratError('validation_failed',
+        'the recording was not scrubbed: a recorded result is the other app\'s data, so an environment takes only a scrubbed ' +
+        'recording (scrubPeerRecording, which `substrat environment record` applies). Read it before giving it.');
+    }
+    next = parsed.data;
+  }
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT peer_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { peer_recordings: string | null }
+    | undefined;
+  const all = peerRecordingsOfColumn(row?.peer_recordings);
+  const before = all[parsedTarget.data] ?? null;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  const had = before !== null;
+  if ((before === null && next === null) || (before !== null && next !== null && canonicalJson(before) === canonicalJson(next))) {
+    return { changed: false, had, scopeId };
+  }
+  if (next === null) delete all[parsedTarget.data];
+  else {
+    if (!had && Object.keys(all).length >= PEER_RECORDINGS_PER_ENVIRONMENT_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' already holds recordings for ${PEER_RECORDINGS_PER_ENVIRONMENT_MAX} apps, the most it may: take one away first`);
+    }
+    all[parsedTarget.data] = next;
+  }
+  sql.run(
+    'UPDATE app_environments SET peer_recordings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, had, scopeId };
+}
+
+/**
+ * The recording a peer call from `callerScopeId` to `vertical` is answered from (D-83, #3530), or null
+ * when it is not answered from one. Non-null only when all of these hold:
+ *
+ * - the caller is a named environment's scope that may act as it now (`namedEnvironmentScopeIn`);
+ * - the target app has no pair for it (`environmentPeerResolutionIn` answers `not-installed`), so a
+ *   paired environment is always answered by its pair, never by a recording;
+ * - the environment was given a recording for that app, under the name the call uses or a spelling of
+ *   it (`samePeerVertical`, #2252), the exact name first.
+ *
+ * An install, a preview no environment names, a fork and a snapshot are never answered from one, and
+ * nothing here ever reaches production's install: a call the recording does not hold is refused by the
+ * one that answers it (`answerFromPeerRecording`).
+ */
+export function environmentPeerRecordingIn(
+  sql: SwitchSql,
+  tenant: PeerTenant,
+  callerScopeId: ScopeId | string,
+  vertical: string,
+): PeerRecording | null {
+  const environment = namedEnvironmentScopeIn(sql, tenant.id, callerScopeId);
+  if (environment === null) return null;
+  if (environmentPeerResolutionIn(sql, tenant, callerScopeId, vertical)?.outcome !== 'not-installed') return null;
+  const row = sql.all(
+    'SELECT peer_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    tenant.id, environment.vertical, environment.name,
+  )[0] as { peer_recordings: string | null } | undefined;
+  const all = peerRecordingsOfColumn(row?.peer_recordings);
+  const exact = all[vertical];
+  if (exact) return exact;
+  const spelled = Object.keys(all).sort().find((k) => samePeerVertical(k, vertical, tenant.slug) || samePeerVertical(vertical, k, tenant.slug));
+  return spelled === undefined ? null : all[spelled]!;
 }
 
 /**

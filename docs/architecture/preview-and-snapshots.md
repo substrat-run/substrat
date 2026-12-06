@@ -396,8 +396,14 @@ platform. The router dispatches it as a scope that is no install (`primary: fals
 pair does in turn causes no outside effects, on its environment's own script under the version that
 script runs, never production's policy. Nothing but production calls production: a target app with
 no environment of that name answers nothing (`404`, naming the environment and the command that
-gives the call a pair), and production's install is never answered in its place. "Answered from
-recorded calls" (one-model §7.10) is not built. A preview no environment names, a fork, a snapshot,
+gives the call a pair), and production's install is never answered in its place. Behind a router
+switch that is off by default (`ENVIRONMENT_RECORDED_PEER_CALLS`), such a call is answered from
+recorded calls instead (one-model §7.10): a person gives the environment a scrubbed recording of the
+target app's answers (`substrat environment record <name> <app> <file>`, kept in `app_environments.
+peer_recordings` and audited without its content), the directory hands it to a router that asks
+(`environmentPeerRecordingIn`, only beside `not-installed` for a named environment's caller), and the
+router answers a call whose operation and scrubbed input match an entry exactly, dispatching nothing.
+Anything else, a call made for a person included, is refused as before. A preview no environment names, a fork, a snapshot,
 and an environment's scope that is suspended, archived or expiring still call nothing. Not built
 either: a pairing between two environments of different names, the relay between two environments'
 brokers (refused as before), and cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
