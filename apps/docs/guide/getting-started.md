@@ -66,8 +66,9 @@ AGENTS.md · .substrat/playbook.md · .claude/ · .cursor/ · .opencode/
 
 An operation route is never written by hand: declare `http` on the operation in
 `src/operations.ts` and the worker entry serves it. That entry, `src/worker.generated.ts`, is
-itself generated from the `substrat.entry` block in `package.json`: `substrat entry` re-emits
-it and `substrat entry --check` says whether it is current. What stays hand-written is only
+itself generated from the `substrat.entry` block in `package.json`: `pnpm exec substrat entry`
+re-emits it and `pnpm exec substrat entry --check` says whether it is current (the CLI is one of
+the project's own devDependencies, so it runs through `pnpm exec`). What stays hand-written is only
 what the operations do not declare — the generic `POST /api/invoke` transport in `routes.ts`,
 mounted through `src/entry-routes.ts`. The entry writes no sign-in of its own either:
 `workerDoor` from `@substrat-run/vertical-host` serves `/api/auth/*`, `/api/me` and the owner
