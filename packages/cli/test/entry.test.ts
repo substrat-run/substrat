@@ -230,6 +230,24 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', record: 'desk/sign-up' });
   });
 
+  it('passes the setting each install opens or closes sign-up with (#3378)', async () => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open' }];\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', setting: 'SIGN_UP' });
+  });
+
+  it.each<[string, string, RegExp]>([
+    ['a setting no envSpec declares', '', /names 'SIGN_UP', which no envSpec/],
+    ['a secret setting', "export const envSpec = [{ key: 'SIGN_UP', description: 'x', secret: true }];\n", /a secret/],
+  ])('sign-up (#3378): refuses %s', async (_label, provision, refusal) => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    if (provision) write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}${provision}`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
   it.each<[string, unknown, string | undefined, RegExp]>([
     ['no role', { record: 'desk/sign-up' }, undefined, /names the role a newcomer is given/],
     ['a role the provision module does not define', { role: 'guest' }, undefined, /gives 'guest', which no role/],

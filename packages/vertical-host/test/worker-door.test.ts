@@ -21,6 +21,8 @@ import { HTTPException } from 'hono/http-exception';
 import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 
 let subject: AuthSubject | null = null;
+/** The routed install's resolved settings, as `instanceAuthFor` answers them. */
+let settings: Record<string, string | undefined> = { SHOP_NAME: 'delivered' };
 
 vi.mock('@substrat-run/vertical-auth', async () => {
   const provider = await vi.importActual<typeof import('@substrat-run/vertical-auth/oidc-rp-provider')>(
@@ -31,7 +33,7 @@ vi.mock('@substrat-run/vertical-auth', async () => {
     IdentityDO: class {},
     instanceAuthFor: async () => ({
       identity: null,
-      settings: { SHOP_NAME: 'delivered' },
+      settings,
       provider: () => ({ resolve: async () => subject, handle: async () => new Response('login') }),
     }),
     mintOwnerClaimLink: vi.fn(),
@@ -816,7 +818,7 @@ describe('open sign-up (#3378)', () => {
   const customer = { entityType: 'customer', entityId: ulid() };
 
   /** A door over a directory that knows nobody and holds no invite, opening sign-up as `shopper`. */
-  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean } = {}) {
+  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean; setting?: boolean } = {}) {
     const calls: string[] = [];
     const stub = { tenantId: node.tenantId, scopeId: node.scopeId, invoke: vi.fn() };
     const directory = {
@@ -842,8 +844,8 @@ describe('open sign-up (#3378)', () => {
       directory: () => directory as never,
       nodeFor: () => node,
       hostFor: () => host as never,
-      envSpec: [],
-      signUp: { role: 'shopper', ...(over.record === false ? {} : { record }) },
+      envSpec: over.setting ? [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open', required: false, secret: false }] : [],
+      signUp: { role: 'shopper', ...(over.record === false ? {} : { record }), ...(over.setting ? { setting: 'SIGN_UP' } : {}) },
     });
     const app = new Hono<{ Bindings: object }>();
     app.get('/', async (c) => {
@@ -899,6 +901,30 @@ describe('open sign-up (#3378)', () => {
   });
 
   it.each([
+    ['closed', 'closed', []],
+    ['mistyped', 'yes please', []],
+    ['open', ' Open ', ['seat shopper as person', 'record', 'shapes', 'bind']],
+    ['unset', undefined, ['seat shopper as person', 'record', 'shapes', 'bind']],
+  ])('signs up on an install whose setting is %s only when it is open or unset', async (_label, value, steps) => {
+    subject = signedIn({ sub: 'nykund' });
+    settings = { SIGN_UP: value };
+    try {
+      const { app, calls } = signingUp({ setting: true });
+      const logs = quiet();
+      expect((await app.request('/')).status).toBe(steps.length ? 200 : 401);
+      for (const l of logs) l.mockRestore();
+      expect(calls).toEqual(steps);
+    } finally {
+      settings = { SHOP_NAME: 'delivered' };
+    }
+  });
+
+  it.each([
+    ['naming an undeclared setting', { envSpec: [], signUp: { role: 'shopper', setting: 'SIGN_UP' } }],
+    [
+      'naming a secret setting',
+      { envSpec: [{ key: 'SIGN_UP', description: 'x', required: false, secret: true }], signUp: { role: 'shopper', setting: 'SIGN_UP' } },
+    ],
     ['with `people`', { people: { master: 'todo', resolveOperation: 'todo/resolve-person', roles: () => [], delegations: [] } }],
     ["giving a service account's role", { services: { roles: ['shopper'], record: 'shop:services' } }],
   ])('refuses to open sign-up %s', (_label, extra) => {

@@ -18,7 +18,8 @@
       "services": "shop:services",
       "signUp": {
         "role": "shopper",
-        "record": "shop/sign-up"
+        "record": "shop/sign-up",
+        "setting": "SIGN_UP"
       }
     },
     "runtimeNeeds": {

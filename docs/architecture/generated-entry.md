@@ -150,7 +150,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
   own can call another app as the signed-in person with `door.peerAs(c, vertical, operation,
   input)`. What that app lets the person do there is its own door's to decide: its declared
   `delegations` for this app on the `peer` channel, capped again by the token's scope.
-- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>" }`, open sign-up (#3378).
+- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open
+  sign-up (#3378).
   Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
   address) and whose issuer verified their address is let in as a newcomer: the door mints a
   principal, seats the role through the person door (so a role holding a key reserved to a system
@@ -160,7 +161,12 @@ platform's version. The generated entry is the vertical's, at the version it pin
   that race, or whose record is held, has the role revoked and is not let in. Sign-up runs last,
   so an invite still decides its own role. The role must be one the provision module defines,
   never the owner's or a service account's, and the record operation one the model declares, with
-  no input. Off unless declared: a tenant cannot open it, and cannot close it on an install yet.
+  no input. Off unless declared: a tenant cannot open it. With `setting`, a key the provision
+  module's `envSpec` declares and not a secret, each install closes or reopens it for itself: the
+  door reads that install's resolved value (delivered from its Settings → Environment, then the
+  binding, then the declared default) on the routed scope, and lets a newcomer in only for `open`
+  or no value. `closed`, or any other value, lets nobody in so, so a mistyped value never opens it.
+  Without `setting`, it is open on every install, as before.
   A dependent (`people`) owns no people, so it opens no sign-up. On a fresh install the owner
   seat's first sign-in window is still open, and the first stranger takes the seat, not a role.
 - `scopes` (optional, `"supervised"`): serve the scopes through the platform's supervisor (#3466,
@@ -184,7 +190,8 @@ that does not match them: an owner role no role defines, a join operation that i
 whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function, a
 `services` record with no `SERVICE_ROLES` or naming a role no role defines, a `signUp` role no role
 defines or that is the owner's or a service account's, a `signUp` record operation that is not
-declared or takes input, `signUp` beside `people`, `people` without a
+declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret,
+`signUp` beside `people`, `people` without a
 `substrat.people` to take the master from, a master `substrat.calls` does not name, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, and `refreshTokens`
 in an app whose `substrat.calls` names nothing to call.
@@ -445,7 +452,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the vertical's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
 | The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo, locally; none hosted | yes, with `people` (master and ttl from `substrat.people`, roles from `rolesFromMaster`, delegations from the modules) and `refreshTokens`, whose routes call with `door.peerAs`. Notes declares `people` and Todo `refreshTokens`, both run with `substrat serve --peer` (#3378) |
-| Open sign-up: any verified sign-in becomes a shopper with a customer record of their own | the shop's node server, until #3670 | yes, with `signUp` (#3378): the role and the record operation, the record's bootstrap shapes given only where nobody holds them |
+| Open sign-up: any verified sign-in becomes a shopper with a customer record of their own | the shop's node server, until #3670 | yes, with `signUp` (#3378): the role and the record operation, the record's bootstrap shapes given only where nobody holds them, and the setting each install closes it with (the shop's `SIGN_UP`) |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not a vertical on this shape |
 
 ## What the generated entry does not do yet
