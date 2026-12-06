@@ -41,7 +41,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
   // says so — the vertical just registered would otherwise stay missing with no word why.
   async function refresh() {
     const settled = await registry.reload();
-    if (settled?.state === 'error') onToast('Failed to refresh verticals', (settled.error as Error).message, 'danger');
+    if (settled?.state === 'error') onToast('Failed to refresh apps', (settled.error as Error).message, 'danger');
   }
   const [q, setQ] = useState('');
   const filtered = useMemo(() => {
@@ -120,7 +120,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
   // A deep link waits for the registry rather than flashing the list it is not a link to.
   if (openSlug && registry.state.state !== 'ok') {
     return registry.state.state === 'loading' ? (
-      <SkeletonRegion label="Loading vertical…">
+      <SkeletonRegion label="Loading app…">
         <Card padding={16}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <Skeleton w={180} h={16} />
@@ -131,7 +131,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
       </SkeletonRegion>
     ) : (
       <Card>
-        <RequestError what="the vertical registry" error={registry.state.error} onRetry={() => void registry.reload()} />
+        <RequestError what="the app registry" error={registry.state.error} onRetry={() => void registry.reload()} />
       </Card>
     );
   }
@@ -157,7 +157,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
       <div style={{ display: 'flex', alignItems: 'flex-start' }}>
         <div style={{ flex: 1 }}>
           <h1 style={{ margin: 0, fontSize: 22, lineHeight: '29px', fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
-            Verticals
+            Apps
           </h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-tertiary)' }}>
             The version registry. A push lands a version <em>pending</em>; admission and channel
@@ -165,7 +165,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
           </p>
         </div>
         <Button icon={<span>+</span>} onClick={() => setShowRegister(true)}>
-          Register vertical
+          Register app
         </Button>
       </div>
 
@@ -186,7 +186,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
 
       <Card padding={0}>
         {registry.state.state === 'error' ? (
-          <RequestError what="the vertical registry" error={registry.state.error} onRetry={() => void registry.reload()} />
+          <RequestError what="the app registry" error={registry.state.error} onRetry={() => void registry.reload()} />
         ) : (
           <Table
             columns={verticalColumns}
@@ -196,10 +196,10 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
             onRowClick={(v) => onOpen(v.slug)}
             emptyText={
               registry.state.state === 'loading'
-                ? 'Loading verticals…'
+                ? 'Loading apps…'
                 : verticals.length === 0
-                  ? 'No verticals registered yet.'
-                  : 'No verticals match this filter.'
+                  ? 'No apps registered yet.'
+                  : 'No apps match this filter.'
             }
           />
         )}
@@ -209,7 +209,7 @@ export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToa
           version needs digests from a build and stays with CI/CLI. */}
       <Dialog
         open={showRegister}
-        title="Register a vertical"
+        title="Register an app"
         description="A slug a scope can be pinned to, and a display name."
         confirmLabel="Register"
         onConfirm={() =>
