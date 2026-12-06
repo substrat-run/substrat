@@ -286,6 +286,12 @@ export const adminAction = z.enum([
   // #2309 — a staff request ran a pass of the platform's rebuild of every script of a driver at the
   // release it runs (after a key list changed). Names the driver and what the pass walked.
   'rebuildStoreDriver',
+  // #2614 (outside-connectors.md §2) — an outside connector's release: its bytes stored under the
+  // digest the control plane took of them, a person's approval of that digest, and its revoke. Each
+  // row names the provider and the digest; the approval and the revoke name the approval's id too.
+  'uploadOutsideConnectorRelease',
+  'approveOutsideConnectorRelease',
+  'revokeOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.

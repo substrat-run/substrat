@@ -83,6 +83,7 @@ export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
 export * from './connector-call-target.js';
+export * from './outside-connector-release.js';
 export * from './connection-health.js';
 export * from './control-plane.js';
 export * from './lake.js';
