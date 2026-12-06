@@ -27,7 +27,7 @@
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import {
   BROKER_RELAY_PATH,
@@ -106,12 +106,24 @@ const relayed = (t: TenantId) =>
 
 const FORBIDDEN = { outcome: 'refused', reason: 'forbidden', message: 'the relay was not signed for this scope' };
 
+/**
+ * Whether the supervisor's `broker_guard` row still stands (#3937): a scope with no environment
+ * confirmed answers a person's erasure empty only while it does.
+ */
+const guarded = (s: ScopeId) =>
+  runInDurableObject(e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)), (_instance, state) =>
+    state.storage.sql.exec(`SELECT 1 FROM _substrat_supervisor WHERE key = 'broker_guard'`).toArray().length > 0,
+  );
+
 describe('the supervisor checks a relayed message’s signed identity (#3466)', () => {
   it('admits exactly its own tenant, app, scope and environment, once, and its broker takes the message', async () => {
     const { t, s } = await pinnedScope();
     const { proof, envelope } = await relayTo(t, s);
+    expect(await guarded(s)).toBe(true);
     expect(await host.relaySignedLocal(s, proof)).toEqual({ outcome: 'accepted', duplicate: false });
     expect(await relayed(t)).toEqual([envelope]);
+    // The broker now holds a message naming this scope's people, so an erasure may no longer answer empty.
+    expect(await guarded(s)).toBe(false);
     // The same proof again is a replay, spent in the supervisor's own store.
     expect(await host.relaySignedLocal(s, proof)).toEqual(FORBIDDEN);
     expect(await relayed(t)).toHaveLength(1);
@@ -145,6 +157,8 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
     expect(tampered.body).not.toBe(proof.body);
     expect(await host.relaySignedLocal(s, tampered)).toEqual(FORBIDDEN);
     expect(await relayed(t)).toEqual([]);
+    // Nothing reached the broker, so the guard stands.
+    expect(await guarded(s)).toBe(true);
   });
 
   it('refuses a relay with no signature, or only a version 1 one, for now, so the sender retries', async () => {

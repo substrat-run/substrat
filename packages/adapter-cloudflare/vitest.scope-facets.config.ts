@@ -40,6 +40,8 @@ writeFileSync(
         { name: 'SCRATCH', class_name: 'ScratchDO' },
         // #3466: a supervised scope with a broker, a sweeper and a control plane to reach.
         { name: 'PLATFORM_SCOPE', class_name: 'PlatformScopeDO' },
+        { name: 'UNCONFIRMED_SCOPE', class_name: 'UnconfirmedScopeDO' },
+        { name: 'STANDALONE_SCOPE', class_name: 'StandaloneScopeDO' },
         { name: 'FACET_BROKER', class_name: 'FacetBrokerDO' },
         { name: 'FACET_SWEEPER', class_name: 'FacetSweeperDO' },
         // #3466: a supervised scope that takes signed relays, and the broker they reach.
@@ -51,6 +53,8 @@ writeFileSync(
       { tag: 'v1', new_sqlite_classes: ['ScopeDO', 'ScratchDO'] },
       { tag: 'v2', new_sqlite_classes: ['PlatformScopeDO', 'FacetBrokerDO', 'FacetSweeperDO'] },
       { tag: 'v3', new_sqlite_classes: ['SignedRelayScopeDO', 'SignedRelayBrokerDO'] },
+      { tag: 'v4', new_sqlite_classes: ['UnconfirmedScopeDO'] },
+      { tag: 'v5', new_sqlite_classes: ['StandaloneScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {
