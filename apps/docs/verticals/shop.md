@@ -92,7 +92,8 @@ Anyone else who signs in with an address their sign-in verified becomes a shoppe
 declares open sign-up (`substrat.entry.signUp`), which gives a newcomer the `shopper` role and a
 customer record of their own, made by `shop/sign-up` and shared with nobody else. Each shop
 closes or reopens it for itself with its `SIGN_UP` setting (Settings → Environment): `open`, the
-default, or `closed`, which lets in only the owner and people invited. The cast's
+default, or `closed`, which stops new sign-ups: shoppers who already signed up, the owner and
+people invited still sign in. The cast's
 newcomer is Ny Kund (`dev|nykund`). For its first quarter hour a fresh scope's owner seat is
 still open, and the first person outside the cast to sign in takes it, as on a new install; Ny
 Kund signs up as a shopper after that.

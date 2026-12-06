@@ -97,15 +97,15 @@ export const SERVICE_ROLES = ['public'] as const;
  * The shop's declared settings (#1206): what an install sets for itself under Settings → Environment.
  *
  * `SIGN_UP` is the switch on its open sign-up (`substrat.entry.signUp.setting`, #3378): `open` lets
- * anyone whose sign-in verified their address in as a shopper, `closed` admits only the owner and
- * people invited. Open by default, as every shop was before the switch existed.
+ * anyone whose sign-in verified their address in as a shopper, `closed` stops new sign-ups (shoppers
+ * who already signed up, the owner and people invited still sign in). Open by default, as every shop was before the switch existed.
  */
 export const envSpec: EnvVarSpec[] = [
   {
     key: 'SIGN_UP',
     label: 'Open sign-up',
     description:
-      "'open' lets anyone whose sign-in verified their email address in as a shopper, with a customer record of their own; 'closed' admits only the owner and people invited.",
+      "'open' lets anyone whose sign-in verified their email address in as a shopper, with a customer record of their own; 'closed' stops new sign-ups, and shoppers who already signed up, the owner and people invited still sign in.",
     placeholder: 'open',
     default: 'open',
     required: false,
