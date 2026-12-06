@@ -3,6 +3,8 @@ import {
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
+  RELAY_IMPORTS_BINDING,
+  relayImportsText,
   SERVED_OUTBOUND_BINDING,
   servedOutboundText,
   STORE_DRIVERS,
@@ -189,6 +191,15 @@ export type FetchVerticalModulesFn = (
 ) => Promise<VerticalBundle['modules']>;
 
 /**
+ * Delete one script from the namespace, with every Durable Object class it defines and their
+ * storage (D-83, #3530). Host-injected like `DeployVerticalFn`. `deleted: false` when the namespace
+ * holds no such script, so a retry after a delete that landed answers the same. The caller is the
+ * guard: this deletes whatever it is named, so it is reached only through
+ * `environmentScriptDeleteRefusal`.
+ */
+export type DeleteVerticalScriptFn = (scriptName: string) => Promise<{ deleted: boolean }>;
+
+/**
  * Download one static file's bytes back from a script already in the namespace — the
  * asset twin of {@link FetchVerticalModulesFn} (#578). The archive script is the bundle
  * store for assets exactly as it is for modules: the push uploaded the bytes to it, and
@@ -314,6 +325,21 @@ export function servedOutboundBindings(
   if (enabled !== true) return [];
   const text = servedOutboundText(manifest);
   return text === undefined ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text }];
+}
+
+/**
+ * The platform binding that tells a deployed version's delivery broker which events it imports and
+ * the receiver policy it declares for each (K-74, the receiver's half; contracts'
+ * `RELAY_IMPORTS_BINDING`), from that version's VALIDATED manifest, so it is fixed per version.
+ * `plain_text`, like `SUBSTRAT_VERSION_ID`, and so not in an in-place upload's `keep_bindings`: every
+ * serve replaces it with the served version's, or drops it. None for a version that imports nothing,
+ * whose imports cannot be read, or whose list does not fit a var (`relayImportsText`): its broker then
+ * takes every relayed event under the platform's policy. Nothing reads it until a broker is given a
+ * relay, which no deployment is yet.
+ */
+export function relayImportsBindings(manifest: object | null | undefined): { type: 'plain_text'; name: string; text: string }[] {
+  const text = relayImportsText(manifest === null || manifest === undefined ? null : JSON.stringify(manifest));
+  return text === undefined ? [] : [{ type: 'plain_text', name: RELAY_IMPORTS_BINDING, text }];
 }
 
 /**
@@ -472,6 +498,12 @@ export function majorServingRefFor(slug: string, major: number): string {
 export function environmentServingRefFor(slug: string, id: string): string {
   if (!/^[0-9a-hjkmnp-tv-z]{26}$/i.test(id)) throw new Error(`not a ulid: ${id}`);
   return `${verticalScriptStem(slug)}_e${id.toLowerCase()}`;
+}
+
+/** Whether `ref` has the shape `environmentServingRefFor` mints for `slug`: an environment's own script. */
+export function isEnvironmentServingRef(slug: string, ref: string): boolean {
+  const prefix = `${verticalScriptStem(slug)}_e`;
+  return ref.startsWith(prefix) && /^[0-9a-hjkmnp-tv-z]{26}$/.test(ref.slice(prefix.length));
 }
 
 /** Serving-script migration tags are `v1`, `v2`, … — bumped only when a version adds

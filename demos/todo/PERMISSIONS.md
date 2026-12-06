@@ -79,7 +79,7 @@ below, and is admitted only while this vertical is admitted here and switched on
 
 | Vertical | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
-| `notes` | `@substrat-run/demo-todo` | `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
+| `notes` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
 
 ## 7. Operations — which key each checks
 
@@ -105,6 +105,7 @@ shapes.
 | `todo/list-members` | `people:manage` | the scope | `@substrat-run/demo-todo` |
 | `todo/list-shares` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/my-lists` | `list:contribute` | each row, by a proof walk: Returns only lists the caller owns or has been shared | `@substrat-run/demo-todo` |
+| `todo/person-profile` | `people:resolve` | the scope | `@substrat-run/demo-todo` |
 | `todo/rename-list` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/resolve-person` | `people:resolve` | the scope | `@substrat-run/demo-todo` |
 | `todo/restore-list` | `list:trash` | one `list`, id from `listId` | `@substrat-run/demo-todo` |

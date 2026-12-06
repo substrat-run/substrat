@@ -51,6 +51,14 @@
  * the subscription `RELAY_SUBSCRIPTION`. The alarm runs its pass after the delivery pass. No
  * deployment is given a relay yet: how a broker's call reaches the router under its own app's
  * identity is the hosted half still to build.
+ *
+ * K-74's receiver's half: with a relay, an event another app's broker relays here is taken into this
+ * store under a subscription per (from app, type) (`importSubscriptionsOf`), under the policy this
+ * app's deployed version declares for that import, read from `SUBSTRAT_BROKER_IMPORTS`, which the
+ * uploader writes per version (contracts' `RELAY_IMPORTS_BINDING`). So its attempts, backoff, order,
+ * pause and dead letter are this store's, and an event no import declares goes under the platform's
+ * policy in one subscription. A facet's env is empty, so a supervised broker reads no declaration; it
+ * runs without a relay today.
  */
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -67,6 +75,7 @@ import {
   BrokerTelemetry,
   type BrokerStateReport,
   RELAY_SUBSCRIPTION,
+  importSubscriptionsOf,
   runDeliveryPass,
   BROKER_COUNT_SHIP_MS,
   BROKER_DELIVERY_EVENT_RETRY_MS,
@@ -77,6 +86,7 @@ import {
   type BrokerErasureTarget,
   type BrokerMessage,
   type BrokerRelayOptions,
+  type BrokerSubscriptionSpec,
   type BrokerTiming,
   type BrokerQueue,
   type DeadLetter,
@@ -92,7 +102,7 @@ import {
 } from '@substrat-run/kernel';
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
 import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
-import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
+import { RELAY_IMPORTS_BINDING, relayEnvelope, relayImportsOf, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import {
   assertBrokerNotSupervised,
   BROKER_SUPERVISOR_OWNED,
@@ -127,7 +137,14 @@ export interface DeliveryBrokerOptions<Env> {
    * through, and the relay subscription's policy. Omitted, it relays nothing, and `acceptRelayed`
    * answers `no-broker`, as a deployment without a broker does. The relay judges deadlines on `now`.
    */
-  relay?: (env: Env) => Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput };
+  relay?: (env: Env) => Omit<BrokerRelayOptions, 'now' | 'store'> & {
+    policy?: DeliveryPolicyInput;
+    /**
+     * K-74's receiver's half: the platform's policy for an import, which a declared policy sits over.
+     * Production passes nothing; a test script shortens its waits.
+     */
+    importPolicy?: DeliveryPolicyInput;
+  };
   /**
    * A5 (#3471): record every message owed under `SHADOW_RECEIVER` (the recorder, which writes one
    * row of ids and times into this object and does nothing else), and answer `deliveryComparison`.
@@ -283,13 +300,20 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
         transaction: <T>(fn: () => T): T => ctx.storage.transactionSync(fn),
       };
       const relayed = options.relay ? options.relay(env) : null;
-      const { policy: relayPolicy, ...relayOptions } = relayed ?? {};
-      this.relay = relayed ? new BrokerRelay(brokerSql, { ...(relayOptions as BrokerRelayOptions), now }) : null;
+      const { policy: relayPolicy, importPolicy, ...relayOptions } = relayed ?? {};
+      // K-74: the imports this deployed version declares, fixed for the version: the option a test
+      // passes, or the uploader's var. Absent or unreadable, every relayed event is undeclared.
+      const imports = relayed
+        ? (relayed.imports ?? relayImportsOf((env as Record<string, unknown> | undefined)?.[RELAY_IMPORTS_BINDING]) ?? [])
+        : [];
+      this.relay = relayed
+        ? new BrokerRelay(brokerSql, { ...(relayOptions as Omit<BrokerRelayOptions, 'store'>), imports, store: () => this.store, now })
+        : null;
       // A5: the recorder writes into this object's own database, beside the store.
       this.windows = new ShadowRecorder(brokerSql);
       this.recorder = options.shadow ? this.windows : null;
       this.witness = options.shadow && options.witness ? options.witness(env) : null;
-      const all: { name: string; receiver: DeliveryReceiver; policy?: DeliveryPolicyInput }[] = [
+      const all: (BrokerSubscriptionSpec & { receiver: DeliveryReceiver })[] = [
         ...subscriptions.map((s) => ({ name: s.name, receiver: s.receiver(env), ...(s.policy ? { policy: s.policy } : {}) })),
         ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(now) }] : []),
         ...(options.live
@@ -299,6 +323,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
           ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver(env), ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
           : []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
+        ...(this.relay ? importSubscriptionsOf(imports, importPolicy).map((spec) => ({ ...spec, receiver: this.relay!.importReceiver() })) : []),
       ];
       this.receivers = Object.fromEntries(all.map((s) => [s.name, s.receiver]));
       if (options.deliveryLake) {
@@ -310,7 +335,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       this.store = new BrokerStore(
         brokerSql,
         {
-          subscriptions: all.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
+          subscriptions: all.map(({ receiver: _receiver, ...spec }) => spec),
           ...(options.timing ? { timing: options.timing } : {}),
           ...(options.random ? { random: options.random } : {}),
           now,

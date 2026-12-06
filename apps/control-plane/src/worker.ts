@@ -184,6 +184,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptDeleter,
   loaderMigrationExtractor,
   createWfpWireSettingsApi,
   createCfObservabilityReader,
@@ -1115,13 +1116,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_REBUILD_SETTLE_MINUTES?: string;
   /**
-   * D-65 (approval RFC §5 step 5): `enforce` refuses a store driver's first rollout until a person
-   * has attested, under the registration this control plane holds, that the deploy registering the
-   * driver has finished (`store-driver rebuild --deploy-finished`). Unset in every environment;
-   * any other value is unset.
-   */
-  STORE_ROLLOUT_ATTESTATION?: string;
-  /**
    * #1705: consumer scopes one cross-vertical pass visits, at most. Unset is the kernel's
    * default (`CROSS_VERTICAL_CONSUMERS_PER_PASS`), and `0` pauses the phase: nothing is read or
    * delivered, watermarks hold, and the producers' outboxes keep the backlog. A garbled value
@@ -1757,7 +1751,6 @@ function storeReleasesFor(env: Env) {
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
-    ...(env.STORE_ROLLOUT_ATTESTATION === 'enforce' ? { deployAttestation: 'enforce' as const } : {}),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
@@ -1857,6 +1850,16 @@ function doNamespacesFor(env: Env): DoNamespaceReader | undefined {
 function fetchVerticalModulesFor(env: Env) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return createWfpModulesFetcher({
+    accountId: env.CF_ACCOUNT_ID,
+    namespace: dispatchNamespaceOf(env),
+    apiToken: env.CF_API_TOKEN,
+  });
+}
+
+/** Deletes a named environment's own script from the namespace (D-83, #3530), past the API's guard. */
+function deleteVerticalScriptFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptDeleter({
     accountId: env.CF_ACCOUNT_ID,
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
@@ -6387,6 +6390,7 @@ export default {
         storeReleases: storeReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
+        deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),

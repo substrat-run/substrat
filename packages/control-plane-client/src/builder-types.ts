@@ -386,7 +386,8 @@ export interface StoreDriverView {
   /**
    * Where the first-rollout attestation gate stands for the driver's next rollout (approval RFC §5
    * step 5), judged as the gate judges it; absent from a control plane that predates it. `enforced`:
-   * whether this control plane refuses on it. `judged` is false when the newest good rollout was
+   * whether this control plane refuses on it, which every control plane does since the gate stopped
+   * being a switch; only an older one answers false. `judged` is false when the newest good rollout was
    * moved under the registration this control plane holds; otherwise `reason` says why, and a judged
    * rollout waits for an `attestation` (`store-driver rebuild --deploy-finished`).
    */

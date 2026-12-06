@@ -518,6 +518,8 @@ import {
   SYSTEM_DOOR_WAIT,
   startJobRun,
   declaredJobsOf,
+  PROCESS_NO_STARTER_NOTE,
+  type ProcessPass,
   type DeclaredJob,
   type JobDeclarations,
   attachmentTextJob,
@@ -1692,6 +1694,8 @@ interface ScopeStubRpc {
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
   /** #2993 part 3: the scope's type, `home` on a class with none declared. */
   scopeTypeHere(): Promise<string>;
+  /** Process v0: why a process run's next step may not run, or null (`processStepRefusal`, in the DO's queue). */
+  processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
   /** RFC wire-signing §4: spend a signed call's nonce here (`claimWireNonceLocal`). */
   claimWireNonce(nonce: string, until: number): Promise<boolean>;
   /** #3466: a relayed message's proof, verified and taken by a scope's supervisor (`relaySignedLocal`). */
@@ -1852,6 +1856,8 @@ interface ScopeStubRpc {
      * peer switch is on. A supervised scope's supervisor verifies it and never hands it on.
      */
     signedPeer?: unknown,
+    /** Process v0: the pass this invoke is a step of, set only by the door for a process run. */
+    processPass?: ProcessPass,
   ): Promise<{
     result: unknown;
     /** #458: platform intents this invoke enqueued — the coordinator's drain-hint feed. */
@@ -4437,6 +4443,25 @@ export class CloudflareScopeHost implements ScopeHost {
     );
   }
 
+  /** Process v0: a run of a job its module declares a process — decided by the declaration, never the row. */
+  private isProcessRun(run: Pick<JobRunRow, 'module_id' | 'job'>): boolean {
+    const declared = this.declaredJobs.get(run.job);
+    return declared?.moduleId === run.module_id && declared.declaration.process !== undefined;
+  }
+
+  /**
+   * Process v0: the starter's door for one process pass — a person's stub, as `getScope` builds it
+   * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
+   * touch the entity the run holds.
+   */
+  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ScopeStub {
+    if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    return this.buildStub(
+      tenantId, scopeId, run.started_by as PrincipalId, undefined, undefined, undefined, undefined, undefined, undefined, null,
+      undefined, undefined, { runId: run.id, owner: run.lease_owner },
+    );
+  }
+
   async runDueJobs(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -4490,7 +4515,14 @@ export class CloudflareScopeHost implements ScopeHost {
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: () => new Date().toISOString(),
-      openScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
+      // Process v0: a process run acts as the person who started it, through their door, re-checked
+      // before every step by the scope (`processStepCheck`).
+      openScope: async (run, pass) =>
+        this.isProcessRun(run)
+          ? this.processDoor(run, tenantId, scopeId)
+          : this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
+      stepRefusal: (run) => (this.isProcessRun(run) ? () => stub.processStepCheck(run.id, tenantId, scopeId) : undefined),
+      openSystemScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       openAttachments: async (run, pass) =>
         this.systemAttachmentsThrough(await doorFor(run, pass), run.module_id as ModuleId, tenantId, scopeId),
       // #1834: only this host's own door refusals defer a pass, recognised by identity.
@@ -8370,6 +8402,8 @@ export class CloudflareScopeHost implements ScopeHost {
      * supervisor to verify (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`). Only `verticalInvokeLocal` sets it.
      */
     signedPeer?: SignedRelayProof,
+    /** Process v0: a process pass's stub for its starter (`processDoor`), never handed on. */
+    processPass?: ProcessPass,
   ): ScopeStub {
     const stub = this.scopeStub(scopeId);
     const systemModuleId = door?.kind === 'system' ? (door.key as ModuleId) : undefined;
@@ -8480,6 +8514,7 @@ export class CloudflareScopeHost implements ScopeHost {
             verifiedEmail,
             delegation,
             signedPeer,
+            processPass,
           );
         // #1834: through the door (a module's, or #2029 a peer's), pinned to the instance its gate
         // read. A missed pin comes back as an answer, which `through` re-gates on.

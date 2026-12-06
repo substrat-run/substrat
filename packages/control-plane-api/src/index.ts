@@ -256,6 +256,7 @@ export {
   upstreamStatusOf,
 } from './deploy.js';
 export type {
+  DeleteVerticalScriptFn,
   DeployVerticalFn,
   FetchVerticalAssetFn,
   FetchVerticalModulesFn,
@@ -281,7 +282,7 @@ export {
   bundleDigestOf,
   type BundleAdmissionOutcome,
 } from './bundle-digest.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher } from './wfp.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,

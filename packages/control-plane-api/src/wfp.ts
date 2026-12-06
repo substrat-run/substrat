@@ -20,6 +20,7 @@ import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
   AssetUpload,
+  DeleteVerticalScriptFn,
   DeployVerticalFn,
   FetchVerticalModulesFn,
   RecoverAssetContentFn,
@@ -803,5 +804,30 @@ export function createWfpModulesFetcher(
         contentType: contentType || 'application/javascript+module',
       },
     ];
+  };
+}
+
+/**
+ * Delete a script from the dispatch namespace (D-83, #3530): `DELETE …/scripts/<name>?force=true`.
+ * `force` because a vertical's script defines its own Durable Object classes, and Cloudflare refuses
+ * to delete a script with a class unless told to delete the class and its storage with it. That is
+ * the point of the call, and why it is only ever reached past `environmentScriptDeleteRefusal`, which
+ * establishes that nothing on the script is still wanted. A 404 is `deleted: false`: a delete that
+ * landed before a crash is retried to the same answer.
+ */
+export function createWfpScriptDeleter(
+  opts: Pick<WfpUploaderOptions, 'accountId' | 'namespace' | 'apiToken'>,
+): DeleteVerticalScriptFn {
+  return async (scriptName) => {
+    const url =
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +
+      `/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(scriptName)}?force=true`;
+    const res = await fetch(url, { method: 'DELETE', headers: { authorization: `Bearer ${opts.apiToken}` } });
+    if (res.status === 404) return { deleted: false };
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`WfP script delete failed (${res.status}) for '${scriptName}': ${clip(body)}`);
+    }
+    return { deleted: true };
   };
 }

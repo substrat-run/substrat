@@ -3,8 +3,9 @@
  * facets and bins modules, bundled by the suite's config into one text module the platform
  * supervisor (`PlatformScopeDO`) loads inert. Its probes are the fixture's, never a vertical's:
  * `reach` reports what the facet holds of the platform, `misuse` is a hostile bundle asking its
- * supervisor for another tenant's or scope's work, and `wakeNow` / `backdate` / `handoffNow` move
- * the scope's own clocks so a test need not wait for them.
+ * supervisor for another tenant's or scope's work, `brokerAt` names a broker environment of its own
+ * choosing, and `wakeNow` / `backdate` / `handoffNow` move the scope's own clocks so a test need not
+ * wait for them.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet, PURGE_ALARM_KEY } from '../../src/scope-do.js';
@@ -73,6 +74,33 @@ export class ScopeFacet extends Base {
       refusal('sweep, another scope', () => handle.sweep(tenantId, other, false)),
       refusal('sweep, another tenant', () => handle.sweep(other, scopeId, false)),
     ]);
+  }
+
+  /**
+   * Read this scope's own marks from the broker of `environment` (null: production's), as a bundle
+   * naming its own environment could: what the supervisor refused, or null when it answered.
+   */
+  async brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    return (await refusal('broker marks', () => handle.broker(environment ?? undefined, 'marks', [tenantId, scopeId]))).error;
+  }
+
+  /**
+   * One broker call on this scope's own work, production's environment named, as the facet's own
+   * handoff makes it: what the supervisor answered, or what it refused. (An erasure is asked through
+   * the scope's own `redactSubject`: this probe is a method the deployment adds, so calling it clears
+   * the supervisor's broker guard.)
+   */
+  async brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    const args = method === 'marks' ? [tenantId, scopeId] : [[{ tenantId, scopeId, id: crypto.randomUUID(), kind: 'event' }], {}];
+    try {
+      return { value: await handle.broker(undefined, method, args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
