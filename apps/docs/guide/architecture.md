@@ -7,7 +7,7 @@ and a request path across **isolated databases** (how it *runs*). Both pictures 
 
 ::: info Target architecture
 This page describes what runs today. The layers stand. What is changing is how apps reach each
-other, how work leaves a scope, and where the platform keeps its own data. The words are changing
+other, how work leaves a scope, and where the platform keeps its own data. The words have changed
 too: the code's *vertical* is an app here, and its *engine* and *connector* are kinds of module
 ([the glossary](/concepts/glossary)).
 [Where the platform is going](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md)
