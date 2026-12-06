@@ -256,7 +256,7 @@ export const SCOPE_RPC_METHODS = [
   'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
   'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'recordScheduleRun', 'jobRunStartOrJoin',
   'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
-  'jobRunMiss', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
+  'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
   'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests',

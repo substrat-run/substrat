@@ -781,6 +781,13 @@ module the surface push reads leaves out, #2430. Tests are out of scope; a file 
 pass it says why with `host-permissions-allow: <reason>`),
 `lint:like-pattern` (`tools/like-pattern-length.mjs`: a `LIKE`/`GLOB` pattern written into
 source is at most 50 bytes, the limit a Durable Object enforces and node does not, #1655),
+`lint:cold-app-build` (`tools/cold-app-build.mts`, CI's `cold-app-build` corner job: every workspace
+vertical declaring `runtimeNeeds.build`, built as the platform builder builds it — its dependency build
+(`apps/builder/src/workspace-build.ts`, imported, so the two cannot part), then the declared build in its
+directory — from a cold tree, one vertical at a time. Every other job builds the whole workspace first, so
+an app reading a package's `dist` the builder never built passed them all and failed only when pushed
+(demos/todo's app and `@substrat-run/elements`). Refuses a tree that already holds a built `dist`: run it
+locally in a fresh worktree after `pnpm install --frozen-lockfile`),
 `lint:worker-node-imports` (`tools/worker-node-imports.mjs`: a worker deployed without
 `nodejs_compat` — the dashboard, the router, the scaffold — statically or dynamically imports no node builtin
 its flags do not give it, and `nodejs_als` gives `node:async_hooks` alone. workerd refuses to start such a bundle, and no node suite can see it; a shared

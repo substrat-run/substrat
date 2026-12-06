@@ -94,8 +94,17 @@ export function receiversFor(mode: string | null | undefined, kind: BrokerMessag
   if (mode === 'live') return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER];
   // A6: as live, and an event is also owed the lake.
   if (mode === LIVE_LAKE_MODE) return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER, LAKE_RECEIVER];
+  // K-74's receiver's half: an event another app's broker relayed is owed its one import subscription.
+  if (mode?.startsWith(RELAYED_MODE_PREFIX)) return [mode.slice(RELAYED_MODE_PREFIX.length)];
   return undefined;
 }
+
+/**
+ * K-74's receiver's half: the mode a broker stores with an event another app's broker relayed here,
+ * followed by the one subscription it is owed (`BrokerStore.acceptRelayed`). No scope hands off under
+ * it, so no handoff can reach an import subscription, and a relayed event reaches no other receiver.
+ */
+export const RELAYED_MODE_PREFIX = 'relayed:';
 
 /**
  * The mode a broker stores with a message, from what its handoff said: `live` with `lake` is

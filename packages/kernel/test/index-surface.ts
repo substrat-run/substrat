@@ -179,6 +179,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-65 (#3539 part 2): a listed app's release into an earlier major, refused.
   'EARLIER_MAJOR_RELEASE_REASON',
   'EMITTED_REPORT_CAP',
+  // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
+  'ENTITY_HELD',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
@@ -199,6 +201,8 @@ export const INDEX_VALUE_EXPORTS = [
   'IMPORT_CURSOR_ADVANCE_SQL',
   'IMPORT_CURSOR_OF_SQL',
   'IMPORT_RECORD_SQL',
+  // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
+  'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
@@ -288,6 +292,10 @@ export const INDEX_VALUE_EXPORTS = [
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
+  'PROCESS_HOLD_EXPIRED_NOTE',
+  'PROCESS_HOLD_MAX_MS',
+  'PROCESS_NO_STARTER_NOTE',
+  'PROCESS_STARTER_REFUSED_NOTE',
   'PROVISIONED_VERSIONS_SQL',
   'PROVISION_RECONCILE_BATCH',
   // #3540: a scope's purge alarm never re-arms sooner than this after a run without progress; the Durable Object reads it.
@@ -760,6 +768,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
   'holdStoreDriverIn',
+  'holdingRunOf',
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
   // #3625 (K-64): the home scope of (tenant, app, environment), one rule both adapters' directories run.
@@ -773,6 +782,9 @@ export const INDEX_VALUE_EXPORTS = [
   'impersonationRowValues',
   'impersonationStampOf',
   'importCursorSourceOf',
+  // K-74's receiver's half: a declared import's subscription, and the set an adapter registers.
+  'importSubscription',
+  'importSubscriptionsOf',
   'inUnitMovesToAudit',
   'inUnitRoleRefusal',
   'indexVersionScopeStores',
@@ -1002,6 +1014,8 @@ export const INDEX_VALUE_EXPORTS = [
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
+  'processPassHolds',
+  'processStepRefusal',
   'projectDirectoryLakeRow',
   'projectLakeColumn',
   'promoteRaceRefusal',
@@ -1124,6 +1138,7 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseCondemnedInDump',
   'refuseDelivery',
   'refuseEntitlement',
+  'refuseHeldEntity',
   'refuseTrashedTarget',
   'refuseUnlicensedOrphanSweep',
   'registerMembershipExecutor',
@@ -1136,6 +1151,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
+  // K-74's receiver's half: the id a relayed event is kept under in the receiving store.
+  'relayedMessageId',
   'releaseArtifactsOf',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',

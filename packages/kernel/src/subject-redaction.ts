@@ -443,6 +443,14 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   // what stop the tombstoned memo being replayed.
   for (const id of runs) if (!hits.has(id)) hits.set(id, { payload: false, cursor: false });
 
+  // Process v0: a process the person started names them as its starter, and would go on acting as
+  // them. The name goes, and a live one ends `failed` here, which ends its hold with it.
+  const started = sql('SELECT id FROM _substrat_job_runs WHERE started_by = ?', [subjectId]) as { id: string }[];
+  for (const r of started) {
+    sql(PROCESS_STARTER_REDACTION_SQL, [CANCELLED_JOB_NOTE, at, at, r.id]);
+    runs.add(r.id);
+  }
+
   for (const [id, hit] of hits) {
     sql(JOB_RUN_REDACTION_SQL, [
       hit.payload ? 1 : 0,
@@ -459,6 +467,21 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   }
   return runs.size;
 }
+
+/**
+ * Process v0: one run the erased person started — the starter and the hold cleared, a running run
+ * failed with the cancellation note. `CASE` reads the status as it was, as below.
+ *
+ * Params: cancelled-note, at (ended_at), at (updated_at), id.
+ */
+const PROCESS_STARTER_REDACTION_SQL = `UPDATE _substrat_job_runs
+     SET started_by = NULL, hold_entity_type = NULL, hold_entity_id = NULL, hold_until = NULL,
+         last_error = CASE WHEN status = 'running' THEN ? ELSE last_error END,
+         next_attempt_at = CASE WHEN status = 'running' THEN NULL ELSE next_attempt_at END,
+         ended_at = CASE WHEN status = 'running' THEN COALESCE(ended_at, ?) ELSE ended_at END,
+         updated_at = ?,
+         status = CASE WHEN status = 'running' THEN 'failed' ELSE status END
+   WHERE id = ?`;
 
 /** Recognise a previous complete payload tombstone without relying on its timestamp. */
 function isRedactedPayloadText(text: string, subjectId: string): boolean {

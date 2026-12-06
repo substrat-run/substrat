@@ -1001,6 +1001,10 @@ import {
   createJobVerbs,
   declaredJobsOf,
   jobRunEndedOutbox,
+  PROCESS_NO_STARTER_NOTE,
+  processStepRefusal,
+  refuseHeldEntity,
+  type ProcessPass,
   type DeclaredJob,
   type JobDeclarations,
   type JobDriveReport,
@@ -7849,6 +7853,8 @@ export class SqliteScopeHost implements ScopeHost {
     verifiedEmail: string | null = null,
     /** #3161: the same, for a person acting through another app. Already parsed by `getScope`. */
     delegation?: ScopeDelegation,
+    /** Process v0: a process pass's stub for its starter (`processDoor`), never handed on. */
+    processPass?: ProcessPass,
   ): ScopeStub {
     const operations = this.operations;
     const ceiling = delegationCeilingOf(delegation);
@@ -8061,7 +8067,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checks: CheckTally = { calls: 0 };
           const ctx = this.operationContext(
             rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, ceiling,
-            delegation,
+            delegation, processPass,
           );
           const clonedInput = structuredClone(input);
           // #893: parse, don't trust — at the scope door, from the operation's own
@@ -8651,6 +8657,41 @@ export class SqliteScopeHost implements ScopeHost {
     return rt.actor.enqueue(() => this.dispatchExecutors(rt, null));
   }
 
+  /** Process v0: a run of a job its module declares a process — decided by the declaration, never the row. */
+  private isProcessRun(run: Pick<JobRunRow, 'module_id' | 'job'>): boolean {
+    const declared = this.declaredJobs.get(run.job);
+    return declared?.moduleId === run.module_id && declared.declaration.process !== undefined;
+  }
+
+  /**
+   * Process v0: the starter's door for one process pass — the person's own door (`personDoor`, so
+   * every lifecycle gate a request meets), marked with the pass so its writes may touch the entity
+   * the run holds. A run with no starter has no door; its step refusal fails it before any invoke.
+   */
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeStub> {
+    if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    const row = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
+    // The person door's gates, then the same stub it builds, with the pass on it.
+    const starter = run.started_by as PrincipalId;
+    await this.personDoor(starter, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
+    const rt = this.runtime(tenantId, scopeId);
+    return this.buildStub(tenantId, scopeId, rt, asPrincipal(starter), undefined, undefined, false, null, undefined, {
+      runId: run.id,
+      owner: run.lease_owner,
+    });
+  }
+
+  /** Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's expiry. */
+  private processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
+    const startKey = this.declaredJobs.get(run.job)?.declaration.start.permission;
+    return processStepRefusal(run, this.clock(), async (principal) =>
+      startKey !== undefined &&
+      (await rt.actor.enqueue(() =>
+        this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId }),
+      )).allowed,
+    );
+  }
+
   registerJob(
     moduleId: ModuleId,
     name: string,
@@ -8977,7 +9018,11 @@ export class SqliteScopeHost implements ScopeHost {
       // D-85: a declared job's run with no handler here fails on its record instead of waiting forever.
       declared: (run) => this.declaredJobs.get(run.job)?.moduleId === run.module_id,
       now: this.clock,
-      openScope: (run) => this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
+      // Process v0: a process run acts as the person who started it, through their door, re-checked.
+      openScope: (run) =>
+        this.isProcessRun(run) ? this.processDoor(run, tenantId, scopeId) : this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
+      stepRefusal: (run) => (this.isProcessRun(run) ? () => this.processStepRefusalOf(rt, run) : undefined),
+      openSystemScope: (run) => this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
       // #3443: the run's module's files, through the same gate `getSystemAttachments` opens.
       openAttachments: (run) => this.getSystemAttachments(run.module_id as ModuleId, tenantId, scopeId),
       maxPasses: options?.maxPasses,
@@ -11888,7 +11933,7 @@ export class SqliteScopeHost implements ScopeHost {
             existing.ownerTenant === parsed.ownerTenant
           ) {
             // The env-spec is not identity — it evolves with the manifest, so refresh it
-            // on an otherwise-identical re-registration (ensureCatalog runs each boot) so
+            // on an otherwise-identical re-registration (a builtin seed re-registers) so
             // a declared config change propagates without a conflict.
             this.directory
               .prepare('UPDATE verticals SET env_spec = ?, install_spec = ? WHERE slug = ?')
@@ -16620,6 +16665,11 @@ export class SqliteScopeHost implements ScopeHost {
      * one, so a consumer's, a schedule's or an import's context never carries it.
      */
     delegation?: ScopeDelegation,
+    /**
+     * Process v0: the pass this invoke is a step of (`process.ts`), which alone may write the entity
+     * its run holds. Only a process pass's stub passes one, and the scope verifies its lease.
+     */
+    processPass?: ProcessPass,
   ): OperationContext {
     // For a connection, system, capability or peer-vertical subject this carries THAT id so
     // the type holds — it is not a person, and the event actor below says what it is instead.
@@ -16792,6 +16842,9 @@ export class SqliteScopeHost implements ScopeHost {
       else assertKernelAuthoredType(input.type); // a new kernel event must join the reserved set
       // #1672: the COMPLETE parsed event — entity id, type and subject as well as payload.
       assertNoSecret('ctx.emit', input, minted);
+      // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
+      // that process's own step.
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -17133,11 +17186,13 @@ export class SqliteScopeHost implements ScopeHost {
         jobs: this.scopeTypePlan.declared
           ? new Map([...this.declaredJobs].filter(([, j]) => this.runsOn(rt.scopeId, j.moduleId)))
           : this.declaredJobs,
-        check: (permission) => runCheck(permission),
+        check: (permission, entity) => runCheck(permission, entity),
+        targetOf: (operation) => this.operationTarget.get(operation),
         now: at,
         mintId: ulid,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
+        ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
         minted,
       }),
       attachments: createAttachmentVerbs({
@@ -17715,6 +17770,12 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'admission_misses', 'admission_misses INTEGER');
     // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
     this.ensureColumn(db, '_substrat_job_runs', 'definition_version', 'definition_version INTEGER');
+    // Track C process v0: the starter and the hold, on a scope DB built before them. NULL = not a
+    // process and no hold, the honest reading of every run already there.
+    this.ensureColumn(db, '_substrat_job_runs', 'started_by', 'started_by TEXT');
+    this.ensureColumn(db, '_substrat_job_runs', 'hold_entity_type', 'hold_entity_type TEXT');
+    this.ensureColumn(db, '_substrat_job_runs', 'hold_entity_id', 'hold_entity_id TEXT');
+    this.ensureColumn(db, '_substrat_job_runs', 'hold_until', 'hold_until TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');

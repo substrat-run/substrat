@@ -621,6 +621,13 @@ const bound = operationsFor(todoOperations)({
     const access = ctx.sql.query<{ id: string }>('SELECT id FROM todo_plugin_access WHERE id = ?', [member.id])[0];
     return { person: { id: member.id, status: 'active' as const, roles: access ? ['member'] : [] } };
   },
+
+  /** The person contract's profile question: the name a member joined with, or nobody by that id. */
+  'todo/person-profile': async (ctx, input) => {
+    assertAllowed(await ctx.check(TODO_PERM.peopleResolve));
+    const member = ctx.sql.query<{ display_name: string }>('SELECT display_name FROM todo_owners WHERE id = ?', [input.id])[0];
+    return { profile: member ? { name: member.display_name } : null };
+  },
 });
 
 export const todoModule: ModuleRegistration = {

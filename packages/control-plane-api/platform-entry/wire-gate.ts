@@ -29,6 +29,9 @@
  * `dual` beside a valid legacy credential as well as alone, and the host reads them from there
  * (`wireVerifiedCallerOf`). A version 1 envelope, the legacy credential alone, a refused envelope and
  * `legacy-only` record nothing, so a check that needs the caller or the actor refuses those calls.
+ * With `SUBSTRAT_WIRE_ENVELOPE_MIN` set to `2`, a validly signed version 1 envelope is refused as
+ * `version`: in `dual` a valid legacy credential beside it still serves the request, as every refusal
+ * there does, and in `signed-only` it is answered with the one refusal.
  */
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
@@ -38,10 +41,12 @@ import {
   verifyWireEnvelope,
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
+  WIRE_ENVELOPE_MIN_VAR,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
   wireEndpoint,
+  wireEnvelopeMinOf,
   wireReplayOf,
   wireRequestBinding,
   wireStateOf,
@@ -330,6 +335,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // only once the verifier has held the signed bytes to the decoded ones.
     const store =
       pinned !== undefined && reach ? claimedThrough(() => reach(env, pinned, claimed?.tenantId ?? null), timeoutMs) : undefined;
+    // Version 1 refused only when the deployment's setting says so (K-66); absent, both are admitted.
+    const minVersion = wireEnvelopeMinOf(e[WIRE_ENVELOPE_MIN_VAR]);
     const expected: WireExpectation = call
       ? {
           iss: issuer,
@@ -340,8 +347,9 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
           body: readBody,
           replay: store ?? 'none',
           scopeId: store ? pinned : undefined,
+          minVersion,
         }
-      : { iss: 'router', kind: 'route', aud, method, target };
+      : { iss: 'router', kind: 'route', aud, method, target, minVersion };
 
     let reason: WireRefusalReason | null = null;
     /** The seam answered, at the claim, that this version has no store. */

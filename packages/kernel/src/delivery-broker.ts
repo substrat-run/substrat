@@ -66,7 +66,7 @@ import {
   type FailureClass,
 } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
-import { receiversFor, storedHandoffMode, type HandOffOptions } from './broker-shadow.js';
+import { RELAYED_MODE_PREFIX, receiversFor, storedHandoffMode, type HandOffOptions } from './broker-shadow.js';
 
 /** What a scope hands off: an event it emitted, or a platform intent it raised. */
 export type BrokerMessageKind = 'event' | 'intent';
@@ -368,6 +368,19 @@ export interface BrokerSubscriptionSpec {
    * another tenant's key. Unset: per key, as before. Only the pure host's relay edges set it.
    */
   tenantLanes?: boolean;
+  /**
+   * K-74's receiver's half: owed only a message whose stored mode names it (`acceptRelayed`, an event
+   * another app's broker relayed here), never a scope's handoff and never a reopen's backfill of one.
+   * An import subscription (`importSubscriptionsOf` in `broker-relay.ts`) sets it.
+   */
+  explicit?: boolean;
+  /**
+   * K-74's receiver's half: a name prefix. When the store opens, every open delivery (pending or dead)
+   * under a receiver with this prefix that the store no longer has is moved to this subscription,
+   * under its policy: the deliveries of an import the running version dropped. Without it, such a row
+   * would never be due and never pruned. The undeclared-import subscription sets it.
+   */
+  adopts?: string;
 }
 
 export interface BrokerStoreOptions {
@@ -622,6 +635,8 @@ export class BrokerStore {
   private readonly eventTypes: ReadonlyMap<string, ReadonlySet<string>>;
   /** K-74: the subscriptions whose ordered lanes are per (tenant, key) (`tenantLanes`). */
   private readonly tenantLanes: ReadonlySet<string>;
+  /** K-74: the subscriptions owed only a message whose stored mode names them (`explicit`). */
+  private readonly explicit: ReadonlySet<string>;
   /**
    * K-74: the (receiver, tenant) groups whose eligibility is unknown (`holdEligibility`), each with
    * the one time it is asked again. In memory: only the pure host's broker fills it, and that broker
@@ -643,12 +658,15 @@ export class BrokerStore {
     this.policies = new Map(opts.subscriptions.map((s) => [s.name, resolvePolicy(s.policy)]));
     this.eventTypes = new Map(opts.subscriptions.flatMap((s) => (s.eventTypes ? [[s.name, new Set(s.eventTypes)] as const] : [])));
     this.tenantLanes = new Set(opts.subscriptions.filter((s) => s.tenantLanes === true).map((s) => s.name));
+    this.explicit = new Set(opts.subscriptions.filter((s) => s.explicit === true).map((s) => s.name));
     if (this.policies.size !== opts.subscriptions.length) throw new Error('BrokerStore: two subscriptions share a name');
     this.receivers = JSON.stringify([...this.policies.keys()]);
     this.timing = { ...BROKER_TIMING, ...opts.timing };
     this.random = opts.random ?? Math.random;
     this.events = opts.deliveryEvents === true;
     migrateBrokerStore(sql);
+    const adopting = opts.subscriptions.filter((s) => s.adopts !== undefined && s.adopts !== '');
+    if (adopting.length) sql.transaction(() => adopting.forEach((s) => this.adopt(s.name, s.adopts!)));
     // A store opened with receivers over rows held while it had none: those still inside their bound
     // become due, from when they arrived, at every receiver it has now. One past it is dropped first,
     // as the prune would have, so it is never sent (its marks stay).
@@ -688,11 +706,12 @@ export class BrokerStore {
     at: number,
     only?: readonly string[],
   ): void {
-    for (const [receiver, policy] of this.policies) {
+    for (const receiver of this.policies.keys()) {
       if (only && !only.includes(receiver)) continue;
+      if (this.explicit.has(receiver) && !only) continue;
       const types = this.eventTypes.get(receiver);
       if (types && (kind !== 'event' || !types.has(type))) continue;
-      const lane = !policy.ordered || key === null ? null : this.tenantLanes.has(receiver) ? JSON.stringify([tenantId, key]) : key;
+      const lane = this.laneOf(receiver, key, tenantId);
       this.sql.run(
         `INSERT OR IGNORE INTO broker_deliveries (message_id, receiver, lane, state, next_at) VALUES (?, ?, ?, 'pending', ?)`,
         id,
@@ -701,6 +720,58 @@ export class BrokerStore {
         at,
       );
     }
+  }
+
+  /** The lane a delivery to `receiver` takes: per key where its policy asks for order, per (tenant, key) with `tenantLanes`. */
+  private laneOf(receiver: string, key: string | null, tenantId: string): string | null {
+    const policy = this.policies.get(receiver);
+    if (!policy?.ordered || key === null) return null;
+    return this.tenantLanes.has(receiver) ? JSON.stringify([tenantId, key]) : key;
+  }
+
+  /**
+   * K-74's receiver's half: take custody of an event another app's broker relayed here, owed only to
+   * `receiver`, an `explicit` subscription of this store (its import subscription for the event's
+   * (from app, type)). Stored under the relayed mode, so a reopen's backfill owes it that one
+   * subscription again and nothing else. No mark is moved and no receipt counted: a scope's marks and
+   * counts are what that scope handed off, and this is not. Idempotent by id. Runs inside the
+   * caller's transaction (the relay's `accept`), so the receipt and the custody are one write.
+   */
+  acceptRelayed(m: BrokerMessage, receiver: string, now: number): void {
+    if (!this.explicit.has(receiver)) throw new Error(`BrokerStore: '${receiver}' is not a subscription a relayed event can be owed`);
+    if (this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0) return;
+    this.sql.run(
+      `INSERT INTO broker_messages
+         (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id,
+          expires_at, repeat_safe)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)`,
+      m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, `${RELAYED_MODE_PREFIX}${receiver}`,
+    );
+    this.owe(m.id, m.kind, m.type, m.key ?? null, m.tenantId, now, [receiver]);
+  }
+
+  /**
+   * The rule for an import the running version dropped (K-74's receiver's half): each open delivery
+   * under a `prefix` receiver this store does not have moves to `to`, keeping its attempts and its
+   * state (a dead letter stays one, and can be resent there), its lane recomputed under `to`'s policy.
+   * Its message's stored mode follows, and the old receiver's pause is forgotten.
+   */
+  private adopt(to: string, prefix: string): void {
+    const rows = this.sql.all<{ message_id: string; receiver: string; ordering_key: string | null; tenant_id: string }>(
+      `SELECT d.message_id, d.receiver, m.ordering_key, m.tenant_id FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+        WHERE d.state IN ${OPEN} AND substr(d.receiver, 1, ?) = ? AND d.receiver NOT IN (SELECT value FROM json_each(?))`,
+      prefix.length,
+      prefix,
+      this.receivers,
+    );
+    for (const r of rows) {
+      this.sql.run(
+        'UPDATE broker_deliveries SET receiver = ?, lane = ? WHERE message_id = ? AND receiver = ?',
+        to, this.laneOf(to, r.ordering_key, r.tenant_id), r.message_id, r.receiver,
+      );
+      this.sql.run('UPDATE broker_messages SET handoff_mode = ? WHERE id = ?', `${RELAYED_MODE_PREFIX}${to}`, r.message_id);
+    }
+    for (const gone of new Set(rows.map((r) => r.receiver))) this.sql.run('DELETE FROM broker_receivers WHERE receiver = ?', gone);
   }
 
   /**

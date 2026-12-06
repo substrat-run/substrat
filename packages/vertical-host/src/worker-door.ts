@@ -91,6 +91,7 @@ import {
   type EntityRef,
   type EnvVarSpec,
   type PermissionKey,
+  type PersonProfileInput,
   type PrincipalBecomeCapabilityInput,
   type PrincipalId,
   type ScopeId,
@@ -408,6 +409,13 @@ export interface DoorPeople {
   master: string;
   /** The master's resolve operation (`identity.person@1`), e.g. `todo/resolve-person`. */
   resolveOperation: string;
+  /**
+   * The master's profile operation (`identity.person@1`'s second question, K-63), e.g.
+   * `todo/person-profile`. Named, the door asks it about each person it lets in, whenever their
+   * answer is renewed, and keeps the name in the tenant's identity directory: the platform's profile
+   * copy, which an erasure at the master removes. A master that does not answer it shuts nobody out.
+   */
+  profileOperation?: string;
   /** The master's role keys mapped onto this vertical's own. A key it does not name maps to nothing. */
   roles(masterRoles: readonly string[]): readonly string[];
   /**
@@ -657,6 +665,20 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const host = deps.hostFor(env);
     return {
       resolve: (login) => peerClient(master.master).invoke(master.resolveOperation, login),
+      ...(master.profileOperation === undefined
+        ? {}
+        : {
+            profile: (person: PersonProfileInput) => peerClient(master.master).invoke(master.profileOperation!, person),
+            onProfileUnavailable: (error: unknown) =>
+              console.warn(
+                JSON.stringify({
+                  host: 'door-people-profile-unavailable',
+                  ...node,
+                  master: master.master,
+                  code: errorCodeOf(error) ?? (error instanceof Error ? error.name : typeof error),
+                }),
+              ),
+          }),
       store: identityPeopleStore(directory),
       roles: master.roles,
       bind: (sub, principal) => directory.bindPersona(node.scopeId, sub, principal),
