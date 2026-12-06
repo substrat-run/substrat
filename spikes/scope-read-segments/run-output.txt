@@ -1,0 +1,225 @@
+{
+  "whole-read-blocks-writers": {
+    "pass": true,
+    "writeFinishedWhileHeld": false,
+    "read": {
+      "status": 200,
+      "body": {
+        "x": 0,
+        "y": 0,
+        "remote": "R(for-0)"
+      }
+    }
+  },
+  "segmented-read-lets-writers-through": {
+    "pass": true,
+    "writeFinishedWhileHeld": true,
+    "read": {
+      "status": 200,
+      "body": {
+        "x": 1,
+        "y": 1,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-1)"
+      }
+    },
+    "stateWhileHeld": {
+      "x": 2,
+      "y": 2,
+      "n": 0,
+      "a": 0,
+      "b": 0
+    }
+  },
+  "k6-holds-with-reads-waiting": {
+    "pass": true,
+    "writesFinishedWhileHeld": true,
+    "state": {
+      "x": 0,
+      "y": 0,
+      "n": 10,
+      "a": 10,
+      "b": 10
+    },
+    "readsStillHeldWhenWritesDone": 5,
+    "reads": [
+      {
+        "x": 0,
+        "y": 0,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-0)"
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-0)"
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-0)"
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-0)"
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-0)"
+      }
+    ]
+  },
+  "revision-is-total-changes": {
+    "pass": true,
+    "facts": {
+      "pureRead": {
+        "before": 6,
+        "after": 6,
+        "moved": false
+      },
+      "sqlWrite": {
+        "before": 6,
+        "after": 7,
+        "moved": true
+      },
+      "kvPut": {
+        "before": 7,
+        "after": 8,
+        "moved": true
+      },
+      "rolledBackWrite": {
+        "before": 8,
+        "after": 9,
+        "moved": true
+      }
+    }
+  },
+  "lol-rerun-on-moved-revision": {
+    "pass": true,
+    "writeFinishedWhileHeld": true,
+    "read": {
+      "status": 200,
+      "body": {
+        "x": 2,
+        "y": 2,
+        "remote": "R(for-2)",
+        "path": "segments",
+        "attempts": 2
+      }
+    },
+    "remoteCalls": 2
+  },
+  "lol-without-revision-tears": {
+    "pass": true,
+    "read": {
+      "status": 200,
+      "body": {
+        "x": 1,
+        "y": 2,
+        "remote": "R(for-1)",
+        "path": "segments",
+        "attempts": 1
+      }
+    }
+  },
+  "lol-fallback-cache-miss-is-409": {
+    "pass": true,
+    "read": {
+      "status": 409,
+      "code": "retry: the remote answer the rerun needs is not cached"
+    },
+    "remoteCalls": 4
+  },
+  "lol-cached-rerun-runs-back-to-back": {
+    "pass": true,
+    "read": {
+      "status": 200,
+      "body": {
+        "x": 1,
+        "y": 100,
+        "remote": "R(for-1)",
+        "path": "segments",
+        "attempts": 2
+      }
+    },
+    "remoteCalls": 1
+  },
+  "lol-fallback-cache-hit-is-one-slot": {
+    "pass": true,
+    "read": {
+      "status": 200,
+      "body": {
+        "x": 1,
+        "y": 117,
+        "remote": "R(for-1)",
+        "path": "one-slot",
+        "attempts": 5
+      }
+    },
+    "remoteCalls": 1
+  },
+  "revoke-during-wait": {
+    "pass": true,
+    "localThenOutward": {
+      "status": 200,
+      "body": {
+        "x": 0,
+        "y": 0,
+        "a": 0,
+        "b": 0,
+        "remote": "R(for-0)"
+      }
+    },
+    "localOutwardLocal": {
+      "status": 403,
+      "code": "forbidden"
+    }
+  },
+  "read-cycle-across-scopes": {
+    "pass": true,
+    "whole": {
+      "answered": false
+    },
+    "segments": {
+      "answered": true,
+      "value": {
+        "scope": "cycle-segments-a-1796590958633",
+        "x": 0,
+        "peer": {
+          "scope": "cycle-segments-b-1796590958633",
+          "x": 0,
+          "peer": {
+            "scope": "cycle-segments-a-1796590958633",
+            "x": 0
+          }
+        }
+      }
+    }
+  },
+  "writers-time-illustration": {
+    "pass": true,
+    "illustration": {
+      "readWhole": {
+        "writesMs": 1269,
+        "allMs": 1269
+      },
+      "readLocalThenOutward": {
+        "writesMs": 55,
+        "allMs": 305
+      }
+    }
+  }
+}
+all 12 checks passed
