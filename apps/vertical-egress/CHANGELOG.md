@@ -1,5 +1,32 @@
 # @substrat-run/vertical-egress
 
+## 0.2.101
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.2.100
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.2.99
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/contracts@0.235.0
+
 ## 0.2.98
 
 ### Patch Changes

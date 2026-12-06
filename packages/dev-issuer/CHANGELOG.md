@@ -1,5 +1,36 @@
 # @substrat-run/dev-issuer
 
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.11.0
+
+### Minor Changes
+
+- e15f2ae: The MCP surface says more about how its tools are used. `mountOperations`' `mcp.instructions` (and `mcp.code.instructions`) answers the handshake with the server's instructions, text or a per-request function, omitted when absent. An operation's `mcp: { destructive, idempotent }` hints what a write does that its method cannot say, so a `POST` that archives is marked destructive and the client decides whether to confirm it; `defineOperations` refuses one on a `GET` and `destructive: false` on a `DELETE`. A derived operation route now reads a field declared as an array from a repeated query parameter, as `mountRoutes` does (`?keys=a&keys=b` is `['a', 'b']`). The dev issuer registers clients dynamically (RFC 7591), serves RFC 8414 metadata and mints an access token for the `resource` a client names (RFC 8707), so an MCP client signs in to a vertical's local `/api/mcp` with the picker.
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.10.16
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/contracts@0.235.0
+
 ## 0.10.15
 
 ### Patch Changes

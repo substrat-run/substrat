@@ -225,7 +225,14 @@ function windowSteps(input, facts) {
   const hostOf = (app) => facts.installs[app]?.hostnames?.[0] ?? `<${bareOf(app)} hostname>`;
   return [
     { who: 'owner', id: 'switch', says: `on the ${input.env} router (${w.router}): \`cd apps/router && wrangler secret put PEER_READ_MODEL${w.envFlag}\`, value \`compare\` (the directory still serves every call)` },
-    { who: 'owner', id: 'collect', says: `\`wrangler tail ${w.router} --format json --search peer-read-model > peer.ndjson\` for the window` },
+    {
+      who: 'owner',
+      id: 'collect',
+      says:
+        `\`wrangler tail ${w.router} --format json > peer.ndjson\` for the window, unfiltered: the peer lines are logged ` +
+        `inside the router's PeerCalls RPC events, which \`--search\` does not match, so a filtered tail captures nothing. ` +
+        `The judge picks the lines out of everything else the tail holds`,
+    },
     {
       who: 'owner',
       id: 'drive',

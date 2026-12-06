@@ -1,4 +1,5 @@
-import { matchesOutboundHost } from './outbound-host.js';
+// The zod-free module, so `@substrat-run/contracts/egress-gate` imports nothing else (#3476 M3).
+import { matchesOutboundHost } from './outbound-match.js';
 
 /**
  * The gate's decision (broker RFC §8.1, Track D, #3476): whether one outward call from an app may

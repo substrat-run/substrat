@@ -126,10 +126,21 @@ describe('runConnectorCall', () => {
     const thrower = (e: Error) => def({ sweep: async (ctx) => { await ctx.state.put('cursor', 9); throw e; } });
     const refused = await harness(thrower(new ConnectorRefusal('gone'))).run(sweepReq());
     const failed = await harness(thrower(new Error('x'.repeat(900)))).run(sweepReq());
-    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [] });
+    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown' });
     expect(failed).toMatchObject({ ok: false, refused: false });
     expect(failed).not.toHaveProperty('state');
     expect((failed as { error: string }).error).toHaveLength(600);
+  });
+
+  // #3377: what the platform reads off a throw rides in the answer, so a routed event can settle by
+  // its status (the platform takes the vertical's word for nothing more).
+  it.each([
+    ["a provider's status", Object.assign(new Error('box answered 409'), { status: 409 }), { status: 409, origin: 'provider' }],
+    ['a typed refusal, with its code', Object.assign(new Error('permission denied: documents:land'), { name: 'PermissionDenied', status: 403 }), { status: 403, origin: 'platform', code: 'permission_denied' }],
+    ['a throw with no status', new Error('socket closed'), { origin: 'unknown' }],
+  ])('answers a failure carrying %s', async (_, thrown, facts) => {
+    const answer = await harness(def({ sweep: async () => { throw thrown; } })).run(sweepReq());
+    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts });
   });
 
   it('returns the final value of every touched key on success, a delete as null', async () => {
@@ -273,7 +284,7 @@ describe('runConnectorCall', () => {
   ])('refuses %s (#3377): a vertical-defined connector declares none', async (_what, call, words) => {
     const { run, calls } = harness(def());
     const answer = await run({ ...call, provider: P, connection, state: [] });
-    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [] });
+    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [], origin: 'unknown' });
     expect(calls).toEqual([]);
   });
 

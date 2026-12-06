@@ -18,8 +18,9 @@
  * own terminal.
  */
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { api, type StudioDataPreview, type StudioPersona, type StudioPreview } from './api.js';
+import { api, type StudioDataPreview, type StudioPersona, type StudioPreview, type StudioPreviewBuilding } from './api.js';
 import { retryWhileBusy } from './busy-retry.js';
+import { followRelease } from './release-follow.js';
 
 type DevState = 'stopped' | 'starting' | 'running' | 'error';
 
@@ -231,13 +232,23 @@ function HostedPreview() {
 		const abort = new AbortController();
 		waitAbort.current = abort;
 		try {
-			const p = await retryWhileBusy(
-				() => {
+			const started = await retryWhileBusy(
+				(): Promise<StudioPreview | StudioPreviewBuilding> => {
 					setWaiting(null);
 					return running === 'production' ? api.runStudioDataPreview() : api.runStudioPreview();
 				},
 				{ onWait: setWaiting, signal: abort.signal },
 			);
+			// Accepted (the builder's STUDIO_ASYNC_BUILD): follow the build until the worker has bound it.
+			const p = started.state === 'building'
+				? await followRelease<StudioPreview>(started.buildId, {
+					// The version the last copy named goes back; the studio continues it only if it is this build's (#2450).
+					read: (last) => running === 'production'
+						? api.followStudioDataPreview(started.buildId, started.slug, last?.state === 'copying' ? last.versionId : null)
+						: api.followStudioPreview(started.buildId, started.slug),
+					signal: abort.signal,
+				})
+				: started;
 			slots.current[running] = p;
 			failures.current[running] = null;
 			show(p);

@@ -157,6 +157,11 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
 - **Keyboard (opt-in).** Any of `row-select`, `row-open`, `row-draggable` or `childrenOf` makes the
   table an ARIA grid with one focusable row. Up and Down move, Home and End jump, Shift+Up and
   Shift+Down extend the selection, and Space toggles it. Controls inside a row stay in the Tab order.
+  Tab lands on the row the cursor last stood on, or else on the first selected row. Rows are numbered
+  across the whole list, so a screen reader names the right row after "Load more" or on a later page.
+- **Following the cursor (opt-in).** `sub-cursor-move` fires with `{ key, row }` whenever a key moves
+  the cursor onto a row. With `row-select`, `select-follows-cursor` also makes that row the selection,
+  as in a file manager. Shift extends the selection as before, and Ctrl or Cmd moves without selecting.
 - **Loading on scroll (opt-in).** `paging="scroll"` loads the next page as the end of the list comes
   into view, with no total needed. It keeps a real "Load more" for a keyboard or screen reader, and
   Down on the last row loads too. A re-read keeps every page already loaded.

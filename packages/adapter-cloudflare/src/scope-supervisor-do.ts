@@ -38,8 +38,17 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { environmentName, PLATFORM_SCOPE_FACET_KEY, relayAnswer, supervisorSignedRelayOn, type RelayAnswer } from '@substrat-run/contracts';
-import type { WireNonceCache } from '@substrat-run/contracts/wire-signing';
+import {
+  environmentName,
+  PLATFORM_SCOPE_FACET_KEY,
+  relayAnswer,
+  substratError,
+  supervisorSignedRelayOn,
+  toWireFailure,
+  type RelayAnswer,
+  type SignedRelayProof,
+} from '@substrat-run/contracts';
+import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
 import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type WireNonceClaim } from '@substrat-run/kernel';
 import {
   isUpgradeRequest,
@@ -49,7 +58,7 @@ import {
   LIVE_SUBSCRIBE_PATH,
   type LiveSubscription,
 } from './live-reads.js';
-import { defineScopeDO, switchSqlOver } from './scope-do.js';
+import { defineScopeFacet, switchSqlOver } from './scope-do.js';
 import {
   holdsScopeData,
   SCOPE_RPC_METHODS,
@@ -70,7 +79,8 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
-import { admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
+import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
+import { isSystemDoorMoved } from './system-door.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -117,6 +127,12 @@ export interface ScopeSupervisorEnv {
    * (`SUBSTRAT_WIRE_ROUTER_KEYS`, `SUBSTRAT_WIRE_AUDIENCE`). Anything else, and every relay is refused.
    */
   SUBSTRAT_SUPERVISOR_SIGNED_RELAY?: string;
+  /**
+   * #3466: `on` admits a peer call into the facet only once this supervisor has verified the router's
+   * envelope of it, with the same two wire settings (`admitSignedPeer`). Anything else, and a peer
+   * call is forwarded as it was before the switch existed.
+   */
+  SUBSTRAT_SUPERVISOR_SIGNED_PEER?: string;
   SUBSTRAT_WIRE_ROUTER_KEYS?: string;
   SUBSTRAT_WIRE_AUDIENCE?: string;
 }
@@ -205,6 +221,20 @@ const KEY_TENANT = 'tenant';
  * agree, the scope keeps an isolate of its own object.
  */
 const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3 };
+
+/**
+ * Where a forwarded `invoke` names what a peer call's check reads (`ScopeDO.invoke`'s positions):
+ * the operation and input the facet runs, the tenant and scope, the call's options (its idempotency
+ * key), the calling app (`verticalCaller`), and the door's proof (`signedPeer`), which the facet is
+ * never handed.
+ */
+/** A digest of a signed proof (its envelope and signature), the one thing `#moved` keeps of it. */
+async function proofDigest(envelope: string, signature: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${envelope}\n${signature}`)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const INVOKE_ARG = { operation: 0, input: 1, tenantId: 3, scopeId: 4, invokeOptions: 9, verticalCaller: 12, signedPeer: 16 } as const;
 const KEY_WANT_AT = 'want_at';
 
 /** An event id as the outbox mints it (a ULID): what a resume header may name. */
@@ -372,12 +402,13 @@ const FORWARD: unique symbol = Symbol('scope supervisor forward');
 /**
  * #3466: refuse a custom forward that names a member of the platform's own scope class. Listed RPC
  * methods are forwarded already; anything else there is a private helper or a door the supervisor
- * answers itself, and neither is a call to forward. Read off the class with no module, as the facet
- * runs it.
+ * answers itself, and neither is a call to forward. Read off the class the facet runs
+ * (`defineScopeFacet`), with no module: never off the object form `defineScopeDO` serves, which may
+ * hold only the listed surface and would let a private helper through.
  */
 function refusePlatformForwards(names: readonly string[]): void {
   if (names.length === 0) return;
-  const platform = defineScopeDO([], {}).prototype as object;
+  const platform = defineScopeFacet([], {}).prototype as object;
   for (const name of names) {
     if (Object.prototype.hasOwnProperty.call(platform, name) || name in Object.prototype) {
       throw new Error(
@@ -401,6 +432,14 @@ export function defineScopeSupervisorDO(
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
     #inflight = 0;
+    /**
+     * #3466: signed peer calls the facet answered as moved (`systemDoorMoved`: the scope restarted
+     * after the door's gate read it, and nothing ran), by a digest of their proof, until the proof
+     * expires (epoch ms). Their nonce stays spent, so the door's re-gated send of the same proof is
+     * still refused, but as `unavailable` (make the call again) rather than as a replay. Nothing is
+     * admitted on it. In memory: a reset forgets it, and the re-sent call is refused as a replay.
+     */
+    readonly #moved = new Map<string, number>();
     /**
      * Every call inside the facet right now, whoever made it: forwarded calls, the alarm, catch-up
      * passes and plain fetches. Separate from `#inflight`, which only the calls that pre-arm count,
@@ -622,11 +661,19 @@ export function defineScopeSupervisorDO(
     async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      let admitted: { readonly digest: string; readonly expiresAt: number } | undefined;
+      if (method === 'invoke') {
+        const checked = await this.#signedPeer(args);
+        if ('refused' in checked) return checked.refused;
+        args = checked.args;
+        admitted = checked.admitted;
+      }
       this.#inflight += 1;
       let reply: SupervisedReply | undefined;
       try {
         await this.#preArm();
         reply = await this.#inside((facet) => facet.supervisedCall(method, args, this.#platformCall()));
+        if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         return reply.value;
       } finally {
         this.#inflight -= 1;
@@ -666,6 +713,102 @@ export function defineScopeSupervisorDO(
         }
         await this.#catchUp();
       }
+    }
+
+    // -- a peer call, signed ----------------------------------------------------------------
+
+    /**
+     * #3466 (broker RFC §6.2): with `SUBSTRAT_SUPERVISOR_SIGNED_PEER` on, a forwarded `invoke` that
+     * names a calling app reaches the facet only once this supervisor has verified, itself, the
+     * router's envelope the peer door handed on (`admitSignedPeer`): its pinned tenant, its app, its
+     * own scope, the signed caller, and the call the script made equal to the signed one. The facet
+     * then runs the signed body's operation and input, and never sees the proof. Any other call, and
+     * every call with the switch off, passes as before.
+     *
+     * The envelope names no environment, and a supervisor knows none of its own, so a named
+     * environment's peer call to its pair (D-83) is judged by the same pins as production's: it is
+     * admitted only at the scope the router signed it for, with the router's key alone. A call the
+     * control plane signs (the queued leg) is refused for now, below.
+     *
+     * A proof is admitted once. When the facet answers its call as moved, nothing ran and the door
+     * gates again with the same proof, which this refuses as `unavailable` rather than as a replay
+     * (`#moved`), so the caller makes a new call instead of reading tampering.
+     *
+     * A refusal comes back as the invoke's failure envelope, so its code survives the hop: a call
+     * signed for another instance, or not as the script made it, is `forbidden`; one with no
+     * signature, a version 1 one or one the platform signed rather than the router (the control
+     * plane's own peer call), and a scope whose tenant no platform call has pinned, are `unavailable`
+     * for now: a rollout out of order, which nothing about the call could correct.
+     */
+    async #signedPeer(
+      args: unknown[],
+    ): Promise<{ readonly args: unknown[]; readonly admitted?: { readonly digest: string; readonly expiresAt: number } } | { readonly refused: unknown }> {
+      if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PEER) || args[INVOKE_ARG.verticalCaller] == null) {
+        return { args };
+      }
+      const failure = (code: 'forbidden' | 'unavailable', message: string) => ({
+        refused: { result: null, platformRequests: 0, failure: toWireFailure(substratError(code, message)) },
+      });
+      const tenantId = this.#read(KEY_TENANT);
+      const scopeId = this.ctx.id.name;
+      if (tenantId === null || !scopeId) {
+        return failure('unavailable', 'scope supervisor: a peer call refused for now: no tenant is pinned for this scope yet');
+      }
+      const options = args[INVOKE_ARG.invokeOptions];
+      const now = () => Math.floor(Date.now() / 1000);
+      const proof = args[INVOKE_ARG.signedPeer] as Partial<SignedRelayProof> | null | undefined;
+      const digest = typeof proof?.envelope === 'string' && typeof proof.signature === 'string' ? await proofDigest(proof.envelope, proof.signature) : null;
+      const verdict = await admitSignedPeer({
+        proof: args[INVOKE_ARG.signedPeer],
+        keys: await supervisorRouterKeys(this.env.SUBSTRAT_WIRE_ROUTER_KEYS),
+        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
+        // No environment: the envelope names none, and this supervisor knows none of its own (above).
+        serves: { tenantId, app: this.#app(), scopeId, environment: null },
+        nonces: this.#nonces(),
+        nowSeconds: now(),
+        clockSeconds: now,
+        asked: {
+          tenantId: args[INVOKE_ARG.tenantId],
+          scopeId: args[INVOKE_ARG.scopeId],
+          caller: args[INVOKE_ARG.verticalCaller],
+          operation: args[INVOKE_ARG.operation],
+          idempotencyKey: options !== null && typeof options === 'object' ? (options as { idempotencyKey?: unknown }).idempotencyKey : undefined,
+        },
+      });
+      if (!verdict.ok) {
+        if (verdict.reason === 'unverified' && verdict.wire === 'replay' && digest !== null && this.#movedOnce(digest)) {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted after its door read it, and nothing ran; make the call again');
+        }
+        if (verdict.reason === 'missing' || verdict.reason === 'version') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        }
+        if (verdict.reason === 'issuer') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: one the platform signed is not verified at the supervisor yet');
+        }
+        console.warn(JSON.stringify({ supervisor: 'signed-peer-refused', reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
+        return failure('forbidden', 'scope supervisor: a peer call refused: it was not signed for this scope');
+      }
+      const next = args.slice(0, INVOKE_ARG.signedPeer);
+      next[INVOKE_ARG.operation] = verdict.call.operation;
+      next[INVOKE_ARG.input] = verdict.call.input;
+      const expiresAt = proof?.envelope ? (decodeWireEnvelope(proof.envelope)?.claims.exp ?? 0) * 1000 : 0;
+      return digest === null ? { args: next } : { args: next, admitted: { digest, expiresAt } };
+    }
+
+    /** A signed peer call the facet answered as moved: remembered until its proof expires (`#moved`). */
+    #movedPeer(digest: string, expiresAt: number): void {
+      const now = Date.now();
+      for (const [key, until] of this.#moved) if (until <= now) this.#moved.delete(key);
+      // Bounded: a moved answer is rare, and the oldest is the one least likely to come back.
+      if (this.#moved.size >= 64) this.#moved.delete(this.#moved.keys().next().value!);
+      if (expiresAt > now) this.#moved.set(digest, expiresAt);
+    }
+
+    /** Whether this proof's call was answered as moved and has not expired: taken once, synchronously. */
+    #movedOnce(digest: string): boolean {
+      const until = this.#moved.get(digest);
+      this.#moved.delete(digest);
+      return until !== undefined && until > Date.now();
     }
 
     // -- a relayed message, signed -----------------------------------------------------------

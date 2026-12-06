@@ -1,33 +1,53 @@
 #!/usr/bin/env node
 /**
- * K-72 follow-up: judge `PEER_READ_MODEL=compare`'s own log lines (`router: 'peer-read-model'`) for
- * parity with the directory, from a person's shell. It sends nothing and changes nothing: the lines
+ * K-72 follow-up: judge the router's own peer log lines (`router: 'peer-read-model'`) from a person's
+ * shell: `PEER_READ_MODEL=compare`'s for parity with the directory, and `on`'s (#3707) for where each
+ * answer came from. It sends nothing and changes nothing: the lines
  * are collected read-only by whoever holds the account, and piped in.
  *
  *   # a live window, until Ctrl-C (a tail session reads; it changes no setting)
- *   wrangler tail substrat-router --format json --search peer-read-model > peer.ndjson
+ *   wrangler tail substrat-router --format json > peer.ndjson
  *   node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson
+ *
+ * The tail is unfiltered on purpose: the lines are logged inside the router's PeerCalls RPC events,
+ * which `wrangler tail --search` does not match, so `--search peer-read-model` captures nothing.
+ * Everything else in the tail is skipped here.
  *
  * It also reads a Workers Logs query's JSON export, or the lines themselves (a JSON array, or one
  * JSON value per line). `--json` prints the evidence as JSON instead of the report. What each field
- * means, and what makes a window parity, is `peerReadEvidence`
- * (`packages/adapter-cloudflare/src/peer-read-evidence.ts`).
+ * means, and what makes a window parity, is `peerReadEvidence`; what makes `on` established is
+ * `peerOnReadEvidence` (both in `packages/adapter-cloudflare/src/peer-read-evidence.ts`).
  *
- * The lines exist only while the router runs `compare`. Under `off` there are none, and the
- * report says so (`no-comparisons`) rather than passing.
+ * A window holding any `on` line (`mode: 'on'`) is judged as `on`, and so is any window with `--on`,
+ * so an `on` window with no line says so (`no-reads`) rather than being judged for parity. Otherwise
+ * it is judged for parity. Under `off` there are no lines at all, and neither judge passes on none.
  *
- * Exit 0: parity. Exit 1: not established (the report says why). Exit 2: usage, or input that is
- * not JSON. Needs adapter-cloudflare's and contracts' `dist`.
+ *   wrangler tail substrat-router --format json > peer.ndjson
+ *   node apps/router/scripts/peer-read-evidence.mjs --on < peer.ndjson
+ *
+ * Exit 0: parity, or `on` established. Exit 1: not established (the report says why). Exit 2: usage,
+ * or input that is not JSON. Needs adapter-cloudflare's and contracts' `dist`.
  */
 import { parseArgs } from 'node:util';
-import { peerComparisonsIn, peerReadEvidence, renderPeerReadEvidence } from '@substrat-run/adapter-cloudflare/routing';
+import {
+  peerComparisonsIn,
+  peerOnReadEvidence,
+  peerReadEvidence,
+  renderPeerOnReadEvidence,
+  renderPeerReadEvidence,
+} from '@substrat-run/adapter-cloudflare/routing';
 
 try {
-  const { values } = parseArgs({ options: { json: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { json: { type: 'boolean' }, on: { type: 'boolean' } } });
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   const parsed = jsonValuesIn(input);
   const read = peerComparisonsIn(parsed);
+  if (values.on || read.onReads.length > 0) {
+    const evidence = peerOnReadEvidence(read);
+    console.log(values.json ? JSON.stringify(evidence, null, 2) : renderPeerOnReadEvidence(evidence));
+    process.exit(evidence.established ? 0 : 1);
+  }
   const evidence = peerReadEvidence(read);
   console.log(values.json ? JSON.stringify(evidence, null, 2) : renderPeerReadEvidence(evidence));
   process.exit(evidence.parity ? 0 : 1);

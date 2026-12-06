@@ -4,7 +4,9 @@
  * Notes is another app of the workspace, with its own data, and no screens of its own: what a
  * person sees of it is drawn here. Its data never lands in Todo. This app asks the plugin's API
  * for it, from the same origin through the dev proxy (`vite.config.ts`), so the person's session
- * goes with every request and the plugin decides who they are by asking Todo.
+ * goes with every request and the plugin decides who they are by asking Todo. Pushed, nothing
+ * serves that path: `/plugins/*` is the worker's (`runWorkerFirst` in package.json), which answers
+ * 404 rather than the app's index.html, so the probe below reads the plugin as off.
  *
  * It appears for exactly the people the plugin lets in. An admin switches a member on under
  * Plugins, and the next time the plugin asks Todo about them (within five minutes, thirty seconds

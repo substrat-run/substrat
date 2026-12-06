@@ -39,7 +39,7 @@ import {
   STORE_RELEASE_MAX_MODULES,
   type StoreDriverReleaseUpload,
 } from '@substrat-run/contracts';
-import type { StoreDriverRebuildView, StoreDriverView } from '@substrat-run/control-plane-client';
+import type { StoreDriverDeployAttestationView, StoreDriverRebuildView, StoreDriverView } from '@substrat-run/control-plane-client';
 import { planeFor } from './plane.js';
 import { uploadApprovalLine } from './store-driver-approval.js';
 
@@ -246,8 +246,25 @@ export function storeDriverStatusLines(driver: string, view: StoreDriverView): s
       ? [`  a rollback to ${view.unfinishedRollback} stopped part way: run \`substrat store-driver rollback\` again to finish it`]
       : []),
     ...view.rollouts.slice(-10).map((r) => `  #${r.seq} ${r.action} ${r.sha256} ${r.state}${r.detail ? ` — ${r.detail}` : ''}`),
+    ...(view.deployAttestation ? [deployAttestationLine(driver, view.deployAttestation)] : []),
     ...(view.rebuild ? storeDriverRebuildLines(view.rebuild) : []),
   ];
+}
+
+const JUDGED_BECAUSE = {
+  first: 'no rollout has ended good',
+  basisChanged: 'the isolation basis changed since the last good rollout',
+  notFound: 'the last good rollout is not among the audit rows read',
+} as const;
+
+/** Where the first-rollout attestation gate stands for the next rollout (approval RFC §5 step 5), as one line. */
+function deployAttestationLine(driver: string, gate: StoreDriverDeployAttestationView): string {
+  const head = `  attestation gate (${gate.enforced ? 'enforced' : 'off'}): next rollout`;
+  if (!gate.judged || gate.reason === null) return `${head} not judged`;
+  const because = `judged (${JUDGED_BECAUSE[gate.reason]})`;
+  return gate.attestation
+    ? `${head} ${because}, attested by ${gate.attestation.actor} at ${gate.attestation.at}`
+    : `${head} ${because}, waits for \`substrat store-driver rebuild --driver ${driver} --deploy-finished\` once no control-plane deploy is rolling out`;
 }
 
 /** `--wait 90s | 30m | 2h` as milliseconds; anything else is refused before a request. */

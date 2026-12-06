@@ -503,6 +503,7 @@ export function mountOperations(
     const takesBody = method === 'POST' || method === 'PUT' || method === 'PATCH';
     const pinned = pinnedFields(op.input);
     const coercers = queryCoercers(op.input);
+    const repeated = repeatedFields(op.input);
     // #1331: which declared fields to ask a response about, resolved once here so a route
     // whose declaration names none pays nothing per request, armed or not.
     const outputWalk = outputWalkOf(op.output, op.paged !== undefined);
@@ -552,7 +553,15 @@ export function mountOperations(
         // A body is JSON and already typed; only the URL's own values need it.
         payload = { ...body, ...pinned, ...typed(fromPath) };
       } else {
-        payload = { ...typed(c.req.query()), ...pinned, ...typed(fromPath) };
+        // A field declared as an array is read as a list, as `mountRoutes` reads it (#2170):
+        // `?keys=a&keys=b` is `['a', 'b']` and a single `?keys=a` is `['a']`, each value coerced
+        // as the array's element is. `c.req.query()` keeps only the first value of each.
+        const query: Record<string, unknown> = typed(c.req.query());
+        for (const [field, coerce] of repeated) {
+          const values = c.req.queries(field);
+          if (values) query[field] = coerce ? values.map(coerce) : values;
+        }
+        payload = { ...query, ...pinned, ...typed(fromPath) };
       }
       // #811: the page trio and the declared sort come from the PLATFORM, not from
       // each operation restating them.

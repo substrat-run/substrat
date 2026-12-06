@@ -49,6 +49,8 @@ import {
 	readStudioPersonas,
 	readStudioPreview,
 	followRelease,
+	followStudioDataPreview,
+	followStudioPreview,
 	releaseRevision,
 	studioAsyncBuild,
 	runStudioDataPreview,
@@ -436,14 +438,40 @@ app.all('/api/*', async (c) => {
 		const projectResponse = await projectSource('data-preview');
 		if (!projectResponse.ok) return projectResponse;
 		const project = await projectResponse.json() as StudioProject;
-		return runStudioDataPreview(cp, person, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`);
+		return runStudioDataPreview(cp, person, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a production-data Run the plane accepted: as `/api/preview/follow` below (a POST,
+	// answered only while the switch is on), and the copy is made as the signed-in person, whose
+	// right to it is asked again first.
+	const followingData = /^\/api\/preview\/data\/follow\/([^/]+)$/.exec(c.req.path);
+	if (followingData && c.req.method === 'POST') {
+		const person = asPerson();
+		if (!person) return refuse(403, noPerson);
+		const project = await currentProject();
+		if (project instanceof Response) return project;
+		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
+		// A body that is not JSON, or is JSON `null`, names neither rather than throwing (as the Run follow below).
+		const body = (await c.req.json().catch(() => null)) as { slug?: unknown; copying?: unknown } | null;
+		return followStudioDataPreview(cp, person, project, team, typeof body?.slug === 'string' ? body.slug : null, followingData[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD), copying: typeof body?.copying === 'string' ? body.copying : null });
 	}
 	if (c.req.path === '/api/preview' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('preview');
 		if (!projectResponse.ok) return projectResponse;
 		const project = await projectResponse.json() as StudioProject;
 		// The whole id, never a slice of it: (slug, version) is unique, and a suffix collides.
-		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`);
+		return runStudioPreview(cp, project, team.id, `0.0.0-studio.${ulid().toLowerCase()}`, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
+	}
+	// Following a Run the plane accepted (202 above): the worker reads the build in the team's own
+	// tenant and binds what it published, only a version of the current project's vertical. A POST,
+	// since it binds; answered only while the switch is on.
+	const followingRun = /^\/api\/preview\/follow\/([^/]+)$/.exec(c.req.path);
+	if (followingRun && c.req.method === 'POST') {
+		const project = await currentProject();
+		if (project instanceof Response) return project;
+		if (!project?.slug) return refuse(409, 'no project with a vertical is open');
+		// A body that is not JSON, or is JSON `null`, names no slug rather than throwing.
+		const body = (await c.req.json().catch(() => null)) as { slug?: unknown } | null;
+		return followStudioPreview(cp, project, team, typeof body?.slug === 'string' ? body.slug : null, followingRun[1]!, { async: studioAsyncBuild(c.env.STUDIO_ASYNC_BUILD) });
 	}
 	if (c.req.path === '/api/release' && c.req.method === 'POST') {
 		const projectResponse = await projectSource('release');

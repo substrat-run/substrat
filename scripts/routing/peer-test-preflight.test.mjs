@@ -43,6 +43,11 @@ test('a ready pair: every item met, and only the window steps, naming each insta
   assert.match(drive, /todo\.acme\.example\/api\/plugins\/notes\/notes/);
   assert.match(drive, /notes\.acme\.example\/api\/lists\/<listId>\/item-notes/);
   assert.match(v.steps[0].says, /PEER_READ_MODEL --env test/);
+  // The peer lines sit inside the router's PeerCalls RPC events, which a `--search` tail never
+  // matches: the collection is an unfiltered tail, judged afterwards.
+  const collect = v.steps.find((s) => s.id === 'collect').says;
+  const command = collect.match(/`([^`]+)`/)[1];
+  assert.equal(command, 'wrangler tail substrat-router-test --format json > peer.ndjson');
 });
 
 test('the publisher: off, on with nothing published, and on with nothing to publish', () => {
