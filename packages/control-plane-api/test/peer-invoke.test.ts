@@ -147,6 +147,7 @@ describe('peerInvokeHandler (#1706)', () => {
     expect(await handler()(ctx, intent({ payload: { vertical: 'desk', operation: 'x/y' } }))).toEqual({
       status: 'failed',
       error: "vertical 'desk' is not installed in this tenant",
+      failure: { origin: 'platform', code: 'not_found', permission: null },
     });
   });
 
@@ -159,7 +160,11 @@ describe('peerInvokeHandler (#1706)', () => {
       { tenantId: t, scopeId: self, vertical: 'acme/desk' },
       intent({ payload: { vertical: 'desk', operation: 'x/y' } }),
     );
-    expect(outcome).toEqual({ status: 'failed', error: "'acme/desk' cannot peer-call itself" });
+    expect(outcome).toEqual({
+      status: 'failed',
+      error: "'acme/desk' cannot peer-call itself",
+      failure: { origin: 'platform', code: 'validation_failed', permission: null },
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -510,8 +515,8 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
   });
 
   it("an environment with no pair, and a preview no environment names, reach nothing — production's install least of all", async () => {
-    expect(await handler()(from(deskQa), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM) });
-    expect(await handler()(from(scratch), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM) });
+    expect(await handler()(from(deskQa), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } });
+    expect(await handler()(from(scratch), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } });
     expect(placed).toEqual([]);
     expect(dispatched).toBe(0);
   });
