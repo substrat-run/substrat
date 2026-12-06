@@ -130,6 +130,8 @@ const door = workerDoor<Env>({
   people: {
     master: 'todo',
     resolveOperation: 'todo/resolve-person',
+    // Each person's name, kept by the platform beside their login and erased with it (K-63).
+    profileOperation: 'todo/person-profile',
     roles: rolesFromMaster,
     ttlSeconds: 30,
     // What the master may do here for a person, as this version declares it: the token is capped to it.

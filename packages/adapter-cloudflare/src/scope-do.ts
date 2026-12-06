@@ -488,6 +488,10 @@ import {
   scheduleDueAt,
   type DueSchedule,
   createJobVerbs,
+  PROCESS_NO_STARTER_NOTE,
+  processStepRefusal,
+  refuseHeldEntity,
+  type ProcessPass,
   declaredJobsOf,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -3858,6 +3862,12 @@ function scopeClass(
        * reads it.
        */
       _signedPeer?: unknown,
+      /**
+       * Process v0 (`process.ts`): the pass this invoke is a step of, set only by the host's door for
+       * a process run. It exempts the call from its run's hold, and only while the run's live lease
+       * is the one it names (`processPassHolds`), so a stale or invented one exempts nothing.
+       */
+      processPass?: ProcessPass,
     ): Promise<{
       result: unknown;
       platformRequests: number;
@@ -3918,6 +3928,7 @@ function scopeClass(
             undefined,
             verifiedEmail,
             delegation,
+            processPass,
           );
         } catch (err) {
           if (err instanceof SystemDoorMovedError) return { result: undefined, platformRequests: 0, ...SYSTEM_DOOR_MOVED };
@@ -3944,6 +3955,7 @@ function scopeClass(
             logTally,
             verifiedEmail,
             delegation,
+            processPass,
           ),
         );
       } catch (err) {
@@ -3989,6 +4001,8 @@ function scopeClass(
       verifiedEmail?: string | null,
       /** #3161: see `invoke` above. */
       delegation?: ScopeDelegation,
+      /** Process v0: see `invoke` above. */
+      processPass?: ProcessPass,
     ): Promise<{
       result: unknown;
       platformRequests: number;
@@ -4258,6 +4272,7 @@ function scopeClass(
               verifiedEmail,
               ceiling,
               delegated,
+              processPass,
             );
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
@@ -7670,6 +7685,27 @@ function scopeClass(
      * Queued like a check, so it never sees a half-applied operation. A read for presentation
      * (which tools `mountMcp` lists); every invoke still checks.
      */
+    /**
+     * Process v0 (`process.ts`): why a process run's next step may not run, or null — its starter,
+     * the hold's expiry, and the job's start key checked for the starter by this scope's checker, in
+     * its queue. The coordinator asks before every step (`runJobPass`'s `stepRefusal`).
+     */
+    async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
+      await this.ensureMigrations();
+      const run = this.sql
+        .exec('SELECT job, module_id, started_by, hold_until FROM _substrat_job_runs WHERE id = ?', runId)
+        .toArray()[0] as { job: string; module_id: string; started_by: string | null; hold_until: string | null } | undefined;
+      if (!run) return PROCESS_NO_STARTER_NOTE;
+      const declared = this.declaredJobs.get(run.job);
+      const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
+      return processStepRefusal(run, new Date().toISOString(), async (principal) =>
+        startKey !== undefined &&
+        (await this.queue.enqueue(() =>
+          this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
+        )).allowed,
+      );
+    }
+
     async principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null> {
       if (!this.checker.holdings) return null;
       await this.ensureMigrations();
@@ -10316,6 +10352,12 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN admission_misses INTEGER',
         // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
         'ALTER TABLE _substrat_job_runs ADD COLUMN definition_version INTEGER',
+        // Track C process v0: the starter and the hold. NULL = not a process and no hold, which is
+        // right for every run already there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN started_by TEXT',
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_entity_type TEXT',
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_entity_id TEXT',
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_until TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -11858,6 +11900,8 @@ function scopeClass(
        * one, so a consumer's, a schedule's or an import's context never carries it.
        */
       delegation?: ScopeDelegation,
+      /** Process v0: the process pass an invoke is a step of — the one writer its run's hold admits. */
+      processPass?: ProcessPass,
     ): OperationContext {
       const checker = this.checker;
       const relations = this.relations;
@@ -11974,6 +12018,9 @@ function scopeClass(
         else assertKernelAuthoredType(parsed.type); // a new kernel event must join the reserved set
         // #1672: the COMPLETE parsed event — entity id, type and subject as well as payload.
         assertNoSecret('ctx.emit', parsed, minted);
+        // Process v0: a write announcing itself on an entity a process holds is refused, unless it
+        // is that process's own step.
+        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass);
         const full = domainEvent.parse({
           ...parsed,
           // #956: from the operation's instant, not a second reading of the clock.
@@ -12285,11 +12332,13 @@ function scopeClass(
           sql: doSpineSql(sql),
           // #2993: only the jobs of the modules this scope's type runs; the drive keeps the whole map.
           jobs: scopeTypePlan.declared ? new Map([...this.declaredJobs].filter(([, j]) => this.runs(j.moduleId))) : this.declaredJobs,
-          check: (permission) => runCheck(permission),
+          check: (permission, entity) => runCheck(permission, entity),
+          targetOf: (operation) => this.operationTarget.get(operation),
           now: at,
           mintId: ulid,
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
+          ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
           minted,
         }),
         attachments: createAttachmentVerbs({

@@ -1,25 +1,28 @@
 /**
- * The fleet walk's one write (RFC wire-signing follow-on 4): bring a deployed script's four
+ * The fleet walk's one write (RFC wire-signing follow-on 4): bring a deployed script's
  * `SUBSTRAT_WIRE_*` settings to what the control plane gives now, through the namespace's
  * script-settings endpoint, without uploading the script again.
  *
- * Only those four are ever changed. Every other binding goes back exactly as it was read, and a
+ * Only those (`WIRE_SETTING_NAMES`) are ever changed. Every other binding goes back exactly as it was read, and a
  * secret is never read back at all: the endpoint answers a secret's name and type without its value,
  * so secrets ride `keep_bindings`, as the store patcher's do (`createWfpBindingsPatcher`). Nothing
  * here logs, stores or echoes a binding's value; a failure names the script, the status, and binding
  * NAMES only.
  *
- * It writes nothing when the four already match. Otherwise it re-reads before it writes and verifies
+ * It writes nothing when they already match. Otherwise it re-reads before it writes and verifies
  * after.
  *
  * A script's bindings are also written by its uploads and by a store attached to one of its scopes.
  * The walk is not run while a push or promote of the same vertical is in flight, and every walk ends
  * with a confirming pass, which is mandatory.
  */
-import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 
-/** The four settings the walk owns, and no other. */
-const WIRE_SETTING_NAMES: readonly string[] = Object.freeze([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR]);
+/**
+ * The settings the walk owns, and no other: the four K-58 gives, and the oldest envelope version
+ * (K-66), which is wanted only while version 1 is refused, so a script without it already matches.
+ */
+const WIRE_SETTING_NAMES: readonly string[] = Object.freeze([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR, WIRE_ENVELOPE_MIN_VAR]);
 const OWNED = new Set(WIRE_SETTING_NAMES);
 
 /** Binding types whose values the endpoint never returns: carried by `keep_bindings`, never sent. */
@@ -45,11 +48,11 @@ export interface WireSettingsApi {
   write(script: string, body: { readonly bindings: readonly ScriptBinding[]; readonly keep_bindings: readonly string[] }): Promise<void>;
 }
 
-/** What a desired state is: the four settings with their text, or none of them (withdrawn). */
+/** What a desired state is: the owned settings with their text, or none of them (withdrawn). */
 export type WireSettingsWanted = readonly { readonly name: string; readonly text: string }[];
 
 export type WireSettingsOutcome =
-  /** The four already match: nothing was written. */
+  /** They already match: nothing was written. */
   | { readonly outcome: 'unchanged' }
   /** A dry run: what would change, by name. Nothing was written. */
   | { readonly outcome: 'would-change'; readonly changes: readonly string[] }
@@ -65,13 +68,13 @@ export type WireSettingsOutcome =
 /** A binding's identity: its type and name. Two bindings of one name and different types are two. */
 const keyOf = (b: ScriptBinding) => `${b.type}:${b.name}`;
 
-/** The plain-text value of one of the four, or `undefined` when the script does not carry it as plain text. */
+/** The plain-text value of one of them, or `undefined` when the script does not carry it as plain text. */
 function plainText(bindings: readonly ScriptBinding[], name: string): string | undefined {
   const b = bindings.find((x) => x.name === name);
   return b && b.type === 'plain_text' && typeof b['text'] === 'string' ? (b['text'] as string) : undefined;
 }
 
-/** The names among the four whose value (or presence, or type) differs from what is wanted. */
+/** The names among the owned settings whose value (or presence, or type) differs from what is wanted. */
 export function wireSettingsChanges(bindings: readonly ScriptBinding[], wanted: WireSettingsWanted): string[] {
   const want = new Map(wanted.map((w) => [w.name, w.text]));
   const changes: string[] = [];
@@ -105,7 +108,7 @@ function differingNames(before: Map<string, string>, after: Map<string, string>)
   return [...names].sort();
 }
 
-/** The write body: every non-secret binding as read but the four, then the four as wanted. */
+/** The write body: every non-secret binding as read but the owned ones, then those wanted. */
 function bodyOf(bindings: readonly ScriptBinding[], wanted: WireSettingsWanted) {
   return {
     bindings: [
@@ -117,7 +120,7 @@ function bodyOf(bindings: readonly ScriptBinding[], wanted: WireSettingsWanted) 
 }
 
 /**
- * Bring `script`'s four settings to `wanted` (all four, or none to withdraw them). With `apply`
+ * Bring `script`'s owned settings to `wanted` (as the uploader gives them, or none to withdraw them). With `apply`
  * false it only reads: the write is unreachable. With `servedVersion`, the script is a serving
  * script and that is the version the directory says it serves; `servedVersionAfter` reads the
  * directory again after the write.

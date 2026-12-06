@@ -131,8 +131,8 @@ Not built:
   `substrat.calls`. Nothing refuses a push whose master does not implement the contract, and install
   does not bind the two.
 - **The owner seat of a dependent scope.** Provisioning still expects an owner to claim it.
-- **Names.** A dependent shows ids. Reading a display name is a separate peer call, or the profile
-  half of the contract (§5.2).
+- **Names, read by module code.** The door keeps each person's name as the platform's profile copy
+  (§5.2), and a dependent's module code has no read of it yet, so a dependent still shows ids.
 - **Access per plugin.** The reference master keeps one flag per member for all plugins, because an
   operation cannot read which peer is calling it.
 - **A plugin's screens, deployed.** Todo draws Notes' features itself and reaches its API through
@@ -170,8 +170,10 @@ and keeps one that does not answer until the scheduled pass reaches it.
 Names and addresses are deferred, and a plugin that wants them will cache them in its own tables,
 which is the copy an erasure cannot reach. The proposed answer is a platform-held profile copy that
 module code reads and cannot write, erased by the platform when the master erases. **Decided by
-K-63**, together with the erasure of a person's login and seat rows in every dependent. The profile
-copy is unbuilt.
+K-63**, together with the erasure of a person's login and seat rows in every dependent. Built: the
+contract's profile question (`personProfileInput`), which the door asks about each person it lets in
+and keeps beside their login rows (`person_profile`), and which the same erasure removes and counts
+on the receipt (`profiles`). Not built: a read of the copy for module code, and the address.
 
 ### 5.3 Calls on a person's behalf
 

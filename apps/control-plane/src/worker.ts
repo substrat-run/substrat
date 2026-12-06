@@ -184,6 +184,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptDeleter,
   loaderMigrationExtractor,
   createWfpWireSettingsApi,
   createCfObservabilityReader,
@@ -1114,13 +1115,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_REBUILD_SETTLE_MINUTES?: string;
   /**
-   * D-65 (approval RFC §5 step 5): `enforce` refuses a store driver's first rollout until a person
-   * has attested, under the registration this control plane holds, that the deploy registering the
-   * driver has finished (`store-driver rebuild --deploy-finished`). Unset in every environment;
-   * any other value is unset.
-   */
-  STORE_ROLLOUT_ATTESTATION?: string;
-  /**
    * #1705: consumer scopes one cross-vertical pass visits, at most. Unset is the kernel's
    * default (`CROSS_VERTICAL_CONSUMERS_PER_PASS`), and `0` pauses the phase: nothing is read or
    * delivered, watermarks hold, and the producers' outboxes keep the backlog. A garbled value
@@ -1514,6 +1508,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_SIGN?: string;
   /**
+   * The envelope version the control plane signs (K-66): exactly `2` signs `substrat-wire/2`, naming
+   * the actor `platform`, and refuses a call it cannot sign that way rather than send it as version 1.
+   * Anything else, unset included, is version 1. Set no sooner than `pnpm wire-keys
+   * version2-preflight` says every script verifies version 2.
+   */
+  WIRE_SIGN_VERSION?: string;
+  /**
    * PKCS8 Ed25519 private key, base64url, for wire issuer `platform` (RFC wire-signing §6): its
    * own pair, not the store key. A deployment holds only the public half. Read only while
    * `WIRE_SIGN` is on; unset or unusable then, calls go unsigned and each says so in its line.
@@ -1533,6 +1534,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * else gives none and says why in the error log. Each deployment is given them at its next upload.
    */
   WIRE_KEYS_ROLLOUT?: string;
+  /**
+   * The oldest envelope version a deployment admits (K-66): exactly `2` has every upload, and the
+   * fleet walk, give the deployments `WIRE_KEYS_ROLLOUT` names the setting that refuses version 1.
+   * Anything else, unset included, gives nothing more, and the walk takes it back. Set only once every
+   * signer has sent only version 2 for a week.
+   */
+  WIRE_ENVELOPE_MIN?: string;
   /**
    * The public halves a store script verifies with (#2287): raw Ed25519 keys, base64url,
    * comma-separated, one list per audience, read through `scopeStorePublicKeysFrom`. Not secret. The
@@ -1747,7 +1755,6 @@ function storeReleasesFor(env: Env) {
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
     ...settleOf(env),
-    ...(env.STORE_ROLLOUT_ATTESTATION === 'enforce' ? { deployAttestation: 'enforce' as const } : {}),
     callCanary: (target: { scriptName: string; objectName: string }, operation: ReservedStoreOperation, input?: unknown) =>
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
@@ -1847,6 +1854,16 @@ function doNamespacesFor(env: Env): DoNamespaceReader | undefined {
 function fetchVerticalModulesFor(env: Env) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return createWfpModulesFetcher({
+    accountId: env.CF_ACCOUNT_ID,
+    namespace: dispatchNamespaceOf(env),
+    apiToken: env.CF_API_TOKEN,
+  });
+}
+
+/** Deletes a named environment's own script from the namespace (D-83, #3530), past the API's guard. */
+function deleteVerticalScriptFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptDeleter({
     accountId: env.CF_ACCOUNT_ID,
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
@@ -2107,7 +2124,7 @@ function resolveVerticalFor(
  */
 function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string): VerticalClient {
   const fetcher = dispatch.get(ref);
-  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher));
+  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY, version: env.WIRE_SIGN_VERSION }, ref, fetcher.fetch.bind(fetcher));
   return new VerticalClient({ fetch, platformSecret: secret });
 }
 
@@ -6343,12 +6360,18 @@ export default {
           return readGithubChanges(cfg, { owner, repo, installationId });
         },
         // RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment's verifier.
-        wireUpload: { rollout: env.WIRE_KEYS_ROLLOUT, routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS, platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS },
+        wireUpload: {
+          rollout: env.WIRE_KEYS_ROLLOUT,
+          routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
+          platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
+          envelopeMin: env.WIRE_ENVELOPE_MIN,
+        },
         ...(wireSettings ? { wireSettings } : {}),
         ensureScopeStores: ensureScopeStoresFor(env),
         storeReleases: storeReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
+        deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

@@ -62,10 +62,12 @@
  * built some other way, a call expectation with no replay policy (or a cache with no pinned
  * scope), and a nonce cache that cannot answer.
  *
- * Imports nothing but its siblings `scope-store-envelope.ts` and `invocation-record.ts`, which
- * import nothing, so an entry bundle that imports this subpath pulls in no schema and no zod.
+ * Imports nothing but its siblings `scope-store-envelope.ts`, `invocation-record.ts` and
+ * `routed-geo.ts`, which import nothing, so an entry bundle that imports this subpath pulls in no
+ * schema and no zod.
  */
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER, parentRequestIdOf } from './invocation-record.js';
+import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeo } from './routed-geo.js';
 import {
   base64UrlToBytes,
   bytesToBase64Url,
@@ -628,6 +630,11 @@ interface WireExpectationOf<K extends WireKind> {
   readonly tenantId?: string;
   /** When given, the envelope must name exactly this scope. */
   readonly scopeId?: string;
+  /**
+   * The oldest envelope version admitted (K-66): `2` refuses a validly signed version 1 envelope as
+   * `version`. Absent is `1`, so both versions are admitted, as before version 1 could be refused.
+   */
+  readonly minVersion?: WireEnvelopeVersion;
 }
 
 /**
@@ -655,6 +662,9 @@ export const WIRE_REFUSAL_REASONS = [
   'kind',
   'kid',
   'signature',
+  // A validly signed envelope of a version this deployment no longer admits: version 1, once its
+  // setting refuses it (K-66, {@link WIRE_ENVELOPE_MIN_VAR}).
+  'version',
   'audience',
   'lifetime',
   'not-yet-valid',
@@ -686,7 +696,7 @@ export type WireVerdict = WireAccepted | WireRefused;
 /**
  * Every check a deployment makes on an envelope of either version, in one fixed order: present,
  * well-formed, the expected issuer and kind, a listed key id, the signature, then (all over signed
- * bytes) the audience, the lifetime, the clock, the method, the target, version 2's caller row for
+ * bytes) the version when version 1 is refused, the audience, the lifetime, the clock, the method, the target, version 2's caller row for
  * that target, a call's body, any pinned tenant
  * and scope, and last a call's nonce when its policy keeps them, so an envelope that fails anything
  * else never spends a cache entry. A route keeps no nonces. `nowSeconds` is the time the request
@@ -754,6 +764,9 @@ export async function verifyWireEnvelope(input: {
   const publicKey = own[claims.iss].get(claims.kid);
   if (!publicKey) return refuse('kid');
   if (!(await verifyScopeStoreEnvelope(publicKey, canonical, signature))) return refuse('signature');
+  // After the signature, so `version` counts only envelopes the issuer really sent: during the cutover,
+  // a signer still on version 1 shows as exactly that, never mixed with forgeries.
+  if (claims.v < (expected.minVersion ?? 1)) return refuse('version');
   if (claims.aud !== expected.aud) return refuse('audience');
   if (!lifetimeAdmitted(claims.iat, claims.exp)) return refuse('lifetime');
   // Negated, so a clock that is not a number fails both instead of passing both.
@@ -859,6 +872,22 @@ export const WIRE_AUDIENCE_VAR = 'SUBSTRAT_WIRE_AUDIENCE';
 /** The environment's down-channel state, one of {@link WIRE_STATES}. */
 export const WIRE_STATE_VAR = 'SUBSTRAT_WIRE_STATE';
 
+/**
+ * The oldest envelope version the deployment admits (K-66): `2` once version 1 is refused. Given at
+ * upload and by the fleet walk only while the control plane's own setting asks for it, and only beside
+ * the key lists. Read by {@link wireEnvelopeMinOf}.
+ */
+export const WIRE_ENVELOPE_MIN_VAR = 'SUBSTRAT_WIRE_ENVELOPE_MIN';
+
+/**
+ * The oldest envelope version a setting admits: 2 for exactly `2` (around whitespace), 1 for anything
+ * else, absent included. A wrong value fails toward admitting both versions, as {@link wireStateOf}
+ * fails toward `dual`.
+ */
+export function wireEnvelopeMinOf(value: unknown): WireEnvelopeVersion {
+  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
+}
+
 /** What a deployment accepts on a call down (RFC §5). */
 export const WIRE_STATES = ['legacy-only', 'dual', 'signed-only'] as const;
 export type WireState = (typeof WIRE_STATES)[number];
@@ -886,13 +915,23 @@ export const WIRE_UPLOAD_STATE = 'dual' satisfies WireState;
 /**
  * What one upload gives the deployment it uploads as `audience` (RFC §5, §6, step 2), as the settings
  * the entry reads: both key lists, its own name for the audience check, and the state
- * {@link WIRE_UPLOAD_STATE}. The uploader writes them as plain configuration. The lists are judged first
+ * {@link WIRE_UPLOAD_STATE}, and {@link WIRE_ENVELOPE_MIN_VAR} only when version 1 is refused. The uploader
+ * writes them as plain configuration. The lists are judged first
  * by {@link wireVerificationKeys}, the very function the entry loads them with, so an upload never gives
  * a deployment lists its verifier would refuse: it throws instead, and the caller gives nothing. Each
  * list must hold at least one key, and the audience must be one the encoder admits. Answers the kids
  * each list names, for the capability record (RFC §7, Q8).
  */
-export async function wireUploadSettings(input: { readonly routerKeys: string; readonly platformKeys: string; readonly audience: string }): Promise<{
+export async function wireUploadSettings(input: {
+  readonly routerKeys: string;
+  readonly platformKeys: string;
+  readonly audience: string;
+  /**
+   * The oldest envelope version to admit (K-66). `2` adds {@link WIRE_ENVELOPE_MIN_VAR}; absent or `1`
+   * adds nothing, so the settings are the four they were before version 1 could be refused.
+   */
+  readonly envelopeMin?: WireEnvelopeVersion;
+}): Promise<{
   readonly settings: readonly { readonly name: string; readonly text: string }[];
   readonly routerKids: string[];
   readonly platformKids: string[];
@@ -908,6 +947,7 @@ export async function wireUploadSettings(input: { readonly routerKeys: string; r
       { name: WIRE_PLATFORM_KEYS_VAR, text: input.platformKeys.trim() },
       { name: WIRE_AUDIENCE_VAR, text: input.audience },
       { name: WIRE_STATE_VAR, text: WIRE_UPLOAD_STATE },
+      ...(input.envelopeMin === 2 ? [{ name: WIRE_ENVELOPE_MIN_VAR, text: '2' }] : []),
     ],
     routerKids,
     platformKids,
@@ -1178,20 +1218,27 @@ export function wireSignerOf(settings: { readonly sign?: unknown; readonly key?:
 
 /**
  * The headers the router adds that the envelope does not sign, listed by name as carrying no
- * authority (RFC §5, decided in step 2), with the kind of request each rides on and the check its
- * own reader applies: the field-coverage sample on a route (the dispatch id that arms the
- * per-response field walk, one ULID as vertical-host reads it) and a peer call's parent request id
- * on a call (which links the target's line to the request that made it, read by
- * {@link parentRequestIdOf}). Each is a claim its reader already treats as one: the walk's report
- * counts only when the router's own line names its dispatch id, and the parent id only relates two
- * lines. So when the envelope alone admits a request, the entry hands each on, on its own kind of
+ * authority (RFC §5), with the kind of request each rides on and the check its own reader applies:
+ * the field-coverage sample on a route (the dispatch id that arms the per-response field walk, one
+ * ULID as vertical-host reads it), a peer call's parent request id on a call (which links the
+ * target's line to the request that made it, read by {@link parentRequestIdOf}), and the client's
+ * coarse geo on a route (#3708: country, region and continent, each a code exactly as the router
+ * writes it, which is what `routedGeo` in `routed-geo.ts` gives back unchanged). Each is a claim
+ * its reader already treats as one: the walk's report counts only when the router's own line names
+ * its dispatch id, the parent id only relates two lines, and the geo is the edge's estimate of a
+ * network address, which the client moves with a VPN, so it is never more than a client could have
+ * chosen. So when the envelope alone admits a request, the entry hands each on, on its own kind of
  * request, when its value passes that check, and drops it otherwise, as it drops every other
- * `x-substrat-*` header the envelope did not sign. Signing them instead would take a new envelope
- * version (`substrat-wire/2`).
+ * `x-substrat-*` header the envelope did not sign. Signing them instead would take a third envelope
+ * version, since every deployed verifier already reads version 2's lines.
  */
 const UNSIGNED: readonly (readonly [name: string, kind: WireKind, valid: (value: string) => boolean])[] = Object.freeze([
   [FIELD_COVERAGE_HEADER, 'route', (value: string) => ULID.test(value)],
   [PARENT_REQUEST_ID_HEADER, 'call', (value: string) => parentRequestIdOf(value) !== undefined],
+  [GEO_COUNTRY_HEADER, 'route', (value: string) => routedGeo({ country: value }).country === value],
+  // A region is a code only beside its own country, which is its first two letters.
+  [GEO_REGION_HEADER, 'route', (value: string) => routedGeo({ country: value.slice(0, 2), region: value }).region === value],
+  [GEO_CONTINENT_HEADER, 'route', (value: string) => routedGeo({ continent: value }).continent === value],
 ]);
 
 /** The listed headers by name, each with the kind of request it rides on. */

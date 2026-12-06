@@ -18,6 +18,9 @@ notepad is the whole product, so the only thing on the page is who is let in. It
   [People owned by another app](/concepts/identity#people-owned-by-another-app).
 - **One person is one id in both apps.** The id Todo answers becomes the person's principal in
   Notes, so a note's `author_id` is the member's id in Todo.
+- **The platform keeps each person's name, not Notes.** Right after that answer the door asks
+  `todo/person-profile` what the person is called, and keeps the name beside their login, outside
+  Notes' own tables, so an erasure in Todo removes it too. Notes' operations cannot read it yet.
 - **The answer is kept for five minutes, and that is the bound.** Within it a request costs no
   call. After it the door asks again, so access given or taken away in Todo reaches Notes within
   five minutes, in both directions.
@@ -51,7 +54,7 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 | **Own tables** | `notes_notes` · `notes_item_notes` |
 | **Roles** | `writer` (read and write notes, on the notepad and on items), seated only by the door: Todo's `member` answer maps to it |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/notes/PERMISSIONS.md) — 4 keys, 1 module, 1 role, 1 delegation (`todo`, notepad keys, `peer`) |
-| **Calls** | `todo`, for `todo/resolve-person` and `todo/vouch-access`, and nothing else |
+| **Calls** | `todo`, for `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`, and nothing else |
 | **Auth** | [OIDC only](/concepts/identity), at the same issuer as Todo |
 | **Apps** | API only (`:8881`). The dev command serves Todo beside it as its peer (`:8882`) and runs Todo's web app (`:5278`) against that |
 | **Status** | Runs locally, both apps on their generated entries in workerd (`substrat serve --peer`). The hosted door and the call made as a person are built (`workerDoor({ people })`, `peerAs`); this pair is not deployed |

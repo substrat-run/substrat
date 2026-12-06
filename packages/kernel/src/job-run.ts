@@ -205,7 +205,15 @@ export const JOB_RUN_DDL = `
     admission_misses INTEGER,
     -- D-85: the definition version of the declared job this run started under. NULL = a run of a
     -- job no module declares (host code, the kernel's own), or one started before the column.
-    definition_version INTEGER
+    definition_version INTEGER,
+    -- Track C process v0 (process.ts): the principal who started a process run; NULL = not a
+    -- process (a job's pass acts as system:<module>, as before).
+    started_by TEXT,
+    -- process.ts: the entity a process holds and until when. All three NULL = it holds nothing.
+    -- Read only while status = 'running', so a run that ended holds nothing whatever they say.
+    hold_entity_type TEXT,
+    hold_entity_id TEXT,
+    hold_until TEXT
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -426,6 +434,10 @@ export interface JobRun extends JobRunKey {
    * no module declares (host code, the kernel's own) and for one started before the field.
    */
   definitionVersion: number | null;
+  /** Process v0 (`process.ts`): the principal who started a process run, or null for any other run. */
+  startedBy: string | null;
+  /** Process v0: the entity the run holds and until when, or null. Only a `running` run's hold is live. */
+  hold: { entity: { entityType: string; entityId: string }; until: string } | null;
   /**
    * Why this row could not be read whole, or null — which is the ordinary case and
    * what every run written by this driver carries.
@@ -658,6 +670,13 @@ export interface JobPassContext {
    */
   scope(): Promise<ScopeStub>;
   /**
+   * Process v0: the scope through the run module's SYSTEM door, for the module's own bookkeeping
+   * about a process (claiming what it will do, recording how it ended), as `system:<module>` on
+   * the starter's behalf. On a run that is not a process it is the same door as `scope()`. Never
+   * exempt from the run's hold, and not where a process's domain writes go: those are `scope()`'s.
+   */
+  systemScope(): Promise<ScopeStub>;
+  /**
    * #3443: this run's scope's files, as the run's module — the surface `getSystemAttachments`
    * returns, each verb checked as `system:<moduleId>` (the target's read key for `open`; its
    * write key or `removePermission` for `remove`, whose `attachment.removed` names the module).
@@ -769,6 +788,12 @@ export interface JobRunRow {
   readonly admission_misses?: number | null;
   /** D-85: the declared job's definition version. Optional for the same reason. */
   readonly definition_version?: number | null;
+  /** Process v0: who started a process run. Optional for the same reason. */
+  readonly started_by?: string | null;
+  /** Process v0: the entity a process holds, and until when. Optional for the same reason. */
+  readonly hold_entity_type?: string | null;
+  readonly hold_entity_id?: string | null;
+  readonly hold_until?: string | null;
 }
 
 /**
@@ -1087,6 +1112,11 @@ export function jobRunOf(row: JobRunRow): JobRun {
     leaseOwner: row.lease_owner ?? null,
     admissionMisses: row.admission_misses ?? 0,
     definitionVersion: row.definition_version ?? null,
+    startedBy: row.started_by ?? null,
+    hold:
+      row.hold_entity_type && row.hold_entity_id && row.hold_until
+        ? { entity: { entityType: row.hold_entity_type, entityId: row.hold_entity_id }, until: row.hold_until }
+        : null,
     decodeError,
   };
 }
@@ -1172,6 +1202,25 @@ class JobStepFailure extends Error {
  * tied to its pass, like `PassDeferred`, so a handler that catches it cannot turn it into anything
  * that writes: the pass stops, and the outcome is `superseded`.
  */
+/** Process v0: the starter or the hold refused the next step; the run ends `failed` with the note. */
+class ProcessStepRefused extends Error {}
+
+/** One attempt: a refused process step fails its run on the spot. */
+const PROCESS_REFUSAL_POLICY: Required<ExecutorRetryPolicy> = { ...resolveRetryPolicy(undefined), maxAttempts: 1 };
+
+function stepRefusalFor(
+  of: ((run: JobRunRow) => (() => Promise<string | null>) | undefined) | undefined,
+  run: JobRunRow,
+): { stepRefusal?: () => Promise<string | null> } {
+  const stepRefusal = of?.(run);
+  return stepRefusal ? { stepRefusal } : {};
+}
+
+async function refuseProcessStep(stepRefusal: (() => Promise<string | null>) | undefined): Promise<void> {
+  const refusal = stepRefusal ? await stepRefusal() : null;
+  if (refusal !== null) throw new ProcessStepRefused(refusal);
+}
+
 class LeaseLost extends Error {
   constructor(readonly pass: object) {
     super('this pass no longer holds the run: its lease was taken over or the run was settled');
@@ -1250,6 +1299,11 @@ export async function runJobPass(options: {
    */
   openScope: (pass: object) => Promise<ScopeStub>;
   /**
+   * Process v0: opens the run module's system door, for `pass.systemScope()` on a process run.
+   * Absent: `systemScope()` is `scope()`, which for a run that is not a process is that door.
+   */
+  openSystemScope?: (pass: object) => Promise<ScopeStub>;
+  /**
    * #3443: opens the run's module's file surface, for the same pass token `openScope` is handed.
    * Called at most once per pass. Absent: `pass.attachments()` refuses, naming the host's gap.
    */
@@ -1262,6 +1316,12 @@ export async function runJobPass(options: {
    * the mark as it answers yes. Absent: nothing defers.
    */
   deferral?: (err: unknown, pass: object) => boolean;
+  /**
+   * Process v0 (`process.ts`): why the process may not take its next step, or null. Asked before
+   * the handler runs and before every step that has not already committed; an answer fails the run
+   * at once, with no retry, which ends its hold. Absent for a run that is not a process.
+   */
+  stepRefusal?: () => Promise<string | null>;
 }): Promise<JobPassOutcome> {
   const { store, run, owner, handler, now, openScope } = options;
   const leaseMs = options.leaseMs ?? JOB_LEASE_MS;
@@ -1279,6 +1339,7 @@ export async function runJobPass(options: {
   const jobPolicy = resolveRetryPolicy(options.retry);
   const usedThisPass = new Set<string>();
   let scope: Promise<ScopeStub> | null = null;
+  let systemScope: Promise<ScopeStub> | null = null;
   let files: Promise<SystemAttachments> | null = null;
   /** D-85: set once `pass.detach()` has handed the pass on; the pass then writes nothing here. */
   let detached: DetachedPassTicket | null = null;
@@ -1315,6 +1376,8 @@ export async function runJobPass(options: {
         counters[name] = (counters[name] ?? 0) + by;
       },
       scope: () => (scope ??= openScope(passToken)),
+      systemScope: () =>
+        options.openSystemScope ? (systemScope ??= options.openSystemScope(passToken)) : (scope ??= openScope(passToken)),
       attachments: () =>
         (files ??= options.openAttachments
           ? options.openAttachments(passToken)
@@ -1385,6 +1448,8 @@ export async function runJobPass(options: {
         if (prior && prior.attempts >= policy.maxAttempts) {
           throw new JobStepFailure(name, prior.attempts, policy, prior.last_error ?? 'exhausted');
         }
+        // Process v0: every step that is about to act re-checks the starter and the hold first.
+        await refuseProcessStep(options.stepRefusal);
         let value: T;
         try {
           value = await fn();
@@ -1413,6 +1478,7 @@ export async function runJobPass(options: {
       },
     };
 
+    await refuseProcessStep(options.stepRefusal);
     const result = (await handler(pass)) ?? {};
     if (result.detached === true || detached) {
       // D-85: a detach the handler did not report, or a report with no detach, is a handler bug, and
@@ -1442,6 +1508,8 @@ export async function runJobPass(options: {
       });
       return patched ? { status: 'deferred', error: message(err) } : { status: 'superseded' };
     }
+    // Process v0: a refused step is not a transient failure, and is not retried.
+    if (err instanceof ProcessStepRefused) return failOutcome(store, run, owner, err.message, PROCESS_REFUSAL_POLICY, undefined, now);
     const stepFailure = err instanceof JobStepFailure ? err : null;
     return failOutcome(store, run, owner, message(err), stepFailure?.policy ?? jobPolicy, stepFailure?.stepAttempts, now);
   }
@@ -1702,10 +1770,17 @@ export async function runDueJobRuns(options: {
   declared?: (run: Pick<JobRunRow, 'module_id' | 'job'>) => boolean;
   now: () => string;
   openScope: (run: JobRunRow, pass: object) => Promise<ScopeStub>;
+  /** Process v0: the run module's system door, for `pass.systemScope()` on a process run. */
+  openSystemScope?: (run: JobRunRow, pass: object) => Promise<ScopeStub>;
   /** #3443: the run's module's file surface, for one pass (`runJobPass`). */
   openAttachments?: (run: JobRunRow, pass: object) => Promise<SystemAttachments>;
   /** #1834: the host's own system-door refusals on one pass, by identity (`runJobPass`). */
   deferral?: (err: unknown, pass: object) => boolean;
+  /**
+   * Process v0: the step re-check for one process run, as the claim left it (`runJobPass`'s
+   * `stepRefusal`); undefined for a run that is not a process.
+   */
+  stepRefusal?: (run: JobRunRow) => (() => Promise<string | null>) | undefined;
   maxPasses?: number;
   limit?: number;
   /**
@@ -1854,6 +1929,8 @@ export async function runDueJobRuns(options: {
         retry: registered.retry,
         now: options.now,
         openScope: (pass) => options.openScope(run, pass),
+        ...(options.openSystemScope ? { openSystemScope: (pass: object) => options.openSystemScope!(run, pass) } : {}),
+        ...stepRefusalFor(options.stepRefusal, run),
         ...(openAttachments ? { openAttachments: (pass: object) => openAttachments(run, pass) } : {}),
         deferral: options.deferral,
       });

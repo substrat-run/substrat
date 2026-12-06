@@ -325,8 +325,44 @@ setting existed, line for line. No committed config and no env file carries the 
 - **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
   version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
 
-The control plane's signer still sends version 1. Its calls carry the `platform` row and name no
-caller, so they are a separate switch, still to build.
+## The control plane signing version 2
+
+The control plane has its own `WIRE_SIGN_VERSION`, read the same way: exactly `2` signs version 2,
+anything else version 1, line for line as before (`packages/control-plane-api/src/platform-wire.ts`).
+No committed config and no env file carries it, and `secrets.mjs` does not push it.
+
+- **What it names.** Every call the control plane makes to a deployment names no caller and the actor
+  `platform`, K-66's `(platform, call)` row. A receiver reads that actor through `wireVerifiedCallerOf`.
+- **It never falls back**, as the router's does. A call it cannot sign as version 2 is refused, not
+  sent, with a `wire-sign-refused` line naming the reason: `unsigned` (its `WIRE_SIGN` is not `on`),
+  `unset`, a key form's refusal, `claims`, or `stream-unlisted` (a streamed call to a route
+  `WIRE_UNSIGNED_ROUTES` does not list). A streamed call to a listed route still goes unsigned, as on
+  version 1. Set `WIRE_SIGN` to `on` first, because version 2 with the flag off refuses every call the
+  control plane makes to a deployment.
+- **When.** On the same preflight as the router's, read right after a confirming pass.
+- **Revert.** Set the value to `1`, or delete it, and deploy the control plane.
+
+## Refusing version 1
+
+K-66 refuses version 1 once every signer has sent only version 2 for a week. A deployment refuses it
+when its upload gave it `SUBSTRAT_WIRE_ENVELOPE_MIN=2`: its entry then refuses a validly signed version
+1 envelope as `version` (the wire line's `reason`). In `dual` a valid shared credential beside it still
+serves the request, as every refusal there does; in `signed-only` it is the one refusal.
+
+- **The switch** is the control plane's `WIRE_ENVELOPE_MIN`. Exactly `2` has every upload, and the
+  fleet walk, give that setting to the deployments `WIRE_KEYS_ROLLOUT` gives lists to. Anything else,
+  unset included, gives nothing more, and the walk takes the setting back from a script that has it.
+  Each script's capability record says what it was given (`envelopeMin`), so after the setting moves
+  every record reads stale: an ordinary applied pass reaches every script, and the readiness report
+  names a script not yet given the new value as `stale`.
+  No committed config and no env file carries it, and `secrets.mjs` does not push it.
+- **When.** Both signers on version 2 for a week, which the wire lines show: no `envelope: 1` and no
+  `reason: version` (with the setting on) across the fleet. Then set it, deploy the control plane and
+  run a walk with its confirming pass, which brings every script there without uploading it again.
+- **An entry built before this ignores the setting** and keeps admitting version 1. The walk still
+  gives it the setting, so the script admits version 1 until its next upload carries the current entry.
+- **Revert.** Unset it, deploy the control plane and walk again: the walk withdraws the setting and
+  every script admits both versions.
 
 ## Turning signing off
 

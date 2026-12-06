@@ -15,6 +15,8 @@ import {
   defineOperations,
   emitModel,
   entityStateOutput,
+  personProfileInput,
+  personProfileOutput,
   personResolveInput,
   personResolveOutput,
   z,
@@ -706,6 +708,21 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     permission: 'people:resolve',
     input: personResolveInput,
     output: personResolveOutput,
+  },
+
+  /**
+   * The person contract's second question: what this app calls a person it answered for, asked by
+   * the plugin's door right after `resolve-person`. The platform keeps the answer, never the plugin's
+   * own tables, and erases it when this app erases the person (K-63). Held under the same key as
+   * the first question, by the same peers, so a plugin that may ask who a login is may ask their name.
+   *
+   * No `http`, like `resolve-person`: the peer door is the only way in.
+   */
+  'todo/person-profile': {
+    summary: 'What a person is called here, for a plugin of this workspace',
+    permission: 'people:resolve',
+    input: personProfileInput,
+    output: personProfileOutput,
   },
 
   /**
