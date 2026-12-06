@@ -560,15 +560,19 @@ export class EntityTableModel<T, S extends string = string> {
     return this.setQuery({ q: '', filters: {} });
   }
 
-  /** Append the next batch. Waits out a re-read: `next` still belongs to the rows it is replacing. */
-  async more(): Promise<void> {
+  /**
+   * Append the next batch. Waits out a re-read: `next` still belongs to the rows it is replacing.
+   * Resolves `true` when the batch was appended, and `false` when there was none to read, it failed,
+   * or a re-read replaced the rows it was for.
+   */
+  async more(): Promise<boolean> {
     const { next, loadingMore, refreshing } = this.state;
-    if (!next || loadingMore || refreshing) return;
+    if (!next || loadingMore || refreshing) return false;
     const generation = this.#generation;
     this.#set({ loadingMore: true });
     try {
       const page = await this.source.follow(next);
-      if (generation !== this.#generation) return;
+      if (generation !== this.#generation) return false;
       const rows = [...this.state.rows, ...page.entries];
       this.#appended++;
       this.#pageKeys[this.state.page] = rows.map(this.keyOf);
@@ -576,12 +580,15 @@ export class EntityTableModel<T, S extends string = string> {
       // A problem something else set since (an action, a re-read) is not this read's to clear.
       const problem = this.state.problem === this.#moreFailed ? null : this.state.problem;
       this.#moreFailed = null;
-      this.#set({ rows, next: page.next, loadingMore: false, problem });
+      // A counted batch says how many there are now; an uncounted one leaves the first read's count.
+      this.#set({ rows, next: page.next, total: page.total ?? this.state.total, loadingMore: false, problem });
       await this.#readMissingLevels();
+      return true;
     } catch (error) {
-      if (generation !== this.#generation) return;
+      if (generation !== this.#generation) return false;
       this.#moreFailed = { kind: 'failed', message: messageOf(error) };
       this.#set({ loadingMore: false, problem: this.#moreFailed });
+      return false;
     }
   }
 

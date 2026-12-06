@@ -277,6 +277,16 @@ describe('<sub-entity-table> keyboard', () => {
     expect(grid.getAttribute('aria-rowcount')).toBe('4');
   });
 
+  it('takes the total a later page counted, and calls a total below the loaded rows unknown', async () => {
+    const source = { read: async () => ({ ...page(['a', 'b'], 'p2'), total: 1 }), follow: async () => ({ ...page(['c'], 'p3'), total: 5 }) };
+    const { table } = await tableWith({ attrs: ['row-select'], source });
+    const grid = table.shadowRoot!.querySelector('table')!;
+    expect(grid.getAttribute('aria-rowcount')).toBe('-1');
+    click([...table.shadowRoot!.querySelectorAll('footer wa-button')].at(-1)!);
+    await settle(table);
+    expect(grid.getAttribute('aria-rowcount')).toBe('6');
+  });
+
   it('leaves a key pressed on a control inside the row alone', async () => {
     const { table } = await tableWith({ attrs: ['row-select'], actions: [{ id: 'x', label: 'X', run: async () => undefined }] });
     expect(key(row(table, 'a').querySelector('wa-button')!, 'ArrowDown').defaultPrevented).toBe(false);
@@ -323,6 +333,24 @@ describe('<sub-entity-table> paging="scroll"', () => {
     expect(intersect).toHaveLength(1);
     expect(table.shadowRoot!.querySelector('footer wa-button')).not.toBeNull();
     expect(table.shadowRoot!.querySelector('wa-callout')!.textContent).toContain('down');
+  });
+
+  it('Shift+Down on the last row loads and extends the selection over the row it brought', async () => {
+    const { source } = growing();
+    const { table } = await tableWith({ source, paging: 'scroll', attrs: ['row-select'], selection: ['b'] });
+    key(row(table, 'b'), 'ArrowDown', { shiftKey: true });
+    await settle(table);
+    expect(table.selection).toEqual(['b', 'c']);
+  });
+
+  it('a load whose rows sort first leaves the cursor where it stood, and reports no move', async () => {
+    const { source } = growing();
+    const { table, of } = await tableWith({ source, paging: 'scroll', attrs: ['row-select'], rowRank: (r: Row) => (r.id === 'c' ? 0 : 1) });
+    key(row(table, 'a'), 'ArrowDown');
+    key(row(table, 'b'), 'ArrowDown');
+    await settle(table);
+    expect(row(table, 'c')).toBeTruthy();
+    expect(of('sub-cursor-move').map((e) => e.detail['key'])).toEqual(['b']);
   });
 
   it('Down on the last row loads the next page; aria-rowcount is unknown until the last one', async () => {

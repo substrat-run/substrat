@@ -966,7 +966,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     switch (e.key) {
       case 'ArrowDown':
         if (at < list.length - 1) go(at + 1);
-        else void this.#loadOnThenFocus(list.length, e.shiftKey || mod);
+        else void this.#loadOnThenFocus(list.length, entry.kind === 'row' ? entry.key : null, e.shiftKey && picks, mod);
         return true;
       case 'ArrowUp':
         go(at - 1);
@@ -1017,17 +1017,27 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     }
   }
 
-  /** Down on the last row reads the next page, then steps onto the first row it brought. */
-  async #loadOnThenFocus(index: number, modified: boolean) {
+  /**
+   * Down on the last row reads the next page, then steps onto the first row it brought, as Down
+   * would have: Shift extends the selection from `from`, Ctrl/Cmd moves without selecting.
+   */
+  async #loadOnThenFocus(index: number, from: string | null, extend: boolean, mod: boolean) {
     const model = this.#model!;
     // A held key repeats: the read already out moves the cursor once, not once per repeat.
     if (this.paging === 'pages' || !model.state.next || model.state.mode === 'search' || model.state.loadingMore) return;
-    await model.more();
+    // A read a re-read replaced, or one that failed, brought no rows: the saved index means nothing.
+    if (!(await model.more())) return;
     await this.updateComplete;
     const next = this.#focusable[index];
     if (!next) return;
+    // A sort that places the new rows first leaves the cursor where it was: that is no move.
+    const moved = next.id !== this.#current;
+    if (next.kind === 'row') {
+      if (extend) model.extendTo(next.key, from === null ? {} : { from });
+      else model.setAnchor(next.key);
+    }
     this.#focus(next.id);
-    if (next.kind === 'row') this.#cursorTo(next, modified, true);
+    if (next.kind === 'row') this.#cursorTo(next, extend || mod, moved);
   }
 
   /** The "Load more" line goes when its level is walked, so focus lands where it stood. */
@@ -1974,7 +1984,9 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     // Unknown (-1) while more rows wait to be read, unless the server counted them and no level is open.
     // An open level still reading, or with a "Load more" of its own, has rows waiting too.
     const waiting = state.next !== null || entries.some((e) => e.kind === 'more' || (e.kind === 'status' && e.phase === 'loading'));
-    const rowCount = !waiting ? loaded : state.total !== null && !(nested && state.open.size > 0) ? state.total + 1 : -1;
+    // A total below the rows already loaded is out of date, so it is no count either.
+    const counted = state.total !== null && state.total + 1 >= loaded && !(nested && state.open.size > 0);
+    const rowCount = !waiting ? loaded : counted ? state.total! + 1 : -1;
     const draw = (entry: TableEntry<T>, index: number) =>
       entry.kind === 'row' ? this.#row(entry, before + index, line) : this.#levelLine(entry, before + index, line);
     return html`<div class="scroll">
