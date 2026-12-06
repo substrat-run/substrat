@@ -588,7 +588,7 @@ import type {
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
 import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
-import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
 import {
@@ -982,6 +982,11 @@ const KERNEL_DDL = `
     -- runtime's request id is stamped by the log platform at ingestion, so no vertical
     -- code can read it. NULL = the transport minted none, or the row predates the column.
     invocation_id TEXT,
+    -- Target architecture §11: the W3C trace id of the call this event was emitted during,
+    -- the key a trace is followed by across the router, calls between apps and the broker,
+    -- and into the lake past Workers Logs' retention. NULL = the call carried no trace, or
+    -- the row predates the column.
+    trace_id TEXT,
     drained_at TEXT
   );
   -- #1232: the freshness evaluator's read - MAX(occurred_at) per type, every pass,
@@ -4143,6 +4148,8 @@ function scopeClass(
         // stack: the bodies do not interleave, so set-and-clear here brackets exactly
         // one call. Same placement as the SQLite adapter's actor task, for this reason.
         this.invocationId = invokeOptions?.invocationId ?? null;
+        // §11: the call's trace, for the same span and the same reason.
+        this.traceId = callTraceIdOf(invokeOptions?.traceId);
         // #2762: counted for the same span, for the same reason.
         this.logTally = logTally ?? null;
         if (logTally) logTally.reached = true;
@@ -4467,6 +4474,7 @@ function scopeClass(
           // and stamps its events with a call they had nothing to do with. A wrong
           // recorded fact, which is worse than the honest NULL this column uses.
           this.invocationId = null;
+          this.traceId = null;
           this.logTally = null;
         }
       });
@@ -5595,7 +5603,8 @@ function scopeClass(
       // #3540: a row this commit binned may now be the earliest due.
       await this.notePurgeDue(tenantId, scopeId);
       // K-74: the same, for the delivery broker. #3474: the rows this call wrote carry its trace.
-      await this.handOffCommitted(tenantId, scopeId, { invocationId, traceId: traceIdOf(currentTraceparent()) });
+      // §11: the trace the call carried, which the outbox rows hold too, else the ambient one.
+      await this.handOffCommitted(tenantId, scopeId, { invocationId, traceId: this.traceId ?? traceIdOf(currentTraceparent()) });
       if (liveSince === null) return;
       try {
         await this.fanOutLive(liveSince, tenantId, scopeId);
@@ -10404,6 +10413,9 @@ function scopeClass(
         // #1237: the invocation column on a DO created before it. Nullable, and the
         // null is honestly "none was carried" for every legacy row.
         'ALTER TABLE _substrat_outbox ADD COLUMN invocation_id TEXT',
+        // §11: the trace column on a DO created before it. Nullable, and the null is honestly
+        // "none was carried" for every legacy row: a past call's trace cannot be recovered.
+        'ALTER TABLE _substrat_outbox ADD COLUMN trace_id TEXT',
         // #1525: the invocation a fired schedule ran in, on a scope DO created before
         // the column. Nullable, and the null is honestly "no call was carried" for
         // every legacy row — a past run's id cannot be recovered afterwards, exactly
@@ -11609,6 +11621,13 @@ function scopeClass(
      */
     private invocationId: string | null = null;
     /**
+     * §11: the W3C trace id of the `invoke` now running, or null outside one. Set and cleared
+     * beside `invocationId`, for its reason. Read from what the coordinator carried
+     * (`InvokeOptions.traceId`), because the request's async context, where the ambient trace
+     * lives, does not cross into this object.
+     */
+    private traceId: string | null = null;
+    /**
      * #2762: the `ctx.log` lines written during the `invoke` now running, or null outside one —
      * set and cleared beside `invocationId`, so a consumer its tail runs inline counts and an
      * alarm-driven drain does not. Handed out through `invoke`'s tally, not read off here.
@@ -12043,8 +12062,8 @@ function scopeClass(
           `INSERT INTO _substrat_outbox
              (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
               entity_type, entity_id, pii_class, subject_id, authorization,
-              impersonation, delegation, operation, version, caused_by, invocation_id, payload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           full.id,
           full.type,
           full.schemaVersion,
@@ -12070,6 +12089,8 @@ function scopeClass(
           delivery?.causedBy ?? null,
           // #1237: a fact about the surrounding CALL, like the version above.
           this.invocationId,
+          // §11: the call's trace, a fact about the call like the invocation above.
+          this.traceId,
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       };

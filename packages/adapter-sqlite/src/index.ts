@@ -1084,7 +1084,7 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
-import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
 import {
   childDoorRefusal,
@@ -1434,6 +1434,12 @@ interface ScopeRuntime {
    */
   invocationId: string | null;
   /**
+   * §11: the W3C trace id of the `invoke` now running, or null outside one. Set and cleared
+   * beside `invocationId`, for its reason: a consumer the call's tail runs inline is part of
+   * the call, and a later drain is not.
+   */
+  traceId: string | null;
+  /**
    * #2762: where the `invoke` now running counts its `ctx.log` lines, or null outside one — set
    * and cleared beside `invocationId`, so a consumer its tail runs inline counts and a later
    * dispatch does not.
@@ -1715,6 +1721,11 @@ const KERNEL_DDL = `
     -- runtime's request id is stamped by the log platform at ingestion, so no vertical
     -- code can read it. NULL = the transport minted none, or the row predates the column.
     invocation_id TEXT,
+    -- Target architecture §11: the W3C trace id of the call this event was emitted during,
+    -- the key a trace is followed by across the router, calls between apps and the broker,
+    -- and into the lake past Workers Logs' retention. NULL = the call carried no trace, or
+    -- the row predates the column.
+    trace_id TEXT,
     drained_at TEXT
   );
   -- #1232: the freshness evaluator's read — MAX(occurred_at) per type, every pass,
@@ -2385,6 +2396,8 @@ interface OutboxRow {
   caused_by: string | null;
   /** #1237: the invocation this event was emitted during. NULL = none was carried. */
   invocation_id: string | null;
+  /** §11: the W3C trace id of that call. NULL = none was carried, or the row predates it. */
+  trace_id?: string | null;
   payload: string | null;
 }
 
@@ -8017,6 +8030,8 @@ export class SqliteScopeHost implements ScopeHost {
           // `finally` so a later consumer carries none rather than the last caller's,
           // which is the leak `causedBy` had to be moved off the host to avoid.
           rt.invocationId = invokeOptions?.invocationId ?? null;
+          // §11: the call's trace, for the same span and the same reason.
+          rt.traceId = callTraceIdOf(invokeOptions?.traceId);
           // #2762: counted for the same span, for the same reason.
           rt.logTally = logTally;
           // #2358: this call's trace, when `substrat dev` has installed a sink; undefined otherwise.
@@ -8266,7 +8281,7 @@ export class SqliteScopeHost implements ScopeHost {
             await this.dispatchExecutors(rt, rt.invocationId, executorOutcomes);
             // K-74: after the consumers and executors, whose own emits and intents count too.
             // #3474: the rows this call wrote carry its trace.
-            await this.handOffCommitted(rt, { invocationId: rt.invocationId ?? null, traceId: traceIdOf(currentTraceparent()) });
+            await this.handOffCommitted(rt, { invocationId: rt.invocationId ?? null, traceId: rt.traceId });
           }
           if (exportMark !== null && !replayed) {
             const q = exportedSinceQuery(exportTypes, exportMark);
@@ -8295,6 +8310,7 @@ export class SqliteScopeHost implements ScopeHost {
             // with a call they had nothing to do with. The same leak `causedBy` was
             // moved off the host to avoid.
             rt.invocationId = null;
+            rt.traceId = null;
             rt.logTally = null;
           }
         }).finally(() => invokeOptions?.onLogLines?.(logTally.logLines));
@@ -16888,8 +16904,8 @@ export class SqliteScopeHost implements ScopeHost {
           `INSERT INTO _substrat_outbox
              (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
               entity_type, entity_id, pii_class, subject_id, authorization,
-              impersonation, delegation, operation, version, caused_by, invocation_id, payload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           full.id,
@@ -16918,6 +16934,8 @@ export class SqliteScopeHost implements ScopeHost {
           // #1237: a fact about the surrounding CALL, like the version above — never
           // envelope data module code could set or branch on.
           rt.invocationId,
+          // §11: the call's trace, a fact about the call like the invocation above.
+          rt.traceId,
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       // #2358: type and entity only; the payload stays out of the trace.
@@ -17761,6 +17779,9 @@ export class SqliteScopeHost implements ScopeHost {
     // #1237: existing scopes get it on next wake. Rows already written keep NULL, which
     // honestly means "no invocation id was carried" — nothing can decide one afterwards.
     this.ensureColumn(db, '_substrat_outbox', 'invocation_id', 'invocation_id TEXT');
+    // §11: the trace, on a scope DB built before the column. Rows already written keep NULL,
+    // which honestly means "no trace was carried": a past call's trace cannot be recovered.
+    this.ensureColumn(db, '_substrat_outbox', 'trace_id', 'trace_id TEXT');
     // #1288: not an ensureColumn, because `kind` joins the schedule-state PRIMARY KEY
     // and no ALTER can widen a key. Rebuilt instead, from the kernel's statements.
     this.ensureScheduleStateKind(db);
@@ -17856,6 +17877,7 @@ export class SqliteScopeHost implements ScopeHost {
       mintEventId,
       mintIntentId,
       invocationId: null,
+      traceId: null,
       logTally: null,
     };
     this.scopes.set(key, created);
