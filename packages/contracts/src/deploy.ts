@@ -1473,6 +1473,74 @@ export function importDeliveryOfManifestJson(manifestJson: string | null | undef
 }
 
 /**
+ * The plain-text platform binding that tells a deployed version's delivery broker which events it
+ * imports, and the receiver policy it declares for each (K-74, the receiver's half). The receiving
+ * broker takes each relayed event into its own store under a subscription per (from app, type)
+ * (`importSubscription` in the kernel), so that app's attempts, backoff, order and dead letter are
+ * the ones it declared. Fixed per deployed version: the uploader writes it from that version's
+ * manifest in the same upload as `SUBSTRAT_VERSION_ID`, it is never kept across uploads, so an
+ * in-place serve replaces it with the served version's, and the name is in the platform's reserved
+ * namespace, so no vertical can declare it. A broker given no value, or one it cannot read, takes
+ * every relayed event under the platform's policy, in one subscription for them all.
+ */
+export const RELAY_IMPORTS_BINDING = `${PLATFORM_BINDING_PREFIX}BROKER_IMPORTS`;
+
+/** The most a deployed plain-text var holds, in bytes. A longer {@link RELAY_IMPORTS_BINDING} is not written. */
+export const RELAY_IMPORTS_MAX_BYTES = 5 * 1024;
+
+/** One import as {@link RELAY_IMPORTS_BINDING} lists it: the edge, and the receiver policy it declares, if any. */
+export const relayImport = z
+  .object({ from: verticalSlug, type: eventType, delivery: receiverDelivery.optional() })
+  .strict();
+export type RelayImport = z.infer<typeof relayImport>;
+
+/**
+ * The text of {@link RELAY_IMPORTS_BINDING} for one version, or undefined when it gets none: every
+ * (from, type) its `registry.imports` names, once, each with the policy its `importDelivery` row
+ * declares. No binding when the version imports nothing, when its imports cannot be read (the broker
+ * then takes every relayed event under the platform's policy, which delivers the same messages under
+ * different retries), or when the list is longer than {@link RELAY_IMPORTS_MAX_BYTES}. A policy that
+ * cannot be read leaves each import listed without one, under the platform's policy.
+ */
+export function relayImportsText(manifestJson: string | null | undefined): string | undefined {
+  const imports = importsOfManifestJson(manifestJson);
+  if (imports.kind !== 'imports') return undefined;
+  const delivery = importDeliveryOfManifestJson(manifestJson);
+  const declared = delivery.kind === 'declared' ? delivery.rows : [];
+  const seen = new Set<string>();
+  const rows: RelayImport[] = [];
+  for (const r of imports.rows) {
+    const edge = `${r.from}\u0000${r.type}`;
+    if (seen.has(edge)) continue;
+    seen.add(edge);
+    const policy = declared.find((d) => d.from === r.from && d.type === r.type)?.delivery;
+    rows.push({ from: r.from, type: r.type, ...(policy ? { delivery: policy } : {}) });
+  }
+  if (rows.length === 0) return undefined;
+  const text = JSON.stringify(rows);
+  return new TextEncoder().encode(text).length <= RELAY_IMPORTS_MAX_BYTES ? text : undefined;
+}
+
+/**
+ * Read a script's {@link RELAY_IMPORTS_BINDING} (its env value, as given): the imports, or null when
+ * there is no value or it is not what the uploader writes. Null means every relayed event goes
+ * under the platform's policy; it is never read as a partial list.
+ */
+export function relayImportsOf(raw: unknown): RelayImport[] | null {
+  if (typeof raw !== 'string') return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const parsed = z.array(relayImport).max(IMPORT_DELIVERY_MAX).safeParse(value);
+  if (!parsed.success) return null;
+  const edges = new Set(parsed.data.map((r) => `${r.from}\u0000${r.type}`));
+  return edges.size === parsed.data.length ? parsed.data : null;
+}
+
+/**
  * What a STORED manifest says a vertical EXPORTS (#1705 PR 3), in `importsOfManifestJson`'s three
  * answers. The promote gate reads it for the outgoing and the incoming version: an exported
  * (type, schemaVersion) the outgoing version promised and the incoming one drops or re-versions
