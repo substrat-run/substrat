@@ -3928,6 +3928,7 @@ function scopeClass(
             undefined,
             verifiedEmail,
             delegation,
+            processPass,
           );
         } catch (err) {
           if (err instanceof SystemDoorMovedError) return { result: undefined, platformRequests: 0, ...SYSTEM_DOOR_MOVED };
@@ -3954,6 +3955,7 @@ function scopeClass(
             logTally,
             verifiedEmail,
             delegation,
+            processPass,
           ),
         );
       } catch (err) {
@@ -3999,6 +4001,8 @@ function scopeClass(
       verifiedEmail?: string | null,
       /** #3161: see `invoke` above. */
       delegation?: ScopeDelegation,
+      /** Process v0: see `invoke` above. */
+      processPass?: ProcessPass,
     ): Promise<{
       result: unknown;
       platformRequests: number;

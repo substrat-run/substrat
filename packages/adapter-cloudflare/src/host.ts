@@ -1694,6 +1694,8 @@ interface ScopeStubRpc {
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
   /** #2993 part 3: the scope's type, `home` on a class with none declared. */
   scopeTypeHere(): Promise<string>;
+  /** Process v0: why a process run's next step may not run, or null (`processStepRefusal`, in the DO's queue). */
+  processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
   /** RFC wire-signing §4: spend a signed call's nonce here (`claimWireNonceLocal`). */
   claimWireNonce(nonce: string, until: number): Promise<boolean>;
   /** #3466: a relayed message's proof, verified and taken by a scope's supervisor (`relaySignedLocal`). */
@@ -1854,6 +1856,8 @@ interface ScopeStubRpc {
      * peer switch is on. A supervised scope's supervisor verifies it and never hands it on.
      */
     signedPeer?: unknown,
+    /** Process v0: the pass this invoke is a step of, set only by the door for a process run. */
+    processPass?: ProcessPass,
   ): Promise<{
     result: unknown;
     /** #458: platform intents this invoke enqueued — the coordinator's drain-hint feed. */
