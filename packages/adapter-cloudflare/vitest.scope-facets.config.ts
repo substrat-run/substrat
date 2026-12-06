@@ -49,6 +49,8 @@ writeFileSync(
         // #3466: a supervised scope that takes signed relays, and the broker they reach.
         { name: 'SIGNED_RELAY_SCOPE', class_name: 'SignedRelayScopeDO' },
         { name: 'SIGNED_RELAY_BROKER', class_name: 'SignedRelayBrokerDO' },
+        // Spike (scope-facets.md §6): the object form a scope moves out of.
+        { name: 'LEGACY_SCOPE', class_name: 'LegacyScopeDO' },
       ],
     },
     migrations: [
@@ -58,6 +60,7 @@ writeFileSync(
       { tag: 'v4', new_sqlite_classes: ['UnconfirmedScopeDO'] },
       { tag: 'v5', new_sqlite_classes: ['StandaloneScopeDO'] },
       { tag: 'v6', new_sqlite_classes: ['CredentialOnlyScopeDO', 'LocalServeScopeDO'] },
+      { tag: 'v7', new_sqlite_classes: ['LegacyScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {

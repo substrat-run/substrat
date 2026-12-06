@@ -8,6 +8,8 @@ import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type Rela
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
+import { defineScopeDO } from '../../src/scope-do.js';
+import { MODULES, permissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
@@ -29,6 +31,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   CREDENTIAL_ONLY_SCOPE: DurableObjectNamespace;
   /** #3466: the same, with a local serve's marker, as `substrat serve` runs a supervised broker. */
   LOCAL_SERVE_SCOPE: DurableObjectNamespace;
+  /** Spike (scope-facets.md §6): the same app as the object form, the class a scope moves out of. */
+  LEGACY_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -47,6 +51,13 @@ export const ScopeDO = defineScopeSupervisorDO({
 });
 
 export class ScratchDO extends DurableObject {}
+
+/**
+ * Spike (scope-facets.md §6 steps 4-6): the fixture app as the object form, the class every scope
+ * runs as today, bound beside the supervisor so a scope can be moved from one to the other. The two
+ * namespaces stand in for the per-scope record of which class serves a scope (§6 step 3).
+ */
+export const LegacyScopeDO = defineScopeDO(MODULES, {}, { permissions });
 
 /**
  * #3466: a supervised scope given every platform switch a facet now reaches through its supervisor,
