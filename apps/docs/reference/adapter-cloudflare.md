@@ -100,6 +100,27 @@ pnpm add @substrat-run/adapter-cloudflare
   tenant reads and first-writes its role definitions in its own object) is behind
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
   decision uses.
+- **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
+  and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
+  whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope
+  behind a prototype that holds only its listed methods (`SCOPE_RPC_METHODS`) and the runtime's own
+  hooks, and `ListedControlPlaneDO`, exported under the name `ControlPlaneDO` in its place, does the
+  same for the directory (`CONTROL_PLANE_RPC_METHODS`). The compiler holds each list to the class's
+  public methods. Both are opt-in: without them, each class is served as before.
+- **A supervised scope, and a supervised broker** — `defineScopeSupervisorDO` serves a fresh scope
+  as a facet (`defineScopeFacet`) loaded in an isolate of its own: the supervisor keeps the
+  platform's bindings, the alarm and the live-read sockets, and forwards the facet only the listed
+  surface; `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet` do the same for the
+  delivery broker. A generated entry opts in with `substrat.entry.scopes: "supervised"`. It is shown
+  in local workerd and used by no deployment: every running control plane refuses a push that
+  declares it.
+- **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
+  alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
+  cleanup after a preview copy, a custom hostname's issuance and heal, and a lifecycle delivery the
+  heal could not land. A directory write arms it after commit, and the pass still hands it what a
+  missed handoff left. Each kind moves to it behind its own switch (`REAP_OWNER`, `SCOPE_COPY_OWNER`,
+  `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`, each `tenant` to move it), all unset by
+  default, so the pass still does that work.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
@@ -129,7 +150,7 @@ export default {
 (`new_sqlite_classes`). Run it on real `workerd` with `wrangler dev` (no account needed);
 deploy with `wrangler deploy` (DO SQLite needs a Workers Paid plan).
 
-Two options change the topology:
+Three options change the topology:
 
 - **`scopeLocalPermissions: true`** turns on projection-on-write — the host projects a tenant's
   roles and tenant-level tuples into its scopes on every tenant-level write, and those scopes
@@ -137,6 +158,10 @@ Two options change the topology:
   hot path (see [Permissions](/concepts/permissions#where-tuples-live-a-scope-reads-only-its-own-state)).
   Default off. Enabling it for scopes provisioned earlier wants a one-time
   `reconcileTenantProjection` back-fill.
+- **`projectsVerticals`** names the verticals whose scopes this host's scope namespace serves. With
+  it set, the permission fan-out and the projection on provision and unarchive skip a scope of any
+  other vertical, which keeps reading the directory; a scope it does include still takes a revoke.
+  Unset, every scope is projected, as before.
 - **omitting `controlPlane`** makes a **CP-less** vertical: it binds no control-plane DO, holds
   its role definitions locally, receives only scope-level assignments, provisions via
   `provisionScopeLocal`, and trusts the router-asserted node for tenancy/lifecycle. This is what
@@ -215,8 +240,11 @@ listed them as deferred:
   environment) has one home scope, found by a lookup rather than stored.
 - **Work due by an event, from the scope's own alarm** — a purge, or a schedule declared
   `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
-  sweeper in between. The platform-intent and lake drains can arm the scope's own wake too
-  (behind `SCOPE_WAKE_PHASES`, unset by default). The `*/15` pass still runs, as the check.
+  sweeper in between. A control plane configured with `VERTICAL_PURGE_DUE=event` has its uploader
+  bind `SUBSTRAT_PURGE_DUE=event` on every vertical it uploads or serves; a job run moves to the
+  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. The
+  platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
+  unset by default). The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the
   erasures owed to apps that take their people from an erased person's app
   (`_substrat_dependent_erasures`, tenant-placed for the split). Each dependent is held as owed
