@@ -45,13 +45,11 @@ export interface ResolveMemo {
   pool: boolean;
   /** Tenants whose role set was reconciled against `ROLES` by this isolate. */
   roles: Set<string>;
-  /** The builtin catalog was seeded into the registry from `CATALOG` by this isolate. */
-  catalog: boolean;
   /** Recently resolved nodes (`resolveAccountNode`), keyed by login + selected team. */
   nodes: Map<string, { node: DashboardNode; userId: string; until: number }>;
 }
 
-export const newResolveMemo = (): ResolveMemo => ({ pool: false, roles: new Set(), catalog: false, nodes: new Map() });
+export const newResolveMemo = (): ResolveMemo => ({ pool: false, roles: new Set(), nodes: new Map() });
 
 const memos = new WeakMap<object, ResolveMemo>();
 

@@ -11886,7 +11886,7 @@ export class SqliteScopeHost implements ScopeHost {
             existing.ownerTenant === parsed.ownerTenant
           ) {
             // The env-spec is not identity — it evolves with the manifest, so refresh it
-            // on an otherwise-identical re-registration (ensureCatalog runs each boot) so
+            // on an otherwise-identical re-registration (a builtin seed re-registers) so
             // a declared config change propagates without a conflict.
             this.directory
               .prepare('UPDATE verticals SET env_spec = ?, install_spec = ? WHERE slug = ?')

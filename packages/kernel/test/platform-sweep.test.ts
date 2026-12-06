@@ -49,7 +49,7 @@ const T = tenantId.parse(genId());
 
 /** A ScopeHost with only the three methods the driver touches; the rest throws if reached. */
 function fakeHost(opts: {
-  scopes?: { id: ReturnType<typeof sid>; tenantId: typeof T }[];
+  scopes?: { id: ReturnType<typeof sid>; tenantId: typeof T; vertical?: string }[];
   connections?: { id: ReturnType<typeof cid>; provider: string; revokedAt: string | null }[];
   drainDue?: ScopeHost['drainDue'];
   sweepRuns?: (outcome?: 'ok' | 'failed' | 'skipped') => Promise<{ at: string; outcome: 'ok' | 'failed' | 'skipped' }[]>;
@@ -837,6 +837,24 @@ describe('runPlatformSweep', () => {
     });
     expect(drained.sort()).toEqual(scopes.map((s) => s.id).sort());
     expect(report.platformRequestTotals).toEqual({ scopes: 2, drained: 4, done: 2, failed: 0, pending: 2, skipped: 0, unreachable: 0, unsettleable: 0 });
+  });
+
+  it('#1343: a scope of a vertical served elsewhere is met by no phase', async () => {
+    const app = { id: sid(), tenantId: T, vertical: 'acme-app' };
+    const dashboard = { id: sid(), tenantId: T, vertical: 'dashboard' };
+    const reached: string[] = [];
+    const report = await runPlatformSweep(
+      fakeHost({ scopes: [app, dashboard], drainDue: async (_t, s) => (reached.push(`due:${s}`), { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }) }),
+      {
+        actor: ACTOR,
+        fetch: FETCH,
+        sweepers: {},
+        servedElsewhere: ['dashboard'],
+        drainPlatformRequestsFn: async (_t, s) => (reached.push(`intents:${s}`), { drained: 0, done: 0, failed: 0, pending: 0, attempted: [] }),
+      },
+    );
+    expect(reached.sort()).toEqual([`due:${app.id}`, `intents:${app.id}`]);
+    expect(report.scopesDrained).toBe(1);
   });
 
   it('skips the platform-intent phase entirely when no drain fn is supplied', async () => {

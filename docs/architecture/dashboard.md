@@ -135,8 +135,9 @@ hands `CloudflareScopeHost` as its `controlPlane`, and the dashboard is itself a
 running a scope per team, so that DO is **the directory backing the dashboard's own host** — its
 tenants, scopes, roles, grants, entitlements, vertical catalog and audit log. Only the tenant row
 and the identity links are mirrored; the scope, entitlements, roles and tuples exist locally and
-nowhere else; and the vertical catalogue is split — the builtin entries `ensureCatalog` seeds are
-local, the pushed verticals are the shared plane's, and a read merges the two.
+nowhere else; and the vertical catalogue is split — the builtin entries are `CATALOG`, a constant
+of the deployed code merged in at read and written to no directory (`catalogRows`, #1343 phase 2),
+the pushed verticals are the shared plane's, and a read merges the two.
 
 Retiring it is therefore a **live-data move**, not a refactor: existing state has to arrive in
 the shared directory without a window in which a signed-in user resolves to no principal. The
