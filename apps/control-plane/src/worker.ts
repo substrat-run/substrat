@@ -4189,9 +4189,8 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
  * connection, of a vertical-defined connector its running version declares, and answers the value
- * with the field's D-81 binding, or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`,
- * and bound by no environment yet. The injection scheme is not declared yet, so every field is
- * refused as declaring none until a connector can say how its credential rides.
+ * with the field's D-81 binding and the scheme the field declares (`injectAs`), or a refusal naming
+ * no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -4203,7 +4202,6 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
         open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
-        scheme: () => null,
         now: () => new Date().toISOString(),
       },
       caller,

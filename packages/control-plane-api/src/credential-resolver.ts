@@ -2,16 +2,14 @@ import {
   credentialRef,
   credentialResolution,
   credentialResolutionCaller,
+  injectionSchemeOf,
   isVerticalConnectorProvider,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
-  type CredentialInjectionScheme,
   type CredentialResolution,
   type OpenConnection,
   type ScopeId,
   type TenantId,
-  type VerticalConnectorDeclaration,
-  type VerticalConnectorField,
 } from '@substrat-run/contracts';
 import { isPrimaryScope } from '@substrat-run/kernel';
 import { resolveVerticalConnectorTarget, type VerticalConnectorReads } from './vertical-connectors.js';
@@ -27,7 +25,8 @@ import { resolveVerticalConnectorTarget, type VerticalConnectorReads } from './v
  * dispatch, never from the reference. The connector must be one the scope's RUNNING version declares
  * (the same read a connector call is resolved by, so a promote that drops it stops it here at the next
  * call), the field must be a secret field of it that names the hosts it may be sent to, and the
- * connection opened is the live one of that (tenant, app, provider[, account]). A scope that is not
+ * connection opened is the live one of that (tenant, app, provider[, account]). How the value rides
+ * is the field's own `injectAs`, and a field that declares none is never injected. A scope that is not
  * an install (a preview, a fork, a named environment) is answered only from a connection of its own,
  * as its connector calls are (#3530 step 6), and the tenant's is never opened for it.
  *
@@ -48,8 +47,6 @@ export interface CredentialResolverDeps {
   reads: VerticalConnectorReads;
   /** `HostAdmin.openConnection`: the live connection's opened credential, or undefined. Throws when several are live and no account is named. */
   open(tenantId: TenantId, vertical: string, provider: string, account?: string, ownerScopeId?: ScopeId): Promise<OpenConnection | undefined>;
-  /** How the field's value rides on the request, as the connector declares it; null when it declares none. */
-  scheme(declaration: VerticalConnectorDeclaration, field: VerticalConnectorField): CredentialInjectionScheme | null;
   now(): string;
 }
 
@@ -92,8 +89,9 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
   if (!declared.sentTo) {
     return refuse(409, `${named} names no host it may be sent to (sentTo), so it is never injected; push a version that declares one (D-81)`);
   }
-  const scheme = deps.scheme(target.declaration, declared);
-  if (!scheme) return refuse(409, `${provider} declares no way to inject field '${field}'`);
+  // How the value rides is the connector's to declare (`injectAs`); app code never chooses it.
+  const scheme = injectionSchemeOf(declared);
+  if (!scheme) return refuse(409, `${named} declares no way to be injected (injectAs), so it is never injected`);
 
   let open: OpenConnection | undefined;
   try {
