@@ -1,7 +1,8 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
+import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -914,6 +915,12 @@ export interface ControlPlaneApiOptions {
    * (docs/architecture/control-plane.md §4.4). Absent ⇒ no request publishes a release.
    */
   humanStaffActor?: (request: Request) => Promise<PlatformActorId | null>;
+  /**
+   * #2614 (outside-connectors.md §2): where an outside connector's release bytes are kept, by
+   * provider and the digest the control plane takes of them. Absent ⇒ the outside connector release
+   * routes answer 501. Nothing runs a release: they store, approve and revoke only.
+   */
+  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes };
   /**
    * Reads a script's module contents back from the platform runtime (#286) — the
    * archive script is the bundle store the serving upload reads from. Host-injected
@@ -17899,6 +17906,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     'reason', 'sourceReferences', 'repository', 'commit', 'isolationReview', 'separateScriptPerTenant',
     'noOutboundAccess', 'envelopeVerifiedOutsideDriver', 'envelopeChecked', 'reservedOperationsChecked',
     'noModuleStateChecked', 'met', 'checked', 'evidence', 'schema', 'foundation', 'className', 'operations', 'emergency',
+    'egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced',
   ]);
   const issueCodes: Record<string, string> = {
     unrecognized_keys: 'unrecognized_key', invalid_type: 'invalid_type', too_small: 'out_of_range',
@@ -18069,6 +18077,88 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
     });
     return c.json(result, result.complete ? 200 : 202);
+  });
+
+  // -- outside connector releases (#2614, outside-connectors.md §2) ----------------------------
+  // Staff only, as the store-driver routes above, and every write a person's (`byAPerson`). A release
+  // is named by the digest this control plane takes of the bytes it received (`bundleDigestOf`, #3612),
+  // and its approval is a row in the admin log, read back on every ask. Nothing here runs a release.
+  const outsideBytes = () => {
+    if (!options.outsideConnectorReleases) throw new ControlPlaneError(501, 'this control plane keeps no outside connector releases');
+    return options.outsideConnectorReleases.bytes;
+  };
+  const outsideProvider = (value: string): string => {
+    const parsed = outsideConnectorProvider.safeParse(value);
+    if (!parsed.success) throw new ControlPlaneError(422, 'an outside connector provider is a plain lowercase slug');
+    return parsed.data;
+  };
+  const outsideWords = {
+    upload: { write: 'an outside connector release upload', person: 'an outside connector release is uploaded by a person' },
+    approve: { write: 'an outside connector release approval', person: 'an outside connector release is approved by a person' },
+    revoke: { write: 'an outside connector release revoke', person: 'an outside connector release is revoked by a person' },
+    status: { write: 'outside connector release status', person: 'outside connector release status is read by a person' },
+  };
+  const outsideApprovalBody = z.object({
+    reason: auditText,
+    sourceReferences: z.array(z.object({ repository: repositoryReference, commit: sourceCommit }).strict()).min(1).max(64),
+    isolationReview: z.object({
+      egressLimitedToDeclaredHosts: reviewEvidence,
+      credentialBehindRelay: reviewEvidence,
+      resourceLimitsEnforced: reviewEvidence,
+    }).strict(),
+  }).strict();
+
+  app.put('/connectors/outside/:provider/releases', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.upload);
+    const bytes = outsideBytes();
+    const body = await readCappedJson(c.req.raw, OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES);
+    const { release, stored } = await storeOutsideConnectorRelease({
+      admin: c.var.admin, actor, bytes, provider, body, compiledProviders: new Set(Object.keys(options.connectionInspectors ?? {})),
+    });
+    const approval = await liveOutsideConnectorApproval({ admin: c.var.admin, actor, provider, digest: release.digest });
+    return c.json({ provider, digest: release.digest, manifest: release.manifest, stored, approval: approval ?? null }, stored ? 201 : 200);
+  });
+
+  // Where a release stands: its bytes hashed again, its manifest, and its live approval, if any.
+  app.get('/connectors/outside/:provider/releases/:digest', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await staffPerson(c, outsideWords.status);
+    const digest = releaseSha(c.req.param('digest'));
+    const release = await readOutsideConnectorRelease({ bytes: outsideBytes(), provider, digest });
+    const approval = await liveOutsideConnectorApproval({ admin: c.var.admin, actor, provider, digest });
+    return c.json({ provider, digest, manifest: release.manifest, sourceReferences: release.sourceReferences, approval: approval ?? null });
+  });
+
+  // The admission a selection or an invocation is to make (no cache): 200 with the approval, or the refusal.
+  app.post('/connectors/outside/:provider/releases/:digest/admission', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await staffPerson(c, outsideWords.status);
+    const digest = releaseSha(c.req.param('digest'));
+    const { approval } = await admitOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest });
+    return c.json({ provider, digest, approval });
+  });
+
+  app.post('/connectors/outside/:provider/releases/:digest/approvals', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.approve);
+    const digest = releaseSha(c.req.param('digest'));
+    const parsed = outsideApprovalBody.safeParse(await readCappedJson(c.req.raw, 64 * 1024));
+    if (!parsed.success) throw new ControlPlaneError(422, `not an outside connector approval: ${parsed.error.issues.map(safeIssue).join('; ')}`);
+    const approval = await approveOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest, approval: parsed.data });
+    return c.json({ provider, digest, approval }, 201);
+  });
+
+  app.post('/connectors/outside/:provider/releases/:digest/revoke', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.revoke);
+    const digest = releaseSha(c.req.param('digest'));
+    const parsed = revokeBody.safeParse(await readCappedJson(c.req.raw, 8 * 1024));
+    if (!parsed.success) throw new ControlPlaneError(422, `not an outside connector revoke: ${parsed.error.issues.map(safeIssue).join('; ')}`);
+    const revoked = await revokeOutsideConnectorRelease({
+      admin: c.var.admin, actor, provider, digest, reason: parsed.data.reason, emergency: parsed.data.emergency === true,
+    });
+    return c.json({ provider, digest, revoked: revoked.approvalId });
   });
 
   // Roll a stored, approved release out: the canary, then every vertical that ever declared the
