@@ -278,6 +278,17 @@ refuses the whole call before anything is reaped; stranded storage keeps the scr
 a delete that fails is finished by the same call retried. Per-version archive scripts are never deleted:
 they are the bundle store every later serve reads from.
 
+A **listed** app's environment has a script per major, as production does under K-65 (owner decision
+2026-12-06). A serve whose version is a newer semver major than the one the environment's script runs
+uploads it onto a fresh script of the environment's own (`<stem>_e<ulid>`, with its full class set) and
+moves the scope there once, data-first. Before the flip it takes a rollback snapshot on the script it
+leaves, kept as long as a pre-promote snapshot, and the record keeps that script as an earlier major
+(`earlier_majors` on `app_environments`). The snapshot and the move's copy hold the script, so the guard
+keeps it; at the environment's first serve after both are gone, it is deleted and the record forgets it.
+`environment rm --delete-data` refuses while a rollback point is live, rather than leave a script nothing
+names. A serve cut short between the record and the move finishes the move at the next serve. A private
+app's environment serves every version on its one script, as its production does.
+
 A serve onto an environment's own script is judged by the two checkpoints against what **that
 environment** serves (#3638, D-83): its own script's version, or, on its first serve, the version
 its preview is bound to. A serve whose permission digest or migration digest differs from that

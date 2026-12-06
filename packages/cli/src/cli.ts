@@ -1715,6 +1715,8 @@ async function cmdEnvironment(): Promise<void> {
       : `'${name}' was not an environment of ${slug}`);
     if (r.scriptDeleted) console.log(`  its own script (${r.scriptDeleted}) was deleted`);
     if (r.scriptKept) console.log(`  ${r.scriptKept}`);
+    for (const ref of r.earlierScripts?.deleted ?? []) console.log(`  the script it left for a newer major (${ref}) was deleted`);
+    for (const ref of r.earlierScripts?.kept ?? []) console.log(`  the script it left for a newer major (${ref}) is kept`);
     return;
   }
   console.log(r.removed ? `✓ '${name}' is no longer an environment; its preview stays (substrat preview delete --tag ${name} reaps it)` : `'${name}' was not an environment of ${slug}`);
