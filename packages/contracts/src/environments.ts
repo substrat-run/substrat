@@ -52,6 +52,33 @@ export const environmentServing = z.object({
 export type EnvironmentServing = z.infer<typeof environmentServing>;
 
 /**
+ * A script a named environment of a LISTED app was served from before a newer major (D-83 with K-65,
+ * owner decision 2026-12-06). A listed app's environment serves a newer semver major from a fresh
+ * script of its own, as production does, and its scope moves there once; the script it left is kept,
+ * holding the scope's rollback point (a snapshot) until that expires, and is then deleted. A private
+ * app's environment serves every version in place on its one script and never has one.
+ */
+export const environmentEarlierMajor = z.object({
+  major: z.number().int().nonnegative(),
+  ref: z.string().min(1),
+  /** The version that script last ran. */
+  versionId: z.string().min(1),
+  /** When the newer major's serve left it. */
+  supersededAt: z.string().min(1),
+});
+export type EnvironmentEarlierMajor = z.infer<typeof environmentEarlierMajor>;
+
+/**
+ * What a serve's record write changes beside the serving record itself (D-83 with K-65):
+ * `supersede` moves the environment onto a fresh script for a newer major and keeps the script it
+ * leaves as an earlier major; `forget` drops earlier majors whose scripts were deleted.
+ */
+export interface EnvironmentServeChange {
+  supersede?: { earlierMajor: number; at: string };
+  forget?: readonly string[];
+}
+
+/**
  * What a named environment may cause outside the platform (D-83, #3530 step 6), a choice a person
  * makes per environment:
  *
@@ -98,6 +125,8 @@ export const appEnvironment = z.object({
   serving: environmentServing.nullable().optional(),
   /** #3530 step 6: a named environment's choice of outside effects. Absent on production, which has every effect. */
   effects: environmentEffects.optional(),
+  /** D-83 with K-65: the scripts a listed app's named environment left for a newer major, oldest first. Absent on production. */
+  earlierMajors: z.array(environmentEarlierMajor).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
 

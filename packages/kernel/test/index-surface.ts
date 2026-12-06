@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // D-83 with K-65: the scripts a listed app's environment left for a newer major, a column both adapters carry.
+  'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
   'APP_ENVIRONMENT_EFFECTS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
@@ -199,6 +201,8 @@ export const INDEX_VALUE_EXPORTS = [
   'IMPORT_CURSOR_ADVANCE_SQL',
   'IMPORT_CURSOR_OF_SQL',
   'IMPORT_RECORD_SQL',
+  // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
+  'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
@@ -703,6 +707,7 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  'environmentServeChangeAudit',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
@@ -777,6 +782,9 @@ export const INDEX_VALUE_EXPORTS = [
   'impersonationRowValues',
   'impersonationStampOf',
   'importCursorSourceOf',
+  // K-74's receiver's half: a declared import's subscription, and the set an adapter registers.
+  'importSubscription',
+  'importSubscriptionsOf',
   'inUnitMovesToAudit',
   'inUnitRoleRefusal',
   'indexVersionScopeStores',
@@ -1143,6 +1151,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
+  // K-74's receiver's half: the id a relayed event is kept under in the receiving store.
+  'relayedMessageId',
   'releaseArtifactsOf',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
@@ -1368,6 +1378,8 @@ export const INDEX_VALUE_EXPORTS = [
   'verifiedStream',
   'versionMigrationsExtractedOf',
   'versionMigrationsOf',
+  // #3374 decision (c): a version's retirement date, judged once for both adapters.
+  'versionRetirementJudgement',
   'versionsAwaitDigest',
   'versionsAwaitSplit',
   'verticalOwnerNow',

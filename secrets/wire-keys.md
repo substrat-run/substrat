@@ -251,9 +251,11 @@ most a setting or a vertical, never a key, a key id or a tenant.
   [The router signing version 2](#the-router-signing-version-2). No signer sends version 2 until a
   person sets it.
 - **Standing blockers of `signed-only`.** Listed on every page until a later step answers them: each
-  route a signer leaves unsigned by design, by method, path and reason (today the streamed attachment
-  upload, `POST /internal/connector-attachment-stream`, RFC §3.6, Q5), and the cutover counters (§8),
-  which this report does not read yet. A streamed attachment read (`GET
+  route a signer leaves unsigned by design, by method, path and reason (none now: the streamed
+  attachment upload, `POST /internal/connector-attachment-stream`, is signed with a stream marker,
+  RFC §3.6, Q5), and the cutover counters (§8), which this report does not read yet. A script whose
+  entry cannot verify a stream marker is named on its own, and blocks `signed-only` until it is
+  re-uploaded. A streamed attachment read (`GET
   /internal/connector-attachment/:id`) is not among them: its request has no body and is signed like
   any call, and only its response streams.
 - **Standing blockers of the credential withdrawal.** No environment is `signed-only`, and no version
@@ -272,6 +274,27 @@ most a setting or a vertical, never a key, a key id or a tenant.
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
   families. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
+- **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
+  it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
+  staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
+  `VERSION_RETIREMENT` is `on`, which it is not by default. The date is at least 90 days out, and it is
+  never moved earlier or cleared: a later date is accepted, and the same date again records nothing.
+  Each change is an admin-log row (`setVersionRetirement`, before and after). The date is shown, never
+  mailed: on the owner's version list on the app's Deployments tab, and in the release notice of
+  every install that runs the version. Nothing happens at the date yet.
+- **The re-wrap of a version that will not be pushed again** (#3374 decision (c), Q10). A person posts
+  `POST /verticals/:slug/rewrap` with `{}` for a dry run, which lists the app's serving scripts (the
+  current one, then each earlier major's) and what it would do to each: `would-rewrap` for a script
+  whose record says it makes up-calls with the shared credential, `already`, `not-needed`,
+  `no-record` (walk first) or `no-lists`. `{ "apply": true }` answers 501 unless the control plane's
+  `VERSION_REWRAP` is `on`, which it is not by default. Applied, each `would-rewrap` script is served
+  again in place, running the version it runs now, with the current platform entry and two values
+  minted for it alone in place of the two legacy credentials. Its capability record keeps their
+  digests, never the values, and the control plane accepts the platform one only for the scopes that
+  script serves. **Apply only once the router and the control plane sign every call they make to it**
+  (every answer says so): a script holding values of its own refuses a call no envelope proves. A
+  later ordinary push or serve of the script gives it the shared credentials again. An install routed
+  to a version's own archive script is not reached; the readiness report still names that script.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
@@ -317,8 +340,45 @@ setting existed, line for line. No committed config and no env file carries the 
 - **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
   version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
 
-The control plane's signer still sends version 1. Its calls carry the `platform` row and name no
-caller, so they are a separate switch, still to build.
+## The control plane signing version 2
+
+The control plane has its own `WIRE_SIGN_VERSION`, read the same way: exactly `2` signs version 2,
+anything else version 1, line for line as before (`packages/control-plane-api/src/platform-wire.ts`).
+No committed config and no env file carries it, and `secrets.mjs` does not push it.
+
+- **What it names.** Every call the control plane makes to a deployment names no caller and the actor
+  `platform`, K-66's `(platform, call)` row. A receiver reads that actor through `wireVerifiedCallerOf`.
+- **It never falls back**, as the router's does. A call it cannot sign as version 2 is refused, not
+  sent, with a `wire-sign-refused` line naming the reason: `unsigned` (its `WIRE_SIGN` is not `on`),
+  `unset`, a key form's refusal, `claims`, or `stream-unlisted` (a streamed call to a route
+  `WIRE_UNSIGNED_ROUTES` does not list), or `stream-meta` (a streamed upload whose metadata header
+  does not name its size, tenant and scope). A streamed upload is signed with a stream marker, as on
+  version 1 (RFC §3.6). Set `WIRE_SIGN` to `on` first, because version 2 with the flag off refuses every call the
+  control plane makes to a deployment.
+- **When.** On the same preflight as the router's, read right after a confirming pass.
+- **Revert.** Set the value to `1`, or delete it, and deploy the control plane.
+
+## Refusing version 1
+
+K-66 refuses version 1 once every signer has sent only version 2 for a week. A deployment refuses it
+when its upload gave it `SUBSTRAT_WIRE_ENVELOPE_MIN=2`: its entry then refuses a validly signed version
+1 envelope as `version` (the wire line's `reason`). In `dual` a valid shared credential beside it still
+serves the request, as every refusal there does; in `signed-only` it is the one refusal.
+
+- **The switch** is the control plane's `WIRE_ENVELOPE_MIN`. Exactly `2` has every upload, and the
+  fleet walk, give that setting to the deployments `WIRE_KEYS_ROLLOUT` gives lists to. Anything else,
+  unset included, gives nothing more, and the walk takes the setting back from a script that has it.
+  Each script's capability record says what it was given (`envelopeMin`), so after the setting moves
+  every record reads stale: an ordinary applied pass reaches every script, and the readiness report
+  names a script not yet given the new value as `stale`.
+  No committed config and no env file carries it, and `secrets.mjs` does not push it.
+- **When.** Both signers on version 2 for a week, which the wire lines show: no `envelope: 1` and no
+  `reason: version` (with the setting on) across the fleet. Then set it, deploy the control plane and
+  run a walk with its confirming pass, which brings every script there without uploading it again.
+- **An entry built before this ignores the setting** and keeps admitting version 1. The walk still
+  gives it the setting, so the script admits version 1 until its next upload carries the current entry.
+- **Revert.** Unset it, deploy the control plane and walk again: the walk withdraws the setting and
+  every script admits both versions.
 
 ## Turning signing off
 

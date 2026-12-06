@@ -930,6 +930,8 @@ export type {
   BrokerDeliveryEventStep,
 } from './broker-delivery-events.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
+// K-74's receiver's half: a relayed event's import subscription in the receiving broker's store.
+export { IMPORT_SUBSCRIPTION, importSubscription, importSubscriptionsOf, relayedMessageId } from './broker-relay.js';
 // K-74: the relay's screen of a failure's text, reused by the pure host's per-app relay edges.
 export { screenRelayError } from './broker-relay-erasure.js';
 // #3492: the relay's three seams over a host's own export, pushed-import and system doors.
@@ -940,6 +942,7 @@ export type {
   ExportOutcome,
   RelayExports,
   RelayHop,
+  RelayImport,
   RelayLocal,
   RelayPass,
   RelayReply,
@@ -1154,6 +1157,7 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
@@ -1179,6 +1183,7 @@ export {
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
   setEnvironmentServingIn,
+  environmentServeChangeAudit,
   type CheckpointSide,
   type DefineEnvironmentInput,
 } from './app-environments.js';
@@ -1543,6 +1548,8 @@ export {
   type NoticeVersionFacts,
   type ScriptMajor,
 } from './adopt-major.js';
+// #3374 decision (c): a version's retirement date, one rule both adapters judge it by.
+export { versionRetirementJudgement } from './version-retirement.js';
 export {
   PROVISIONED_VERSIONS_SQL,
   installsReconciledOf,

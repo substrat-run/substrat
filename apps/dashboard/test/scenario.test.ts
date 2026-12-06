@@ -50,8 +50,8 @@ import {
   updateApp,
   ExportBreakRefused,
   CATALOG,
-  ensureCatalog,
   availableCatalog,
+  builtinRegistration,
   oidcIssuerProviderSlugs,
   type DashboardAppRow,
   type DashboardNode,
@@ -714,7 +714,6 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // `requires` rides the registry ROW (declared by a pushed vertical's manifest — the
     // builtin meridian that used to carry it is retired, #389), so install-time binding
     // reads the row, not a hardcoded slug list.
-    await ensureCatalog(host, staff);
     await host.admin.registerVertical(staff, {
       slug: 'acme/hr',
       name: 'Acme HR',
@@ -747,29 +746,6 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(slugs.has('remote/issuer')).toBe(true);
     expect(slugs.has('remote/plain')).toBe(false);
     expect(slugs.has('meridian')).toBe(false); // requiring is not providing
-  });
-
-  it('#389: ensureCatalog retires a builtin row that dropped out of CATALOG — blocked, unlisted, no longer offered', async () => {
-    // Meridian's shape: seeded as a listed builtin by an older CATALOG, then removed
-    // from the map. The row persists for its scopes, but the seed loop never touches
-    // it again — without reconciliation it kept offering an install the control
-    // plane's kill-switch refuses.
-    await host.admin.registerVertical(staff, {
-      slug: 'retired-builtin', name: 'Retired', source: 'builtin', listed: true,
-    });
-    await ensureCatalog(host, staff);
-    const row = (await host.admin.listVerticals(staff)).find((v) => v.slug === 'retired-builtin');
-    expect(row).toMatchObject({ installsBlocked: true, listed: false });
-    const offered = availableCatalog(await host.admin.listVerticals(staff), { tenantId: null });
-    expect(offered.map((v) => v.slug)).not.toContain('retired-builtin');
-    // Entries still in CATALOG are untouched, and the audited retirement fired once —
-    // a second pass (every /api/catalog read runs this) records nothing new.
-    expect(offered.map((v) => v.slug)).toContain('protocol');
-    await ensureCatalog(host, staff);
-    const blocks = (await host.admin.auditLog(staff)).filter(
-      (e) => e.action === 'setVerticalInstallsBlocked',
-    );
-    expect(blocks).toHaveLength(1);
   });
 
   it('#391: a cold-start 502 on the identity delivery is retried; persistent failure names the transient; a 501 never retries', async () => {
@@ -1790,10 +1766,11 @@ describe('catalog availability — registry-driven (marketplace-publish.md §3)'
     expect(byS['mine-private']).toMatchObject({ owned: true, listed: false });
   });
 
-  it('ensureCatalog seeds first-party as listed unless flagged not-yet-connected', () => {
+  it('a first-party entry reads as listed unless flagged not-yet-connected', () => {
     // `listed: e.connected !== false` — a bundled-but-undeployed entry stays private (would 501
     // on install in connected mode); a deployed one is published to everyone.
-    const listedFor = (connected?: boolean) => connected !== false;
+    const listedFor = (connected?: boolean) =>
+      builtinRegistration('x', { name: 'X', entitlements: [], ownerGrants: [], ...(connected === undefined ? {} : { connected }) }).listed;
     expect(listedFor(false)).toBe(false);
     expect(listedFor(true)).toBe(true);
     expect(listedFor(undefined)).toBe(true);

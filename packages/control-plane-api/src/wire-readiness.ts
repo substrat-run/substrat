@@ -111,7 +111,8 @@ export interface WireReadinessReport {
      * entry verifies version 1 only, every script whose record is unknown or not confirmed, and an
      * unknown confirming walk. A script uploaded without the entry verifies nothing and is not listed.
      * Advisory like the rest, and per page: `wireVersion2Preflight` folds a whole walk of pages into
-     * one fail-closed answer. The router's switch is its `WIRE_SIGN_VERSION`, which nothing here sets.
+     * one fail-closed answer. Both signers' switch is their own `WIRE_SIGN_VERSION` (the router's and
+     * the control plane's), which nothing here sets.
      */
     readonly version2: readonly WireBlocker[];
   };
@@ -126,7 +127,6 @@ export const WIRE_READINESS_REASONS = {
   notSignedOnly: 'no environment is signed-only: every upload and every walk gives dual',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
   upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
-  perDeployment: 'no version carries per-deployment values for its legacy checks (Q10), so a version never rebuilt still needs the shared credential',
   rolloutNotFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
   noRecord: 'it has no capability record, so what it carries is unknown',
   held: 'the fleet walk holds it, so its record states what was last known, not what it runs: look at it, then release it or push it again',
@@ -144,6 +144,8 @@ export const WIRE_READINESS_REASONS = {
   stillTrusted: 'it still trusts the key',
   lacksKeyInUse: 'it does not carry every key its issuer lists now',
   versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, since a fleet walk changes no code and records the same entry',
+  noStreamMarker:
+    'its record does not say its entry verifies the stream marker, so it refuses the signed streamed attachment upload as malformed, which in signed-only fails every streamed connector upload into it: push it again, since a fleet walk changes no code and records the same entry',
 } as const;
 
 const R = WIRE_READINESS_REASONS;
@@ -294,14 +296,21 @@ export async function wireReadinessReport(
     const confirmed = confirmation.status === 'confirmed' ? Date.parse(stored.recordedAt) >= Date.parse(confirmation.startedAt) : null;
     const verifies = record.envelope !== null && record.withheld === null;
     // RFC §7's first test for the withdrawal: step 6 is complete for it. Unknown is never read as none.
-    if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
-    else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
+    // A script holding Q10's per-deployment values makes its up-calls with those, so they no longer
+    // need the shared credential (#3374 decision (c)); its record says it, so nothing is inferred.
+    if (!record.perDeployment) {
+      if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
+      else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
+    }
     if (record.envelope === 1) version2.push(named(R.versionOneOnly));
     if (record.envelope === null) {
       signedOnly.push(named(R.noEntry));
     } else if (record.withheld !== null) {
       signedOnly.push(named(`${R.noLists} (${record.withheld})`));
     }
+    // RFC §3.6, Q5: the streamed upload is signed with a stream marker, which only an entry that knows
+    // it verifies. Per script, from its record: the standing blocker the unsigned route used to be.
+    if (record.envelope !== null && record.streamMarker === undefined) signedOnly.push(named(R.noStreamMarker));
     const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry: { envelope: record.envelope, entrySkipped: record.entrySkipped } });
     if (verifies) {
       if (!carriesAlready(record, given.record)) signedOnly.push(named(R.stale));
@@ -331,7 +340,6 @@ export async function wireReadinessReport(
   // versions that hold step 7 back by name, a script with no record among them as unknown.
   const withdrawal: WireBlocker[] = [
     { kind: 'standing', reason: R.notSignedOnly },
-    { kind: 'standing', reason: R.perDeployment },
     ...signedOnly.filter((b) => b.kind !== 'standing'),
     ...upCallBlockers,
   ];

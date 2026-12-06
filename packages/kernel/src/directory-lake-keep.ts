@@ -75,7 +75,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // D-83: an environment's app and its preview's scope; never its name, which a person typed.
   defineEnvironment: after('vertical', 'scopeId'),
   removeEnvironment: both(['vertical', 'scopeId'], []),
-  setEnvironmentServing: both(['ref', 'versionId'], ['vertical', 'scopeId', 'ref', 'versionId', 'acknowledged']),
+  setEnvironmentServing: both(['ref', 'versionId'], ['vertical', 'scopeId', 'ref', 'versionId', 'acknowledged', 'supersededMajor', 'forgotten']),
   setEnvironmentEffects: both(['effects'], ['vertical', 'scopeId', 'effects']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
@@ -150,6 +150,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   requestPublish: after('slug'),
   admitVersion: both(['admission'], ['admission']),
   rejectVersion: both(['admission'], ['admission']),
+  setVersionRetirement: both(['retiresAt'], ['versionId', 'retiresAt']),
   promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),

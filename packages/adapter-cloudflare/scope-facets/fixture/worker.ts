@@ -4,7 +4,7 @@
  * `ScratchDO` is a plain object whose storage the fence tests fill by hand.
  */
 import { DurableObject } from 'cloudflare:workers';
-import type { RelayAnswer, RelayEnvelope } from '@substrat-run/contracts';
+import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
@@ -25,6 +25,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   UNCONFIRMED_SCOPE: DurableObjectNamespace;
   /** #3466: a standalone script's supervised scope, with no control plane configured. */
   STANDALONE_SCOPE: DurableObjectNamespace;
+  /** #3466: handing off on every commit with the platform credential and no control plane, nothing else. */
+  CREDENTIAL_ONLY_SCOPE: DurableObjectNamespace;
+  /** #3466: the same, with a local serve's marker, as `substrat serve` runs a supervised broker. */
+  LOCAL_SERVE_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -109,6 +113,36 @@ export class StandaloneScopeDO extends PlatformBase {
       SUBSTRAT_VERTICAL: PLATFORM_APP,
       SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
       SUBSTRAT_DELIVERY_HANDOFF: 'always',
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: a supervised scope handing off on every commit with the platform credential bound and no
+ * control plane configured, and no other evidence: a managed configuration, incomplete.
+ */
+export class CredentialOnlyScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/** #3466: `CredentialOnlyScopeDO` with a local serve's marker, as `substrat serve` binds a supervised broker's scopes. */
+export class LocalServeScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+      [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER,
     } as FixtureEnv);
   }
 }

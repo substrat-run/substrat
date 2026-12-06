@@ -117,6 +117,7 @@ import type {
   AppEnvironment,
   EnvironmentServing,
   EnvironmentServeAcknowledgement,
+  EnvironmentServeChange,
   EnvironmentEffects,
   ConnectionReach,
   PeerInstanceResolution,
@@ -2563,6 +2564,15 @@ export interface HostAdmin {
   /** Reject a pending version, with the reason. Rejected is terminal: publish a new one. */
   rejectVersion(actor: PlatformActorId, versionId: string, note: string): Promise<void>;
   /**
+   * #3374 decision (c): set the date a version stops being served (`VerticalVersion.retiresAt`),
+   * for a version that holds the withdrawal of the shared credentials (K-58 step 7) back. Judged by
+   * `versionRetirementJudgement` in the unit that writes: at least `VERSION_RETIREMENT_MIN_DAYS` out,
+   * never earlier than a date already set; the same date again records nothing. `verticalSlug`
+   * confines it: a version of another vertical is `not_found`. Staff-only, audited
+   * (`setVersionRetirement`). Nothing is done at the date.
+   */
+  setVersionRetirement(actor: PlatformActorId, verticalSlug: string, versionId: string, retiresAt: string): Promise<void>;
+  /**
    * Publish/unpublish a vertical to the PUBLIC marketplace (marketplace-publish.md §5) — the
    * staff admission of a publish request. Flips the registry `listed` flag; `availableCatalog`
    * then offers it to every tenant (a private vertical shows only to its owner). Staff-only,
@@ -3362,6 +3372,12 @@ export interface HostAdmin {
     claim?: string,
     /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
     acknowledge?: EnvironmentServeAcknowledgement,
+    /**
+     * D-83 with K-65: `supersede` moves a listed app's environment onto a fresh script for a newer
+     * major, keeping the script it leaves as an earlier major; `forget` drops earlier majors whose
+     * scripts were deleted. Both recorded in the audit row.
+     */
+    change?: EnvironmentServeChange,
   ): Promise<void>;
   /**
    * Take an environment's serve lease for `leaseMs` (#3530 step 4), so its serves run one at a time:

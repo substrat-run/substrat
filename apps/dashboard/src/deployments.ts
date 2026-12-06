@@ -33,6 +33,11 @@ export interface DeploymentVersion {
   schemaChange: boolean;
   /** Where this push came from (git CI vs a terminal) — null for a pre-tracking push. */
   origin: VersionOrigin | null;
+  /**
+   * #3374 (c): the date the platform stops serving this version, set by staff because it holds the
+   * withdrawal of the shared credentials back (K-58 step 7). Null when none is set.
+   */
+  retiresAt: string | null;
   createdAt: string;
 }
 
@@ -65,6 +70,7 @@ interface RawVersion {
   deploymentRef?: string | null;
   migrationDigest?: string;
   origin?: VersionOrigin | null;
+  retiresAt?: string | null;
   createdAt?: string;
 }
 
@@ -104,6 +110,7 @@ function shape(
         deploymentRef: r.deploymentRef ?? null,
         schemaChange: changed.get(r.id) ?? false,
         origin: r.origin ?? null,
+        retiresAt: r.retiresAt ?? null,
         createdAt: r.createdAt ?? '',
       }));
     })(),
@@ -255,6 +262,7 @@ export function shapeVersionsPage(
       schemaChange:
         prev !== undefined && r.migrationDigest !== undefined && r.migrationDigest !== prev.migrationDigest,
       origin: r.origin ?? null,
+      retiresAt: r.retiresAt ?? null,
       createdAt: r.createdAt ?? '',
     };
   });

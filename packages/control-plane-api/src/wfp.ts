@@ -63,6 +63,12 @@ export interface WfpUploaderOptions {
    */
   injectSecrets?: Record<string, string | undefined>;
   /**
+   * Q10 (#3374 decision (c)): the `injectSecrets` names of the two shared legacy credentials, the
+   * router's and the platform's. A bundle carrying `ownLegacyValues` is uploaded with those values
+   * under these names instead of the shared ones; with no names configured, such an upload refuses.
+   */
+  legacyCredentialNames?: { readonly router: string; readonly platform: string };
+  /**
    * Values the platform holds that no pushed script may receive: the connect-state key. An
    * `injectSecrets` entry carrying one makes every upload refuse, so a wiring mistake stops
    * uploads rather than reaching a vertical. Judged at upload, never when the uploader is
@@ -317,6 +323,17 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // #1893: the platform's entry goes in front of the vertical's, so every request the
     // script serves is stamped whether or not the vertical mounted `invocationLog`.
     const bundle = withPlatformEntry(declared);
+    // Q10: a re-wrapped script holds values of its own where every other holds the shared ones.
+    const own = declared.ownLegacyValues;
+    const names = opts.legacyCredentialNames;
+    if (own && !names) throw new Error(`WfP uploader refused: values of its own for '${deploymentRef}', and no legacy credential names configured`);
+    const secrets = own && names
+      ? [
+          ...injected.filter((b) => b.name !== names.router && b.name !== names.platform),
+          { type: 'secret_text', name: names.router, text: own.router },
+          { type: 'secret_text', name: names.platform, text: own.platform },
+        ]
+      : injected;
     // Both archive and serving uploads carry this reserved binding from scopeWorkBindings.
     const app = bundle.bindings.find((binding) => binding.name === SCOPE_WORK_VERTICAL_BINDING);
     const bindBrokerDeliveryLake =
@@ -330,7 +347,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
     // and asking is a manifest diff a human reads at admit.
     const bindings = [
-      ...injected,
+      ...secrets,
       // #1242: the version identity, handed to the running script as configuration —
       // `env.SUBSTRAT_VERSION_ID` is what lets a scope host stamp the signals `version`
       // dimension (#1231) on the rows it writes. `plain_text` is deliberately NOT in

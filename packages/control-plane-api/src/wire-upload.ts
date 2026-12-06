@@ -12,14 +12,23 @@
  * The lists are judged before they are given, by the function the platform's entry loads them with
  * (`wireUploadSettings`), so a deployment is never given lists its verifier would refuse: the upload
  * gives nothing instead, and says why. No code here can give a state other than `dual`: moving a
- * deployment to `signed-only` is the flip, a later and separate step.
+ * deployment to `signed-only` is the flip, a later and separate step. Beside the lists, and only while
+ * the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to refuse version 1 (K-66).
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
 import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
-import { wireEnvelopeTag, wireUploadSettings, wireVerificationKeys, WIRE_ENVELOPE_VERSION, WIRE_UPLOAD_STATE } from '@substrat-run/contracts/wire-signing';
+import {
+  wireEnvelopeMinOf,
+  wireEnvelopeTag,
+  wireUploadSettings,
+  wireVerificationKeys,
+  WIRE_ENVELOPE_VERSION,
+  WIRE_STREAM_MARKER_TAG,
+  WIRE_UPLOAD_STATE,
+} from '@substrat-run/contracts/wire-signing';
 import { platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
@@ -31,6 +40,12 @@ export interface WireUploadSettings {
   readonly routerKeys?: string;
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
+  /**
+   * `WIRE_ENVELOPE_MIN`: exactly `2` refuses version 1 (K-66), by giving every deployment the rollout
+   * gives lists to the setting its entry reads (`SUBSTRAT_WIRE_ENVELOPE_MIN`). Unset or anything else
+   * gives nothing more. A person's step, once every signer has sent only version 2 for a week.
+   */
+  readonly envelopeMin?: string;
 }
 
 /** Which deployments an upload gives lists to. */
@@ -91,9 +106,10 @@ export async function wireUploadFor(
 }
 
 /** Whether a bundle carries the platform's entry, which holds the verifier, as a record states it. */
-export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped'> {
+export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped' | 'streamMarker'> {
   const skipped = platformEntrySkipReason(bundle) ?? null;
-  return { envelope: skipped === null ? WIRE_ENVELOPE_VERSION : null, entrySkipped: skipped };
+  // The entry an upload gives verifies the stream marker (RFC §3.6, Q5) as well as both versions.
+  return skipped === null ? { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1 } : { envelope: null, entrySkipped: skipped };
 }
 
 const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
@@ -132,10 +148,20 @@ export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
 }
 
 /**
- * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
- * off, and the up-calls it can make when they were read.
+ * Whether an already-uploaded entry module verifies a streamed call's stream marker (RFC wire-signing
+ * §3.6, Q5), read from its own text as {@link wireEntryEnvelopeOf} reads its version: an entry that
+ * parses the marker carries its tag (`WIRE_STREAM_MARKER_TAG`), since the marker begins with it, and
+ * one built before it never does. `undefined` is the record's absent field: it does not.
  */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls'>;
+export function wireEntryStreamMarkerOf(content: Uint8Array): 1 | undefined {
+  return new TextDecoder().decode(content).includes(WIRE_STREAM_MARKER_TAG) ? 1 : undefined;
+}
+
+/**
+ * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
+ * off, whether it verifies the stream marker, and the up-calls it can make when they were read.
+ */
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'perDeployment'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
@@ -150,8 +176,12 @@ export async function wireUploadGiven(
   const entry: WireEntry = {
     envelope: upload.entry.envelope,
     entrySkipped: upload.entry.entrySkipped,
+    ...(upload.entry.streamMarker !== undefined ? { streamMarker: upload.entry.streamMarker } : {}),
     ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
   };
+  // Q10: per-deployment values ride only beside lists given. A script that would be given none keeps
+  // no claim to them here; the walk refuses to withdraw the lists of a script that holds them.
+  const perDeployment = upload.entry.perDeployment ? { perDeployment: { ...upload.entry.perDeployment } } : {};
   const nothing = (withheld: NonNullable<WireAuthRecord['withheld']>, refusal: string | null = null): WireUpload => ({
     vertical,
     deploymentRef,
@@ -163,17 +193,29 @@ export async function wireUploadGiven(
   if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
+  const envelopeMin = wireEnvelopeMinOf(settings?.envelopeMin);
   try {
     const given = await wireUploadSettings({
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
+      envelopeMin,
     });
     return {
       vertical,
       deploymentRef,
       bindings: given.settings.map((setting) => ({ type: 'plain_text', ...setting })),
-      record: { ...entry, state: WIRE_UPLOAD_STATE, audience: deploymentRef, routerKids: given.routerKids, platformKids: given.platformKids, withheld: null },
+      record: {
+        ...entry,
+        ...perDeployment,
+        state: WIRE_UPLOAD_STATE,
+        audience: deploymentRef,
+        routerKids: given.routerKids,
+        platformKids: given.platformKids,
+        withheld: null,
+        // Recorded, so the walk's shortcut and the readiness report see a change of the setting (K-66).
+        ...(envelopeMin === 2 ? { envelopeMin } : {}),
+      },
       refusal: null,
     };
   } catch (error) {

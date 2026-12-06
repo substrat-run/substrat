@@ -83,6 +83,7 @@ export const adminAction = z.enum([
   'setVerticalTenantProvisioner', // #412 — grant/revoke the tenant-provisioner capability (manager verticals)
   'setVerticalEmailSender', // #303 — grant/revoke the email-sender capability (relay-sends transactional mail)
   'setVerticalTraceSampling', // #3358 — the owner's Workers trace rate for the app's serving and preview scripts
+  'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its
@@ -2893,6 +2894,14 @@ export const wireAuthRecord = z
      * that, so the report reads it from the counts.
      */
     envelope: z.union([z.literal(1), z.literal(2)]).nullable(),
+    /**
+     * `1` when the uploaded entry verifies a streamed call's stream marker (RFC wire-signing §3.6, Q5:
+     * `WIRE_STREAM_MARKER_TAG`, `substrat-wire-stream/1`), which an upload of the current entry does and
+     * the fleet walk reads from the entry's own text. Absent on an entry built before it, which refuses
+     * the signed streamed upload as malformed, and on a record written before it was read: the readiness
+     * report names each such script as blocking `signed-only`. Only beside an envelope version.
+     */
+    streamMarker: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -2921,6 +2930,32 @@ export const wireAuthRecord = z
      */
     upCalls: z.array(z.enum(WIRE_UP_CALL_FAMILIES)).optional(),
     /**
+     * Q10 (RFC wire-signing, #3374 decision (c)): this upload gave the script values of its own in
+     * place of the two shared legacy credentials, and these are their SHA-256 digests, lowercase hex
+     * (`deploymentCredentialDigest`). Never the values. With them the entry satisfies the version's
+     * own legacy checks on every request an envelope proves, and the control plane accepts the
+     * platform one on this script's up-calls only, for the tenants and scopes the script serves.
+     * Absent on every other upload: the next ordinary upload of the script gives the shared
+     * credentials again and writes a record without it. A walk, which changes no secret, carries it
+     * forward. Only beside lists given and an entry that verifies, since a script holding them
+     * refuses every request no envelope proves.
+     */
+    perDeployment: z
+      .object({
+        routerDigest: z.string().regex(/^[0-9a-f]{64}$/),
+        platformDigest: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .strict()
+      .optional(),
+    /**
+     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
+     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
+     * which every record written before version 1 could be refused is. Only beside lists given. The walk
+     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
+     * makes every script's record stale until the script is given the new value.
+     */
+    envelopeMin: z.literal(2).optional(),
+    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -2947,6 +2982,15 @@ export const wireAuthRecord = z
     const none = r.audience === null && r.routerKids.length === 0 && r.platformKids.length === 0 && r.state === 'legacy-only';
     if (r.withheld === null ? !given : !none) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: 'lists given (an audience, both lists, a state) or withheld with a reason: exactly one' });
+    }
+    if (r.perDeployment && (r.withheld !== null || r.envelope === null)) {
+      ctx.addIssue({ code: 'custom', path: ['perDeployment'], message: 'per-deployment values only beside lists given and an entry that verifies' });
+    }
+    if (r.streamMarker !== undefined && r.envelope === null) {
+      ctx.addIssue({ code: 'custom', path: ['streamMarker'], message: 'the stream marker is verified only by an entry that verifies an envelope' });
+    }
+    if (r.envelopeMin !== undefined && r.withheld !== null) {
+      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

@@ -8212,7 +8212,7 @@ export function scopeHostContractSuite(
       const at = (slug: string) => host.admin.listVerticals(staff).then((vs) => vs.find((v) => v.slug === slug));
       // A builtin first registered UNLISTED (bundled but not yet deployable, or a row
       // predating the `listed` column) must become listed when the seed says so —
-      // `ensureCatalog` re-registers each boot, and for builtins `listed` is seed metadata.
+      // A builtin seed re-registers, and for builtins `listed` is seed metadata.
       await host.admin.registerVertical(staff, { slug: 'seeded', name: 'Seeded', source: 'builtin' });
       expect((await at('seeded'))?.listed).toBe(false);
 

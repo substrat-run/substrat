@@ -53,7 +53,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'listVerticalOwners', 'listVerticals', 'readVersion', 'insertVersion', 'verticalScopeStores',
   'readVersionMigrations', 'setVerticalServing', 'setEarlierMajorServing', 'readMigrationsExtracted',
   'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'setScopeServingRef', 'setScopeExpiresAt',
-  'keepAlivePendingScopeCopy', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion',
+  'keepAlivePendingScopeCopy', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion', 'setVersionRetirement',
   'bindScopeVersionJudged', 'bindScopeVersion', 'servesNow', 'putTenantStoreAndAudit', 'putBlobStoreAndAudit',
   'recordStoreDriverReleaseAndAudit', 'beginStoreDriverRolloutAndAudit', 'finishStoreDriverRolloutAndAudit',
   'importDumpAndAudit', 'commitStagedRestoreAndAudit', 'registerIdentityPoolAndAudit',

@@ -1324,6 +1324,8 @@ export function Deployments({
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{v.version}</span>
                   {v.id === dep.boundVersionId && <Pill kind="success">running</Pill>}
                   {v.schemaChange && <Pill kind="warning">schema change</Pill>}
+                  {/* #3374 (c): the platform stops serving this version on the date staff set (K-58 step 7). */}
+                  {v.retiresAt && <span title="This version holds back the retirement of the platform's shared credentials. Push the app again on a current release before then."><Pill kind="danger">retires {shortDate(v.retiresAt)}</Pill></span>}
                   <OriginTag origin={v.origin} />
                 </span>
                 <span><Pill kind={v.admission === 'admitted' ? 'success' : v.admission === 'rejected' ? 'danger' : 'warning'}>{v.admission}</Pill></span>

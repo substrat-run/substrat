@@ -5,7 +5,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { RelayAnswer, RelayEnvelope, RelayHandoff } from '@substrat-run/contracts';
-import { BrokerRelay, exportOneVia, idJustBefore, RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
+import { BrokerRelay, exportOneVia, idJustBefore, importSubscriptionsOf, RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
 import { relayScopeEnds, type RelayScopeDoors } from '../src/broker-relay-scope.js';
 import { BrokerStore, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import { REDACTED_FAILURE_NOTE, redactedIntentPayload } from '../src/subject-redaction.js';
@@ -130,12 +130,13 @@ describe('subject erasure in the relay’s tables (#3484 for #3469)', () => {
         }
       },
     };
-    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }], now: () => NOW });
+    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }, ...importSubscriptionsOf([])], now: () => NOW });
     const forwarded: RelayHandoff[] = [];
     const delivered: RelayEnvelope[] = [];
     let failing = true;
     const failure = (what: unknown) => new Error(`failed for ${JSON.stringify(what)}`);
     const relay = new BrokerRelay(sql, {
+      store: () => store,
       now: () => NOW,
       retryMs: [0],
       log: () => {},
@@ -249,8 +250,9 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
       },
     };
     const clock = { now: START };
-    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }], now: () => clock.now });
+    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }, ...importSubscriptionsOf([])], now: () => clock.now });
     const relay = new BrokerRelay(sql, {
+      store: () => store,
       now: () => clock.now,
       retryMs: [0],
       log: () => {},

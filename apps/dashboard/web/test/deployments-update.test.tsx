@@ -82,6 +82,7 @@ describe('Deployments tab — the Update action', () => {
       running: { versionId: V300, version: '1.0.0', major: 1 },
       update: null,
       newerMajor: { versionId: V400, version: '2.0.0', major: 2, endsAt: '2027-03-01T00:00:00.000Z' },
+      retirement: null,
     });
     // The same tab as (a), where prod is ahead of the app and an Update is offered.
     await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) });
@@ -98,6 +99,7 @@ describe('Deployments tab — the Update action', () => {
       running: { versionId: V400, version: '1.1.0', major: 1 },
       update: { from: { versionId: V300, version: '1.0.0' }, to: { versionId: V400, version: '1.1.0' }, badge: 'schema-change', at: '2026-11-20T09:00:00.000Z' },
       newerMajor: null,
+      retirement: null,
     });
     await render({ ...MOCK_APP_DEPLOYMENTS, boundVersionId: V400 });
     const told = [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Updated')!;
@@ -105,6 +107,18 @@ describe('Deployments tab — the Update action', () => {
     expect(told.textContent).toContain('schema change');
     expect(told.textContent).toContain(`within major 1 on ${shortDate('2026-11-20T09:00:00.000Z')}`);
     expect(buttons(told)).toHaveLength(0);
+  });
+
+  it('(g) a retiring version (#3374 (c)): the notice and the version row both show its date', async () => {
+    const at = '2027-04-01T00:00:00.000Z';
+    client.getAppReleaseNotice.mockResolvedValue({
+      running: { versionId: V300, version: '1.0.0', major: 1 }, update: null, newerMajor: null,
+      retirement: { versionId: V300, version: '1.0.0', retiresAt: at },
+    });
+    await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.map((v) => (v.id === V300 ? { ...v, retiresAt: at } : v)) });
+    const told = [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Retiring')!;
+    expect(told.textContent).toContain(`stops serving this version on ${shortDate(at)}`);
+    expect(container.querySelector(`#version-${V300}`)?.textContent).toContain(`retires ${shortDate(at)}`);
   });
 
   it('(a) update with prod loaded: one button, in the comparison header', async () => {

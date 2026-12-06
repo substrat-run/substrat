@@ -696,6 +696,14 @@ export interface VerticalScopeHost {
    */
   connectorRevokeLocal?(connectionId: ConnectionId, scopeId: ScopeId, permission: PermissionKey): Promise<boolean>;
   /**
+   * The far end of the streamed upload's guard (RFC wire-signing §3.6, Q5): take an attachment the
+   * connection landed back out, record and bytes, under the same gate a removal takes (the target's
+   * write key, or its `removePermission`), checked against the connection's delivered tuple. The
+   * removed record, or null for an id this scope does not know. Optional so a host built before it
+   * still satisfies this interface; `/internal/connector-attachment-discard` then answers 501.
+   */
+  connectorAttachmentRemoveLocal?(connectionId: ConnectionId, tenantId: TenantId, scopeId: ScopeId, attachmentId: string): Promise<unknown | null>;
+  /**
    * The far end of the schedule kill switch (#1666): move one module's switch in the
    * scope's own storage. OPTIONAL for the reason `redrainCountLocal` is — a host built
    * before it satisfies this interface without it — and the route answers 501, which the
@@ -1428,6 +1436,14 @@ const connectorGrantBody = z.object({
 
 /** `/internal/connector-revoke` body (#2732) — the delivery half of `revokeFromConnection`. */
 const connectorRevokeBody = connectorGrantBody.omit({ expiresAt: true });
+
+/** `/internal/connector-attachment-discard`: the attachment a streamed upload landed, named as the connection that landed it. */
+const connectorAttachmentDiscardBody = z.object({
+  connectionId: connectionIdOf,
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  attachmentId: z.string().min(1).max(255),
+});
 
 /**
  * K-74: this deployment's delivery broker for one tenant, as the platform's doors reach it: the
@@ -2649,6 +2665,21 @@ export function mountPlatformSurface<Env extends object>(
       },
     );
     return c.json(record as Record<string, unknown>, 201);
+  });
+
+  // The streamed upload's guard (RFC wire-signing §3.6, Q5): the envelope on the stream route binds its
+  // size and metadata but not its bytes, so the platform hashes what it sent and compares it with the
+  // record the route answered. On a mismatch it asks this route to take that attachment back out, as
+  // the same connection, through the gate a removal takes. A deployment built before this answers a
+  // route miss, and the platform can then only alert.
+  app.post('/internal/connector-attachment-discard', async (c) => {
+    const body = connectorAttachmentDiscardBody.parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.connectorAttachmentRemoveLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot discard a connector attachment — redeploy it');
+    }
+    const removed = await host.connectorAttachmentRemoveLocal(body.connectionId, body.tenantId, body.scopeId, body.attachmentId);
+    return c.json({ removed: removed !== null });
   });
 
   // The bytes leg, OUTBOUND (#711): the platform runs this vertical's signing
