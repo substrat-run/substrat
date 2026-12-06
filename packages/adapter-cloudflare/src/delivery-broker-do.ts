@@ -355,7 +355,11 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       );
       // #3474: points and state reports, only when the script binds the dataset, or as the option says.
       const dataset = options.telemetry ? null : brokerTelemetryDataset(env);
-      const sink = options.telemetry ? options.telemetry(env) : dataset ? analyticsBrokerSink(dataset) : null;
+      const sink: (BrokerTelemetrySink & { flush?(): Promise<void> }) | null = options.telemetry
+        ? options.telemetry(env)
+        : dataset
+          ? analyticsBrokerSink(dataset)
+          : null;
       this.telemetry = sink ? new BrokerTelemetry(this.store, sink, brokerIdsOf(this.brokerName)) : null;
       this.flushTelemetry = sink?.flush ? () => sink.flush!() : undefined;
       const named = brokerIdsOf(this.brokerName);
