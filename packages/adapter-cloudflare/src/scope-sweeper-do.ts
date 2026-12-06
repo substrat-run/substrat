@@ -264,10 +264,12 @@ export interface ScopeSweeperDo {
  *   `VERTICAL_PURGE_DUE`), the pass is the only driver of everything here, so `intervalMs` is the
  *   latency of every schedule, purge, executor retry and, with `runJobs`, every job run. A deployment
  *   that starts job runs must set `runJobs`, or they are never driven.
- * - With it on, a scope's purges run from its own alarm from the first commit that bins a row. Its
- *   `due: 'event'` schedules run from the alarm once a pass has reached the scope. Its job runs run
- *   from the alarm only if the scope has at least one `due: 'event'` schedule, again once a pass has
- *   reached it. Until then, and in a scope with no such schedule, job runs need `runJobs` on the pass.
+ * - With it on, a scope's purges run from its own alarm from the first commit that bins a row. A
+ *   `due: 'event'` schedule runs from the alarm once a pass has reached the scope and the schedule
+ *   has run once under that form, which writes its first due date; until then its cadence decides.
+ *   The scope's job runs run from the alarm only if it has at least one `due: 'event'` schedule, once
+ *   a pass has reached it (that schedule need not have run yet). Until then, and in a scope with no
+ *   such schedule, job runs need `runJobs` on the pass.
  *   After that the pass is the net: it re-arms each scope's alarm and still runs cadence schedules
  *   and executor retries, so `intervalMs` remains their latency.
  */

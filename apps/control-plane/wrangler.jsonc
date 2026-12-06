@@ -125,10 +125,12 @@
 		// (GET /model-usage/reconciliation) works in both, and sets other directories' tenants aside.
 		"MODEL_RECONCILIATION": "on",
 		// #3540 (K-69): the uploader binds SUBSTRAT_PURGE_DUE=event on every pushed script, so a
-		// scope whose vertical has a sweeper runs its purge schedules, its `due: 'event'` schedules
-		// and (once one of those is seen) its declared jobs from its own alarm; the sweeper's pass
-		// stays as the net and only re-arms. Applies to a script at its next upload or serve, never
-		// to one already running. Roll back: remove it, deploy, re-push the verticals it reached.
+		// scope whose vertical has a sweeper runs its purge schedules and its `due: 'event'` schedules
+		// from its own alarm, and its declared jobs too once a pass has reached one of its `due: 'event'`
+		// schedules. A scope with none keeps its jobs on the sweeper's pass (`runJobs`). The pass only
+		// re-arms the alarm for the work it left there; it still runs cadence schedules, executor
+		// retries and, with `runJobs`, job runs (`defineScopeSweeperDO`). Applies to a script at its
+		// next upload or serve, never to one already running. Roll back: remove it, deploy, re-push.
 		"VERTICAL_PURGE_DUE": "event"
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
