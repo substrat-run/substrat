@@ -1382,6 +1382,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERSION_RETIREMENT?: string;
   /**
+   * #3374 decision (c), Q2 = A: `on` lets a person APPLY the staff re-wrap (`versionRewrap` in
+   * control-plane-api). Unset, only its dry run answers.
+   */
+  VERSION_REWRAP?: string;
+  /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
    * less, so this is a floor: TEST sets `1` and traces everything, production sets nothing and
@@ -1606,6 +1611,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
       ROUTER_SECRET: env.ROUTER_SECRET,
       CONTROL_PLANE_URL: env.PLATFORM_CP_URL,
     },
+    // Q10 (#3374 decision (c)): the names a re-wrapped script holds values of its own under.
+    legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
     // Only a usable key is one: an unusable one signs and verifies nothing anywhere.
     withheld: connectStateKeyProblem(connectStateKeysOf(env)) === null ? [env.CONNECT_STATE_KEY] : [],
     // `env.AI` on every pushed vertical (#1054): the desk picks WHICH model, the platform
@@ -6356,6 +6363,7 @@ export default {
         fetchVerticalModules: fetchVerticalModulesFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
+        ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),

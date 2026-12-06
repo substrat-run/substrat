@@ -287,7 +287,7 @@ describe('the readiness report', () => {
       R.nonceStore,
     ]);
     expect(r.fleetWide((p) => p.blockers.signedOnly)[0]!.reason).toMatch(/^POST \/internal\/connector-attachment-stream: /);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly, R.perDeployment]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.

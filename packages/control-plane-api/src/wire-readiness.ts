@@ -126,7 +126,6 @@ export const WIRE_READINESS_REASONS = {
   notSignedOnly: 'no environment is signed-only: every upload and every walk gives dual',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
   upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
-  perDeployment: 'no version carries per-deployment values for its legacy checks (Q10), so a version never rebuilt still needs the shared credential',
   rolloutNotFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
   noRecord: 'it has no capability record, so what it carries is unknown',
   held: 'the fleet walk holds it, so its record states what was last known, not what it runs: look at it, then release it or push it again',
@@ -335,7 +334,6 @@ export async function wireReadinessReport(
   // versions that hold step 7 back by name, a script with no record among them as unknown.
   const withdrawal: WireBlocker[] = [
     { kind: 'standing', reason: R.notSignedOnly },
-    { kind: 'standing', reason: R.perDeployment },
     ...signedOnly.filter((b) => b.kind !== 'standing'),
     ...upCallBlockers,
   ];

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
+import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
 import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import {
@@ -107,7 +108,7 @@ describe('the fleet walk', () => {
     },
   };
 
-  const appWith = (wireUpload: WireUploadSettings | null) =>
+  const appWith = (wireUpload: WireUploadSettings | null, over: Partial<Parameters<typeof createControlPlaneApi>[0]> = {}) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -124,6 +125,7 @@ describe('the fleet walk', () => {
       },
       wireSettings: settingsApi,
       ...(wireUpload ? { wireUpload } : {}),
+      ...over,
     });
   const fleet = (): WireUploadSettings => ({ rollout: 'fleet', routerKeys, platformKeys });
   const off = (): WireUploadSettings => ({ rollout: 'off', routerKeys, platformKeys });
@@ -338,6 +340,44 @@ describe('the fleet walk', () => {
     expect(back.map((s) => [s.action, s.reason])).toEqual([['updated', undefined], ['failed', 'per-deployment'], ['updated', undefined]]);
     expect(wireOf(held)[WIRE_STATE_VAR]).toBe('dual');
     expect((await recordsOf(v.slug))[held]?.record).toMatchObject({ withheld: null, perDeployment: values });
+  });
+
+  it('the staff re-wrap: a dry run names a never-rebuilt serving script; applied, it is re-served with values of its own (#3374 (c), Q10)', async () => {
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+    });
+    const app = (on: boolean) => appWith(fleet(), { deployVertical, ...(on ? { versionRewrap: 'on' as const } : {}) });
+    const v = await vertical(app(false), await tenantOf('rewrap'));
+    const serving = v.scripts[0]!;
+    // Pushed now, its bundle makes no up-call; a version never rebuilt has a record that says it does.
+    const before = (await recordsOf(v.slug))[serving]!;
+    await host.admin.recordWireAuth!(person, { ...before, record: { ...before.record, upCalls: ['email-relay'] }, recordedAt: new Date().toISOString() });
+    const rewrap = async (on: boolean, body: object) => {
+      const res = await app(on).request(`/verticals/${v.slug}/rewrap`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as { scripts: { deploymentRef: string; action: string }[] } };
+    };
+
+    const dry = await rewrap(false, {});
+    expect(dry.body.scripts).toEqual([{ deploymentRef: serving, versionId: v.served, action: 'would-rewrap' }]);
+    expect((await rewrap(false, { apply: true })).status).toBe(501);
+    const applied = await rewrap(true, { apply: true });
+    expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([[serving, 'rewrapped']]);
+
+    const secret = (name: string) => (scripts.get(serving) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
+    // Values of its own where the shared ones were: minted, and one per credential.
+    expect([secret('ROUTER_SECRET'), secret('PLATFORM_SECRET')]).toEqual([expect.stringMatching(/^[\w-]{43}$/), expect.stringMatching(/^[\w-]{43}$/)]);
+    expect(secret('ROUTER_SECRET')).not.toBe(secret('PLATFORM_SECRET'));
+    expect((await recordsOf(v.slug))[serving]?.record.perDeployment).toEqual({
+      routerDigest: await deploymentCredentialDigest(secret('ROUTER_SECRET')),
+      platformDigest: await deploymentCredentialDigest(secret('PLATFORM_SECRET')),
+    });
+    // Done once: the next dry run says so. The values reach no answer and no admin row.
+    expect((await rewrap(false, {})).body.scripts.map((s) => s.action)).toEqual(['already']);
+    expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(secret('PLATFORM_SECRET'));
   });
 
   it('a read after the update that differs holds the script, by binding name, until a person releases it', async () => {
