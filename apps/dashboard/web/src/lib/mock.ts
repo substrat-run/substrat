@@ -37,7 +37,7 @@ export const MOCK_CATALOG: CatalogEntry[] = [
   {
     slug: 'acme/helpdesk', name: 'Helpdesk', owned: true, listed: false, source: 'cli', installable: true,
     envSpec: [
-      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the app runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
       { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
     ],
   },

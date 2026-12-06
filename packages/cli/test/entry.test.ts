@@ -397,9 +397,9 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
     const missing = await entryVerdict(root, committedRevision(root));
     expect(missing?.refusal).toBe(
       "the release's worker entry is not what its declarations render (D-76). src/worker.generated.ts is not in the revision, " +
-        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the vertical\'s directory run ' +
+        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the app\'s directory run ' +
         '`substrat entry`, which re-emits src/worker.generated.ts from substrat.entry with the @substrat-run/model-emit the ' +
-        'vertical pins. Commit the result and push again.',
+        'app pins. Commit the result and push again.',
     );
 
     git(root, 'add', out);

@@ -224,6 +224,7 @@ import type {
   NotedTransition,
   VerticalTraceSampling,
   StoreProof,
+  OutsideConnectorReleaseAudit,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -2966,6 +2967,15 @@ export interface HostAdmin {
    * its record, in one directory transaction.
    */
   recordWireWalk?(actor: PlatformActorId, entry: WireWalkAudit): Promise<void>;
+  /**
+   * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
+   * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
+   * (`approveOutsideConnectorRelease`) or that approval's revoke (`revokeOutsideConnectorRelease`).
+   * The row is the record: the control plane reads a release's live approval back from the newest of
+   * these rows naming it (`control-plane-api`'s `outside-connectors.ts`), so it writes only the row.
+   * Absent ⇒ the control plane keeps no outside connector releases.
+   */
+  recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
   /**
    * Point a scope's ROUTING at the serving script its data now lives in. Per-scope
    * truth, deliberately not derived from the vertical: rerouting a scope whose DOs

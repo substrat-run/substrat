@@ -293,6 +293,7 @@ import {
   storeDriverDumpPageBytes,
   type AccessLogMethod,
   storeOperationKeyOf,
+  OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -13841,6 +13842,9 @@ export class SqliteScopeHost implements ScopeHost {
       },
       recordWireWalk: async (actor, entry) => {
         this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry, this.clock());
+      },
+      recordOutsideConnectorRelease: async (actor, entry) => {
+        this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
       },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as

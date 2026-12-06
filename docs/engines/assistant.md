@@ -37,7 +37,11 @@ and its invariants and never talks to a model.
    stays in the request event. `resolveApproval` recomputes the digest with the principal who
    answers and the version the host serves the answer under, and refuses one at or after the
    expiry. `claimExecution` recomputes it with the operation, version and input the host is
-   about to run, also before the expiry. Each is a conditional write (one row changed, or
+   about to run, also before the expiry. An approval starts the `assistant-tool-call` process
+   (Track C) as the approver. It holds the entity the call's operation addresses, so the host's
+   own lease-claim-run path is refused (`entity_held`) on that entity while the hold stands.
+   The process claims the call with what its request stored (`claimApproved`), runs it as the
+   approver, re-checked, and records the outcome (`assistantToolCallJob`, a host registers it). Each is a conditional write (one row changed, or
    refused), so an approval is given once and spent once whatever the host's scheduling. A
    result for a gated call is refused unless it was claimed. A denial needs only the digest
    shown, so a lapsed request can always be cleared: it ends `approval_pending`, not the

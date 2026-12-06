@@ -154,7 +154,7 @@ function UnboundVersions({ api }: { api: Api }) {
         {cursor && (
           <div>
             <Button variant="ghost" size="sm" loading={loading} onClick={() => void read(cursor)}>
-              Read more verticals
+              Read more apps
             </Button>
           </div>
         )}
@@ -313,7 +313,7 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
       <ConnectorCallsChart api={api} provider={providerFilter === 'all' ? undefined : providerFilter} />
 
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <Input placeholder="Search provider, vertical, account, or error…" value={qInput} onChange={(e) => setQInput(e.target.value)} style={{ width: 300 }} />
+        <Input placeholder="Search provider, app, account, or error…" value={qInput} onChange={(e) => setQInput(e.target.value)} style={{ width: 300 }} />
         <Select
           options={[
             { value: 'all', label: 'All statuses' },

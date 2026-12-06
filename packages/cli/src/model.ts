@@ -58,7 +58,7 @@ export function resolveModelPath(target: string): string {
   if (!existsSync(file)) {
     throw new Error(
       `no model.json at ${file}\n` +
-        "  A vertical's model.json is emitted beside its package.json by `pnpm lint:model`.\n" +
+        "  An app's model.json is emitted beside its package.json by `pnpm lint:model`.\n" +
         '  Pass the directory that holds it, or the file itself.',
     );
   }

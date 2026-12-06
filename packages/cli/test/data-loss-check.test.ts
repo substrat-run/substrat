@@ -258,9 +258,9 @@ describe('a kernel this CLI cannot call is SKIPPED, by feature detection', () =>
     return warn.join('\n');
   };
   it('no kernel resolves', async () => {
-    expect(await skipped({ kernel: null })).toContain('no @substrat-run/kernel resolves from the vertical');
+    expect(await skipped({ kernel: null })).toContain('no @substrat-run/kernel resolves from the app');
     expect(await skipped({ kernel: { MIGRATION_REPLAY_API: 1, replayMigrations: () => ({}) }, kernelUrl: null })).toContain(
-      'no @substrat-run/kernel resolves from the vertical',
+      'no @substrat-run/kernel resolves from the app',
     );
   });
   it('a kernel from before the replay', async () => {

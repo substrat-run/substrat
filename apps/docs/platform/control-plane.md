@@ -1,13 +1,13 @@
 # Control plane
 
-The **shared directory** every vertical registers against — the one deployment the whole platform
+The **shared directory** every app registers against — the one deployment the whole platform
 has in common. A singleton `ControlPlaneDO` (tenant registry, scope lifecycle, entitlements,
 roles, identities, the append-only admin audit log) fronted by the audited
-`createControlPlaneApi` HTTP surface. Verticals register their tenant/scope here; the
+`createControlPlaneApi` HTTP surface. Apps register their tenant/scope here; the
 [Console](/platform/console) reads and acts through it; the [Router](/platform/router) resolves
 hostnames against it.
 
-Nothing domain-shaped runs here. It owns no engine, no vertical tables — only the directory. (A
+Nothing domain-shaped runs here. It owns no published module, no app tables — only the directory. (A
 module-less `ScopeDO` binding exists solely because the coordinator's `provisionScope` still
 instantiates one; decoupling that is later work.)
 
@@ -43,22 +43,22 @@ Beyond the base registry, a few capabilities have landed that are worth naming:
 - **Entitlements delivered with provisioning.** Entitlements are per-tenant SKU flags the kernel enforces
   per operation (`manifest.entitlementKey`); a scope reads its currently-held entitlements at request
   time, and the control plane is what projects them.
-- **The hosted-vertical sandbox as a positive allowlist.** A pushed vertical's declared bindings are
+- **The hosted-app sandbox as a positive allowlist.** A pushed app's declared bindings are
   checked against a positive allowlist (`ADMISSIBLE_BINDING_TYPES`) — anything not named is refused. It
-  is this sandbox contract, not a staff read of an opaque digest, that lets a **private** vertical's
+  is this sandbox contract, not a staff read of an opaque digest, that lets a **private** app's
   version land admitted automatically (its blast radius is its own tenant).
 - **Platform-mediated egress: the email relay.** The sandbox refuses *egress-shaped* bindings on
   purpose — `send_email`, `ai`, `browser`, and friends stay off the allowlist because reaching the
-  outside world is a platform concern, not a per-vertical one (and a Workers-for-Platforms dispatch
-  script cannot bind `send_email` anyway). So a vertical never sends mail directly. Instead it POSTs to
+  outside world is a platform concern, not a per-app one (and a Workers-for-Platforms dispatch
+  script cannot bind `send_email` anyway). So an app never sends mail directly. Instead it POSTs to
   the control plane's `POST /internal/email/send` **relay**, and the control plane — the one worker that
-  holds an outbound-mail credential — sends on its behalf, but **only** if that vertical holds the
-  owner-managed `emailSender` capability. This is the general shape for giving a hosted vertical a
+  holds an outbound-mail credential — sends on its behalf, but **only** if that app holds the
+  owner-managed `emailSender` capability. This is the general shape for giving a hosted app a
   privileged capability without handing it the credential: a manifest *request* (`substrat.sendsEmail`),
   an explicit *grant* managed in the owning team’s dashboard under **Settings → Permissions**
   (with a staff override via `setVerticalEmailSender`), and a
   platform-held relay that checks the grant on every call. Authentication reuses the `PLATFORM_SECRET`
-  the uploader already injects into every dispatch script; the relay re-derives *which* vertical is
+  the uploader already injects into every dispatch script; the relay re-derives *which* app is
   calling from the named `(tenant, scope)` and checks the grant against that, so holding the shared
   secret is not enough. With no `from` in the request, the message goes out from the platform's
   onboarded sender. With one, the relay sends it through the tenant's own mail connection that may
@@ -68,35 +68,35 @@ Beyond the base registry, a few capabilities have landed that are worth naming:
   `RelayGateway` entrypoint), and attachments, named by id, ride only on it: they are read as the
   sending connection, so a file goes out only where the tenant granted that connection read.
 - **Platform-mediated inference: the `AI` binding.** The one capability handed over as a real
-  runtime binding rather than a relay. A vertical still cannot *declare* `ai` — the allowlist
+  runtime binding rather than a relay. An app still cannot *declare* `ai` — the allowlist
   refuses it, exactly as above — but a version that declares `substrat.usesModels` (#1054) has
   `{ type: 'ai', name: 'AI' }` appended to its bindings by the uploader, **after** the §4 check has
   run on the declared set, and calls `env.AI` directly. Two switches gate it: the platform's own
-  fleet-wide `bindAi` kill-switch and this version's declaration — so a vertical that never asked
+  fleet-wide `bindAi` kill-switch and this version's declaration — so an app that never asked
   holds nothing, and asking is recorded on the version rather than inherited by every pushed
   script. Note what each switch does and does not buy: the platform's is fleet-wide, so with it
   on, a push that adds the declaration is enough to get the binding. The declaration is a
   manifest diff a human reads at admission when the version needs human admission — a listed
-  vertical — and simply on the record for an auto-admitted private one. The credential is still
-  never the vertical's: the binding draws on the platform's AI account, and nothing about it
-  lives in the bundle. One bound is worth stating: a vertical holding the binding can call
+  app — and simply on the record for an auto-admitted private one. The credential is still
+  never the app's: the binding draws on the platform's AI account, and nothing about it
+  lives in the bundle. One bound is worth stating: an app holding the binding can call
   `env.AI.run()` outside the metered path.
 - **Platform-mediated credential handover: the connection relay.** The inbound twin of the email
   relay. Connecting a provider (Scrive, Fortnox) is a *tenant admin's* act, so the natural place to
-  paste a provider credential is the vertical's own admin screen — but a hosted vertical must never
+  paste a provider credential is the app's own admin screen — but a hosted app must never
   store one (plaintext in a scope row would ride every export, backup, and PITR window). Instead the
-  vertical permission-checks the act with its own `ctx.check`, hands the secret to its harness as an
+  app permission-checks the act with its own `ctx.check`, hands the secret to its harness as an
   effect stripped from the response, and the harness POSTs
   `POST /internal/connections/upsert` — `{tenant, scope, provider, secret, grants?, createdBy}` —
   to the control plane, which seals it into the connection store with the platform's `SecretBox`.
-  Upserts are keyed (tenant, vertical, provider, account): a live connection is rotated **in
+  Upserts are keyed (tenant, app, provider, account): a live connection is rotated **in
   place**, so its id and every permission granted to it survive — credential rotation is self-serve,
   no support ticket. The same trust derivation as the email relay applies (the shared secret never
-  says *which* vertical; the platform's own scope record does), and the audit records the
+  says *which* app; the platform's own scope record does), and the audit records the
   authorizing tenant principal (`createdBy`/`rotatedBy`) — metadata only, never the credential.
   Unlike the email relay there is no staff-granted capability: the tenant hands over its *own*
-  credential for its *own* vertical, and the store's grant guards already pin the blast radius to
-  that (tenant, vertical).
+  credential for its *own* app, and the store's grant guards already pin the blast radius to
+  that (tenant, app).
 
 ## Backup and recovery
 
@@ -117,7 +117,7 @@ is a different failure. And no scope can rebuild the map from below: a scope doe
 own tenancy, hostname, or bound version.
 
 So the control plane backs itself up. The scheduled sweep dumps the whole directory — tenants,
-scopes, hostnames, verticals, entitlements, identities, *and* the audit log — to an object
+scopes, hostnames, apps, entitlements, identities, *and* the audit log — to an object
 store outside the DO, **once a day, keeping 30 copies**. The cadence is derived by reading the
 newest stored copy rather than from a separate timer, so a missed run is caught up on the next
 pass rather than skipped, and the retention window is pruned only *after* a new copy lands —

@@ -194,8 +194,8 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
       file: 'PERMISSIONS.md',
       unjudged:
         (emitter.emit
-          ? `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this vertical pins has no PERMISSIONS.md renderer (renderPermissionsMd, since ${RENDERER_SINCE})`
-          : `this vertical pins no ${MODEL_EMIT}, so nothing renders PERMISSIONS.md at a version it chose`) +
+          ? `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this app pins has no PERMISSIONS.md renderer (renderPermissionsMd, since ${RENDERER_SINCE})`
+          : `this app pins no ${MODEL_EMIT}, so nothing renders PERMISSIONS.md at a version it chose`) +
         ': the file cannot be held to its source',
     };
   }
@@ -212,7 +212,7 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
 function readPkg(dir: string): Pkg {
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) {
-    throw new CannotRun(`no package.json under ${dir} — run this from the vertical's directory, or name it (\`substrat surface <dir>\`).`);
+    throw new CannotRun(`no package.json under ${dir} — run this from the app's directory, or name it (\`substrat surface <dir>\`).`);
   }
   try {
     return JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
@@ -355,8 +355,8 @@ export function surfaceFix(report: SurfaceReport): string {
     : '';
   const checkpoint = refused.includes('PERMISSIONS.md') ? ' PERMISSIONS.md is a human checkpoint: read its diff before committing it.' : '';
   return (
-    `Fix: in the vertical's directory ${pin}run \`substrat surface\`${repo}, which re-emits model.json, openapi.json and ` +
-    `PERMISSIONS.md from the source with the ${MODEL_EMIT} the vertical pins. Commit the result and push again.${checkpoint}`
+    `Fix: in the app's directory ${pin}run \`substrat surface\`${repo}, which re-emits model.json, openapi.json and ` +
+    `PERMISSIONS.md from the source with the ${MODEL_EMIT} the app pins. Commit the result and push again.${checkpoint}`
   );
 }
 
@@ -384,7 +384,7 @@ function verdictLines(v: SurfaceVerdict): string[] {
 /** The report as the build log and `--check` print it. */
 export function formatSurfaceReport(report: SurfaceReport): string {
   const lines = report.verdicts.flatMap(verdictLines);
-  if (report.verdicts.every((v) => v.status === 'none')) lines.push('  – no model.json, openapi.json or PERMISSIONS.md: this vertical declares none of what they describe');
+  if (report.verdicts.every((v) => v.status === 'none')) lines.push('  – no model.json, openapi.json or PERMISSIONS.md: this app declares none of what they describe');
   return [`surface (D-76): ${report.refused ? 'refused' : 'held'}`, ...lines, ...(report.refused ? [`  ${surfaceFix(report)}`] : [])].join('\n');
 }
 

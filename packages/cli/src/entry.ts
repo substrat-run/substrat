@@ -132,7 +132,7 @@ export async function pinnedModelEmit(dir: string): Promise<{ emit: EntryEmitter
   if (!emitter.emit) {
     throw new CannotRun(
       `${MODEL_EMIT} does not resolve from ${dir}${emitter.error ? ` (${emitter.error.split('\n')[0]})` : ''}.\n` +
-        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the vertical pins.`,
+        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the app pins.`,
     );
   }
   return { emit: emitter.emit, version };
@@ -172,7 +172,7 @@ export async function emitEntry(
   const dir = resolve(dirArg);
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) {
-    throw new CannotRun(`no package.json under ${dir} — run this from the vertical's directory, or name it (\`substrat entry <dir>\`).`);
+    throw new CannotRun(`no package.json under ${dir} — run this from the app's directory, or name it (\`substrat entry <dir>\`).`);
   }
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
   const s = pkg.substrat ?? {};
@@ -203,7 +203,7 @@ export async function emitEntry(
   }
   if (existsSync(join(dir, 'src', 'worker.ts'))) {
     throw new CannotRun(
-      "has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the vertical's, and it is the generated one.",
+      "has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the app's, and it is the generated one.",
     );
   }
   if (!s.permissions) throw new CannotRun('substrat.entry needs substrat.permissions, the provision module the host is built from');
@@ -220,7 +220,7 @@ export async function emitEntry(
 
   const load = async (field: string, file: string): Promise<Record<string, unknown>> => {
     if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
-      throw new CannotRun(`${field} names ${file}; name a .ts file inside the vertical`);
+      throw new CannotRun(`${field} names ${file}; name a .ts file inside the app`);
     }
     const path = join(dir, file);
     if (!existsSync(path)) throw new CannotRun(`${field} names ${file}, which does not exist`);
@@ -295,7 +295,7 @@ export async function emitEntry(
   const ownModule = async (field: 'routes' | 'door' | 'host', what: string, name: string, kind: 'function' | 'object') => {
     const file = decl[field];
     if (file === undefined) return undefined;
-    if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the vertical's own ${what}`);
+    if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the app's own ${what}`);
     const mod = await load(`substrat.entry.${field}`, file);
     if (!mod[name] || typeof mod[name] !== kind) {
       throw new CannotRun(`substrat.entry.${field} names ${file}, which exports no ${name} ${kind}`);
@@ -342,7 +342,7 @@ export async function emitEntry(
     }
     if (!calls.includes(master)) throw new CannotRun(`substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
     if (typeof provision.rolesFromMaster !== 'function') {
-      throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
+      throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this app's own`);
     }
     const profile = decl.people.profile;
     if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
@@ -379,7 +379,7 @@ export async function emitEntry(
     if (Array.isArray(provision.SERVICE_ROLES) && (provision.SERVICE_ROLES as unknown[]).includes(role)) {
       throw new CannotRun(`substrat.entry.signUp gives '${role}', a service account's role; a person signing up never holds one`);
     }
-    if (decl.people !== undefined) throw new CannotRun(`substrat.entry.signUp: a vertical that takes its people from another app owns none, so it opens no sign-up`);
+    if (decl.people !== undefined) throw new CannotRun(`substrat.entry.signUp: an app that takes its people from another app owns none, so it opens no sign-up`);
     if (record !== undefined) {
       const op = operations[record];
       if (!op) throw new CannotRun(`substrat.entry.signUp.record names '${record}', which ${list(decl.operations).join(' + ')} does not declare`);
@@ -435,10 +435,10 @@ export async function emitEntry(
   // entry never imports would mean the vertical's routes are not served, or its door options not
   // applied, silently.
   for (const [field, spec, does] of [
-    ['routes', routes, "mounts a vertical's own routes"],
-    ['door', door, "applies a vertical's own door options"],
-    ['host', host, "configures the host a vertical declares"],
-    ['services', decl.services, "mints a vertical's service accounts"],
+    ['routes', routes, "mounts an app's own routes"],
+    ['door', door, "applies an app's own door options"],
+    ['host', host, "configures the host an app declares"],
+    ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
     ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
   ] as const) {
@@ -685,7 +685,7 @@ export function assertEntryGeneratedIfRequired(dirArg: string, required: boolean
   if (typeof main !== 'string' || main.length === 0) return undefined;
   if (declaredEntry(dir) !== undefined) return `✓ ${main} is generated (substrat.entry), as ${REQUIRE_GENERATED_ENTRY_FLAG} requires`;
   throw new Error(
-    `substrat push refused: ${REQUIRE_GENERATED_ENTRY_FLAG} is set (or ${REQUIRE_GENERATED_ENTRY_ENV}), and this vertical's worker entry is written by hand.\n` +
+    `substrat push refused: ${REQUIRE_GENERATED_ENTRY_FLAG} is set (or ${REQUIRE_GENERATED_ENTRY_ENV}), and this app's worker entry is written by hand.\n` +
       `  ✗ ${main} is the entry it deploys, and package.json declares no substrat.entry to generate it from (D-76).\n` +
       '  Remedy, in this order (`substrat entry` refuses while either of steps 2 and 3 is undone):\n' +
       '    1. declare substrat.entry in package.json (out, the model, the operation bags, the owner role: the block\n' +
@@ -744,8 +744,8 @@ export async function entryVerdict(
     };
   }
   const fix = (file: string) =>
-    `Fix: in the vertical's directory run \`substrat entry\`, which re-emits ${file} from substrat.entry with the ` +
-    `${MODEL_EMIT} the vertical pins. Commit the result and push again.`;
+    `Fix: in the app's directory run \`substrat entry\`, which re-emits ${file} from substrat.entry with the ` +
+    `${MODEL_EMIT} the app pins. Commit the result and push again.`;
   if (typeof decl.out === 'string' && read(decl.out) === undefined) {
     const refusal =
       `the release's worker entry is not what its declarations render (D-76). ${decl.out} is not in the revision, and ` +
@@ -762,7 +762,7 @@ export async function entryVerdict(
       line: `entry (D-76): refused\n  ✗ ${why}`,
       refusal:
         `the release's worker entry cannot be re-emitted from its declarations (D-76): ${why} ` +
-        "Run `substrat entry --check` in the vertical's directory to see the same.",
+        "Run `substrat entry --check` in the app's directory to see the same.",
     };
   }
   if (result.status === 'clean') return { line: `entry (D-76): held\n  ${formatEntryResult(result)}`, refusal: null };

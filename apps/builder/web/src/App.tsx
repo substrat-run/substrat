@@ -343,7 +343,7 @@ export function App() {
 			{session && session.foreign.length > 0 && (
 				<div className="note">
 					{session.foreign.length} uncommitted file(s) outside {session.vertical} — left alone;
-					commits are scoped to the vertical
+					commits are scoped to the app
 				</div>
 			)}
 

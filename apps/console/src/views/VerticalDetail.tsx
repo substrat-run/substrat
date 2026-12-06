@@ -338,12 +338,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         .filter((v) => v.slug !== vertical.slug)
         .map((v) => ({ slug: v.slug, name: v.name }));
       if (targets.length === 0) {
-        onToast('No target verticals', 'The registry has no other lineage to move onto.', 'danger');
+        onToast('No target apps', 'The registry has no other lineage to move onto.', 'danger');
         return;
       }
       setMove({ targets, choice: targets[0]!.slug, ack: false, reviews: null });
     } catch (e) {
-      onToast('Failed to load verticals', (e as Error).message, 'danger');
+      onToast('Failed to load apps', (e as Error).message, 'danger');
     } finally {
       setBusy(null);
     }
@@ -765,7 +765,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                 run(
                   'listed',
                   () => api.setVerticalListed(vertical.slug, !vertical.listed),
-                  vertical.listed ? 'Vertical unlisted' : 'Vertical listed',
+                  vertical.listed ? 'App unlisted' : 'App listed',
                   vertical.slug,
                 )
               }
@@ -837,7 +837,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
               Delete…
             </Button>
             <Button variant="secondary" onClick={onBack}>
-              All verticals
+              All apps
             </Button>
           </span>
         }
@@ -903,7 +903,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
           <VersionsSkeleton />
         ) : detail.state === 'error' ? (
           <RequestError
-            what="this vertical's versions"
+            what="this app's versions"
             error={detail.error}
             style={{ padding: '8px 0' }}
             onRetry={() => {
@@ -1034,7 +1034,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
                 <h4 style={{ margin: 0, fontSize: 13 }}>Bound scopes ({boundScopes.length})</h4>
                 <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                  installs still on this vertical — move or retire each before the vertical can be deleted
+                  installs still on this app — move or retire each before the app can be deleted
                 </span>
                 <span style={{ flex: 1 }} />
                 <Button
@@ -1073,7 +1073,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                       disabled={pageBusy}
                       onClick={() => void openMove()}
                     >
-                      Move to vertical… ({movableScopes.length})
+                      Move to app… ({movableScopes.length})
                     </Button>
                   )}
                   <Button
@@ -1103,12 +1103,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={deleteInput !== null}
         danger
         title={`Delete ${vertical.slug}`}
-        description="Removes the vertical, its versions, and its channels from the registry. Refused while any scope is still bound to it. Deployed scripts are left for orphan cleanup."
+        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Deployed scripts are left for orphan cleanup."
         confirmLabel="Delete vertical"
         confirmDisabled={deleteInput !== vertical.slug || boundScopes.length > 0}
         busy={busy === 'delete'}
         onConfirm={() => {
-          void run('delete', () => api.deleteVertical(vertical.slug), 'Vertical deleted', vertical.slug).then(() => {
+          void run('delete', () => api.deleteVertical(vertical.slug), 'App deleted', vertical.slug).then(() => {
             setDeleteInput(null);
             onBack();
           });
@@ -1208,7 +1208,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
               </span>
             )}
             <Select
-              label="Target vertical"
+              label="Target app"
               value={move.choice}
               onChange={(e) => setMove({ ...move, choice: e.target.value, ack: false, reviews: null, reviewMoved: false })}
               options={move.targets.map((t) => ({ value: t.slug, label: `${t.name} — ${t.slug}` }))}
@@ -1228,7 +1228,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                   </span>
                   {review.migrationsWithheld ? (
                     <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                      The SQL is shown only to the owner of both verticals.
+                      The SQL is shown only to the owner of both apps.
                     </span>
                   ) : (
                     <MigrationDiffView review={migrationReviewOf(review.migrations)} />

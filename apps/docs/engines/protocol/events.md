@@ -1,6 +1,6 @@
 # Events
 
-The engine **emits 9 and consumes none** — protocols are driven by operations, not by
+The module **emits 9 and consumes none** — protocols are driven by operations, not by
 upstream facts.
 
 ```ts
@@ -39,7 +39,7 @@ never a private person.
 in the payload alongside the content hash. A downstream consumer — an archival connector, a
 compliance export — never queries back.
 
-This matters more here than elsewhere. The point of the engine is that a signed protocol can
+This matters more here than elsewhere. The point of the module is that a signed protocol can
 be produced *unaltered, years later*. An event carrying the hash but not the answers would
 force the consumer to re-read tables that may have moved on, which is exactly the join the
 snapshot discipline exists to prevent. The event **is** the archival record.
@@ -65,7 +65,7 @@ Payload fields are **frozen once shipped**. New fields may be added; renaming, r
 retyping one means a `schemaVersion` bump.
 
 Before bumping, read the
-[invoicing engine's `underlag-exported` v2 note](/engines/invoicing/events#versioning):
+[invoicing module's `underlag-exported` v2 note](/engines/invoicing/events#versioning):
 consumer dispatch keys on event **type alone**, so dual-emitting two versions delivers *both*
 to every consumer of that type. The "deprecation window" the conventions describe isn't
 actually available until version routing exists.

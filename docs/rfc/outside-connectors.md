@@ -12,7 +12,7 @@ description: "Outside connector packages can be uploaded as versioned worker bun
 > ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)). What is decided and
 > what is built is in [target-architecture.md](../target-architecture.md) and only there.
 
-**Status: proposed.** This is a design for [#2614](https://github.com/substrat-run/substrat/issues/2614), not an implemented upload or execution path. The questions in §6 need a maintainer decision before the contracts or runtime change.
+**Status: proposed.** This is a design for [#2614](https://github.com/substrat-run/substrat/issues/2614). Which of its parts are built is stated in the target architecture's §8 row, and only there. The questions in §6 need a maintainer decision before the contracts or runtime change.
 
 ## 1. Boundary and release
 

@@ -44,6 +44,16 @@ const RELEASE = [
   ...['envelopeChecked', 'noModuleStateChecked', 'reservedOperationsChecked'].map((k) => `isolationReview.${k}.checked`),
   ...['envelopeVerifiedOutsideDriver', 'noOutboundAccess', 'separateScriptPerTenant'].map((k) => `isolationReview.${k}.met`),
 ] as const;
+/**
+ * An outside connector's release (#2614): the provider, the digest, the approval's id and the
+ * manifest's platform vocabulary (protocol major, roles, permission keys). Never a reason, the review's
+ * evidence, a repository, the hosts it declares, or the package name and version the uploader typed.
+ */
+const OUTSIDE_RELEASE = [
+  'provider', 'digest', 'approvalId', 'emergency', 'sourceReferences.commit',
+  'manifest.protocolMajor', 'manifest.roles', 'manifest.grants',
+  ...['egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced'].map((k) => `isolationReview.${k}.met`),
+] as const;
 /** A rollout or rollback of a store driver: never its detail text. */
 const ROLLOUT = [...DRIVER, 'actor', 'state', 'startedAt', 'endedAt', 'fromSha256', 'previousGoodSha256'] as const;
 
@@ -174,6 +184,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   rollOutStoreDriver: after(...ROLLOUT),
   rollBackStoreDriver: after(...ROLLOUT),
   rebuildStoreDriver: after('driver', 'outcome', 'uploaded', 'walked', 'deployFinished'),
+  // Outside connector releases.
+  uploadOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  approveOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  revokeOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   uploadStoreKindRelease: NONE,
   rollOutStoreKind: NONE,
   rollBackStoreKind: NONE,

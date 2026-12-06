@@ -142,7 +142,7 @@ type AdminRow = Awaited<ReturnType<HostAdmin['auditLog']>>[number];
  * The first row, newest first, that `match` accepts, reading at most `max` rows of `action`, and
  * stopping early once `stop` says the rest are too old. A log that cannot be read refuses (503).
  */
-async function newestAdminRow<T>(input: {
+export async function newestAdminRow<T>(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   action: AdminRow['action'] | AdminRow['action'][];

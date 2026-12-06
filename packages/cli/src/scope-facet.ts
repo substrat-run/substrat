@@ -53,7 +53,7 @@ export async function bundleScopeFacet(dirArg: string): Promise<string> {
   const provision = s.permissions;
   if (!provision) throw new CannotRun('the scope facet is built from substrat.permissions, the provision module, and package.json declares none');
   if (!/\.ts$/.test(provision) || provision.startsWith('/') || provision.includes('..') || !existsSync(join(dir, provision))) {
-    throw new CannotRun(`substrat.permissions names ${provision}; name a .ts file inside the vertical`);
+    throw new CannotRun(`substrat.permissions names ${provision}; name a .ts file inside the app`);
   }
 
   const { emit, version } = await pinnedModelEmit(dir);

@@ -79,7 +79,7 @@ it('names each vertical as its page does, and a vertical the catalog does not li
   });
   await render(true, new Map([['acme-x1/crm', 'Acme CRM']]));
   const text = container.textContent ?? '';
-  expect(text).toContain('All verticals');
+  expect(text).toContain('All apps');
   expect(text.slice(text.indexOf('Router requests'))).toContain('Acme CRM: at least 20');
   expect(text).toContain('gone: at least 10');
   expect(text).not.toContain('acme-x1/');

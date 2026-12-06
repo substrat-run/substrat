@@ -1,6 +1,6 @@
 # Events
 
-This engine is mostly a **sink**. Lines arrive by event, never by call — which is why the
+This module is mostly a **sink**. Lines arrive by event, never by call — which is why the
 consumed side is the more interesting half.
 
 ```ts
@@ -20,15 +20,15 @@ events: {
 
 | Event | From | Handler behaviour |
 |---|---|---|
-| `workorder.completed` | the work-order engine | append lines, `source_type: 'workorder'` |
-| `commerce.order-placed` | the shop vertical | append lines, `source_type: 'order'` — **only if `paymentMethod === 'invoice'`** |
+| `workorder.completed` | the work-order module | append lines, `source_type: 'workorder'` |
+| `commerce.order-placed` | the shop app | append lines, `source_type: 'order'` — **only if `paymentMethod === 'invoice'`** |
 
 Each has its **own** consumer with its **own** Zod view of the payload. Zero imports from
-either producer — the engine has never heard of the packages that emit these.
+either producer — the module has never heard of the packages that emit these.
 
 Adding the second was a **purely additive change**: a new `consumes` entry, a new parser, a
 new handler. No migration, no permission, the `workorder.completed` path untouched. That's
-engine reuse across verticals, demonstrated rather than asserted.
+module reuse across apps, demonstrated rather than asserted.
 
 The mechanics — replay guard, find-or-create, dead-lettering — are in
 [Domain model & invariants](./model#snapshot-not-join).
@@ -40,7 +40,7 @@ The mechanics — replay guard, find-or-create, dead-lettering — are in
 | `invoicing.underlag-updated` | 1 | none | `{ underlagId, addedLines, source: EntityRef }` |
 | `invoicing.underlag-exported` | **2** | none | `{ underlagId, number, total: Money }` |
 
-`invoicing.underlag-exported` is the natural hook for the next step in a vertical: an
+`invoicing.underlag-exported` is the natural hook for the next step in an app: an
 accounting connector that turns the frozen basis into a real invoice. See
 [Composing](./composing#reaching-the-outside-world).
 
@@ -51,7 +51,7 @@ v1 carried `total` as a bare amount string with no currency — an amount that i
 on the one event an accounting connector consumes. v2 makes it `Money`. If you consume this
 event, read `total.amount` and `total.currency` rather than the old string.
 
-This is not an exception — it is the rule, and the reason generalises to **every** engine
+This is not an exception — it is the rule, and the reason generalises to **every** module
 here:
 
 **Consumer dispatch keys on event `type` alone.** The `schemaVersion` in a manifest's
@@ -65,6 +65,6 @@ dead-letters, which is visible. Loud beats silent when the alternative is double
 
 The rest of the rule holds unchanged everywhere: payload fields are frozen once shipped, new
 fields are optional and additive, and rename/remove/retype means a version bump. Only the
-deprecation window is gone — a bump is a replace on every engine, not just this one, until
+deprecation window is gone — a bump is a replace on every module, not just this one, until
 dispatch routes on `(type, schemaVersion)`. That is wanted and postponed, not abandoned:
 [#128](https://github.com/substrat-run/substrat/issues/128) holds the scope.

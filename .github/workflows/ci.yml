@@ -366,6 +366,8 @@ jobs:
           # Union and parity fixtures include historical defects and aggregate --check refusal.
           pnpm test:docs-union
           pnpm test:docs-parity
+          # D-75's words in the manual's prose: the segmenter and the senses it keeps.
+          pnpm test:docs-outward
           pnpm lint:docs --check
           # The machine-readable-docs checkpoint (#751). llms.txt is emitted from the
           # sidebar, so a page nobody added there is invisible to every agent while

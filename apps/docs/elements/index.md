@@ -1,9 +1,9 @@
 # Building screens
 
-Substrat has no opinion about your UI. A vertical's API is the contract: the model declares its
+Substrat has no opinion about your UI. An app's API is the contract: the model declares its
 reads and operations, the platform serves them over HTTP, and anything that speaks HTTP can be
 the front end. Pick React, Vue, Svelte, plain HTML, or a phone app. Nothing in the kernel, the
-engines or `substrat push` knows or cares which.
+published modules or `substrat push` knows or cares which.
 
 `@substrat-run/elements` is there because business apps ask the same hard questions on every
 screen, and answering them is not what makes your app yours. It is a small set of web components
@@ -68,7 +68,7 @@ generated client, or a Substrat API.
 ## When not to use them
 
 Your own component library is a good reason to skip them. So is a screen that isn't a list of
-records or a form: a calendar, a map, a canvas. The elements read your vertical's API the same
+records or a form: a calendar, a map, a canvas. The elements read your app's API the same
 way your own code would, so you lose nothing by writing a screen yourself, and you can mix the two
 in one app.
 

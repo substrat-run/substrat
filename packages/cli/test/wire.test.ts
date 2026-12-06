@@ -449,7 +449,7 @@ describe('scope tools', () => {
   it('a review whose SQL is withheld says so, and still prints the token to acknowledge it with', async () => {
     plane(reasoned(412, 'unbound', 'rebind_review_unbound'), json({ ...REVIEW, migrations: null, migrationsWithheld: true }));
     const e = await rebindScopeVertical({ ...base, vertical: 'acme/crm', ackMigrations: true }).then(() => null, (x: Error) => x);
-    expect(e?.message).toContain('the migration digests differ; the SQL is shown only to the owner of both verticals');
+    expect(e?.message).toContain('the migration digests differ; the SQL is shown only to the owner of both apps');
     expect(e?.message).not.toContain('SQL not available');
     expect(e?.message).toContain(`--review 01B:${DIGEST}`);
   });

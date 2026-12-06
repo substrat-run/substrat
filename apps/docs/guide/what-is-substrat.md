@@ -12,7 +12,7 @@ Substrat owns those hard parts and enforces them **at runtime**, so small teams 
 non-engineers wielding AI tools — can build production-grade products on top, at AI speed,
 without the speed being fatal.
 
-> We build the substrate. You build the verticals.
+> We build the substrate. You build the apps.
 
 ## The three layers
 
@@ -29,27 +29,27 @@ table in the kernel. Instead it offers *attachment contracts* (events, permissio
 documents, relations) that bind to opaque `(entityType, entityId)` references your code
 defines. Your domain stays yours; the guarantees stay the kernel's.
 
-### 2. Engines
+### 2. Published modules
 
-Domain machinery shared across verticals but too domain-shaped for the kernel: work
-orders, invoicing, scheduling, ticketing. Engines are headless, versioned npm packages
+Domain machinery shared across apps but too domain-shaped for the kernel: work
+orders, invoicing, scheduling, ticketing. Published modules are headless, versioned npm packages
 that register into the kernel like any other module.
 
-Engines own **invariants**: state machines can't skip states, time entries are
+Published modules own **invariants**: state machines can't skip states, time entries are
 append-only, exported invoices are immutable, every mutation emits an event, every access
-passes the permission check. Verticals own everything with a user's fingerprints on it:
+passes the permission check. Apps own everything with a user's fingerprints on it:
 vocabulary, extra fields, triggers, pricing logic, UI.
 
-The design test for the boundary: *if a vertical ever needs to fork an engine, the engine
+The design test for the boundary: *if an app ever needs to fork a published module, the published module
 drew its line wrong.*
 
-See [What is an engine?](/engines/) for the composition rules and the engines that exist
+See [What is a published module?](/engines/) for the composition rules and the published modules that exist
 today.
 
-### 3. Verticals
+### 3. Apps
 
-The actual products — your code. A vertical composes the kernel and one or more engines,
-adds its own module (schema, operations, screens), and ships. Verticals are where AI
+The actual products — your code. An app composes the kernel and one or more published modules,
+adds its own module (schema, operations, screens), and ships. Apps are where AI
 tools do their best work, because the layer where LLMs are strongest (screens, forms,
 workflows, reports) is the layer where mistakes are cosmetic — the catastrophic layer
 sits below the API surface, enforced by the kernel.
@@ -83,37 +83,37 @@ Substrat is pre-release (0.x). What exists today:
 | Pure-SQLite scope host (local dev, CI, self-host) | [`@substrat-run/adapter-sqlite`](/reference/adapter-sqlite) | Working |
 | Adapter conformance suite | [`@substrat-run/contract-tests`](/reference/contract-tests) | Working |
 | Cloudflare scope host (Durable Objects, production) | [`@substrat-run/adapter-cloudflare`](/reference/adapter-cloudflare) | Working — same suite, real workerd; scope-local permissions + the router landed |
-| Work-order engine | [`@substrat-run/engine-workorder`](/engines/workorder/) | Seed |
-| Booking engine | [`@substrat-run/engine-booking`](/engines/booking/) | Seed |
-| Invoicing engine | [`@substrat-run/engine-invoicing`](/engines/invoicing/) | Seed |
-| Protocol / checklist engine | [`@substrat-run/engine-protocol`](/engines/protocol/) | Seed |
-| Invites engine | [`@substrat-run/engine-invites`](/engines/invites/) | Seed |
-| Absence engine | [`@substrat-run/engine-absence`](/engines/absence/) | Seed |
-| Metering engine | [`@substrat-run/engine-metering`](/engines/metering/) | Seed |
-| Notifications engine | [`@substrat-run/engine-notifications`](/engines/notifications/) | Seed |
-| Assistant engine | [`@substrat-run/engine-assistant`](/engines/assistant/) | Seed; published on npm |
+| Work-order module | [`@substrat-run/engine-workorder`](/engines/workorder/) | Seed |
+| Booking module | [`@substrat-run/engine-booking`](/engines/booking/) | Seed |
+| Invoicing module | [`@substrat-run/engine-invoicing`](/engines/invoicing/) | Seed |
+| Protocol / checklist published module | [`@substrat-run/engine-protocol`](/engines/protocol/) | Seed |
+| Invites module | [`@substrat-run/engine-invites`](/engines/invites/) | Seed |
+| Absence module | [`@substrat-run/engine-absence`](/engines/absence/) | Seed |
+| Metering module | [`@substrat-run/engine-metering`](/engines/metering/) | Seed |
+| Notifications module | [`@substrat-run/engine-notifications`](/engines/notifications/) | Seed |
+| Assistant module | [`@substrat-run/engine-assistant`](/engines/assistant/) | Seed; published on npm |
 | Scrive connector (e-signing, BankID) | [`@substrat-run/connector-scrive`](/connectors/scrive) | Published |
 | Fortnox connector (accounting, SIE4 on a poll) | [`@substrat-run/connector-fortnox`](/connectors/fortnox) | Published |
 | Planima connector (planned facility maintenance, read-only) | [`@substrat-run/connector-planima`](/connectors/planima) | Published |
 | The `substrat` CLI — authenticated deploy (`login`, `push`) | [`@substrat-run/cli`](/guide/deploying) | Working |
 | Platform surfaces — [control plane](/platform/control-plane), [console](/platform/console), [router](/platform/router), [dashboard](/platform/dashboard) | private deployments | Working (self-serve deploy foundation) |
-| Handlebar (bike workshop) — the canonical composition; engine reuse under new vocabulary | [`demos/handlebar`](/verticals/handlebar) | Working |
+| Handlebar (bike workshop) — the canonical composition; published module reuse under new vocabulary | [`demos/handlebar`](/verticals/handlebar) | Working |
 | Kallkälla (coffee shop) — two audiences, one API; commerce | [`demos/shop`](/verticals/shop) | Working |
 | Meridian (HR) — leave/absence, time, expenses, onboarding; one role-adaptive app | [`demos/meridian`](/verticals/meridian) | Working |
 | Manyfold (headless CMS) — multi-scope, *site = scope*; the editorial lifecycle as the invariant | [`demos/manyfold`](/verticals/manyfold) | Working |
-| Todo (shared lists) — user-initiated sharing on a record app; no engine, by design | [`demos/todo`](/verticals/todo) | Working |
+| Todo (shared lists) — user-initiated sharing on a record app; no published module, by design | [`demos/todo`](/verticals/todo) | Working |
 | ticket0 (support desk) — a public, unauthenticated surface; the assistant as a member of staff | [`demos/ticket0`](/verticals/ticket0) | Working |
 | Tock (measured file loads) — a runtime schema the data may disagree with; corrections that supersede without destroying | [`demos/tock`](/verticals/tock) | Runs locally — not deployed |
-| Notes (a plugin of Todo) — a vertical that takes its people from another app of the tenant | [`demos/notes`](/verticals/notes) | Runs locally — not deployed |
+| Notes (a plugin of Todo) — an app that takes its people from another app of the tenant | [`demos/notes`](/verticals/notes) | Runs locally — not deployed |
 
-Interfaces change without notice until the first vertical ships.
+Interfaces change without notice until the first app ships.
 
-**Meridian** is the deliberate shape-breaker: a domain with *no ready-made engine*, so
-leave/absence, time reporting, and expenses are all vertical code — proof the kernel's
-guarantees (nested tenancy, permissions, audit, GDPR) hold with zero engine support, and
+**Meridian** is the deliberate shape-breaker: a domain with *no ready-made published module*, so
+leave/absence, time reporting, and expenses are all app code — proof the kernel's
+guarantees (nested tenancy, permissions, audit, GDPR) hold with zero published module support, and
 that its value isn't borrowed from the work-order state machine. It reuses only the
-protocol engine (onboarding) and is the vertical that surfaces the
-[absence / entry-ledger engine](/engines/#engines-today) candidate. It also exercises what
+protocol module (onboarding) and is the app that surfaces the
+[absence / entry-ledger published module](/engines/#engines-today) candidate. It also exercises what
 Handlebar doesn't: two country scopes (Sweden 25 days + saved days, Spain 22 + *registro de
 jornada*) diverging from one codebase, and a single app that adapts to the person — an
 employee sees only their own record; a team lead who is *also* an employee gets a **Manage**
