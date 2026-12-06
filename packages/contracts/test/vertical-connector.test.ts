@@ -22,6 +22,7 @@ import {
   connectorScriptName,
   connectorsOfManifestJson,
   callConnectionFor,
+  connectorCallConnection,
   credentialBindingAdmits,
   injectionSchemeOf,
   pushedConnectorProblems,
@@ -29,7 +30,6 @@ import {
   verticalConnectorDeclaration,
   verticalConnectorDeclarations,
   verticalConnectorStateKey,
-  type ConnectorCallConnection,
   type PermissionKey,
 } from '../src/index.js';
 
@@ -212,7 +212,7 @@ describe('vertical-defined connectors', () => {
       const refused = verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', fields: [user, password({ hosts: ['api.docbox.example'] })] });
       expect(refused.success).toBe(false);
       expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
-      const opened = { id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } } as ConnectorCallConnection;
+      const opened = connectorCallConnection.parse({ id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } });
       expect(callConnectionFor({ credential: 'injected' }, opened)).toEqual({ ...opened, secret: {} });
       expect(callConnectionFor({}, opened)).toBe(opened);
     });
