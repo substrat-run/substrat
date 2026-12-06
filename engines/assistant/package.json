@@ -17,6 +17,10 @@
       "types": "./dist/files.d.ts",
       "default": "./dist/files.js"
     },
+    "./process": {
+      "types": "./dist/process.d.ts",
+      "default": "./dist/process.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -46,7 +50,7 @@
   },
   "peerDependencies": {
     "@substrat-run/contracts": ">=0.213.0 <1.0.0",
-    "@substrat-run/kernel": ">=0.213.0 <1.0.0",
+    "@substrat-run/kernel": ">=0.245.0 <1.0.0",
     "zod": "^4.4.0"
   },
   "substrat": {
