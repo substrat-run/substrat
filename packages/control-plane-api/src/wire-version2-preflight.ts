@@ -20,7 +20,7 @@
  * It reads nothing, calls nothing and writes nothing: it judges the pages it is handed, which a person
  * fetched from `POST /wire-auth/readiness` (`pnpm wire-keys version2-preflight`). It does not switch
  * anything on. Its answer is as of the records, like the report's (`asOf`): read the pages right
- * after a confirming pass. The router never consults it; `WIRE_SIGN_VERSION` is a person's setting.
+ * after a confirming pass. Neither signer consults it; each one's `WIRE_SIGN_VERSION` is a person's setting.
  */
 import type { WireReadinessReport } from './wire-readiness.js';
 

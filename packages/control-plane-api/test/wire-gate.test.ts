@@ -12,6 +12,7 @@ import {
   importWireSigningKey,
   signWireEnvelope,
   WIRE_AUDIENCE_VAR,
+  WIRE_ENVELOPE_MIN_VAR,
   WIRE_ENVELOPE_HEADER,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
@@ -683,6 +684,21 @@ describe('signed-only: the envelope alone decides', () => {
       expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason });
     }
     expect([...answers]).toEqual([`401 ${PROBLEM_CONTENT_TYPE} ${WIRE_REFUSAL_BODY}`]);
+  });
+
+  it('set to refuse version 1, a validly signed version 1 envelope is the one refusal; version 2 is served, and dual still serves the legacy credential', async () => {
+    const refusing = (state: string) => envOf(state, { [WIRE_ENVELOPE_MIN_VAR]: '2' });
+    const g = gated();
+    const res = await g.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('signed-only'));
+    expect(res.status).toBe(401);
+    expect(g.seen).toEqual([]);
+    expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason: 'version', envelope: null });
+    const v2 = gated();
+    expect((await v2.fetch(new Request(URL_ROUTE, { headers: await routeEnvelope({ v: 2 }) }), refusing('signed-only'))).status).toBe(200);
+    expect(v2.wire()[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
+    const dual = gated();
+    expect((await dual.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('dual'))).status).toBe(200);
+    expect(dual.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'version' });
   });
 
   it('a call that needs a nonce store this version lacks is the fixed 503; one that changes nothing is served', async () => {

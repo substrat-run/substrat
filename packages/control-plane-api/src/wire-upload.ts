@@ -12,14 +12,15 @@
  * The lists are judged before they are given, by the function the platform's entry loads them with
  * (`wireUploadSettings`), so a deployment is never given lists its verifier would refuse: the upload
  * gives nothing instead, and says why. No code here can give a state other than `dual`: moving a
- * deployment to `signed-only` is the flip, a later and separate step.
+ * deployment to `signed-only` is the flip, a later and separate step. Beside the lists, and only while
+ * the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to refuse version 1 (K-66).
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
 import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
-import { wireEnvelopeTag, wireUploadSettings, wireVerificationKeys, WIRE_ENVELOPE_VERSION, WIRE_UPLOAD_STATE } from '@substrat-run/contracts/wire-signing';
+import { wireEnvelopeMinOf, wireEnvelopeTag, wireUploadSettings, wireVerificationKeys, WIRE_ENVELOPE_VERSION, WIRE_UPLOAD_STATE } from '@substrat-run/contracts/wire-signing';
 import { platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
@@ -31,6 +32,12 @@ export interface WireUploadSettings {
   readonly routerKeys?: string;
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
+  /**
+   * `WIRE_ENVELOPE_MIN`: exactly `2` refuses version 1 (K-66), by giving every deployment the rollout
+   * gives lists to the setting its entry reads (`SUBSTRAT_WIRE_ENVELOPE_MIN`). Unset or anything else
+   * gives nothing more. A person's step, once every signer has sent only version 2 for a week.
+   */
+  readonly envelopeMin?: string;
 }
 
 /** Which deployments an upload gives lists to. */
@@ -168,6 +175,7 @@ export async function wireUploadGiven(
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
+      envelopeMin: wireEnvelopeMinOf(settings?.envelopeMin),
     });
     return {
       vertical,

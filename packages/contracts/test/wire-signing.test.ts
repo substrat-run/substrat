@@ -49,6 +49,8 @@ import {
   wireRequestBinding,
   wireStateOf,
   wireUploadSettings,
+  wireEnvelopeMinOf,
+  WIRE_ENVELOPE_MIN_VAR,
   wireVerificationKeys,
   WIRE_UPLOAD_STATE,
   WIRE_AUDIENCE_VAR,
@@ -326,6 +328,7 @@ describe('wire envelope: one refusal for every failure', () => {
       ['kind', { vector: ROUTER_CALL, expected: { kind: 'route' } }],
       ['kid', { keys: await keysOf(other.publicKey) }],
       ['signature', { signature: CALL.signature }],
+      ['version', { expected: { minVersion: 2 } }],
       ['audience', { expected: { aud: 'other' } }],
       ['lifetime', await withTimes(ROUTE.input.iat, ROUTE.input.iat)],
       ['not-yet-valid', { now: ROUTE.input.iat - WIRE_CLOCK_SKEW_SECONDS - 1 }],
@@ -936,6 +939,12 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
     const keys = await wireVerificationKeys({ router: env[WIRE_ROUTER_KEYS_VAR], platform: env[WIRE_PLATFORM_KEYS_VAR] });
     expect([...keys.router.keys()]).toEqual(given.routerKids);
     expect(wireStateOf({ routerKeys: env[WIRE_ROUTER_KEYS_VAR], platformKeys: env[WIRE_PLATFORM_KEYS_VAR], state: env[WIRE_STATE_VAR] })).toBe('dual');
+    // Version 1 refused: a fifth setting the entry reads as `2`; told `1`, the same four as untold.
+    const refusing = await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 2 });
+    expect(refusing.settings.slice(0, 4)).toEqual(given.settings);
+    expect(refusing.settings[4]).toEqual({ name: WIRE_ENVELOPE_MIN_VAR, text: '2' });
+    expect(wireEnvelopeMinOf(refusing.settings[4]!.text)).toBe(2);
+    expect((await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 1 })).settings).toEqual(given.settings);
   });
 
   it('the capability record’s schema names the very version and states this module does', () => {
@@ -1290,6 +1299,13 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     expect((await check({ vector: CONNECTOR_V2 })).verdict).toMatchObject({ ok: true, claims: { callerApp: null, callerScope: null, actor: 'platform' } });
     expect((await check({ vector: PLATFORM_V2 })).verdict).toMatchObject({ ok: true, claims: { iss: 'platform', actor: 'platform' } });
     expect((await check({ vector: ROUTE_V2 })).verdict).toMatchObject({ ok: true, claims: { v: 2, actor: null } });
+  });
+
+  it('a deployment set to refuse version 1 still admits version 2, and only exactly `2` sets it', async () => {
+    for (const vector of [ROUTE_V2, PEER, PLATFORM_V2]) {
+      expect((await check({ vector, expected: { minVersion: 2 } })).verdict, vector.name).toMatchObject({ ok: true, claims: { v: 2 } });
+    }
+    expect([' 2 ', undefined, '', '1', 'on', 2].map(wireEnvelopeMinOf)).toEqual([2, 1, 1, 1, 1, 1]);
   });
 
   it('a person actor is the SHA-256 of the exact token, as node computes it', async () => {
