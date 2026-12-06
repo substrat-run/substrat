@@ -422,7 +422,7 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
           surface exposed. Read-only by construction: nothing here mints or drops a store. */}
       <Card
         title="Stores"
-        description="Per-tenant databases and buckets, minted at provisioning from what each vertical declared."
+        description="Per-tenant databases and buckets, minted at provisioning from what each app declared."
         padding={0}
         footer={
           runtime
@@ -436,7 +436,7 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
           emptyText={
             stores === null
               ? 'Loading…'
-              : 'No stores minted — this tenant’s verticals declare none (scope data lives in Durable Objects).'
+              : 'No stores minted — this tenant’s apps declare none (scope data lives in Durable Objects).'
           }
         />
       </Card>

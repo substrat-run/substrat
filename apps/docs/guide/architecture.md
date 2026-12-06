@@ -7,8 +7,9 @@ and a request path across **isolated databases** (how it *runs*). Both pictures 
 
 ::: info Target architecture
 This page describes what runs today. The layers stand. What is changing is how apps reach each
-other, how work leaves a scope, and where the platform keeps its own data. The words are changing
-too: outward, a vertical is an app, and an engine and a connector are kinds of module.
+other, how work leaves a scope, and where the platform keeps its own data. The words have changed
+too: the code's *vertical* is an app here, and its *engine* and *connector* are kinds of module
+([the glossary](/concepts/glossary)).
 [Where the platform is going](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md)
 says, part by part, what is decided and what is built.
 :::
@@ -25,15 +26,15 @@ above it. Every band is a real, shipping package.
 
 The invariants this picture encodes:
 
-- The **only** data path from vertical code to operational data is the scope stub.
+- The **only** data path from app code to operational data is the scope stub.
   Holding a stub *is* the authorization to talk to that scope — and the scope still
   re-validates every call against its own ACL.
 - A live subscription sends permission-filtered **invalidation hints**, not entity
   payloads. The client fetches changed data through its declared read operation, with
   that operation's checks. See [Reads & live updates](/concepts/reads).
-- **Events are emitted below the API surface.** Vertical code cannot emit on another
+- **Events are emitted below the API surface.** App code cannot emit on another
   scope's behalf, suppress an audit event, or edit its envelope.
-- **Ambient tenancy.** After obtaining a stub, vertical code never passes tenant or
+- **Ambient tenancy.** After obtaining a stub, app code never passes tenant or
   scope IDs again — context rides inside the stub and the operation context. There is no
   ID parameter to get wrong.
 
@@ -50,13 +51,13 @@ company, a brand. Each scope has:
   code can never share mutable state with a scope.
 
 Operations run *inside* the scope's execution domain: one hop to reach the scope, then
-local, synchronous SQL. This is what makes engine invariants enforceable — the handler
+local, synchronous SQL. This is what makes published module invariants enforceable — the handler
 sees `sql`, `emit`, and `check`; the caller sees only `invoke()`.
 
-A vertical may declare **scope types** (`scopeTypes` on `definePermissions`). A scope's type is
+An app may declare **scope types** (`scopeTypes` on `definePermissions`). A scope's type is
 named when it is provisioned and fixed for the scope's life: a re-provision naming another type is
 refused. The scope runs only its type's modules and holds only its type's roles, and it answers
-another type's operation `not_found`. A vertical that declares no types has one, `home`, which
+another type's operation `not_found`. An app that declares no types has one, `home`, which
 runs every module.
 
 A type may name **child** types, one level deep. A child scope has a parent of the same tenant and
@@ -95,7 +96,7 @@ runs green on the pure-SQLite adapter in Node *and* on the Cloudflare adapter in
 `workerd` against Durable Objects. Neither is a mock; both implement the same semantics
 (serialization, clone boundary, fail-closed addressing, stamped envelopes). This is what
 makes local development deterministic, CI cloud-free, and the self-host/escrow story
-literally true — and it's how a vertical moves from laptop to Cloudflare with no code change.
+literally true — and it's how an app moves from laptop to Cloudflare with no code change.
 
 ## The hosted runtime
 
@@ -108,7 +109,7 @@ isolated database, and the router's only job is to find the right door.
 
 ## Modules: how everything joins
 
-Engines and verticals join a host the same way — as **modules**. A module registration
+Published modules and apps join a host the same way — as **modules**. A module registration
 bundles:
 
 - a **manifest** — self-describing metadata: permissions (with human-readable
@@ -140,7 +141,7 @@ handler completes without asking, the host writes a warning to the app's logs (f
 `unchecked-operation`); a test run can be set to refuse that completion instead, and the
 platform's own runs do. The declaration alone does not grant access.
 
-A vertical increasingly does not *write* most of that. It declares its entities, operations
+An app increasingly does not *write* most of that. It declares its entities, operations
 and permissions once in [the model](/concepts/model), and the manifest's entity fragments,
 permission list, event list and DDL are **derived** from that declaration — with CI failing on
 drift between the declaration and what is checked in.
@@ -156,7 +157,7 @@ kernel ships one such executor, for membership: it assigns the role an accepted 
 names, or takes it away on a removal, only within the authority of whoever asked. See
 [the connector seam](/concepts/events#membership-executor).
 
-## Calling another vertical: the peer door
+## Calling another app: the peer door {#calling-another-vertical-the-peer-door}
 
 ::: info Target architecture
 This page describes what runs today. The separate declarations between two apps (`calls`, `peers`,
@@ -165,17 +166,17 @@ carry a signed envelope naming the calling app and who it acts for.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
 :::
 
-Start with [Cross-vertical communication](/concepts/cross-vertical) to choose between a
+Start with [Cross-app communication](/concepts/cross-vertical) to choose between a
 synchronous call, a queued request and an event import. It diagrams the transaction and
 permission boundaries. The declarations and runnable local example follow here.
 
-Two verticals of one tenant sometimes need each other's operations. A board-room app reads
+Two apps of one tenant sometimes need each other's operations. A board-room app reads
 customers from a CRM, for example. Neither call is a person acting, so there is no user token
 to carry, and an API key pasted into the other app's settings would be a second enforcement
 system beside the kernel. Instead, the platform says which app is calling:
 
 - **The target declares its peers.** The `peers` entry in its module manifest names the calling
-  vertical, the operations it may invoke and the permissions it holds while doing so. Those are
+  app, the operations it may invoke and the permissions it holds while doing so. Those are
   granted as `vertical:<slug>` at provisioning and listed in `PERMISSIONS.md`, so widening what
   another app may do is a reviewed permission diff. See
   [peers](/concepts/permissions#another-app-of-the-same-tenant-peers).
@@ -185,7 +186,7 @@ system beside the kernel. Instead, the platform says which app is calling:
   owns a plugin's people can call it as the person signed in to it, within keys the plugin
   declares. See [calling a plugin as the person](/concepts/identity#calling-a-plugin-as-the-person).
 - **Same tenant only.** The target is found by slug, as the tenant's one primary, active
-  instance of that vertical. It is never found by hostname or in another tenant, it is never a
+  instance of that app. It is never found by hostname or in another tenant, it is never a
   preview, and it is never guessed when a tenant runs two instances.
 - **An environment calls its own environment.** A synchronous call from a named
   [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
@@ -229,7 +230,7 @@ export const crmManifest = moduleManifest.parse({
 That lands in the CRM's `PERMISSIONS.md`, so widening what another app may do is a reviewed
 permission diff rather than a quiet edit.
 
-The **caller** declares the verticals it calls, in its `package.json` — the same place
+The **caller** declares the apps it calls, in its `package.json` — the same place
 `outbound` names the third-party hosts it may reach:
 
 ```json
@@ -265,12 +266,12 @@ idempotency key; inspect the platform request for delivery status.
 Both hosted legs are gated by the same `calls` declaration, and the caller on both is the scope the
 platform found the work in — never anything the request or the payload said.
 
-If a team runs multiple live instances of a target vertical, a team admin chooses the target on
+If a team runs multiple live instances of a target app, a team admin chooses the target on
 the **calling app's** page. The choice belongs to that caller instance: another instance of the
 same caller has its own choice. Clearing it restores the ambiguous refusal. A suspended bound
 target refuses while suspended and works again after it is restored. An archived or deleted
 bound target remains an unavailable choice until the admin clears or changes it; the platform
-never substitutes another instance. A queued `peer-invoke` names the vertical, and resolves its
+never substitutes another instance. A queued `peer-invoke` names the app, and resolves its
 target **when the drain executes it**. A binding changed after enqueue therefore changes where
 that queued call goes. Archiving invalidates a choice durably; unarchiving the same target does
 not reactivate that choice until the admin binds it again.
@@ -290,7 +291,7 @@ not reactivate that choice until the admin binds it again.
 
 ### A complete local example
 
-This Node harness runs two verticals in one tenant. It declares a read operation, derives the
+This Node harness runs two apps in one tenant. It declares a read operation, derives the
 peer's permissions from that operation, makes a call, cuts access off, and restores it. There
 are no migrations or persisted domain rows: the CRM returns one fixed example customer.
 
@@ -401,7 +402,7 @@ service binding in `apps/vertical-egress/wrangler.jsonc`:
 
 The test environment binds `substrat-router-test` instead. Both declarations are checked in.
 Update the control plane for peer delegation and async delivery, and redeploy participating
-verticals with the peer routes and declarations from this release. Use the existing platform
+apps with the peer routes and declarations from this release. Use the existing platform
 secret configuration. A missing `PEER_CALLS` binding fails closed with a refusal naming the
 binding and config file; it never falls through to an outbound fetch. An old target without
 the status/switch routes requires a redeploy. These are deployment steps, not actions an app
@@ -409,24 +410,24 @@ author performs by adding `substrat.calls`.
 
 ## Composition: star topology
 
-Engines talk to the kernel, **never to each other**. No engine imports or calls a
+Published modules talk to the kernel, **never to each other**. No published module imports or calls a
 sibling. Composition happens through three kernel-mediated channels:
 
 1. **Opaque refs** — attachment contracts bind to `(entityType, entityId)` without
    knowing what the entity is.
-2. **Events** — an engine reacts to another's schema-versioned events. A contract, not a
-   call: the [invoicing engine](/engines/invoicing/) consumes `workorder.completed` *and*
+2. **Events** — a published module reacts to another's schema-versioned events. A contract, not a
+   call: the [invoicing module](/engines/invoicing/) consumes `workorder.completed` *and*
    `commerce.order-placed` — events from two different domains — without importing a single
    type from either producer.
-3. **Vertical-owned orchestration** — synchronous flows that need two engines are wired
-   in the vertical, where the glue is visible and editable.
+3. **App-owned orchestration** — synchronous flows that need two published modules are wired
+   in the app, where the glue is visible and editable.
 
-This keeps compatibility at *N* kernel contracts instead of *N²* engine pairs, and keeps
-each engine independently versioned. The corollary test: *if two engines need chatty
-synchronous communication, they are one engine drawn wrong* — which is why "work orders +
-time reporting" is one engine, not two.
+This keeps compatibility at *N* kernel contracts instead of *N²* published module pairs, and keeps
+each published module independently versioned. The corollary test: *if two published modules need chatty
+synchronous communication, they are one published module drawn wrong* — which is why "work orders +
+time reporting" is one published module, not two.
 
-## Between verticals: exports and imports
+## Between apps: exports and imports {#between-verticals-exports-and-imports}
 
 ::: info Target architecture
 This page describes what runs today. Delivery between apps is moving to a broker that owns a
@@ -434,13 +435,13 @@ message from the moment it commits.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
 :::
 
-The same rule holds one level up. Two verticals of one tenant, such as a CRM and a board-room
+The same rule holds one level up. Two apps of one tenant, such as a CRM and a board-room
 app, each in its own scope with its own audience, integrate by event. Neither reaches into the
 other's data. Each side declares its half:
 
 - The producer **exports** what may leave: `events.exports`, each type with the permission a
   receiver must hold. An emitted type that is not exported never leaves its scope.
-- The consumer **imports** what it takes, and names the vertical it comes from:
+- The consumer **imports** what it takes, and names the app it comes from:
   `events.consumes: [{ from, type, schemaVersion }]`. Its handlers go under `imports` in its
   module registration.
 
@@ -454,7 +455,7 @@ per module. It then moves the watermark, last, in its own database. As a result:
 - Restoring the consumer re-delivers whatever the restore undid.
 
 - **Same tenant only.** The platform resolves each end as the tenant's one primary instance of
-  that vertical. It never resolves by hostname or across tenants. A preview or a fork is never
+  that app. It never resolves by hostname or across tenants. A preview or a fork is never
   either end.
 - **Identity is the [peer door](/concepts/permissions#another-app-of-the-same-tenant-peers).**
   The receiver must hold the export's key, as `vertical:<slug>`, in the producer's scope. The
@@ -462,9 +463,9 @@ per module. It then moves the watermark, last, in its own database. As a result:
   are real. A peer switched off on either side **pauses** the edge: nothing is read, the
   watermark holds, and nothing is lost when the peer is switched back on.
 - **Only events classified `piiClass: 'none'` cross.** Erasing a subject cannot reach what
-  another vertical derived from a payload, so personal data travels by a governed call instead.
+  another app derived from a payload, so personal data travels by a governed call instead.
   A classified event is withheld: the consumer is told it was sent, and never receives its content.
-- **Loops are cut.** An event's cause chain may cross at most 8 vertical boundaries.
+- **Loops are cut.** An event's cause chain may cross at most 8 app boundaries.
 - **Every edge is visible.** Each platform sweep reports every edge as delivered, idle,
   paused or unresolved. A paused or unresolved edge also writes a sweep-run record with the
   reason.
@@ -483,7 +484,7 @@ follows both paths, their permissions and their failure behavior with diagrams.
 
 ## Language: TypeScript end-to-end
 
-Verticals are TypeScript regardless of what the kernel is written in — React UIs,
+Apps are TypeScript regardless of what the kernel is written in — React UIs,
 prompt-to-app tools, and coding agents all emit it. Keeping the kernel in TypeScript
 means one source of truth at the most important interface in the system: "invalid states
 unrepresentable" materializes directly at the SDK boundary (branded ID types, discriminated

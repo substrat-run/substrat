@@ -118,7 +118,7 @@ export const ENV_VARS: EnvVar[] = [
 export const MOCK_SIGN_IN_ENV: AppEnvView = {
   modelCatalog: [],
   spec: [
-    { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+    { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the app runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
     { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
   ],
   values: [],
@@ -448,9 +448,9 @@ export interface RepoRow {
   slug: string;
 }
 export const REPOS: RepoRow[] = [
-  { name: 'acme-inc/hr-portal', meta: 'Documents engine · updated 3d ago', accent: LAYER.vertical, slug: 'protocol' },
-  { name: 'acme-inc/legal-docs', meta: 'Documents engine · updated 1w ago', accent: LAYER.vertical, slug: 'protocol' },
-  { name: 'acme-inc/field-ops', meta: 'Work Orders engine · updated 2w ago', accent: LAYER.engine, slug: 'callout' },
+  { name: 'acme-inc/hr-portal', meta: 'Documents module · updated 3d ago', accent: LAYER.vertical, slug: 'protocol' },
+  { name: 'acme-inc/legal-docs', meta: 'Documents module · updated 1w ago', accent: LAYER.vertical, slug: 'protocol' },
+  { name: 'acme-inc/field-ops', meta: 'Work Orders module · updated 2w ago', accent: LAYER.engine, slug: 'callout' },
 ];
 // The marketplace column of Create App is now live — it renders the real catalog
 // (GET /api/teams/:teamId/catalog) rather than fixtures. See views/CreateApp.tsx.

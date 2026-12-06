@@ -111,7 +111,7 @@ someone should hear something: a repair was assigned, a booking moved, a documen
 attention. The engine knows how to apply preferences and record delivery. The platform
 knows how to send email.
 
-<CommunicationFlow kind="notifications" />
+<CommunicationFlow kind="notifications" words="edition" />
 
 The vertical calls `notify(ctx, …)` with a topic, recipients, a template and a
 `dedupeKey` naming the occasion. From an event consumer, use the event id. The engine
@@ -157,7 +157,7 @@ and involve a network; chapter 4's scope transaction is the wrong place to wait 
 The host makes short calls into the engine to record progress, then does the slow work
 outside. The numbered log lets a disconnected client resume after its last event.
 
-<CommunicationFlow kind="assistant" />
+<CommunicationFlow kind="assistant" words="edition" />
 
 A person holding `assistant:use` starts a turn. The host uses `assistant:run` to take
 the run lease and append assistant events. That key belongs to a system principal and

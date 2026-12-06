@@ -54,28 +54,28 @@ consumers. Composition roots (`server.ts`, `seed.ts`, `worker.ts`) are harness a
 
 | Rule | What it enforces |
 |---|---|
-| **R1** star topology | an engine never imports another `@substrat-run/engine-*` |
+| **R1** star topology | a published module never imports another `@substrat-run/engine-*` |
 | **R2** no raw access | no `better-sqlite3`, no adapters, no `node:*`, no `cloudflare:workers` — data access is `ctx.sql` only |
 | **R3** no network | module code never calls `fetch()` or imports an HTTP client |
 | **R4** spine is sacred | module code never *writes* `_substrat_*` tables (reads are fine — timelines are projections) |
 | **R5** tables private | module code never references another module's tables in SQL |
 | **R6** one clock | time comes from `ctx.now()`, stable for the whole invocation |
-| **R7** no bare catch | an engine error is caught only inside `ctx.atomic` — a bare `catch` commits the engine's partial writes |
-| **R8** no `SELECT *` | an engine read names its columns — a star publishes whatever the physical table holds today, so a moved column reaches a vertical as wrong data rather than a throw |
+| **R7** no bare catch | an error from a published module is caught only inside `ctx.atomic` — a bare `catch` commits the published module's partial writes |
+| **R8** no `SELECT *` | a published module read names its columns — a star publishes whatever the physical table holds today, so a moved column reaches an app as wrong data rather than a throw |
 
 Table ownership is **derived, never declared** — a table belongs to whichever module's
 `CREATE TABLE` migration created it. There is deliberately no manifest field for it,
 because a second source of truth would drift and wave a real violation through.
 
 R5, R6 and R8 have an explicit, reviewable opt-out (`boundary-lint-allow R5` … `boundary-lint-end R5`)
-for a one-time extraction handoff, for code that must read the real clock, and for an engine's
+for a one-time extraction handoff, for code that must read the real clock, and for a published module's
 own maintenance read whose row never leaves it. There is no
 escape hatch for R1–R4, and deliberately none for R7 — a hatch there would only ever be used
 to silence the rule. The full reference is [`boundary-lint`](/reference/boundary-lint).
 
 ::: warning A green light it had not earned
 Exit codes are load-bearing: `0` clean, `1` violations, and **`2` the linter could not do
-its job** — no module code found, or no engines resolved, so an R5 pass would trivially
+its job** — no module code found, or no published modules resolved, so an R5 pass would trivially
 succeed. A linter that passes by finding nothing is worse than no linter, so it fails
 loudly instead.
 :::
@@ -169,7 +169,7 @@ Two things stay under human review even in a fully agent-driven shop:
    version is never edited. The agent writes them; a person approves them.
 2. **Permission definitions.** Permissions are declared with human-readable descriptions,
    and every decision carries a proof path, which makes "who gains what, where" a diff
-   rather than an archaeology project. `pnpm lint:permissions` renders each vertical's
+   rather than an archaeology project. `pnpm lint:permissions` renders each app's
    `PERMISSIONS.md` from the same `MODULES` and `ROLES` the seed exports, and CI re-emits
    with `--check`, so a widened role cannot merge without appearing in the diff.
 

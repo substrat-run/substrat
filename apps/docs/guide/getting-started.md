@@ -1,12 +1,12 @@
 ---
-description: "Two ways in: scaffold a working vertical with `npm create substrat`, or build a scope host, a module and one operation from the packages up in ten minutes."
+description: "Two ways in: scaffold a working app with `npm create substrat`, or build a scope host, a module and one operation from the packages up in ten minutes."
 ---
 
 # Getting started
 
 Two ways in, and they answer different questions.
 
-**[Scaffold a vertical](#quick-start)** is the one to take first: one command gives you a
+**[Scaffold an app](#quick-start)** is the one to take first: one command gives you a
 project that installs, tests green, and already carries the instruction layer your AI editor
 reads. It answers *"what does building on Substrat feel like?"*
 
@@ -15,7 +15,7 @@ a scope host, a module, one operation, one invocation. It answers *"what is actu
 happening under there?"*, and it is worth doing once even if you never write a host again.
 
 ::: warning Pre-release
-Substrat is 0.x. Interfaces change without notice until the first vertical ships.
+Substrat is 0.x. Interfaces change without notice until the first app ships.
 :::
 
 ## Quick start {#quick-start}
@@ -26,7 +26,7 @@ cd my-app && pnpm install
 pnpm test
 ```
 
-That last line is the point: the scaffold ships a **small working vertical** — a bike-repair
+That last line is the point: the scaffold ships a **small working app** — a bike-repair
 shop — that is green out of the box. It is a worked example, not a skeleton to fill in, and
 the build flow reshapes it into your domain rather than asking you to start from a blank
 file.
@@ -41,7 +41,7 @@ Then open the project in your AI editor and start the flow:
 
 All three read the same two files the scaffolder wrote: `AGENTS.md` (the rules an agent must
 not violate) and `.substrat/playbook.md` (the build flow). The scaffolder writes the
-skeleton; **the agent writes the vertical**.
+skeleton; **the agent writes the app**.
 
 ### What you got
 
@@ -95,7 +95,7 @@ leaving a note in a review.
 
 ::: tip Never install `zod`
 Substrat is on Zod 4, and **Zod schemas do not compose across copies or majors**. Mix two and
-`z.object({ facility: entityRef })` — the pattern every engine uses — fails at runtime with
+`z.object({ facility: entityRef })` — the pattern every published module uses — fails at runtime with
 `expected a Zod schema`, pointing nowhere near the cause. Import `z` from contracts and the
 versions cannot diverge:
 
@@ -159,8 +159,8 @@ which denies by default until roles and grants say otherwise. See
 
 A module is a manifest + migrations + operations, and its operations are **declared**: what
 each one accepts, answers with and is gated by. The handlers are bound to that declaration,
-which also hands the host the schemas it parses every invocation against. Here's a minimal one (engines ship
-this structure for you — see [What is an engine?](/engines/)):
+which also hands the host the schemas it parses every invocation against. Here's a minimal one (published modules ship
+this structure for you — see [What is a published module?](/engines/)):
 
 ```ts
 import { z, defineEntities, defineOperations, moduleManifest } from '@substrat-run/contracts';
@@ -247,7 +247,7 @@ Things to notice:
 - **Migrations apply lazily per scope**, journaled, inside the scope's serialization
   domain — you never run a migration step yourself.
 - **`id TEXT PRIMARY KEY NOT NULL`, not `id TEXT PRIMARY KEY`.** In SQLite a non-INTEGER
-  primary key does not imply `NOT NULL`. In a real vertical you would not write the DDL at
+  primary key does not imply `NOT NULL`. In a real app you would not write the DDL at
   all — [`emitTables`](/reference/model-emit) derives it from your declared entities and
   cannot produce that hole.
 
@@ -292,13 +292,13 @@ decodes `actor` out of the union the column stores it as, and pages on the event
 ## Next steps
 
 - [Running locally](/guide/running-locally) — the development loop, the demos, the personas
-- [Deploying a vertical](/guide/deploying) — the `substrat` CLI, `push`, and the admission gate
+- [Deploying an app](/guide/deploying) — the `substrat` CLI, `push`, and the admission gate
 - [The model](/concepts/model) — declaring entities and operations once, and what the compiler
   then checks between them
 - [Tenants & scopes](/concepts/tenancy) — the tenancy tree and how scopes are addressed
 - [Permissions](/concepts/permissions) — roles, grants, and proof-carrying decisions
 - [Events & audit](/concepts/events) — the envelope, PII classes, and consumers
-- [What is an engine?](/engines/) — using the work-order and invoicing engines instead of
+- [What is a published module?](/engines/) — using the work-order and invoicing modules instead of
   writing your own machinery
 - [`@substrat-run/contract-tests`](/reference/contract-tests) — if you're writing an adapter
-  rather than a vertical
+  rather than an app

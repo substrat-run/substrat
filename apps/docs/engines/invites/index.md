@@ -1,11 +1,11 @@
-# Invites engine
+# Invites module
 
 `@substrat-run/engine-invites` — how a person joins an organization they are not
 already in.
 
-The engine owns the state machine. It does **not** own the membership: membership is
+The module owns the state machine. It does **not** own the membership: membership is
 tenant-wide directory state, so accepting an invitation asks the platform to add the
-member and a privileged executor effects it. The engine's job ends at *"this person
+member and a privileged executor effects it. The module's job ends at *"this person
 said yes"*.
 
 ## Why it exists
@@ -17,8 +17,8 @@ and every one of them builds the same three mistakes:
 - an invitation that grants access before anyone accepts it,
 - an unbounded, never-expiring standing offer.
 
-Each is a small convenience and a permanent leak. This engine is the shape that avoids
-them, once, for every vertical.
+Each is a small convenience and a permanent leak. This module is the shape that avoids
+them, once, for every app.
 
 ## The two properties that carry it
 
@@ -38,4 +38,4 @@ not a bearer token for someone else's invitation.
 - [Operations & permissions](/engines/invites/surface) — the four operations, and why
   one of them checks nothing
 - [Events](/engines/invites/events) — what it emits, including the membership request
-- [Composing & extending](/engines/invites/composing) — calling it from a vertical
+- [Composing & extending](/engines/invites/composing) — calling it from an app

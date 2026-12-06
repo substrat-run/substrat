@@ -1,5 +1,5 @@
 ---
-description: "The six events the absence engine emits, the fat payloads that spare consumers a cross-module read, and the subject key that keeps crypto-shredding possible. Consumes nothing."
+description: "The six events the absence module emits, the fat payloads that spare consumers a cross-module read, and the subject key that keeps crypto-shredding possible. Consumes nothing."
 ---
 
 # Events
@@ -39,15 +39,15 @@ deltas a consumer needs, so no consumer ever reads back across the module bounda
 ## PII and the subject key
 
 Every subject-bearing event is `piiClass: 'pseudonymous'` with `subjectId` set to the
-**vertical-supplied `DataSubjectId`** stored on the row — the erasure key travels with
+**app-supplied `DataSubjectId`** stored on the row — the erasure key travels with
 every fact about a person, so crypto-shredding that subject shreds their absence trail in
 one keyed sweep while the scope's aggregate numbers survive.
 
 `absence.leave-type-configured` is `piiClass: 'none'` — policy, not people.
 
-The engine never invents that id: the vertical passes it on every write (Meridian passes
+The module never invents that id: the app passes it on every write (Meridian passes
 the employee id its whole hr.\* spine already shreds on; a route planner passes its
-resource id). Choosing an id that actually maps to the person is the vertical's
+resource id). Choosing an id that actually maps to the person is the app's
 responsibility, stated here because nothing downstream can fix a wrong choice.
 
 ## Versioning
@@ -59,5 +59,5 @@ consumers quietly grow to depend on.
 
 A bump is a **replace, not a dual-emit**: consumer dispatch keys on the event type alone, so
 two versions in flight would deliver *both* to every consumer of that type. Read
-[the invoicing engine's `underlag-exported` v2 note](/engines/invoicing/events#versioning)
+[the invoicing module's `underlag-exported` v2 note](/engines/invoicing/events#versioning)
 before bumping anything here.
