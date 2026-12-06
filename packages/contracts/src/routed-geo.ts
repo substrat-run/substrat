@@ -22,6 +22,12 @@
  *     Only asserted beside a country.
  *   - `x-substrat-geo-continent`: one of `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`.
  *
+ * No envelope signs them. They are listed as carrying no authority (RFC wire-signing §5, contracts'
+ * `WIRE_UNSIGNED_HEADERS`): the edge's estimate of a network address is something the client moves
+ * with a VPN, so nothing may hang on it that a client could not have chosen. When the envelope alone
+ * admits a route, the platform's entry hands each one on only when its value is a code exactly as
+ * the router writes it, and drops it otherwise.
+ *
  * A value the edge did not know is a header not sent, and reads as `null`. The same normaliser
  * judges what the router writes and what a reader reads, so a value that would not be written is
  * never read either: a header sent twice (joined by the runtime as `SE, US`) is not a code and
