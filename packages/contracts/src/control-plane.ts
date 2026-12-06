@@ -2921,6 +2921,14 @@ export const wireAuthRecord = z
      */
     upCalls: z.array(z.enum(WIRE_UP_CALL_FAMILIES)).optional(),
     /**
+     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
+     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
+     * which every record written before version 1 could be refused is. Only beside lists given. The walk
+     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
+     * makes every script's record stale until the script is given the new value.
+     */
+    envelopeMin: z.literal(2).optional(),
+    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -2947,6 +2955,9 @@ export const wireAuthRecord = z
     const none = r.audience === null && r.routerKids.length === 0 && r.platformKids.length === 0 && r.state === 'legacy-only';
     if (r.withheld === null ? !given : !none) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: 'lists given (an audience, both lists, a state) or withheld with a reason: exactly one' });
+    }
+    if (r.envelopeMin !== undefined && r.withheld !== null) {
+      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });
