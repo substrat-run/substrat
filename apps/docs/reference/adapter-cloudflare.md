@@ -116,11 +116,12 @@ pnpm add @substrat-run/adapter-cloudflare
   declares it.
 - **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
-  cleanup after a preview copy, a custom hostname's issuance and heal, and a lifecycle delivery the
-  heal could not land. A directory write arms it after commit, and the pass still hands it what a
-  missed handoff left. Each kind moves to it behind its own switch (`REAP_OWNER`, `SCOPE_COPY_OWNER`,
-  `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`, each `tenant` to move it), all unset by
-  default, so the pass still does that work.
+  cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
+  heal used to make, and a scope's storage-gauge reading. A directory write arms it after commit,
+  and the pass still hands it what a missed handoff left. Each kind moves to it behind its own switch
+  (`REAP_OWNER`, `SCOPE_COPY_OWNER`, `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`,
+  `STORAGE_GAUGE_OWNER`, each `tenant` to move it), all unset by default, so the pass still does
+  that work.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
