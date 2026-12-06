@@ -78,7 +78,7 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the eleven', () => {
+  it('the kernel has the two the platform entry reaches, contracts the twelve', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
@@ -91,6 +91,8 @@ describe('zero-import subpaths (#1998)', () => {
       './invocation-record',
       './outbound-match',
       './public-read',
+      // #3708: the router's geo codes, whose normaliser wire-signing's unsigned-header list checks with.
+      './routed-geo',
       './scope-store-envelope',
       './trace-sink',
       './wire-auth',
