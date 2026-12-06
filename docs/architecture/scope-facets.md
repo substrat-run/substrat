@@ -128,8 +128,12 @@ only, so the two never trip each other.
 
 ## 6. Moving and rolling back: the order, not yet run
 
-Neither has been run. No environment serves a scope through the supervisor, and no scope's data
+Neither has been run in an environment. No environment serves a scope through the supervisor, and no scope's data
 has been moved. This is the order the fences allow, written down so the first run follows it.
+Steps 4 to 6 have since run once, in workerd and in no environment
+([spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)): the copy, the check and the
+rollback work, step 5's read-only old object does not exist, and a rollback lands in the scope's own
+object. The spike proposes a corrected order.
 
 **Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
 generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
