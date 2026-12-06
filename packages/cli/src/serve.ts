@@ -63,7 +63,10 @@
  * local run binds it as `SUBSTRAT_DELIVERY_BROKER`, its facet the packaged broker (`bundleBrokerFacet`)
  * as the `SUBSTRAT_BROKER_FACET` var. Refused early given alone, since it rides on the supervised
  * scopes, and refused by every push. With neither opt-in, or scopes alone, no broker is bound locally,
- * as before. A local run has no control plane, so a scope hands nothing off to it unless
+ * as before. A local run has no control plane, so no kick confirms a scope's broker environment:
+ * with the broker opt-in, serve sets its own marker (`SUBSTRAT_LOCAL_SERVE`, refused when a project
+ * sets it), and a scope supervisor on the dev node's tenant and scope reads that marker as a
+ * standalone script's. A scope then hands off to the local broker only when
  * `SUBSTRAT_DELIVERY_HANDOFF` is `always`, and a receiver that asks the control plane retries.
  *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
@@ -81,6 +84,8 @@ import {
   blobStoreBindingName,
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
+  LOCAL_SERVE_MARKER,
+  LOCAL_SERVE_MARKER_VAR,
   PLATFORM_REQUEST_HEADER,
   PLATFORM_WORKER_FIRST_PREFIXES,
   PLATFORM_SECRET_HEADER,
@@ -291,6 +296,7 @@ export function localConfigFor(
     );
   }
   const { objects, bindings, migrations } = brokerNamesOf(cfg);
+  assertNoAuthoredLocalServeMarker(project, cfg);
   if (brokerFacet !== undefined) {
     if (scopeFacet === undefined) throw new Error(`a supervised broker is served only beside supervised scopes, and ${project} packages no scope facet`);
     assertBrokerNamesFree(project, cfg);
@@ -316,7 +322,9 @@ export function localConfigFor(
       ...vars,
       ...modelVars,
       ...(scopeFacet !== undefined ? { [SCOPE_FACET_VAR]: scopeFacet } : {}),
-      ...(brokerFacet !== undefined ? { [BROKER_FACET_VAR]: brokerFacet } : {}),
+      // #3466: with the broker's facet, the mark a scope supervisor reads beside the local credential
+      // below as a standalone script's (`localServeStandalone`): no control plane, the dev node pinned.
+      ...(brokerFacet !== undefined ? { [BROKER_FACET_VAR]: brokerFacet, [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER } : {}),
       ALLOW_DEV_NODE: 'true',
       PLATFORM_SECRET: secret,
     },
@@ -347,15 +355,27 @@ function assertBrokerNamesFree(project: string, cfg: Record<string, unknown>): v
   }
 }
 
+/** #3466: the local-serve marker is serve's to set, in any mode; a project's own one authorises nothing and is refused. */
+function assertNoAuthoredLocalServeMarker(project: string, cfg: Record<string, unknown>): void {
+  if (LOCAL_SERVE_MARKER_VAR in brokerNamesOf(cfg).vars) {
+    throw new Error(
+      `the deploy config in ${project} sets '${LOCAL_SERVE_MARKER_VAR}', the platform's mark of a local run, which only ` +
+        'substrat serve sets, and only for a supervised broker. Remove it.',
+    );
+  }
+}
+
 /**
  * Whether `project` serves its broker through the supervisor (#3466), decided before any workerd
  * starts: the opt-in given without supervised scopes is refused, and so is a deploy config already
- * holding a name serve binds the broker under. `serve` asks it for every project, peers included,
- * before it starts the first one.
+ * holding a name serve binds the broker under. A project setting serve's local-serve marker itself is
+ * refused in every mode. `serve` asks it for every project, peers included, before it starts the first
+ * one.
  */
 export function servesBrokerLocally(project: string): boolean {
-  if (!servesBrokerSupervised(project)) return false;
   const cfg = deployConfigIfAny(project);
+  if (cfg) assertNoAuthoredLocalServeMarker(project, cfg);
+  if (!servesBrokerSupervised(project)) return false;
   if (cfg) assertBrokerNamesFree(project, cfg);
   return true;
 }
