@@ -48,7 +48,9 @@
  *    the pass so it may write the held entity, each keyed to the run so a replay is answered from
  *    the record. Each one done is written to the run's step ledger with the starter it acted for;
  *    the approval is written there with its approver. A compensation that fails keeps the run
- *    `running` and is tried again on the backoff: cleanup is never dropped.
+ *    `running` and is tried again on the backoff: cleanup is never dropped. Erasing the approver or
+ *    the starter tombstones those rows and stops a live run there (`redactSubjectJobRuns`), as
+ *    erasure stops any run holding the person's data: it compensates nothing.
  * 6. **Needs action** (§5.6). A step declared `repeatSafe: false` is marked started before it runs.
  *    If a pass ends without knowing whether it took effect — the process stopped mid-step, or the
  *    step threw with no error code that says it did not run — the run PARKS with

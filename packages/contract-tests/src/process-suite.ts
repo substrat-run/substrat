@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
+  dataSubjectId,
   errorCodeOf,
   platformActorId,
   principalId,
@@ -10,6 +11,7 @@ import {
   type ScopeId,
 } from '@substrat-run/contracts';
 import {
+  CANCELLED_JOB_NOTE,
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
@@ -231,6 +233,18 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
       expect(await title(s)).toBe('A');
       expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+    });
+
+    it('never runs the approved step as an approver who was erased before it ran', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await answer(s, signer, true);
+      await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(signer));
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: CANCELLED_JOB_NOTE });
+      await host.runDueJobs(t, s);
+      expect(await renamedBy(s)).toEqual([starter]);
+      expect(await title(s)).toBe('B (draft)');
     });
 
     it('undoes its steps as the app when the starter lost the start key while it waited', async () => {
