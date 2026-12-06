@@ -1,5 +1,18 @@
 # @substrat-run/cli
 
+## 0.79.0
+
+### Minor Changes
+
+- 895ab40: `GET /store-drivers/:driver` reports where the first-rollout attestation gate stands for the driver's next rollout (`deployAttestation`), judged by the same function the gate uses, whether or not it is enforced; `substrat store-driver status` prints it as one line.
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+- Updated dependencies [895ab40]
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/control-plane-client@0.14.0
+
 ## 0.78.0
 
 ### Minor Changes
