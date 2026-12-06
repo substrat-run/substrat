@@ -2940,6 +2940,14 @@ export const wireAuthRecord = z
       .strict()
       .optional(),
     /**
+     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
+     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
+     * which every record written before version 1 could be refused is. Only beside lists given. The walk
+     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
+     * makes every script's record stale until the script is given the new value.
+     */
+    envelopeMin: z.literal(2).optional(),
+    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -2969,6 +2977,9 @@ export const wireAuthRecord = z
     }
     if (r.perDeployment && (r.withheld !== null || r.envelope === null)) {
       ctx.addIssue({ code: 'custom', path: ['perDeployment'], message: 'per-deployment values only beside lists given and an entry that verifies' });
+    }
+    if (r.envelopeMin !== undefined && r.withheld !== null) {
+      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

@@ -8,6 +8,8 @@ import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
+  ControlPlaneError,
+  createWfpScriptDeleter,
   createWfpUploader,
   DEV_ACTOR_HEADER,
   stableDeploymentRefFor,
@@ -38,6 +40,10 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const puts: { script: string; meta: Record<string, any> }[] = [];
+  /** The scripts the namespace was asked to delete (D-83, #3530), as the runtime would be sent them. */
+  const deletes: string[] = [];
+  /** Scripts whose scope wipe answers 501, as one that predates the verb does (#248). */
+  const stranding = new Set<string>();
 
   /** Each script's store, per scope: the rows a scope holds where it lives. */
   const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
@@ -59,6 +65,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => {
+        if (stranding.has(ref)) throw new ControlPlaneError(501, 'deleteScope predates this script');
         storeOf(ref).delete(sid);
       },
     }) as unknown as VerticalClient;
@@ -94,6 +101,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
         return b ? { actor: b.actor, tenantId: tenantId.parse(req.headers.get(BUILDER_HEADER)!), tenantSlug: b.slug } : null;
       },
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      deleteVerticalScript: createWfpScriptDeleter({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [
         { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
@@ -116,6 +124,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
         const script = decodeURIComponent(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length).split('/')[0]!);
         puts.push({ script, meta: JSON.parse(await (init.body.get('metadata') as File).text()) });
       }
+      if (init?.method === 'DELETE') deletes.push(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length));
       return new Response('{}', { status: 200 });
     }));
     const v1 = await push('1.0.0');
@@ -180,10 +189,41 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     const refresh = await call(`${base}/previews`, { method: 'POST', body: JSON.stringify({ tag: 'staging', versionId: v3.id, empty: true, refresh: true }) });
     expect(refresh.status).toBe(409);
     expect((await call(`${base}/environments/staging`, { method: 'DELETE' })).status).toBe(409);
+    // D-83 (#3530): a serve in progress holds the lease, so nothing is reaped or deleted under it.
+    expect(await host.admin.claimEnvironmentServe(staff, input, held, 60_000)).toBe(true);
+    expect((await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
+    expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b', 'c'));
+    await host.admin.releaseEnvironmentServe(staff, input, held);
     const deleted = await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' });
-    expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage });
+    expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage, scriptDeleted: ref });
     expect(storeOf(ref).has(stage)).toBe(false);
     expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
+    // Its own script, once, with its classes: never production's, never a version's archive script.
+    expect(deletes).toEqual([`${ref}?force=true`]);
+  });
+
+  it('keeps the script when the reap leaves storage stranded on it, and still takes the name off (D-83, #3530)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {
+      if (init?.method === 'DELETE') deletes.push(url);
+      return new Response('{}', { status: 200 });
+    }));
+    const v1 = await push('4.0.0');
+    const slug = v1.verticalSlug;
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const demo: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: demo, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'demo') });
+    await host.admin.activateScope(staff, t, demo);
+    await host.admin.bindScopeVersion(staff, t, demo, v1.id);
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'demo' }) })).status).toBe(201);
+    const served = await app.request(`${base}/environments/demo/serve`, { method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId: v1.id }) });
+    expect(served.status, await served.clone().text()).toBe(200);
+    const ref = (await host.admin.getScopeRecord(staff, t, demo))!.servingRef!;
+    stranding.add(ref);
+    const before = deletes.length;
+
+    const res = await call(`${base}/environments/demo?deleteData=true`, { method: 'DELETE' });
+    expect(await res.json()).toMatchObject({ removed: true, deleted: demo, storageStranded: true, scriptKept: expect.stringContaining('stranded') });
+    expect(deletes.length).toBe(before);
   });
 
   it('refuses a serve that changes migrations against what the environment serves until it is acknowledged there (#3638)', async () => {

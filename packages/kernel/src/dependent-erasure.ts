@@ -141,7 +141,14 @@ export async function reachDependents(input: {
     const at = { vertical: dependent.vertical, scopeId: dependent.scopeId };
     try {
       const removed = personErasure.parse(await input.erase(at, input.subjectId));
-      outcomes.push({ ...at, outcome: 'erased', logins: removed.logins, seats: removed.seats, attempts });
+      outcomes.push({
+        ...at,
+        outcome: 'erased',
+        logins: removed.logins,
+        seats: removed.seats,
+        ...(removed.profiles === undefined ? {} : { profiles: removed.profiles }),
+        attempts,
+      });
     } catch (error) {
       outcomes.push({ ...at, outcome: 'outstanding', attempts, error: reasonOf(error) });
     }

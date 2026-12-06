@@ -4,9 +4,25 @@
  * which stays. Off by default: while the control plane's `sign` flag is off, the `fetch` a client is
  * given is the very one it would have had, and every call goes out exactly as it did before signing
  * existed.
+ *
+ * **Version 2 (K-66) is a second setting, off by default.** `WIRE_SIGN_VERSION` of exactly `2` signs
+ * `substrat-wire/2`, naming no caller and the actor `platform`, the closed table's `(platform, call)`
+ * row. Anything else, absent included, is version 1, exactly as before. Like the router's (#3797),
+ * version 2 never falls back: a call that cannot be signed as version 2 (the `sign` flag off, no key, a
+ * key that will not import, claims the encoder refuses, a streamed call to a route not listed as
+ * unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never sent
+ * with the legacy header alone. A streamed call to a listed route still goes unsigned, as it does on
+ * version 1: it is unsigned by design. When to set it is a person's decision, read off the same
+ * fail-closed preflight as the router's (`pnpm wire-keys version2-preflight`).
  */
 import { ULID_PATTERN } from '@substrat-run/contracts';
-import { wireSignerOf, wireUnsignedRouteOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
+import {
+  wireSignerOf,
+  wireUnsignedRouteOf,
+  type WireEnvelopeVersion,
+  type WireRequestClaims,
+  type WireSignResult,
+} from '@substrat-run/contracts/wire-signing';
 
 /** The control plane's own signing settings, as its env holds them. */
 export interface PlatformWireSettings {
@@ -14,8 +30,30 @@ export interface PlatformWireSettings {
   readonly sign?: string;
   /** The issuer `platform` private key, PKCS8 Ed25519, base64url. */
   readonly key?: string;
+  /** `WIRE_SIGN_VERSION`: exactly `2` signs version 2 ({@link platformWireVersionOf}). */
+  readonly version?: string;
   /** Where the signer's count goes, one line per call. `console.log` unless a test injects one. */
   readonly log?: (line: string) => void;
+}
+
+/**
+ * The version the control plane signs, from its `WIRE_SIGN_VERSION` setting: 2 for exactly `2` (around
+ * whitespace), 1 for anything else, absent included. The router reads its own setting the same way.
+ */
+export function platformWireVersionOf(value: unknown): WireEnvelopeVersion {
+  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
+}
+
+/**
+ * A call the control plane was set to sign as version 2 and could not. Its `reason` is the signer's
+ * (`unsigned` while the `sign` flag is off, `stream-unlisted` for a streamed call no route list names),
+ * never a key or a claim's value. The call was not sent.
+ */
+export class PlatformWireVersionRefused extends Error {
+  constructor(readonly reason: string) {
+    super(`this control plane is set to sign version 2 and could not sign this call (${reason}); it was not sent`);
+    this.name = 'PlatformWireVersionRefused';
+  }
 }
 
 /** Bodies that are bytes rather than JSON (a multipart attachment, an octet stream) name no scope. */
@@ -164,19 +202,31 @@ function listedStream(input: RequestInfo | URL, init: RequestInit | undefined): 
  * failure, and `failed` (`stream-unlisted`) when it is not.
  */
 export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch): typeof fetch {
+  const version = platformWireVersionOf(settings.version);
   const signer = wireSignerOf(settings);
-  if (!signer) return send;
+  if (!signer && version === 1) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
+  const v2 = version === 2 ? { v: 2 } : {};
   const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string) =>
-    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, outcome, ...(reason ? { reason } : {}) }));
+    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, ...v2, outcome, ...(reason ? { reason } : {}) }));
+  const refuse = (reason: string): never => {
+    log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason }));
+    throw new PlatformWireVersionRefused(reason);
+  };
+  // K-66's `(platform, call)` row: no caller, the actor `platform`. Version 1 names neither.
+  const claims: WireRequestClaims =
+    version === 2 ? { iss: 'platform', kind: 'call', aud, v: 2, actor: 'platform' } : { iss: 'platform', kind: 'call', aud };
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (streamed(input, init)) {
       if (listedStream(input, init)) count('skipped', 'stream');
+      else if (version === 2) refuse('stream-unlisted');
       else count('failed', 'stream-unlisted');
       return send(input, init);
     }
-    const result = await signer(new Request(input, init), { iss: 'platform', kind: 'call', aud }, platformCallScope);
+    if (!signer) return refuse('unsigned');
+    const result = await signer(new Request(input, init), claims, platformCallScope);
     count(result.outcome, result.outcome === 'failed' ? result.reason : undefined);
+    if (result.outcome === 'failed' && version === 2) refuse(result.reason);
     return send(result.request);
   }) as typeof fetch;
 }

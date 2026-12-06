@@ -13,6 +13,17 @@
  *   broker → scope            the receiving broker keeps whether it delivered, and the scope's
  *                             import door journals by event id besides (#1705)
  *
+ * **The receiver's half (K-74).** The receiving broker applies the policy its own app declares on
+ * `events.consumes[].delivery`. An event it accepts is handed, in the same write, to its own store
+ * (`BrokerStore.acceptRelayed`) under a subscription per (from app, type) (`importSubscription`), so
+ * that app's attempts, backoff, ordered lanes, pause and dead letter are the store's as for any
+ * receiver, and its dead letters are resent, discarded and erased where every other one is. Which
+ * imports the version declares is fixed per deployed version (`imports`); a relayed event no import
+ * declares goes under the platform's policy in one subscription (`IMPORT_SUBSCRIPTION`), which also
+ * takes over what a version that dropped an import left open (`adopts`). The hop to the router stays
+ * on the relay subscription's policy: transport is the platform's, consumption the receiver's. A
+ * request is still delivered from the inbox, on the relay's own schedule.
+ *
  * The router stores nothing. It names the caller from what it verified (K-66's three lines), and
  * resolves the receiving instance by the peer call's rule.
  *
@@ -35,19 +46,30 @@
  * which an adapter provides. Nothing runs unless an adapter is given a relay, which no deployment
  * is yet: the broker's switch is the binding (#3483), and the relay is a further option on it.
  */
-import type {
-  ExportedEvent,
-  RelayAnswer,
-  BrokerRelayCaller,
-  RelayEnvelope,
-  RelayHandoff,
-  RelayMessage,
-  RelayRefusal,
-  WithheldEvent,
+import {
+  RELAY_KEY_MAX,
+  type ExportedEvent,
+  type RelayAnswer,
+  type BrokerRelayCaller,
+  type RelayEnvelope,
+  type RelayHandoff,
+  type RelayMessage,
+  type RelayRefusal,
+  type ReceiverDelivery,
+  type WithheldEvent,
 } from '@substrat-run/contracts';
 import { screenRelayBody, screenRelayError } from './broker-relay-erasure.js';
 import { migrateBrokerStore } from './broker-schema.js';
-import { BROKER_DELIVERED_RETENTION_MS, retryAfter, type BrokerMessage, type BrokerSql, type DeliveryReceiver } from './delivery-broker.js';
+import {
+  BROKER_DELIVERED_RETENTION_MS,
+  retryAfter,
+  type BrokerMessage,
+  type BrokerSql,
+  type BrokerStore,
+  type BrokerSubscriptionSpec,
+  type DeliveryReceiver,
+} from './delivery-broker.js';
+import { DeliveryFailure, type DeliveryPolicyInput } from './delivery-policy.js';
 
 // -- the seams ---------------------------------------------------------------------------------
 
@@ -75,7 +97,11 @@ export interface RelayExports {
   exportOne(input: { tenantId: string; scopeId: string; consumer: string; message: BrokerMessage }): Promise<ExportOutcome>;
 }
 
-/** The receiving broker's delivery to its own scope. A throw is a failure, retried. */
+/**
+ * The receiving broker's delivery to its own scope. A throw is a failure: an event's is its import
+ * subscription's to retry or dead-letter (`DeliveryFailure`'s `permanent`, `status` and
+ * `retryAfterMs` are read as for any receiver), a request's is retried on the relay's schedule.
+ */
 export interface RelayLocal {
   deliver(envelope: RelayEnvelope): Promise<void>;
 }
@@ -110,6 +136,52 @@ declare const console: { log(message: string): void };
  * have the store's retries, pause and dead letter (A4) like any receiver's.
  */
 export const RELAY_SUBSCRIPTION = 'relay';
+
+/**
+ * K-74's receiver's half: the subscription a relayed event no declared import names is owed under,
+ * with the platform's policy (or the broker's `importPolicy`). It also adopts the open deliveries of
+ * an import the running version no longer declares (`BrokerSubscriptionSpec.adopts`).
+ */
+export const IMPORT_SUBSCRIPTION = 'import';
+
+/** The subscription a relayed event of `type` from app `from` is owed under, where the version declares that import. */
+export const importSubscription = (from: string, type: string): string => `${IMPORT_SUBSCRIPTION}:${from}:${type}`;
+
+/** One import a deployed version declares: the edge, and the receiver policy it declares, if any (contracts' `relayImport`). */
+export interface RelayImport {
+  from: string;
+  type: string;
+  delivery?: ReceiverDelivery;
+}
+
+/**
+ * The store subscriptions a receiving broker registers for `imports` (K-74's receiver's half): one per
+ * declared (from, type), under its declared policy over `base`, and the undeclared one
+ * (`IMPORT_SUBSCRIPTION`) under `base`. Each is `explicit`, so only a relayed event is ever owed to it,
+ * and per (tenant, key) in its lanes, as a pure host's broker may carry several tenants. `base` is the
+ * platform's policy unless a test shortens it. An adapter registers each under `BrokerRelay.importReceiver`.
+ */
+export function importSubscriptionsOf(imports: readonly RelayImport[], base: DeliveryPolicyInput = {}): BrokerSubscriptionSpec[] {
+  const declared = new Map<string, RelayImport>();
+  for (const i of imports) {
+    const name = importSubscription(i.from, i.type);
+    if (declared.has(name)) throw new Error(`relay: '${i.from}' '${i.type}' is imported twice — one import is one subscription under one policy`);
+    declared.set(name, i);
+  }
+  const over = (d: ReceiverDelivery | undefined): DeliveryPolicyInput =>
+    d ? { ...base, ...d, ...(base.backoff || d.backoff ? { backoff: { ...base.backoff, ...d.backoff } } : {}) } : base;
+  return [
+    ...[...declared].map(([name, i]) => ({ name, policy: over(i.delivery), explicit: true, tenantLanes: true })),
+    { name: IMPORT_SUBSCRIPTION, policy: base, explicit: true, tenantLanes: true, adopts: `${IMPORT_SUBSCRIPTION}:` },
+  ];
+}
+
+/**
+ * The id a relayed event is kept under in the receiving store: the calling app's name before the
+ * event's own id, so one app cannot take another's id in this store, and a lane, which is one
+ * calling app's, still runs in id order.
+ */
+export const relayedMessageId = (callerApp: string, id: string): string => `${callerApp}:${id}`;
 
 /** The waits after each failure of a relay row of its own: a request or reply sent, a delivery to the scope, a resume. */
 export const RELAY_RETRY_MS: readonly number[] = [1_000, 5_000, 30_000, 2 * 60_000, 10 * 60_000];
@@ -196,6 +268,18 @@ export interface BrokerRelayOptions {
   exports: RelayExports;
   local: RelayLocal;
   resume: RelayResume;
+  /**
+   * K-74's receiver's half: this broker's own store, which takes each accepted event under its import
+   * subscription (`acceptRelayed`). A function, because the store is built after the relay: its
+   * subscriptions include the relay's receivers. The adapter supplies it.
+   */
+  store: () => Pick<BrokerStore, 'acceptRelayed'>;
+  /**
+   * The imports this deployed version declares, each with its receiver policy: fixed per version
+   * (contracts' `RELAY_IMPORTS_BINDING` on a hosted script). Omitted: every relayed event goes under
+   * `IMPORT_SUBSCRIPTION`. The adapter registers the matching subscriptions (`importSubscriptionsOf`).
+   */
+  imports?: readonly RelayImport[];
   now?: () => number;
   /** The waits after each failure of the relay's own rows. Defaults to `RELAY_RETRY_MS`. */
   retryMs?: readonly number[];
@@ -229,6 +313,7 @@ const REFUSAL_TEXT: Record<RelayRefusal, string> = {
 interface InboxRow {
   caller_app: string;
   id: string;
+  kind: string;
   envelope_body: string;
   attempts: number;
 }
@@ -280,6 +365,64 @@ export class BrokerRelay {
     this.now = opts.now ?? Date.now;
     this.retryMs = opts.retryMs ?? RELAY_RETRY_MS;
     this.log = opts.log ?? ((line) => console.log(JSON.stringify({ broker: 'relay', ...line })));
+    this.declared = new Set((opts.imports ?? []).map((i) => importSubscription(i.from, i.type)));
+  }
+
+  /** K-74: the import subscriptions this version declares. */
+  private readonly declared: ReadonlySet<string>;
+
+  /** The subscription a relayed event of `type` from `from` is owed under here. */
+  private importReceiverOf(from: string, type: string): string {
+    const name = importSubscription(from, type);
+    return this.declared.has(name) ? name : IMPORT_SUBSCRIPTION;
+  }
+
+  /**
+   * K-74's receiver's half: hand an accepted event to this broker's store, under its import
+   * subscription. Inside the caller's transaction, so the receipt and the custody are one write.
+   */
+  private handOver(envelope: RelayEnvelope, now: number): void {
+    const { caller, message } = envelope;
+    this.opts.store().acceptRelayed(
+      {
+        id: relayedMessageId(caller.app, message.id),
+        kind: 'event',
+        tenantId: envelope.tenantId,
+        // The receiving scope: the delivery is to it, and its counts and erasure are its own.
+        scopeId: envelope.target.scopeId,
+        type: message.type,
+        body: JSON.stringify(envelope),
+        committedAt: message.committedAt,
+        ...(message.key !== undefined ? { key: message.key } : {}),
+      },
+      this.importReceiverOf(caller.app, message.type),
+      now,
+    );
+  }
+
+  /**
+   * The receiver an adapter registers under every subscription `importSubscriptionsOf` returns: it
+   * delivers the relayed event to the receiving scope. A failure keeps its class (`permanent`,
+   * `status`, `retryAfterMs`), so the subscription's policy reads it as any receiver's, and its text is
+   * screened against the scope's tombstones as the relay screens its own.
+   */
+  importReceiver(): DeliveryReceiver {
+    return {
+      deliver: async (message) => {
+        const envelope = JSON.parse(message.body) as RelayEnvelope;
+        try {
+          await this.opts.local.deliver(envelope);
+        } catch (err) {
+          const e = (err ?? {}) as { message?: unknown; status?: unknown; retryAfterMs?: unknown; permanent?: unknown; name?: unknown };
+          const text = screenRelayError(this.sql, envelope.tenantId, envelope.target.scopeId, err instanceof Error ? err.message : String(err));
+          throw new DeliveryFailure(text, {
+            ...(typeof e.status === 'number' ? { status: e.status } : {}),
+            ...(typeof e.retryAfterMs === 'number' ? { retryAfterMs: e.retryAfterMs } : {}),
+            ...(e.permanent === true || e.name === 'ZodError' ? { permanent: true } : {}),
+          });
+        }
+      },
+    };
   }
 
   // -- the sending half: events --------------------------------------------------------------
@@ -332,9 +475,20 @@ export class BrokerRelay {
         }
         if (exported.outcome === 'paused') throw new Error(`paused: '${hop.app}' lacks ${exported.missing.join(', ')}`);
         const body = exported.outcome === 'released' ? { event: exported.event } : { withheld: exported.withheld };
+        // The ordering key, only with a released event: a key can be read from the payload, which a
+        // withheld one keeps back. One too long to carry goes unordered rather than refused.
+        const key = exported.outcome === 'released' && message.key !== undefined && message.key.length <= RELAY_KEY_MAX ? message.key : undefined;
         const answer = await this.opts.router.forward(message.tenantId, {
           to: hop.app,
-          message: { id: message.id, kind: 'event', scopeId: message.scopeId as RelayMessage['scopeId'], type: message.type, body, committedAt: message.committedAt },
+          message: {
+            id: message.id,
+            kind: 'event',
+            scopeId: message.scopeId as RelayMessage['scopeId'],
+            type: message.type,
+            body,
+            committedAt: message.committedAt,
+            ...(key !== undefined ? { key } : {}),
+          },
         });
         this.settleHop(message.id, hop.app, answer.outcome === 'refused' ? 'refused' : answer.outcome, answer.outcome === 'refused' ? answer.reason : null);
       } catch (err) {
@@ -469,8 +623,9 @@ export class BrokerRelay {
 
   /**
    * Take a message another app's broker relayed here: once per (calling app, id), and every repeat
-   * answered as the first was. A reply is paired here, against the clock now; an event or request
-   * is delivered to the scope by the next pass. Synchronous, in one storage transaction.
+   * answered as the first was. A reply is paired here, against the clock now; an event is handed to
+   * this broker's store under its import subscription in the same write (K-74's receiver's half); a
+   * request is delivered to the scope by the next pass. Synchronous, in one storage transaction.
    */
   accept(envelope: RelayEnvelope): RelayAnswer {
     return this.sql.transaction(() => {
@@ -487,6 +642,8 @@ export class BrokerRelay {
           : { outcome: 'accepted', duplicate: true };
       }
       const refusal = message.kind === 'reply' ? this.pair(envelope, now) : null;
+      // Settled on arrival: a reply is paired, an event is the store's from here.
+      const settled = message.kind !== 'request';
       this.sql.run(
         `INSERT INTO broker_relay_inbox (caller_app, id, kind, envelope_body, received_at, next_at, refusal, settled_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -501,10 +658,11 @@ export class BrokerRelay {
             : { ...envelope, message: { ...message, body: screenRelayBody(this.sql, envelope.tenantId, envelope.target.scopeId, message.body) } },
         ),
         now,
-        message.kind === 'reply' ? null : now,
+        settled ? null : now,
         refusal,
-        message.kind === 'reply' ? now : null,
+        settled ? now : null,
       );
+      if (message.kind === 'event') this.handOver(envelope, now);
       if (refusal) {
         // Logged and kept, never applied (K-62). The line names the message, never its body.
         this.log({ event: 'reply-refused', reason: refusal, replyId: message.id, requestId: message.requestId, from: caller.app, tenantId: envelope.tenantId });
@@ -663,13 +821,28 @@ export class BrokerRelay {
   private async deliverInbound(limit: number, out: RelayPass): Promise<void> {
     const rows = this.sql.transaction(() => {
       const due = this.sql.all<InboxRow>(
-        `SELECT caller_app, id, envelope_body, attempts FROM broker_relay_inbox
+        `SELECT caller_app, id, kind, envelope_body, attempts FROM broker_relay_inbox
           WHERE next_at IS NOT NULL AND next_at <= ? ORDER BY next_at, id LIMIT ?`,
         this.now(),
         limit,
       );
-      for (const r of due) this.lease('broker_relay_inbox', 'caller_app = ? AND id = ?', [r.caller_app, r.id], r);
-      return due;
+      for (const r of due) {
+        if (r.kind === 'event') {
+          // The handover step (K-74's receiver's half): an event an earlier broker kept in its inbox,
+          // to deliver on the relay's schedule, goes to the store under its import subscription now,
+          // and the inbox row settles, keeping only the repeat it is there to recognise.
+          this.handOver(JSON.parse(r.envelope_body) as RelayEnvelope, this.now());
+          this.sql.run(
+            'UPDATE broker_relay_inbox SET next_at = NULL, last_error = NULL, settled_at = ? WHERE caller_app = ? AND id = ?',
+            this.now(),
+            r.caller_app,
+            r.id,
+          );
+        } else {
+          this.lease('broker_relay_inbox', 'caller_app = ? AND id = ?', [r.caller_app, r.id], r);
+        }
+      }
+      return due.filter((r) => r.kind !== 'event');
     });
     for (const r of rows) {
       // The envelope as it stands now, and its request screened: an erasure may have landed during an
@@ -681,10 +854,11 @@ export class BrokerRelay {
       )[0];
       if (!current) continue;
       const stored = JSON.parse(current.envelope_body) as RelayEnvelope;
-      const envelope: RelayEnvelope =
-        stored.message.kind === 'event'
-          ? stored
-          : { ...stored, message: { ...stored.message, body: screenRelayBody(this.sql, stored.tenantId, stored.target.scopeId, stored.message.body) } };
+      // Only a request is delivered from here: an event went to the store (`handOver`).
+      const envelope: RelayEnvelope = {
+        ...stored,
+        message: { ...stored.message, body: screenRelayBody(this.sql, stored.tenantId, stored.target.scopeId, stored.message.body) },
+      };
       try {
         await this.opts.local.deliver(envelope);
         this.sql.run(

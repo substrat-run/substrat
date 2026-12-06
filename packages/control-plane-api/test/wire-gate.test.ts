@@ -12,6 +12,7 @@ import {
   importWireSigningKey,
   signWireEnvelope,
   WIRE_AUDIENCE_VAR,
+  WIRE_ENVELOPE_MIN_VAR,
   WIRE_ENVELOPE_HEADER,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
@@ -685,6 +686,21 @@ describe('signed-only: the envelope alone decides', () => {
     expect([...answers]).toEqual([`401 ${PROBLEM_CONTENT_TYPE} ${WIRE_REFUSAL_BODY}`]);
   });
 
+  it('set to refuse version 1, a validly signed version 1 envelope is the one refusal; version 2 is served, and dual still serves the legacy credential', async () => {
+    const refusing = (state: string) => envOf(state, { [WIRE_ENVELOPE_MIN_VAR]: '2' });
+    const g = gated();
+    const res = await g.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('signed-only'));
+    expect(res.status).toBe(401);
+    expect(g.seen).toEqual([]);
+    expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason: 'version', envelope: null });
+    const v2 = gated();
+    expect((await v2.fetch(new Request(URL_ROUTE, { headers: await routeEnvelope({ v: 2 }) }), refusing('signed-only'))).status).toBe(200);
+    expect(v2.wire()[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
+    const dual = gated();
+    expect((await dual.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('dual'))).status).toBe(200);
+    expect(dual.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'version' });
+  });
+
   it('a call that needs a nonce store this version lacks is the fixed 503; one that changes nothing is served', async () => {
     const body = '{}';
     const scoped = gated();
@@ -784,6 +800,15 @@ describe('the router’s prefix, as the vertical sees it', () => {
       expect(seen.headers.get('x-substrat-field-coverage')).toBe(COVERAGE);
       // The parent id rides a call, never a route, and a header nobody listed is still dropped.
       expect(prefixed(seen)).toEqual([...IDENTITY, 'x-substrat-field-coverage'].sort());
+    });
+
+    it('signed-only, a route admitted on its envelope alone: the router’s geo codes are handed on, a value it would not write is dropped', async () => {
+      const g = gated();
+      const headers = new Headers({ ...(await routeEnvelope()), 'X-Substrat-Geo-Country': 'SE', 'x-substrat-geo-region': 'SE-AB', 'x-substrat-geo-continent': 'Europe' });
+      await g.fetch(new Request(URL_ROUTE, { headers }), envOf('signed-only'));
+      const seen = g.seen[0]!;
+      expect([seen.headers.get('x-substrat-geo-country'), seen.headers.get('x-substrat-geo-region')]).toEqual(['SE', 'SE-AB']);
+      expect(prefixed(seen)).toEqual([...IDENTITY, 'x-substrat-geo-country', 'x-substrat-geo-region'].sort());
     });
 
     it.each([

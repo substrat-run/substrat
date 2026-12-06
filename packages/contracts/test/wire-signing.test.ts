@@ -49,6 +49,8 @@ import {
   wireRequestBinding,
   wireStateOf,
   wireUploadSettings,
+  wireEnvelopeMinOf,
+  WIRE_ENVELOPE_MIN_VAR,
   wireVerificationKeys,
   WIRE_UPLOAD_STATE,
   WIRE_AUDIENCE_VAR,
@@ -67,6 +69,7 @@ import {
   type WireVerificationKeys,
 } from '../src/wire-signing.js';
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER } from '../src/invocation-record.js';
+import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeoHeaders } from '../src/routed-geo.js';
 import { wireAuthRecord } from '../src/control-plane.js';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH } from '../src/vertical-connector.js';
 import { BROKER_RELAY_PATH } from '../src/broker-relay.js';
@@ -326,6 +329,7 @@ describe('wire envelope: one refusal for every failure', () => {
       ['kind', { vector: ROUTER_CALL, expected: { kind: 'route' } }],
       ['kid', { keys: await keysOf(other.publicKey) }],
       ['signature', { signature: CALL.signature }],
+      ['version', { expected: { minVersion: 2 } }],
       ['audience', { expected: { aud: 'other' } }],
       ['lifetime', await withTimes(ROUTE.input.iat, ROUTE.input.iat)],
       ['not-yet-valid', { now: ROUTE.input.iat - WIRE_CLOCK_SKEW_SECONDS - 1 }],
@@ -936,6 +940,12 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
     const keys = await wireVerificationKeys({ router: env[WIRE_ROUTER_KEYS_VAR], platform: env[WIRE_PLATFORM_KEYS_VAR] });
     expect([...keys.router.keys()]).toEqual(given.routerKids);
     expect(wireStateOf({ routerKeys: env[WIRE_ROUTER_KEYS_VAR], platformKeys: env[WIRE_PLATFORM_KEYS_VAR], state: env[WIRE_STATE_VAR] })).toBe('dual');
+    // Version 1 refused: a fifth setting the entry reads as `2`; told `1`, the same four as untold.
+    const refusing = await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 2 });
+    expect(refusing.settings.slice(0, 4)).toEqual(given.settings);
+    expect(refusing.settings[4]).toEqual({ name: WIRE_ENVELOPE_MIN_VAR, text: '2' });
+    expect(wireEnvelopeMinOf(refusing.settings[4]!.text)).toBe(2);
+    expect((await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 1 })).settings).toEqual(given.settings);
   });
 
   it('the capability record’s schema names the very version and states this module does', () => {
@@ -1257,8 +1267,36 @@ describe('wireSignerOf: one signer decision for the router and the control plane
 describe('WIRE_UNSIGNED_HEADERS: the router headers listed as carrying no authority (RFC §5)', () => {
   const ID = '01JZ0000000000000000CVG001';
 
-  it('names exactly the field-coverage sample on a route and the parent request id on a call, spelled as their readers spell them', () => {
-    expect(WIRE_UNSIGNED_HEADERS).toEqual({ [FIELD_COVERAGE_HEADER]: 'route', [PARENT_REQUEST_ID_HEADER]: 'call' });
+  it('names exactly the field-coverage sample and the three geo headers on a route and the parent request id on a call, spelled as their readers spell them', () => {
+    expect(WIRE_UNSIGNED_HEADERS).toEqual({
+      [FIELD_COVERAGE_HEADER]: 'route',
+      [PARENT_REQUEST_ID_HEADER]: 'call',
+      [GEO_COUNTRY_HEADER]: 'route',
+      [GEO_REGION_HEADER]: 'route',
+      [GEO_CONTINENT_HEADER]: 'route',
+    });
+  });
+
+  it('hands on a geo header only on a route, and only as the code the router writes', () => {
+    const written = new Headers(routedGeoHeaders({ country: 'SE', region: 'AB', continent: 'EU' }));
+    expect(wireUnsignedHeadersOf('route', written)).toEqual([
+      [GEO_COUNTRY_HEADER, 'SE'],
+      [GEO_REGION_HEADER, 'SE-AB'],
+      [GEO_CONTINENT_HEADER, 'EU'],
+    ]);
+    expect(wireUnsignedHeadersOf('call', written)).toEqual([]);
+    const refused: [name: string, value: string][] = [
+      [GEO_COUNTRY_HEADER, 'se'],
+      [GEO_COUNTRY_HEADER, 'XX'],
+      [GEO_COUNTRY_HEADER, 'SE, US'],
+      [GEO_REGION_HEADER, 'AB'],
+      [GEO_REGION_HEADER, 'T1-AB'],
+      [GEO_REGION_HEADER, 'SE-ABCD'],
+      [GEO_CONTINENT_HEADER, 'Europe'],
+    ];
+    for (const [name, value] of refused) {
+      expect(wireUnsignedHeadersOf('route', new Headers({ [name]: value })), `${name}: ${value}`).toEqual([]);
+    }
   });
 
   it('hands on a listed header only on its own kind, and only as one ULID', () => {
@@ -1290,6 +1328,13 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     expect((await check({ vector: CONNECTOR_V2 })).verdict).toMatchObject({ ok: true, claims: { callerApp: null, callerScope: null, actor: 'platform' } });
     expect((await check({ vector: PLATFORM_V2 })).verdict).toMatchObject({ ok: true, claims: { iss: 'platform', actor: 'platform' } });
     expect((await check({ vector: ROUTE_V2 })).verdict).toMatchObject({ ok: true, claims: { v: 2, actor: null } });
+  });
+
+  it('a deployment set to refuse version 1 still admits version 2, and only exactly `2` sets it', async () => {
+    for (const vector of [ROUTE_V2, PEER, PLATFORM_V2]) {
+      expect((await check({ vector, expected: { minVersion: 2 } })).verdict, vector.name).toMatchObject({ ok: true, claims: { v: 2 } });
+    }
+    expect([' 2 ', undefined, '', '1', 'on', 2].map(wireEnvelopeMinOf)).toEqual([2, 1, 1, 1, 1, 1]);
   });
 
   it('a person actor is the SHA-256 of the exact token, as node computes it', async () => {

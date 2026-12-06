@@ -298,6 +298,7 @@ import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreR
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
@@ -346,6 +347,7 @@ import {
   migrationsDigestBindings,
   scopeWorkBindings,
   servedOutboundBindings,
+  relayImportsBindings,
   deployManifest,
   storedDeployManifest,
   pushedOwnerGrantProblems,
@@ -365,6 +367,7 @@ import {
 } from './deploy.js';
 import type {
   AssetUpload,
+  DeleteVerticalScriptFn,
   DeployVerticalFn,
   FetchVerticalAssetFn,
   FetchVerticalModulesFn,
@@ -821,6 +824,13 @@ export interface ControlPlaneApiOptions {
    */
   deployVertical?: DeployVerticalFn;
   /**
+   * Deletes a script from the platform runtime (D-83, #3530), injected by the host like
+   * `deployVertical`. Reached only past `environmentScriptDeleteRefusal`, for a named environment's
+   * own script once `environment rm --delete-data` has reaped its preview. Absent ⇒ that script stays
+   * in the namespace, empty, and the response says so (`scriptKept`).
+   */
+  deleteVerticalScript?: DeleteVerticalScriptFn;
+  /**
    * The environment's default Workers trace rates (#3358), each a head sampling rate in 0–1: for a
    * vertical's serving script, and for each version's own archive script, where its previews run.
    * An app's owner can ask for more on either (`setVerticalTraceSampling`), never for less, so the
@@ -888,19 +898,13 @@ export interface ControlPlaneApiOptions {
     readScriptRelease?: (scriptName: string) => Promise<{ exists: boolean; release?: string }>;
     /**
      * What the platform builds every store script from now (`storePlatformFingerprint`, #2309).
-     * Absent ⇒ no fleet rebuild: the status reports none and the rebuild route answers 501.
+     * Absent ⇒ no fleet rebuild: the status reports none and the rebuild route answers 501. That
+     * route is where a person attests that a deploy has finished (`--deploy-finished`), and the
+     * first-rollout gate always asks for one, so without it no driver's first rollout runs either.
      */
     fingerprint?: () => Promise<string>;
     /** The rebuild's settle window (`STORE_REBUILD_SETTLE_MS` by default). */
     settleMs?: number;
-    /**
-     * The first-rollout attestation gate (D-65, approval RFC §5 step 5). `'enforce'`: a driver's
-     * first rollout is refused (409) until a person has attested, with `store-driver rebuild
-     * --deploy-finished` on a control plane holding the same registration, that the deploy
-     * registering the driver has finished. Absent ⇒ not judged (the default), and the first
-     * rollout waits on the runbook alone.
-     */
-    deployAttestation?: 'enforce';
   };
   /**
    * The actor a request's credential names when that credential is a person's staff session,
@@ -12742,6 +12746,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             // its id above and validated, never the registry's pointer), so promote, backout and
             // rollback all replace or drop it. None unless this plane opts in.
             ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+            // K-74's receiver's half: the imports this version declares, with their receiver policies.
+            ...relayImportsBindings(manifest),
           ],
         }),
         // #1242: the version now being served, injected as `SUBSTRAT_VERSION_ID` so the
@@ -13001,6 +13007,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...scopeWorkBindings(slug, 'preview'),
             // #3476 M2: the environment's version's outbound hosts, from its retained, validated manifest.
             ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+            // K-74's receiver's half: the imports this version declares, with their receiver policies.
+            ...relayImportsBindings(manifest),
           ],
         }),
         versionId,
@@ -14045,6 +14053,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               // #3476 M2: this version's outbound hosts, from the manifest validated above, which is
               // the one the push stores (less `artifacts` for an unlisted app, `outbound` unchanged).
               ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+              // K-74's receiver's half: the imports this version declares, with their receiver policies.
+              ...relayImportsBindings(manifest),
             ],
           }),
           // #1242: the freshly minted version id — this archive script IS that version,
@@ -16802,8 +16812,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // #3530 step 4: `?deleteData=true` deletes the environment with its data: its preview is reaped
   // first, through every script that holds it (its own script included), and the name goes after.
   // Without it, an environment that serves from its own script keeps its name (the host refuses),
-  // since taking it off would leave the preview on a script nothing names. The script itself stays
-  // in the namespace, empty, as every version script does: the platform deletes no script today.
+  // since taking it off would leave the preview on a script nothing names.
+  //
+  // D-83 (#3530, owner decision 2026-12-06): the script the environment served from is then deleted
+  // from the namespace, and only past `environmentScriptDeleteRefusal`. The whole of it runs under the
+  // environment's serve lease, so no serve uploads onto the script between the guard and the delete.
+  // What would keep the script for another scope or copy is refused (409) before anything is reaped;
+  // the guard is asked again in full after the reap, and a script it keeps (storage left stranded, or
+  // no deleter in this control plane) is named in `scriptKept`. The script goes before the name, so a
+  // delete that fails leaves the record that names it, and the same call retried finishes the job.
   app.delete('/verticals/:slug/environments/:name', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
@@ -16811,24 +16828,54 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const input = { tenantId: gate.tenantId, vertical: gate.slug, name };
     if (c.req.query('deleteData') !== 'true') return c.json(await c.var.admin.removeEnvironment(actor, input));
-    const env = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).find((e) => !e.production && e.name === name);
-    if (!env) return c.json({ removed: false, deleted: null });
-    // Every preview of the tag that is not reaped, an archived one included: it keeps its data.
-    const preview = (await c.var.admin.listScopes(actor, { tenantId: gate.tenantId, vertical: gate.slug })).find(
-      (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
-    );
-    let storageStranded = false;
-    try {
-      if (preview) {
-        await cancelPreviewJobs(c, preview);
-        ({ storageStranded } = await reapPreview(c, preview));
-      }
-    } catch (e) {
-      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
-      throw e;
+    const known = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).some((e) => !e.production && e.name === name);
+    if (!known) return c.json({ removed: false, deleted: null });
+    const claim = ulid();
+    if (!(await c.var.admin.claimEnvironmentServe(actor, input, claim, ENVIRONMENT_SERVE_LEASE_MS))) {
+      return refuse(c, 'conflict', `a serve of the environment '${name}' is in progress: retry once it finishes`);
     }
-    const out = await c.var.admin.removeEnvironment(actor, input);
-    return c.json({ ...out, deleted: preview?.id ?? null, ...(storageStranded ? { storageStranded: true } : {}) });
+    try {
+      // Read under the lease: a serve that finished while this call waited may have started the script.
+      const env = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).find((e) => !e.production && e.name === name);
+      if (!env) return c.json({ removed: false, deleted: null });
+      const ref = env.serving?.ref ?? null;
+      // Every preview of the tag that is not reaped, an archived one included: it keeps its data.
+      const preview = (await c.var.admin.listScopes(actor, { tenantId: gate.tenantId, vertical: gate.slug })).find(
+        (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
+      );
+      if (ref) {
+        const before = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
+        const held = environmentScriptDeleteRefusal({
+          slug: gate.slug, name, ref, storageStranded: false,
+          scopes: before.scopes.filter((s) => s.id !== preview?.id),
+          copies: before.copies.filter((cp) => cp.scopeId !== preview?.id),
+        });
+        if (held) return refuse(c, 'conflict', `${held}, so the environment is not deleted: nothing was reaped`);
+      }
+      let storageStranded = false;
+      try {
+        if (preview) {
+          await cancelPreviewJobs(c, preview);
+          ({ storageStranded } = await reapPreview(c, preview));
+        }
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+        throw e;
+      }
+      let script: { scriptDeleted: string } | { scriptKept: string } | undefined;
+      if (ref) {
+        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
+        const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref, storageStranded, ...after })
+          ?? (options.deleteVerticalScript ? null : `the script '${ref}' of the environment '${name}' is kept: this control plane deletes no scripts`);
+        if (kept === null) await options.deleteVerticalScript!(ref);
+        script = kept === null ? { scriptDeleted: ref } : { scriptKept: kept };
+        console.log(JSON.stringify({ substrat: 'environment-script-delete', vertical: gate.slug, ref, outcome: kept === null ? 'deleted' : 'kept' }));
+      }
+      const out = await c.var.admin.removeEnvironment(actor, input);
+      return c.json({ ...out, deleted: preview?.id ?? null, ...script, ...(storageStranded ? { storageStranded: true } : {}) });
+    } finally {
+      await c.var.admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
+    }
   });
 
   // #3530 step 6: give a named environment connections of its own, or take that back. A choice the
@@ -17776,7 +17823,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       ensureCanary: (to, approvals) => flow.ensureCanary({ driver: registration.driver, to, loadRelease, approvals }),
       callCanary: flow.callCanary,
-      ...(flow.deployAttestation ? { deployAttestation: flow.deployAttestation } : {}),
     });
     return c.json(result, result.complete ? 200 : 202);
   };
@@ -17826,9 +17872,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     ]);
     const rebuild = await rebuildView(c.var.admin, c.get('actor'), registration.driver);
     // Where the first-rollout attestation gate stands for the next rollout, judged by the function the
-    // gate itself calls (approval RFC §5 step 5), whether or not this control plane enforces it.
+    // gate itself calls (approval RFC §5 step 5). Every control plane enforces it; `enforced` stays in
+    // the answer for released CLIs, which print it.
     const verdict = await storeDriverDeployVerdict({ admin: c.var.admin, actor: c.get('actor'), registration, rollouts: state.rollouts });
-    const deployAttestation = { enforced: options.storeReleases?.deployAttestation === 'enforce', ...verdict };
+    const deployAttestation = { enforced: true, ...verdict };
     // `pins` stays for released CLIs (RFC §5 step 3): the releases a move may go to now, one per live approval.
     const pins = approvals.records
       .filter((a) => liveApprovalOf(approvals, a.sha256) === a)

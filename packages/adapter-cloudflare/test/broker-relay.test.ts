@@ -6,6 +6,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { brokerRelayContractSuite, RELAY_RECEIVER, RELAY_SENDER, setUpRelayScopes, type RelayBrokerHandle, type RelayTestNetwork } from '@substrat-run/contract-tests';
+import type { DeliveryBrokerDeadLetterRpc } from '../src/delivery-broker-do.js';
 import { warmControlPlane } from './do-warmup.js';
 import { brokerRelayScopesTest, brokerRelayTest, relayAppHost, relayBrokerStub, relayBrokerStubIn, type RelaySenderBrokerDO } from './worker.js';
 
@@ -18,6 +19,7 @@ const handleOf = (stubOf: (app: string) => DeliveryBrokerStub) => (app: string):
     reply: (r) => stub().reply(r),
     waitOf: (id) => stub().waitOf(id),
     relayHops: (id) => stub().relayHops(id),
+    deadLetters: () => (stub() as unknown as DeliveryBrokerDeadLetterRpc).deadLetters(),
     pass: async () =>
       void (await runInDurableObject(stub() as unknown as DurableObjectStub, (instance) => (instance as unknown as RelaySenderBrokerDO).drive())),
   };

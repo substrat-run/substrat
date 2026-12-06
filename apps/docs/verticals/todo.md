@@ -38,8 +38,8 @@ on the domain, so the platform is the only thing on the page. It proves:
   app tells the two apart on screen.
 - **It can be the app a plugin takes its people from.** An `admin` gives a member plugin access
   (`todo/grant-plugin-access`, `todo/revoke-plugin-access`), and a plugin asks who a login is with
-  `todo/resolve-person`, through the peer door and nowhere else: its key is held by the plugin and
-  by no person. The admin's screen is **Plugins**, in the account menu (`todo/list-members`).
+  `todo/resolve-person`, and what they are called with `todo/person-profile`, through the peer door
+  and nowhere else: their key is held by the plugin and by no person. The admin's screen is **Plugins**, in the account menu (`todo/list-members`).
   [Notes](/verticals/notes) is the plugin. It keeps notes on items, shown on the list screen, and
   asks `todo/vouch-access` whether a person may see the list first; Todo answers from the list's
   owner and its shares.

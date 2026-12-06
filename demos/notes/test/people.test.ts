@@ -91,6 +91,7 @@ beforeAll(async () => {
       if (todoDown) throw new Error('todo is unreachable');
       return pair.peer.invoke('todo', 'todo/resolve-person', login);
     },
+    profile: (person) => pair.peer.invoke('todo', 'todo/person-profile', person),
     roles: rolesFromMaster,
     now: () => new Date(now),
   });
@@ -195,21 +196,23 @@ describe('a plugin that takes its people from Todo', () => {
 
 // K-63 (#3624): the master erases a person, and the platform reaches every dependent.
 describe('a person erased at Todo', () => {
-  it('loses their login and seat in Notes, and the erasure\'s receipt says so', async () => {
+  it('loses their login, seat and the platform\'s copy of their name in Notes, and the erasure\'s receipt says so', async () => {
     const erin = await member('erin');
     expect((await access(erin.principal, 'POST')).status).toBe(200);
     expect((await notesApp.request('/api/notes', as(erin.sub))).status).toBe(200);
     const held = () => ({
       logins: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_login WHERE principal = ?').get(erin.principal),
       seats: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_seat WHERE principal = ?').get(erin.principal),
+      profile: peopleDb.prepare('SELECT name FROM person_profile WHERE principal = ?').get(erin.principal) ?? null,
     });
-    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 } });
+    // Todo's answer to the profile question, kept by the platform beside the login (K-63).
+    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 }, profile: { name: 'erin' } });
 
     const receipt = await eraseAtTodo(pair, people, erin.principal);
 
     expect(receipt.dependents).toEqual([
-      { vertical: 'notes', scopeId: pair.node.scopeId, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+      { vertical: 'notes', scopeId: pair.node.scopeId, outcome: 'erased', logins: 1, seats: 1, profiles: 1, attempts: 1 },
     ]);
-    expect(held()).toEqual({ logins: { n: 0 }, seats: { n: 0 } });
+    expect(held()).toEqual({ logins: { n: 0 }, seats: { n: 0 }, profile: null });
   });
 });
