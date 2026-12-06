@@ -53,6 +53,10 @@
       "types": "./dist/wire-signing.d.ts",
       "default": "./dist/wire-signing.js"
     },
+    "./routed-geo": {
+      "types": "./dist/routed-geo.d.ts",
+      "default": "./dist/routed-geo.js"
+    },
     "./assistant-stream": {
       "types": "./dist/assistant-stream.d.ts",
       "default": "./dist/assistant-stream.js"
