@@ -198,6 +198,14 @@ export {
 } from './provision-reconcile-intent.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
+  RECONCILE_WARMUP_BATCH,
+  RECONCILE_WARMUP_GAP_MS,
+  reconcileWarmupEnabled,
+  reconcileWarmupPlan,
+  type ReconcileWarmupPlan,
+  type ReconcileWarmupTarget,
+} from './reconcile-warmup.js';
+export {
   tenantDueEvidenceRange,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
   type TenantDueEvidenceQuery,
