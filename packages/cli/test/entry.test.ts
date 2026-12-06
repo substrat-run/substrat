@@ -238,6 +238,21 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', setting: 'SIGN_UP' });
   });
 
+  it('refuses a pinned emitter that drops the sign-up setting, though the key appears elsewhere (#3378)', async () => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open' }];\n`);
+    // An older emitter: renders sign-up without its setting, and names the key in a comment.
+    pinEmitter(
+      root,
+      '9.9.8',
+      `export function renderEntry(config) {
+  const { setting, ...signUp } = config.signUp;
+  return '// SIGN_UP\\n' + JSON.stringify({ ...config, signUp }) + "\\n'" + setting + "'\\n";
+}\n`,
+    );
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.setting/);
+  });
+
   it.each<[string, string, RegExp]>([
     ['a setting no envSpec declares', '', /names 'SIGN_UP', which no envSpec/],
     ['a secret setting', "export const envSpec = [{ key: 'SIGN_UP', description: 'x', secret: true }];\n", /a secret/],

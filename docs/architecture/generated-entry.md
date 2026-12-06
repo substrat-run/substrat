@@ -165,7 +165,8 @@ platform's version. The generated entry is the vertical's, at the version it pin
   module's `envSpec` declares and not a secret, each install closes or reopens it for itself: the
   door reads that install's resolved value (delivered from its Settings → Environment, then the
   binding, then the declared default) on the routed scope, and lets a newcomer in only for `open`
-  or no value. `closed`, or any other value, lets nobody in so, so a mistyped value never opens it.
+  (trimmed, in any case) or no value. `closed`, a value of blanks only, or any other value lets
+  nobody in so, so a mistyped value never opens it. Who is already bound still signs in.
   Without `setting`, it is open on every install, as before.
   A dependent (`people`) owns no people, so it opens no sign-up. On a fresh install the owner
   seat's first sign-in window is still open, and the first stranger takes the seat, not a role.

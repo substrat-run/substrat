@@ -468,8 +468,9 @@ export async function emitEntry(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.\n  Remedy: upgrade it to a release that opens sign-up.`,
     );
   }
-  // And one that ignores the setting would deploy sign-up open on an install that closed it.
-  if (signUp?.setting !== undefined && !content.includes(q(signUp.setting)) && !content.includes(`'${signUp.setting}'`)) {
+  // And one that ignores the setting would deploy sign-up open on an install that closed it. The
+  // property itself is looked for, since the key alone may also be a role's or the services record's.
+  if (signUp?.setting !== undefined && !content.includes(`setting: '${signUp.setting}'`) && !content.includes(`"setting":${q(signUp.setting)}`)) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.setting.\n  Remedy: upgrade it to a release that lets each install close sign-up.`,
     );

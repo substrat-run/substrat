@@ -320,9 +320,10 @@ export interface DoorSignUp {
   /**
    * The declared setting (a key of `envSpec`, not a secret) that opens or closes sign-up on one
    * install: the install's own value, delivered from its Settings → Environment, then the binding,
-   * then the declared default, as every setting resolves. `open` or no value keeps sign-up open;
-   * `closed`, or any other value, closes it there, so a mistyped value never admits anyone. Absent:
-   * sign-up is open on every install, as before.
+   * then the declared default, as every setting resolves. `open` (trimmed, in any case) or no value
+   * (unset, or the empty string) keeps sign-up open; `closed`, a value of blanks only, or any other
+   * value closes it there, so a mistyped value never admits anyone. Absent: sign-up is open on every
+   * install, as before.
    */
   setting?: string;
 }
@@ -333,12 +334,14 @@ export const SIGN_UP_CLOSED = 'closed';
 
 /**
  * Whether one install's settings leave its sign-up open (#3378): always, when the vertical names no
- * setting; otherwise only for `open` or no value at all.
+ * setting; otherwise only for `open` (trimmed, in any case) or no value (unset, or exactly empty). A
+ * value of blanks only is a value, and closes it.
  */
 export function signUpOpenOn(open: Pick<DoorSignUp, 'setting'>, settings: Readonly<Record<string, string | undefined>>): boolean {
   if (open.setting === undefined) return true;
-  const value = settings[open.setting]?.trim().toLowerCase();
-  return value === undefined || value === '' || value === SIGN_UP_OPEN;
+  const value = settings[open.setting];
+  if (value === undefined || value === '') return true;
+  return value.trim().toLowerCase() === SIGN_UP_OPEN;
 }
 
 /** The host verb a sign-up with a `record` gives its shapes with (#3378). `CloudflareScopeHost` has it. */

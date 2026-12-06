@@ -903,6 +903,7 @@ describe('open sign-up (#3378)', () => {
   it.each([
     ['closed', 'closed', []],
     ['mistyped', 'yes please', []],
+    ['blanks only', '   ', []],
     ['open', ' Open ', ['seat shopper as person', 'record', 'shapes', 'bind']],
     ['unset', undefined, ['seat shopper as person', 'record', 'shapes', 'bind']],
   ])('signs up on an install whose setting is %s only when it is open or unset', async (_label, value, steps) => {
