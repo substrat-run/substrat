@@ -1,5 +1,24 @@
 # @substrat-run/control-plane
 
+## 0.19.47
+
+### Patch Changes
+
+- a6f0dff: A push that asks for an answer at once (`substrat push --async-build`) with submitted source over 8 MiB of base64 (`ACCEPTED_SOURCE_BYTES_MAX`) is built while its client waits, as the deploy route already does when it cannot accept, instead of failing with a 502 when the builder could not keep the snapshot. The staff route `POST /verticals/:slug/builds` refuses such a snapshot with a 413.
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- 83cae6e: Production and TEST upload every vertical with `SUBSTRAT_PURGE_DUE=event` (`VERTICAL_PURGE_DUE`, #3540): a scope with a sweeper runs its purges, its `due: 'event'` schedules and, where it has such a schedule, its job runs from its own alarm, with the sweeper's pass as the net. The schedules and job runs move to the alarm only after the sweeper's first pass over the scope, which for a new scope can be up to one sweeper interval away. It reaches each script at its next upload or serve.
+- 9e97cf9: With a lifecycle retry owner, a live scope's lifecycle delivery that never ran is the tenant alarm's: the heal hands it over instead of delivering it. A hold not acknowledged yet is still delivered by the heal.
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+  - @substrat-run/vertical-host@0.244.0
+  - @substrat-run/kernel@0.244.0
+
 ## 0.19.46
 
 ### Patch Changes

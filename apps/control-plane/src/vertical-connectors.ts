@@ -23,9 +23,16 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
   call(target: unknown, request: unknown): Promise<{ status: number; body: unknown }>;
 }
 
-/** The deps every vertical-defined connector role runs on, with its reads made as `actor`. */
+/**
+ * The deps every vertical-defined connector role runs on, with its reads made as `actor`.
+ *
+ * `VERTICAL_CONNECTOR_FAILURE_FACTS=1` (#3377, unset in every environment): a routed event is settled
+ * by the HTTP status the vertical's failed answer carries, a non-retryable 4xx final as a first-party
+ * dispatch's is, with who refused never taken from the vertical (`verticalFailureOf`). Unset, a
+ * failure that is not a refusal is retried, as before.
+ */
 export function verticalConnectorDepsFor(
-  env: { CONNECTOR_CALLS?: ConnectorCallsBinding },
+  env: { CONNECTOR_CALLS?: ConnectorCallsBinding; VERTICAL_CONNECTOR_FAILURE_FACTS?: string },
   host: CloudflareScopeHost,
   actor: PlatformActorId,
 ): VerticalConnectorDeps {
@@ -33,6 +40,7 @@ export function verticalConnectorDepsFor(
   return {
     host,
     actor,
+    ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
     now: () => new Date().toISOString(),
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {

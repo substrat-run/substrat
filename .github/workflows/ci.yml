@@ -123,6 +123,8 @@ jobs:
       - run: pnpm test:override-advisories
       # The CF_API_TOKEN permission probes `secrets.mjs status` runs (#3814).
       - run: pnpm test:secrets-token-probes
+      # env-provision's --only-lake-read mints the lake's read token and nothing else (#3464).
+      - run: pnpm test:env-provision-lake-read
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from

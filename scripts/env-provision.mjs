@@ -70,10 +70,21 @@
  *
  * Flags: --env test|prod (required) · --check-features · --dry-run · --deploy · --skip-build · --skip-github ·
  *        --rotate KEY[,KEY] · --confirm-prod (required with --env prod) · --roll-prod-deploy-token
+ *
+ * One narrow mode, for a reader of the lake who needs nothing else from this script:
+ *
+ *   node scripts/env-provision.mjs --env prod --confirm-prod --only-lake-read --dry-run
+ *   node scripts/env-provision.mjs --env prod --confirm-prod --only-lake-read
+ *
+ * mints R2_LAKE_SQL_TOKEN (`substrat-prod-lake-sql`, read-only, scoped to the lake's bucket) into the
+ * env file and stops. R2_LAKE_CATALOG_TOKEN is not minted: it writes, and nothing that reads the
+ * lake needs it. No features probe (it mints and deletes a token of its own), no deploy token, no
+ * other key, no push. A token that already exists is reported and left alone, never updated or
+ * rolled. `--file PATH` (only with `--only-lake-read`) names another env file to read and write.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseJsonc } from '../tools/jsonc.mjs';
 import { GENERATABLE, MANIFEST, generateValue, parseEnvText } from './secrets.mjs';
@@ -92,6 +103,11 @@ const has = (n) => argv.includes(`--${n}`);
 const ENV = flag('env');
 const DRY = has('dry-run');
 const ROTATE = new Set((flag('rotate') ?? '').split(',').filter(Boolean));
+/**
+ * `--only-lake-read`: the narrow mode the header describes. One boolean flag, not `--only <what>`:
+ * scripts/secrets.mjs, imported above, reads `--only <worker>` from this process's argv.
+ */
+const ONLY = has('only-lake-read') ? 'lake-read' : undefined;
 
 const summary = { changed: [], manual: [] };
 const ok = (m) => console.log(`  ✓ ${m}`);
@@ -113,6 +129,13 @@ if (ENV === 'prod' && !has('confirm-prod')) {
   fail('--env prod rolls production credentials it cannot find in the file; pass --confirm-prod to mean it');
 }
 for (const k of ROTATE) if (!GENERATABLE.includes(k)) fail(`--rotate ${k}: not generatable (${GENERATABLE.join(', ')})`);
+if (ONLY) {
+  if (ENV !== 'prod') fail('--only-lake-read: only prod binds a lake (apps/control-plane/wrangler.deploy.json)');
+  const extra = ['check-features', 'deploy', 'skip-build', 'rotate', 'roll-prod-deploy-token'].filter(has);
+  if (extra.length) fail(`--only-lake-read mints one token and runs nothing else: drop --${extra.join(', --')}`);
+}
+if (has('file') && !flag('file')) fail('--file needs a path');
+if (has('file') && !ONLY) fail(`--file is for --only-lake-read: a full run reads and pushes secrets/platform.${ENV}.env`);
 
 // ── declarations ─────────────────────────────────────────────────────────────
 
@@ -327,8 +350,8 @@ const FEATURES = {
 const GITHUB_DEPLOY_SECRET = ENV === 'test' ? 'CLOUDFLARE_API_TOKEN_TEST' : null;
 
 // ── env file ─────────────────────────────────────────────────────────────────
-const FILE = join(ROOT, `secrets/platform.${ENV}.env`);
-const FILE_REL = `secrets/platform.${ENV}.env`;
+const FILE_REL = flag('file') ?? `secrets/platform.${ENV}.env`;
+const FILE = flag('file') ? resolvePath(FILE_REL) : join(ROOT, FILE_REL);
 
 function readValues() {
   return existsSync(FILE) ? parseEnvText(readFileSync(FILE, 'utf8')) : {};
@@ -531,8 +554,14 @@ async function untilVerifies(base, value, id) {
   return false;
 }
 
-async function ensureToken(ctx, spec) {
+/**
+ * Converge one named token on `spec`. With `existing: 'report'` (the narrow mode) a token that
+ * already exists is only reported: never updated, never rolled. A roll invalidates the value at
+ * once, and a worker may hold it.
+ */
+async function ensureToken(ctx, spec, { existing = 'manage' } = {}) {
   const { bootstrap, base, account, groups, tokens } = ctx;
+  const report = existing === 'report';
   const resolve = (name, scope) => {
     const g = findPermissionGroup(groups, name, scope);
     if (g) return { id: g.id };
@@ -602,11 +631,24 @@ async function ensureToken(ctx, spec) {
     fresh = r.value;
   } else {
     if (canonicalPolicies(token.policies ?? []) !== canonicalPolicies(policies) || token.status !== 'active') {
-      act(`update token ${spec.name}: its policies or status differ from the declaration`);
-      if (!DRY) await cf(bootstrap, 'PUT', `${base}/${token.id}`, { name: spec.name, policies, status: 'active' });
+      if (report) warn(`token ${spec.name}: its policies or status differ from the declaration — left as it is (a full run updates it)`);
+      else {
+        act(`update token ${spec.name}: its policies or status differ from the declaration`);
+        if (!DRY) await cf(bootstrap, 'PUT', `${base}/${token.id}`, { name: spec.name, policies, status: 'active' });
+      }
     } else ok(`token ${spec.name} — policies match`);
-    if ((await heldId()) === token.id) ok(`${spec.key} in ${FILE_REL} is ${spec.name}'s value`);
-    else {
+    if ((await heldId()) === token.id) ok(`${spec.key} in ${FILE_REL} is ${spec.name}'s value${report ? ' — left as it is' : ''}`);
+    else if (report) {
+      const why =
+        `${spec.name} exists, but ${FILE_REL} ${held ? 'holds a value that is not this token' : 'holds no value for it'}. ` +
+        `It is not rolled here: a roll invalidates the current value, which a worker may hold. Put that value in ` +
+        `${FILE_REL} as ${spec.key}, or roll it with a full run`;
+      if (DRY) {
+        warn(`a real run stops here: ${why}`);
+        return null;
+      }
+      fail(why);
+    } else {
       act(`roll ${spec.name}'s value — ${FILE_REL} ${held ? 'holds a value that is not this token' : 'holds no value for it'}`);
       const shared = spec.shared;
       if (shared && !has(shared.flag)) {
@@ -725,6 +767,30 @@ async function withLakeAdminToken(ctx, fn) {
   }
 }
 
+/**
+ * `--only-lake-read`: the lake's standing read token and nothing else. R2_LAKE_SQL_TOKEN is what a
+ * reader queries R2 SQL with (`pnpm lake:smoke`, the K-74 seal census's queries); the catalog token
+ * writes, so it is not in this set. Every line before the token is a read.
+ */
+const LAKE_READ_TOKENS = LAKE_TOKENS.filter((t) => t.key === 'R2_LAKE_SQL_TOKEN');
+
+async function lakeReadOnly(ctx) {
+  section(`Lake read token (--only-lake-read) → ${FILE_REL}`);
+  if (!existsSync(FILE)) fail(`${FILE_REL} does not exist: this mode writes into an env file and creates none`);
+  const buckets = [...new Set(lakesBound().map((l) => l.lake.bucket))];
+  if (buckets.length !== 1) fail(`the lakes span ${buckets.length} buckets (${buckets.join(', ')}); LAKE_TOKENS is scoped to one`);
+  for (const spec of LAKE_READ_TOKENS) {
+    note(`${spec.name} → ${spec.key}: ${spec.bucket.join(', ')} — on bucket ${buckets[0]} (jurisdiction default) alone`);
+    await ensureToken(ctx, { ...spec, bucketName: buckets[0] }, { existing: 'report' });
+  }
+  note('nothing else is created, changed or pushed: no deploy token, no other key, no worker secret');
+  console.log(
+    summary.changed.length
+      ? `\n${DRY ? 'would change' : 'changed'} ${summary.changed.length} thing(s) — the → lines above.`
+      : '\nnothing to change.',
+  );
+}
+
 async function checkFeatures(ctx, res) {
   section('Cloudflare features this env needs');
   const needs = new Set(['workers-paid', ...res.needs]);
@@ -804,7 +870,7 @@ async function checkFeatures(ctx, res) {
 }
 
 async function main() {
-  console.log(`env provision · env=${ENV}${DRY ? ' · DRY RUN (no changes)' : ''}`);
+  console.log(`env provision · env=${ENV}${ONLY ? ' · only the lake read token' : ''}${DRY ? ' · DRY RUN (no changes)' : ''}`);
   const bootstrap = bootstrapToken();
 
   const prodValues = existsSync(join(ROOT, 'secrets/platform.prod.env'))
@@ -822,6 +888,8 @@ async function main() {
   const groups = (await cf(bootstrap, 'GET', `${base}/permission_groups`)).result ?? [];
   const tokens = await cfAll(bootstrap, base);
   const ctx = { bootstrap, base, account, groups, tokens };
+  // Before the features check, which mints and deletes a probe token of its own.
+  if (ONLY === 'lake-read') return lakeReadOnly(ctx);
   // The check mints (and deletes) a short-lived read-only token, so a dry run, which changes
   // nothing, leaves it out unless asked for by name.
   if (has('check-features')) return checkFeatures(ctx, res);

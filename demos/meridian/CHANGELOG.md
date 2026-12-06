@@ -1,5 +1,21 @@
 # @substrat-run/demo-hr
 
+## 0.8.23
+
+### Patch Changes
+
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+  - @substrat-run/vertical-host@0.244.0
+  - @substrat-run/adapter-sqlite@0.244.0
+  - @substrat-run/kernel@0.244.0
+
 ## 0.8.22
 
 ### Patch Changes

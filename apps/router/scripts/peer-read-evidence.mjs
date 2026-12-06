@@ -6,8 +6,12 @@
  * are collected read-only by whoever holds the account, and piped in.
  *
  *   # a live window, until Ctrl-C (a tail session reads; it changes no setting)
- *   wrangler tail substrat-router --format json --search peer-read-model > peer.ndjson
+ *   wrangler tail substrat-router --format json > peer.ndjson
  *   node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson
+ *
+ * The tail is unfiltered on purpose: the lines are logged inside the router's PeerCalls RPC events,
+ * which `wrangler tail --search` does not match, so `--search peer-read-model` captures nothing.
+ * Everything else in the tail is skipped here.
  *
  * It also reads a Workers Logs query's JSON export, or the lines themselves (a JSON array, or one
  * JSON value per line). `--json` prints the evidence as JSON instead of the report. What each field
@@ -18,7 +22,7 @@
  * so an `on` window with no line says so (`no-reads`) rather than being judged for parity. Otherwise
  * it is judged for parity. Under `off` there are no lines at all, and neither judge passes on none.
  *
- *   wrangler tail substrat-router --format json --search peer-read-model > peer.ndjson
+ *   wrangler tail substrat-router --format json > peer.ndjson
  *   node apps/router/scripts/peer-read-evidence.mjs --on < peer.ndjson
  *
  * Exit 0: parity, or `on` established. Exit 1: not established (the report says why). Exit 2: usage,

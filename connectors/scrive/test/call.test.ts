@@ -98,7 +98,67 @@ describe('scrive over the call contract', () => {
           landing,
         },
       );
-    expect(await call('inst-1', ulid())).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(`was sent from scope ${sentFrom}`), uses: [] } });
-    expect(await call('inst-2', sentFrom)).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(/no scrive dispatch recorded for instance inst-2/), uses: [] } });
+    expect(await call('inst-1', ulid())).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(`was sent from scope ${sentFrom}`), uses: [], origin: 'unknown' } });
+    expect(await call('inst-2', sentFrom)).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(/no scrive dispatch recorded for instance inst-2/), uses: [], origin: 'unknown' } });
+    // Asked to rethrow, a reconcile throws instead: the return path's sweep and callback read the throw.
+    await expect(
+      runScriveCall(
+        { role: 'reconcile', provider: 'scrive', connection: dispatch.connection, scopeId: sentFrom, record: 'inst-2', state: [], config: { baseUrl: BASE } },
+        { fetch: async () => { throw new Error('no provider call is expected'); }, state: ledger, landing, rethrow: true },
+      ),
+    ).rejects.toThrow(/no scrive dispatch recorded for instance inst-2/);
+  });
+
+  // #3377: the drain decides a dispatch's terminality from the status and who refused (#841) from the
+  // origin and code, so a failed dispatch answers them, and is never thrown, whatever `rethrow` says.
+  describe('a failed dispatch, answered with its status and who refused', () => {
+    const ledger = () => {
+      const rows = new Map<string, unknown>();
+      return {
+        get: async (key: string) => rows.get(key),
+        put: async (key: string, value: unknown) => void rows.set(key, value),
+        list: async (prefix = '') => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+      };
+    };
+    const requested = {
+      ...dispatch,
+      event: {
+        ...dispatch.event,
+        type: 'protocol.signatures-requested',
+        payload: {
+          instanceId: 'inst-1',
+          templateKey: 'anstallningsavtal',
+          templateVersion: 1,
+          contentHash: 'ab'.repeat(32),
+          method: 'scrive',
+          parties: [{ requestId: 'req-1', label: 'Anställd', kind: 'external', ref: null, signatureKind: 'primary', contact: { keyId: 'k1', ciphertext: 'sealed' } }],
+        },
+      },
+      config: { baseUrl: BASE },
+    };
+    const run = (fetch: ScriveMock['fetch'], unseal: () => Promise<string>) =>
+      runScriveCall(requested, { fetch, state: ledger(), delivery: { unseal, openAttachmentStream: async () => null }, rethrow: true });
+    const address = async () => JSON.stringify({ email: 'anstalld@example.se' });
+
+    it.each([
+      ['a request Scrive refuses (409) as the provider\'s, final', 409, false],
+      ['a credential Scrive refuses (401) as the provider\'s, final and a refusal', 401, true],
+      ['an outage (503) as the provider\'s, retried', 503, false],
+    ])('answers %s', async (_, failWith, refused) => {
+      const answer = await run(new ScriveMock({ failWith }).fetch, address);
+      expect(answer).toMatchObject({ status: 200, body: { ok: false, refused, status: failWith, origin: 'provider' } });
+      expect(answer.body).not.toHaveProperty('code');
+    });
+
+    it("answers a delivery door the vertical refused (#841) as the platform's, its permission key in the message, before Scrive is asked", async () => {
+      const mock = new ScriveMock();
+      const refusal = Object.assign(new Error('permission denied: protocol:read'), { name: 'ControlPlaneError', status: 403 });
+      const answer = await run(mock.fetch, async () => {
+        throw refusal;
+      });
+      expect(answer).toMatchObject({ status: 200, body: { ok: false, refused: false, status: 403, origin: 'platform', error: 'permission denied: protocol:read' } });
+      expect(answer.body).not.toHaveProperty('code');
+      expect(mock.documents.size).toBe(0);
+    });
   });
 });

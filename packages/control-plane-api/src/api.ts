@@ -1,4 +1,4 @@
-import { addDecimal, connectorsOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -8029,7 +8029,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     try {
-      return c.json(await vertical.ownerSeat(tenantId, scopeId));
+      const seat = await vertical.ownerSeat(tenantId, scopeId);
+      // An app that takes its people from another (K-63) has no seat of its own to claim: its
+      // directory may still read `unclaimed`, and its door refuses a claim link. Say where its
+      // people come from, read off the RUNNING version's declaration, so the dashboard does not
+      // offer a link that can only be refused.
+      const { versionId } = await runningVersionOf(c.var.admin, c.get('actor'), scope);
+      const master = scope.vertical && versionId
+        ? peopleOfManifestJson(await c.var.admin.versionManifest(c.get('actor'), scope.vertical, versionId))?.master
+        : undefined;
+      return c.json(master ? { ...seat, peopleFrom: master } : seat);
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
