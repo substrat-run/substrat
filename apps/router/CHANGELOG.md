@@ -1,5 +1,26 @@
 # @substrat-run/router
 
+## 0.9.15
+
+### Patch Changes
+
+- e4c37aa: A POST the app answers without reading its body no longer leaves an uncaught "Can't read from request stream after response has been sent" on the router's trace: the router pumps the body to the app itself and lets an unread one go once the response is sent.
+- Updated dependencies [f7f9233]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [ff595ca]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/adapter-cloudflare@0.245.0
+  - @substrat-run/contracts@0.238.0
+
 ## 0.9.14
 
 ### Patch Changes
