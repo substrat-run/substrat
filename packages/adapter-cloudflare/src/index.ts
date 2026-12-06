@@ -76,9 +76,15 @@ export {
   type BrokerScopeRead,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
-// #3466: the signed identity a supervisor checks before it takes a relayed message, off by default.
+// #3466: the signed identity a supervisor checks before it takes a relayed message or a peer call,
+// each off by default.
 export {
+  admitSignedPeer,
   admitSignedRelay,
+  SIGNED_PEER_PATH,
+  type PeerCallAsked,
+  type SignedPeerCall,
+  type SupervisorPeerVerdict,
   supervisorRouterKeys,
   SupervisorIdentityFault,
   type SupervisorRelayRefusal,
@@ -86,6 +92,9 @@ export {
   type SupervisorServes,
 } from './supervisor-identity.js';
 export { ControlPlaneDO } from './control-plane-do.js';
+// #3466: the directory behind its written RPC surface. Opt-in: a script serves it under the name
+// `ControlPlaneDO` only if it chooses to.
+export { ListedControlPlaneDO } from './control-plane-object.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
@@ -131,6 +140,7 @@ export {
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
+  scopeCopySelectorSeen,
   tenantDueWorkName,
   type ScopeCopyOwnerEnv,
   type TenantDueCheck,
@@ -146,6 +156,8 @@ export {
   TENANT_DUE_INDEX_NAME,
   TENANT_DUE_INDEX_OVERDUE_MS,
   TENANT_DUE_INDEX_PAGE,
+  type ConnectionDueOverdue,
+  type ConnectionDueOverduePage,
   type TenantDueIndexDo,
   type TenantDueLag,
   type TenantDueNote,

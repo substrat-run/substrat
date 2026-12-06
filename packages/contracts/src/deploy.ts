@@ -1331,6 +1331,64 @@ export function outboundOfManifestJson(manifestJson: string | null | undefined):
 }
 
 /**
+ * The plain-text platform binding that hands a script the outbound hosts of the version it runs
+ * (#3476 M2): exact to the uploaded code, where the fence's list follows the registry's serving
+ * pointer. The uploader writes it in the same upload as `SUBSTRAT_VERSION_ID`, from that version's
+ * validated manifest, and only when its control plane opts in (`servedOutboundBinding`). It is
+ * `plain_text` and never kept across uploads, so an in-place serve (promote, backout, rollback)
+ * replaces it with the served version's, or drops it; an upload from before it existed has none.
+ * The name is in the platform's reserved namespace, so no vertical can declare it.
+ * Nothing reads it yet: the egress gate is bound nowhere.
+ */
+export const SERVED_OUTBOUND_BINDING = `${PLATFORM_BINDING_PREFIX}OUTBOUND_HOSTS`;
+
+/**
+ * The text of {@link SERVED_OUTBOUND_BINDING} for one version, or undefined when it gets none. It
+ * takes the version's VALIDATED manifest (`deployManifest` at push, `storedDeployManifest` at an
+ * in-place serve), never the lossy {@link outboundOfManifestJson}, which folds a malformed field or
+ * a missing manifest into null and drops non-string entries. Four answers:
+ *
+ * - a declared list, `[]` included ("declared no hosts"), is written as that JSON list;
+ * - a manifest without the declaration (pushed before it, #303) is written `null`;
+ * - a field that is present and not a valid list gets no binding, never a partial list;
+ * - no manifest (unavailable) gets no binding.
+ *
+ * A reader takes no binding as absent, which a gate refuses on.
+ */
+export function servedOutboundText(manifest: { readonly outbound?: unknown } | null | undefined): string | undefined {
+  if (manifest === null || manifest === undefined) return undefined;
+  if (manifest.outbound === undefined) return 'null';
+  const parsed = z.array(outboundHost).max(32).safeParse(manifest.outbound);
+  return parsed.success ? JSON.stringify(parsed.data) : undefined;
+}
+
+/** What a script's {@link SERVED_OUTBOUND_BINDING} says, in four answers. */
+export type ServedOutbound =
+  /** The version's declared hosts; an empty list declares none, and every host is refused. */
+  | { kind: 'hosts'; hosts: string[] }
+  /** The version predates the declaration: no declared-host rule, every other rule still holds. */
+  | { kind: 'legacy' }
+  /** No binding: an upload from before it existed, or a control plane that does not write it. */
+  | { kind: 'absent' }
+  /** A binding that is not what the uploader writes. */
+  | { kind: 'invalid' };
+
+/** Read a script's {@link SERVED_OUTBOUND_BINDING} (its env value, as given). Judges nothing. */
+export function servedOutboundOfBinding(raw: unknown): ServedOutbound {
+  if (raw === undefined) return { kind: 'absent' };
+  if (typeof raw !== 'string') return { kind: 'invalid' };
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (value === null) return { kind: 'legacy' };
+  const parsed = z.array(outboundHost).max(32).safeParse(value);
+  return parsed.success ? { kind: 'hosts', hosts: parsed.data } : { kind: 'invalid' };
+}
+
+/**
  * What a STORED manifest says about cross-vertical imports (#1705), in three answers:
  *
  * - `none`: no manifest, no registry, or a registry with no `imports` key. A version pushed

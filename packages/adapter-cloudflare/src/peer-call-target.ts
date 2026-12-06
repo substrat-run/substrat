@@ -47,7 +47,12 @@ export interface PeerCallTargetRow {
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
-  target: PeerCandidateRow | null;
+  target: PeerCandidateRow | null;  /**
+   * #3707: set by `ControlPlaneDO.peerCallTarget` alone, and only when the router asked (`explain`,
+   * which `PEER_READ_MODEL=on` alone sends) and the call is residency-pinned (K-36), so that router can
+   * say why the answer is the directory's. `readPeerCallTarget` never sets it: the read model's rows stay as they were.
+   */
+  pinned?: true;
 }
 
 /**

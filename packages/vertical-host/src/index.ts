@@ -234,6 +234,7 @@ import {
   type SubjectReadPage,
   type SubjectReadRequest,
   BROKER_RELAY_PATH,
+  SUPERVISOR_SIGNED_PEER_VAR,
   SUPERVISOR_SIGNED_RELAY_VAR,
   signedRelayProofOf,
   supervisorSignedRelayOn,
@@ -754,6 +755,11 @@ export interface VerticalScopeHost {
     operation: string,
     input?: unknown,
     options?: InvokeOptions,
+    /**
+     * #3466: the router's envelope of the call, handed on unread while
+     * `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on, for a supervised scope's supervisor to verify.
+     */
+    signedPeer?: SignedRelayProof,
   ): Promise<unknown>;
   /**
    * A person's stub (#3161): what a peer call made FOR a person runs through, once
@@ -2963,7 +2969,24 @@ export function mountPlatformSurface<Env extends object>(
   }
 
   app.post('/internal/vertical-invoke', async (c) => {
-    const body = verticalInvokeBody.parse(await c.req.json());
+    // #3466 (broker RFC §6.2): with the switch on, the door also hands the router's two wire headers
+    // and the exact body on, for a supervised scope's supervisor to verify itself before the call
+    // reaches its facet. The door refuses nothing on it: a scope served as an object ignores it, and
+    // a supervisor refuses a call that carries none. Off, the body is read exactly as before.
+    let signedPeer: SignedRelayProof | undefined;
+    let raw: unknown;
+    if (supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PEER_VAR])) {
+      const text = await c.req.text();
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        raw = undefined;
+      }
+      signedPeer = signedRelayProofOf(c.req.raw.headers, text) ?? undefined;
+    } else {
+      raw = await c.req.json();
+    }
+    const body = verticalInvokeBody.parse(raw);
     const host = deps.hostFor(c.env);
     const node = { tenantId: body.tenantId, scopeId: body.scopeId };
     // K-66: a version 2 envelope the platform entry verified signs who called and for whom. The body
@@ -3003,7 +3026,7 @@ export function mountPlatformSurface<Env extends object>(
       };
       let result: unknown;
       if (onBehalf === undefined) {
-        result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options);
+        result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
         const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token);

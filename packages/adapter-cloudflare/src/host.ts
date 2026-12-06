@@ -469,6 +469,11 @@ import {
   isSecretBoxConfigured,
   unconfiguredSecretBox,
   createSubjectKeys,
+  guardSecretBox,
+  secretBoxCanaryPreflight,
+  secretBoxCanaryReceipt,
+  type SecretBoxCanaryMode,
+  type SecretBoxCanaryPreflightReport,
   generateSealingKeyPair,
   openSealed,
   ImpersonationRefused,
@@ -840,7 +845,7 @@ const toConnection = (r: ConnectionDoRow): Connection =>
     ownerScopeId: r.owner_scope_id,
   });
 
-interface ControlPlaneStub {
+export interface ControlPlaneStub {
   /** #113: one of `REPLIED_METHODS`, its refusal answered as data (`ControlPlaneDO.reply`). */
   reply<M extends RepliedMethod>(
     method: M,
@@ -1542,6 +1547,10 @@ interface ControlPlaneStub {
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
+  /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */
+  readSecretBoxCanary(): Promise<{ keyId: string; ciphertext: string } | undefined>;
+  insertSecretBoxCanary(row: { keyId: string; ciphertext: string; createdAt: string }): Promise<void>;
+  oldestWrappedSecret(): Promise<{ keyId: string; ciphertext: string } | undefined>;
   readSubjectKey(
     scopeId: string,
     subjectId: string,
@@ -1838,6 +1847,11 @@ interface ScopeStubRpc {
     verifiedEmail?: string | null,
     /** #3161: a person acting through another app — the ceiling on every check the call makes. */
     delegation?: ScopeDelegation,
+    /**
+     * #3466: the peer door's proof of a router-signed peer call, only while the supervisor's signed
+     * peer switch is on. A supervised scope's supervisor verifies it and never hands it on.
+     */
+    signedPeer?: unknown,
   ): Promise<{
     result: unknown;
     /** #458: platform intents this invoke enqueued — the coordinator's drain-hint feed. */
@@ -2796,15 +2810,17 @@ export interface LifecycleDeliveryReport {
   /** Deliveries that did not land: each is an ops-failure row, and the heal sweep asks again. */
   failed: number;
   /**
-   * K-69 (#3540): scopes owed a retry, or their first delivery after a restore, that were handed to
-   * the {@link LifecycleRetryOwner} instead of delivered here. Absent without an owner.
+   * K-69 (#3540): scopes owed a retry, their first delivery after a restore, a hold's delivery to the
+   * deployment that serves them now, a tenant-record ask (#2016) or a live delivery that never ran, handed to the
+   * {@link LifecycleRetryOwner} instead of delivered here. Absent without an owner.
    */
   handedOver?: number;
 }
 
 /**
- * K-69 (#3540): one scope whose failed lifecycle delivery is owed a retry, or that is owed its first
- * delivery after a directory restore, and when it is due (epoch ms).
+ * K-69 (#3540): one scope owed a delivery its {@link LifecycleRetryOwner} makes (a failed delivery's
+ * retry, its first delivery after a directory restore, a hold's delivery to the deployment that serves
+ * it now, its #2016 tenant-record ask, or a live delivery that never ran), and when it is due (epoch ms).
  */
 export interface LifecycleRetryItem {
   tenantId: TenantId;
@@ -2829,7 +2845,21 @@ export interface LifecycleRetryItem {
  * be missing only from a store that took none: one that serves the scope since it acknowledged. The
  * sweep delivers none of those holds: one acknowledged at the deployment that still serves the scope
  * is owed nothing, and one acknowledged elsewhere (or before the receipt named a deployment) is handed
- * over. A hold the deployment has not acknowledged, and the #2016 tenant-record asks, stay the sweep's.
+ * over. A hold the deployment has not acknowledged stays the sweep's, so a hold that did not land is
+ * never delayed.
+ *
+ * So is the #2016 tenant-record ask (`owedTenantAsk`). The sweep's rotation still finds the scopes
+ * owed one, and hands each over, noted as asked, so the rotation moves on; it lists one again only
+ * once its last ask is a re-look old ({@link LIFECYCLE_TENANT_ASK_RELOOK_MS}), which recovers a
+ * handoff that was lost. A delivery that lands without the record is the event: it makes the next
+ * ask due on the owner a re-look on. The owner asks with a delivery, and asks again a re-look on while
+ * the deployment cannot record; one that fails is a retry on the directory's back-off (#3119).
+ *
+ * So is a live scope's delivery that never ran (`owedLiveDelivery`): a lift or a revision of a scope
+ * the directory serves, whose receipt is another lifecycle and which no failure has been counted for.
+ * Nothing the scope sees marks it, so the sweep is what finds it, and it hands it over, due now. It
+ * stays owed until it lands, so a handoff that is lost is found again by the next sweep. It is never
+ * a hold: a hold not acknowledged yet is the sweep's own.
  */
 export interface LifecycleRetryOwner {
   /** Make each item due on its tenant's owner. A throw is logged, and the next sweep hands the scope over again. */
@@ -2842,6 +2872,23 @@ export interface LifecycleRetryOwner {
  * looks again a minute on, then on the directory's back-off.
  */
 export const LIFECYCLE_RETRY_FIRST_LOOK_MS = 60_000;
+
+/**
+ * K-69 (#3540), #2016: with a {@link LifecycleRetryOwner}, how long after a tenant-record ask the
+ * next one is due while the deployment answers without the record. The sweep's rotation reaches each
+ * such scope once a pass while fewer than {@link TENANT_UNRECORDED_PER_PASS} are owed one, so this is
+ * the pass's period: the cadence the sweep asks at. An ask that fails waits on the directory's
+ * back-off (#3119) instead, as any failed delivery does.
+ */
+export const LIFECYCLE_TENANT_ASK_RELOOK_MS = 15 * 60_000;
+
+/**
+ * #2016: whether the scope's deployment has not answered that it holds a record of the scope's
+ * tenant: no receipt, or one without the record. The sweep's tenant-record walk reads the same.
+ */
+function owedTenantAsk(t: LifecycleTargetRow): boolean {
+  return t.tenant_recorded !== 1;
+}
 
 /**
  * K-69 (#3540): whether a scope is owed its first lifecycle delivery after a directory restore. The
@@ -2887,6 +2934,26 @@ function acknowledgedHold(t: LifecycleTargetRow): boolean {
  */
 function owedHoldRedelivery(t: LifecycleTargetRow): boolean {
   return t.retry_at === null && acknowledgedHold(t) && t.receipt_deployment !== t.deployment;
+}
+
+/**
+ * K-69 (#3540): whether a scope live in the directory (scope and tenant both active) is owed a
+ * delivery its deployment never acknowledged: its receipt is another lifecycle (a lift or a revision
+ * whose delivery never ran, say a worker that stopped between the transition and its delivery), no
+ * failure has been counted since (that is a retry), and it is not its first delivery after a restore
+ * (`owedFirstDelivery`). No receipt at all owes nothing here: before a restore, a deployment holding
+ * no lifecycle runs live. A scope held in the directory is never this: a hold not acknowledged yet
+ * stays the sweep's own.
+ */
+function owedLiveDelivery(t: LifecycleTargetRow): boolean {
+  return (
+    t.retry_at === null &&
+    t.scope_status === 'active' &&
+    t.tenant_status === 'active' &&
+    t.delivered !== null &&
+    t.delivered !== targetReceipt(t) &&
+    !owedFirstDelivery(t)
+  );
 }
 
 /**
@@ -3094,6 +3161,13 @@ export interface CloudflareScopeHostOptions {
    */
   secretBox?: SecretBox;
   /**
+   * #3464: whether every seal first proves `secretBox` holds the directory's key, against a canary
+   * the ControlPlaneDO keeps (`guardSecretBox`), and how a directory with none is seeded. Omitted or
+   * `off`: no canary, as before. Ignored without a `secretBox` (which refuses every seal already) and
+   * on a host with no control plane, which has no directory to keep one in.
+   */
+  secretBoxCanary?: SecretBoxCanaryMode;
+  /**
    * Egress for connectors. Defaults to the runtime's `fetch`. Injectable so a
    * provider can be stood up in memory for tests and dev.
    */
@@ -3128,6 +3202,22 @@ export interface CloudflareScopeHostOptions {
    * it for existing scopes wants a one-time `reconcileTenantProjection` back-fill.
    */
   scopeLocalPermissions?: boolean;
+  /**
+   * The verticals whose scopes this host's `scope` namespace serves (#1343, phase 2 of
+   * `docs/briefs/dashboard-control-plane-retirement.md`). A projection (`fanOut`, and the one
+   * `provisionScope` and `unarchiveScope` push) writes through `this.scopeStub`, so a scope of
+   * any other vertical would be addressed in THIS namespace under its id: a Durable Object
+   * nothing serves, created by a membership change. With the list set, a scope whose directory
+   * row names another vertical (or none) is skipped: the vertical is always the one the
+   * directory records, never one a caller or the scope supplies. Skipping is safe only for a
+   * scope never projected, which keeps reading its permissions from the directory. A scope
+   * already on its local projection (`permission_source = 'local'`) has no path back to the
+   * directory, so skipping it would withhold every later revocation from it. Before a host
+   * sets this, every scope it would exclude that is already projected needs its projection kept
+   * current by whichever host serves it, or an explicit reconciliation. Unset: every scope the
+   * directory lists, as before.
+   */
+  projectsVerticals?: readonly string[];
   /**
    * The live R2 client for per-tenant blob stores (#473) — `createR2BlobStores` with the
    * platform's Cloudflare credential. Same split as `tenantStores`: the ControlPlaneDO
@@ -3716,6 +3806,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
+  /** `projectsVerticals`, or undefined for every scope. */
+  private readonly projectsVerticals: ReadonlySet<string> | undefined;
 
   // Registration-mechanics bookkeeping (validation only — the DO executes).
   // Code-time, derived from the bundled modules, NOT durable directory state.
@@ -3754,6 +3846,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly predicateNames = new Map<string, string>(); // name → module
   /** Executor id → {eventType, handler} (K-22 §4.2). Coordinator-side, not in the DO. */
   private readonly secretBox: SecretBox;
+  /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
+  private readonly secretBoxCanaryMode: SecretBoxCanaryMode;
   private readonly fetchImpl: FetchLike;
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
@@ -3849,6 +3943,7 @@ export class CloudflareScopeHost implements ScopeHost {
       noteDeclaredKeys(this.declaredKeys, m.manifest);
     }
     this.secretBox = options.secretBox ?? unconfiguredSecretBox;
+    this.secretBoxCanaryMode = options.secretBoxCanary ?? 'off';
     this.tenantStores = options.tenantStores;
     this.blobStores = options.blobStores;
     this.attachmentBuckets = options.attachmentBuckets ?? ambientAttachmentBucket;
@@ -3868,6 +3963,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.holdSettleMs = switchHoldSettleMs(this.holdSnapshotMs);
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.scopeLocalPermissions = options.scopeLocalPermissions ?? false;
+    this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
@@ -3878,6 +3974,10 @@ export class CloudflareScopeHost implements ScopeHost {
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
       : nullControlPlane();
+    // #3464: guarded after `cp`, which keeps the canary; its records are read at seal time only.
+    if (options.secretBox && options.controlPlane) {
+      this.secretBox = guardSecretBox(options.secretBox, this.secretBoxCanaryRecords(), this.secretBoxCanaryMode);
+    }
     this.connectorDelegation = options.connectorDelegation;
     this.eventDrainDelegation = options.eventDrainDelegation;
     this.systemSwitchDelegation = options.systemSwitchDelegation;
@@ -7613,13 +7713,24 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     options?: ScopeStubOptions,
   ): Promise<ScopeStub> {
+    return this.verticalStub(caller, tenantId, scopeId, options);
+  }
+
+  /** `getVerticalScope`'s body, which the peer door's signed call also takes (`signedPeer`, #3466). */
+  private async verticalStub(
+    caller: VerticalCaller,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options?: ScopeStubOptions,
+    signedPeer?: SignedRelayProof,
+  ): Promise<ScopeStub> {
     // #2252: the caller as this vertical's `peers` names it, before the door's pin or the DO
     // reads it — so both key on the declared name, exactly as the seats and the switch do.
     const parsed = peerCallerAt(collectPeers(this.peerSources), verticalCaller.parse(caller));
     await this.peerScopeGate(tenantId, scopeId, 'getVerticalScope');
     // #2029: gated against the rewind hold and pinned, as the system door is.
     const door = await this.openDoor('peer', parsed.vertical, scopeId);
-    return this.buildStub(tenantId, scopeId, undefined, undefined, door, options, undefined, undefined, parsed);
+    return this.buildStub(tenantId, scopeId, undefined, undefined, door, options, undefined, undefined, parsed, null, undefined, signedPeer);
   }
 
   /**
@@ -8254,6 +8365,11 @@ export class CloudflareScopeHost implements ScopeHost {
     verifiedEmail: string | null = null,
     /** #3161: the same, for a person acting through another app. Already parsed by `getScope`. */
     delegation?: ScopeDelegation,
+    /**
+     * #3466: the peer door's proof of a router-signed peer call, handed on unread for a scope's
+     * supervisor to verify (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`). Only `verticalInvokeLocal` sets it.
+     */
+    signedPeer?: SignedRelayProof,
   ): ScopeStub {
     const stub = this.scopeStub(scopeId);
     const systemModuleId = door?.kind === 'system' ? (door.key as ModuleId) : undefined;
@@ -8363,6 +8479,7 @@ export class CloudflareScopeHost implements ScopeHost {
             systemDoorInstance,
             verifiedEmail,
             delegation,
+            signedPeer,
           );
         // #1834: through the door (a module's, or #2029 a peer's), pinned to the instance its gate
         // read. A missed pin comes back as an answer, which `through` re-gates on.
@@ -11594,6 +11711,16 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         return opened;
       },
+      // #3464: read-only; the guard's `open` is the box's own, so nothing here can seed the canary. A
+      // CP-less host has no directory to read, and its null control plane throws.
+      secretBoxCanaryPreflight: async (actor) => {
+        const report: SecretBoxCanaryPreflightReport = isSecretBoxConfigured(this.secretBox)
+          ? { mode: this.secretBoxCanaryMode, keyConfigured: true, ...(await secretBoxCanaryPreflight(this.secretBox, this.secretBoxCanaryRecords())) }
+          : { mode: this.secretBoxCanaryMode, keyConfigured: false };
+        const receipt = secretBoxCanaryReceipt(report);
+        await this.recordAccess(actor, 'secretBoxCanaryPreflight', {}, receipt.params, receipt.resultCount);
+        return report;
+      },
       listShreddedSubjects: async (actor, tenantId, scopeId, cursor) => {
         await this.assertScope(tenantId, scopeId);
         const rows = await this.cp.listShreddedSubjects(scopeId, tenantId, cursor ?? null);
@@ -12928,9 +13055,12 @@ export class CloudflareScopeHost implements ScopeHost {
    * handed over as it fails, and the heal sweep hands over, undelivered, the scopes it finds owed one,
    * the live scopes it finds owed their first delivery after a restore (`owedFirstDelivery`), and the
    * acknowledged holds whose deployment moved (`owedHoldRedelivery`). An acknowledged hold whose
-   * deployment did not move is not delivered at all. `retry` is the owner's own run: only a scope owed
-   * one of the three, delivered even when the receipt says nothing changed (a failure is owed whatever
-   * the receipt), and never handed over again.
+   * deployment did not move is not delivered at all. The #2016 tenant-record asks are the owner's too
+   * (`owedTenantAsk`): the sweep hands over the scopes its rotation lists and asks none, and a delivery
+   * that lands without the record hands its next ask over a re-look on. So is a live scope's delivery
+   * that never ran (`owedLiveDelivery`). `retry` is the owner's own run: only a scope owed one of the
+   * five, delivered even when the receipt says nothing changed (a failure
+   * is owed whatever the receipt), and never handed over again.
    */
   private async deliverLifecycles(
     actor: PlatformActorId,
@@ -12946,15 +13076,31 @@ export class CloudflareScopeHost implements ScopeHost {
     // record of the scope's tenant, a copy as much as a primary (no push reconciles a copy), until
     // each answers that it does. A bounded slice per pass, after the drift and the holds.
     const askTenant = new Set<string>();
+    // K-69 (#3540): with an owner the ask is its own. These are the drift's scopes also owed one: one
+    // the drift neither delivers nor hands over (an acknowledged hold) is handed over for its ask.
+    const askOwner = new Set<string>();
+    // K-69 (#3540): deliveries that landed without the tenant's record, each now an ask the owner repeats.
+    const askedNow: string[] = [];
     try {
       targets = await this.cp.lifecycleTargets(filter);
       if (filter.drift) {
-        const unrecorded = await this.cp.lifecycleTargets({ unrecorded: true, limit: TENANT_UNRECORDED_PER_PASS });
-        // Noted before asking, so an ask that fails (or a deployment that never answers) rotates
-        // behind the scopes not asked yet, and the next pass reaches them.
+        // With an owner, only the scopes whose last ask is a re-look old: a newer one is the owner's to repeat.
+        const unrecorded = await this.cp.lifecycleTargets({
+          unrecorded: true,
+          limit: TENANT_UNRECORDED_PER_PASS,
+          ...(owner ? { askedBefore: new Date(Date.now() - LIFECYCLE_TENANT_ASK_RELOOK_MS).toISOString() } : {}),
+        });
+        // Noted before asking (or handing the ask over), so an ask that fails (or a deployment that
+        // never answers, or a handoff that is lost) rotates behind the scopes not asked yet, and the
+        // next pass reaches them.
         if (unrecorded.length > 0) await this.cp.recordTenantAsks(unrecorded.map((u) => u.scope_id), new Date().toISOString());
         const seen = new Set(targets.map((t) => t.scope_id));
         for (const u of unrecorded) {
+          if (owner) {
+            if (seen.has(u.scope_id)) askOwner.add(u.scope_id);
+            else handOver.push({ tenantId: u.tenant_id as TenantId, scopeId: u.scope_id as ScopeId, dueAt: Date.now() });
+            continue;
+          }
           askTenant.add(u.scope_id);
           if (!seen.has(u.scope_id)) targets.push(u);
         }
@@ -12966,7 +13112,7 @@ export class CloudflareScopeHost implements ScopeHost {
     for (const first of targets) {
       const tenantId = first.tenant_id as TenantId;
       const scopeId = first.scope_id as ScopeId;
-      if (filter.retry && first.retry_at === null && !owedFirstDelivery(first) && !owedHoldRedelivery(first)) continue;
+      if (filter.retry && first.retry_at === null && !owedFirstDelivery(first) && !owedHoldRedelivery(first) && !owedTenantAsk(first) && !owedLiveDelivery(first)) continue;
       // K-69 (#3540): the sweep's check. A scope owed a retry is its owner's, at once: the directory
       // only lists one whose back-off is over, or whose receipt or deployment moved since.
       if (filter.drift && owner && first.retry_at !== null) {
@@ -12991,7 +13137,13 @@ export class CloudflareScopeHost implements ScopeHost {
       // scope moved since; one acknowledged where it is still served is owed nothing. A hold not
       // acknowledged yet is delivered here, so the sweep never delays a hold that did not land.
       if (filter.drift && owner && !askTenant.has(scopeId) && acknowledgedHold(t)) {
-        if (owedHoldRedelivery(t)) handOver.push({ tenantId, scopeId, dueAt: Date.now() });
+        if (owedHoldRedelivery(t) || askOwner.has(scopeId)) handOver.push({ tenantId, scopeId, dueAt: Date.now() });
+        continue;
+      }
+      // K-69 (#3540): and so is a live scope's delivery that never ran (`owedLiveDelivery`): a lift or a
+      // revision, never a hold. It stays owed until it lands, so a handoff that is lost is found again.
+      if (filter.drift && owner && owedLiveDelivery(t)) {
+        handOver.push({ tenantId, scopeId, dueAt: Date.now() });
         continue;
       }
       // A live scope whose deployment already acknowledged exactly this has nothing to receive,
@@ -13074,6 +13226,12 @@ export class CloudflareScopeHost implements ScopeHost {
           t.deployment,
         );
         report.delivered += 1;
+        // K-69 (#3540), #2016: an answer without the tenant's record is the event that makes the next
+        // ask due on the owner, a re-look on. The owner's own run answers when its next ask is instead.
+        if (owner && answer.tenantRecorded !== true) {
+          askedNow.push(scopeId);
+          handOver.push({ tenantId, scopeId, dueAt: Date.now() + LIFECYCLE_TENANT_ASK_RELOOK_MS });
+        }
       } catch (err) {
         report.failed += 1;
         const text = err instanceof Error ? err.message : String(err);
@@ -13109,6 +13267,12 @@ export class CloudflareScopeHost implements ScopeHost {
         }
       }
     }
+    if (askedNow.length > 0) {
+      // Noted as asked, as the sweep notes its own, so its rotation does not hand the ask over again within a re-look.
+      await this.cp
+        .recordTenantAsks(askedNow, new Date().toISOString())
+        .catch((err: unknown) => console.error('substrat: could not note tenant-record asks (#2016)', err));
+    }
     if (owner && handOver.length > 0) {
       try {
         await owner.handOver(handOver);
@@ -13137,9 +13301,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * acknowledged state differs from the directory, and again to every scope held now — which is
    * what puts a hold back on a store a carry or a restore landed without it. Bounded per pass
    * (`limit`), drifted scopes first. Run from the shared control plane's cron. With a
-   * `lifecycleRetryOwner` (K-69, #3540), the retries, the first deliveries after a restore and the
-   * acknowledged holds whose deployment moved are handed to it, undelivered, and an acknowledged hold
-   * whose deployment did not move is delivered no more.
+   * `lifecycleRetryOwner` (K-69, #3540), the retries, the first deliveries after a restore, the
+   * acknowledged holds whose deployment moved, the #2016 tenant-record asks and the live deliveries
+   * that never ran are handed to it, undelivered, and an acknowledged hold whose deployment did not
+   * move is delivered no more. Only a hold not acknowledged yet is still delivered here.
    */
   async healLifecycles(actor: PlatformActorId, opts?: { limit?: number }): Promise<LifecycleDeliveryReport> {
     return this.deliverLifecycles(actor, { drift: true, limit: opts?.limit ?? 200 });
@@ -13147,18 +13312,27 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * K-69 (#3540): one retry of a scope's failed lifecycle delivery, its first delivery after a
-   * directory restore, or an acknowledged hold's delivery to the deployment that now serves it, for
-   * its `lifecycleRetryOwner`. Re-reads the directory and delivers only when the scope is still owed
-   * one of the three (a later transition that landed owes none), with the
+   * directory restore, an acknowledged hold's delivery to the deployment that now serves it, its
+   * #2016 tenant-record ask, or a live delivery that never ran, for its `lifecycleRetryOwner`. Re-reads
+   * the directory and delivers only when the scope is still owed one of the five (a later transition that landed owes none), with the
    * delivery's own epoch handling and failure count; a first delivery that fails is a retry from then.
-   * Answers when to look again (epoch ms), or null when nothing more is owed. Throws only when the
+   * Answers when to look again (epoch ms): the directory's back-off after a failure, a re-look on
+   * ({@link LIFECYCLE_TENANT_ASK_RELOOK_MS}) after a delivery that landed without the tenant's record,
+   * or null when nothing more is owed. Throws only when the
    * directory cannot be read, so the owner keeps the retry.
    */
   async retryLifecycle(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number | null> {
     const [owed] = await this.cp.lifecycleTargets({ tenantId, scopeId });
-    if (!owed || (owed.retry_at === null && !owedFirstDelivery(owed) && !owedHoldRedelivery(owed))) return null;
+    if (!owed || (owed.retry_at === null && !owedFirstDelivery(owed) && !owedHoldRedelivery(owed) && !owedTenantAsk(owed) && !owedLiveDelivery(owed))) return null;
+    // #2016: noted before asking, as the sweep notes its own, so the sweep's rotation leaves it to this owner.
+    if (owedTenantAsk(owed)) await this.cp.recordTenantAsks([scopeId], new Date().toISOString());
     const report = await this.deliverLifecycles(actor, { tenantId, scopeId, retry: true });
-    if (report.failed === 0) return null;
+    if (report.failed === 0) {
+      if (report.delivered === 0) return null;
+      // Landed. A deployment that answered without the tenant's record is asked again a re-look on.
+      const [after] = await this.cp.lifecycleTargets({ tenantId, scopeId });
+      return after && owedTenantAsk(after) ? Date.now() + LIFECYCLE_TENANT_ASK_RELOOK_MS : null;
+    }
     // A failure the directory did not count (a foreign epoch, a status this code cannot read) is
     // not a retry: the sweep finds that scope again itself, as it did before.
     const [after] = await this.cp.lifecycleTargets({ tenantId, scopeId });
@@ -13234,6 +13408,15 @@ export class CloudflareScopeHost implements ScopeHost {
    * Record a staff read (K-24). `params` is a bounded summary, capped so one query
    * cannot write an unbounded row.
    */
+  /** #3464: the directory's SecretBox canary, kept by the ControlPlaneDO. Read at seal time, never before. */
+  private secretBoxCanaryRecords() {
+    return {
+      read: () => this.cp.readSecretBoxCanary(),
+      insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => this.cp.insertSecretBoxCanary(row),
+      oldestWrapped: () => this.cp.oldestWrappedSecret(),
+    };
+  }
+
   private async recordAccess(
     actor: PlatformActorId,
     method: AccessLogMethod,
@@ -13933,6 +14116,14 @@ export class CloudflareScopeHost implements ScopeHost {
     }));
   }
 
+  /**
+   * Whether a scope of `vertical` is this host's to project into (`projectsVerticals`). Both
+   * callers pass the vertical from the directory's own row (`listScopes`, `getScopeRecord`).
+   */
+  private projectsInto(vertical: string | null): boolean {
+    return this.projectsVerticals === undefined || (vertical !== null && this.projectsVerticals.has(vertical));
+  }
+
   /** Project the tenant's current state into ONE scope + flip it to local. */
   private async projectScope(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
@@ -13942,6 +14133,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // good. Read first, so a pair the directory does not hold writes nothing.
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
+    if (!this.projectsInto(scope.vertical)) return;
     const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
     const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
     unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
@@ -13985,10 +14177,12 @@ export class CloudflareScopeHost implements ScopeHost {
     // at creation, and including it costs one idempotent write while excluding it
     // could race that pull. `suspended` is included because suspension is reversible
     // and a suspended scope must not come back with a stale projection.
-    const scopes = await this.cp.listScopes({
-      tenantId,
-      status: ['provisioning', 'active', 'suspended'],
-    });
+    const scopes = (
+      await this.cp.listScopes({
+        tenantId,
+        status: ['provisioning', 'active', 'suspended'],
+      })
+    ).filter((s) => this.projectsInto(s.vertical));
     // #687: connection keys are per (tenant, vertical), so they are resolved per scope
     // rather than once for the tenant — memoized, because a fan-out over twenty scopes
     // of one vertical must not mint or re-read twenty times.
@@ -14130,6 +14324,9 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
+    // #3962: the platform still supplies one owner role per app. When its role belongs to another
+    // type, carry on with the projections and omit that seat. Existing seats stay in place.
+    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(input.ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
     const parentScopeId = input.parentScopeId === undefined
@@ -14142,7 +14339,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // writes nothing, so a seat a reconcile would have re-asserted is left exactly as it is.
     const reserved = await this.refuseReservedRoleSet(input.roles, input.tenantId, input.scopeId);
     const ownerRole = input.roles.find((r) => r.key === input.ownerRoleKey);
-    const ownerRefusal = ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
+    const ownerRefusal = ownerRoleApplies && ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
     const services = await this.servicePrincipals?.(input.tenantId, input.scopeId);
@@ -14180,13 +14377,13 @@ export class CloudflareScopeHost implements ScopeHost {
       // no effective role grant — none whose role the vertical still defines — which is the
       // #332 lockout a reconcile exists to repair.
       [
-        {
+        ...(ownerRoleApplies ? [{
           subject: `principal:${input.owner}`,
           relation: `role:${input.ownerRoleKey}`,
           object: `scope:${input.scopeId}`,
           expires_at: null,
           lockout_reseat: true,
-        },
+        }] : []),
         ...this.declaredSeatsLocal(input.scopeId, connections.seat, scopeType),
       ],
       // #406: identity links, delivered by the platform with provisioning exactly as
@@ -14220,6 +14417,15 @@ export class CloudflareScopeHost implements ScopeHost {
     const shapes = input.entityGrants
       ? await this.topUpEntityGrantShapesLocal(input.tenantId, input.scopeId, input.entityGrants)
       : null;
+    if (!ownerRoleApplies) {
+      console.warn(JSON.stringify({
+        event: 'scope-provision-owner-role-skipped',
+        tenantId: input.tenantId,
+        scopeId: input.scopeId,
+        scopeType,
+        role: input.ownerRoleKey,
+      }));
+    }
     return {
       ...(input.scopeType !== undefined ? { scopeType } : {}),
       ...(typeof parentScopeId === 'string' ? { parentScopeId } : {}),
@@ -15074,7 +15280,11 @@ export class CloudflareScopeHost implements ScopeHost {
   // HERE is the half only this deployment can enforce: the peer's admission and its grants,
   // in the scope's own DO, on every call.
 
-  /** Invoke ONE operation in this deployment as a PEER vertical (#1706). */
+  /**
+   * Invoke ONE operation in this deployment as a PEER vertical (#1706). `signedPeer` (#3466): the
+   * router's envelope of the call, which the peer door hands on while `SUBSTRAT_SUPERVISOR_SIGNED_PEER`
+   * is on, for a supervised scope's supervisor to verify. A scope served as an object ignores it.
+   */
   async verticalInvokeLocal(
     caller: VerticalCaller,
     tenantId: TenantId,
@@ -15082,8 +15292,9 @@ export class CloudflareScopeHost implements ScopeHost {
     operation: string,
     input?: unknown,
     options?: InvokeOptions,
+    signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
-    return (await this.getVerticalScope(caller, tenantId, scopeId)).invoke(operation, input, options);
+    return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
   }
 
   /**

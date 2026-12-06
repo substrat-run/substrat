@@ -230,7 +230,10 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   answered. The call is the store-call line on the request. What the vertical records about the
   answer is a second operation of its own, invoked on `stub(c)`. The routed scope only: a child's
   store is reached through its parent, and a mint that answers anything but a proof for this binding
-  and operation is refused before the door.
+  and operation is refused before the door. `packages/adapter-cloudflare/store-entry` holds the whole
+  path in workerd: a fixture's entry, rendered by the current `renderEntry` and run as the uploader
+  ships it, mints, spends and records a call on the platform's hop, and shows neither the proof nor
+  the mint's input.
 - **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
   and the module's signature is written against them, so a mismatch is a compile error at the
   entry's call. The module imports a type from the entry and the entry imports the module, which
@@ -434,7 +437,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Provision hooks of its own: a pending owner, places reported to the identity pool (#1670), owner of record, members, config | meridian, manyfold | yes: the door's hooks cover the seat, places, owner of record and config; members with `door` (#3524) |
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | manyfold, meridian, the template (until #3524) | yes |
-| The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
+| The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold, todo | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
 | Routes of the vertical's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json`, the shop's whole route table (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the vertical declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |

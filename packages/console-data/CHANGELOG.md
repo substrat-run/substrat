@@ -1,5 +1,45 @@
 # @substrat-run/console-data
 
+## 0.1.86
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.1.85
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.1.84
+
+### Patch Changes
+
+- Updated dependencies [311de1a]
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/model-view@0.9.0
+  - @substrat-run/contracts@0.235.0
+
+## 0.1.83
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [6330a09]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+
 ## 0.1.82
 
 ### Patch Changes

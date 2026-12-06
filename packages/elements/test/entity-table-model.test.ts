@@ -58,6 +58,33 @@ describe('EntityTableModel', () => {
     expect(follow).toHaveBeenCalledTimes(2);
   });
 
+  it('a batch that reads after a failed one takes its problem away, and only its own', async () => {
+    const follow = vi.fn(async (next: string) => (next === 'p2' ? page(['b'], 'p3') : page(['c'])));
+    follow.mockRejectedValueOnce(new Error('down'));
+    const model = modelOver({ read: async () => page(['a'], 'p2'), follow });
+    await model.load();
+    await model.more();
+    expect(model.state.problem).toEqual({ kind: 'failed', message: 'down' });
+    await model.more();
+    expect(model.state.problem).toBeNull();
+
+    const stale = { kind: 'stale' as const, message: 'changed' };
+    await model.load(stale);
+    await model.more();
+    expect(model.state.problem).toBe(stale);
+  });
+
+  it('more() resolves false for a batch a re-read replaced, and appends nothing', async () => {
+    let answer!: (p: Page<Row>) => void;
+    const model = modelOver({ read: async () => page(['a'], 'p2'), follow: () => new Promise<Page<Row>>((r) => (answer = r)) });
+    await model.load();
+    const pending = model.more();
+    await model.load();
+    answer(page(['b']));
+    expect(await pending).toBe(false);
+    expect(model.state.rows.map((r) => r.id)).toEqual(['a']);
+  });
+
   it('re-reads every appended batch through the links it hands out now, and keeps their selection', async () => {
     const read = vi.fn(async () => page(['a'], 'fresh')).mockResolvedValueOnce(page(['a'], 'p2'));
     const follow = vi.fn(async (next: string) => (next === 'p3' ? page(['c']) : page(['b'], 'p3')));

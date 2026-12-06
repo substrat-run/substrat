@@ -9,6 +9,7 @@ import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireWalkAudit } from './deployment-wire-auth.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
+import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type {
   OnBehalfOf,
   ExportReadInput,
@@ -3580,15 +3581,17 @@ export interface HostAdmin {
   /**
    * Begin a rollout (or a rollback) of a stored release, as the driver's exclusive holder; refused
    * (`conflict`) otherwise. A rollback must name `storeDriverState`'s `rollbackTarget`. Audited
-   * under `rollOutStoreDriver` / `rollBackStoreDriver`.
+   * under `rollOutStoreDriver` / `rollBackStoreDriver`. `registrationDigest`, the digest of the
+   * driver's registration the control plane moving it holds, is written on the audit row beside the
+   * record and nowhere else: the first-rollout gate re-arms when it changes (approval RFC §5 step 5).
    */
   beginStoreDriverRollout(
     actor: PlatformActorId,
-    input: { driver: string; sha256: string; action: StoreDriverRolloutAction; holder: string },
+    input: { driver: string; sha256: string; action: StoreDriverRolloutAction; holder: string; registrationDigest?: string },
   ): Promise<StoreDriverRolloutRecord>;
   /**
    * End a rollout as its exclusive holder; a `good` end makes its release current. Audited as its
-   * begin. A `paused` end records `walked`, what its request walked, in the attempt's ledger, in
+   * begin, `registrationDigest` included. A `paused` end records `walked`, what its request walked, in the attempt's ledger, in
    * the same transaction (#2312); any other end drops the ledger, and `walked` with it is refused.
    */
   finishStoreDriverRollout(
@@ -3600,6 +3603,7 @@ export interface HostAdmin {
       state: Exclude<StoreDriverRolloutState, 'rolling'>;
       detail: string | null;
       walked?: readonly StoreDriverRolloutTarget[];
+      registrationDigest?: string;
     },
   ): Promise<StoreDriverRolloutRecord>;
   /** The platform's rebuild of every script of a driver (#2309), or undefined before its first. */
@@ -3636,12 +3640,13 @@ export interface HostAdmin {
   /**
    * Audit a staff-run pass of a driver's fleet rebuild (#2309) as `rebuildStoreDriver`: the driver,
    * how the pass ended and what it walked, and `deployFinished` when the person attested that no
-   * control-plane deploy was rolling out. The scheduled pass writes no admin row; its failures are
-   * ops-failure rows.
+   * control-plane deploy was rolling out, with `registrationDigest`, the digest of the driver's
+   * registration the attesting control plane held, which the first-rollout gate matches (approval
+   * RFC §5 step 5). The scheduled pass writes no admin row; its failures are ops-failure rows.
    */
   recordStoreDriverRebuildRun(
     actor: PlatformActorId,
-    entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true },
+    entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true; registrationDigest?: string },
   ): Promise<void>;
   /**
    * One scope's directory record. Cross-checks the (tenantId, scopeId) pair and
@@ -4383,6 +4388,13 @@ export interface HostAdmin {
     scopeId: ScopeId,
     cursor?: string,
   ): Promise<{ subjects: string[]; nextCursor: string | null }>;
+  /**
+   * #3464: whether this host's SecretBox holds the directory's key, read without writing: the
+   * canary's state, and per canary mode whether a seal would go ahead (`secretBoxCanaryPreflight`).
+   * Seeds nothing, in any mode. Leaves one K-24 access receipt (`secretBoxCanaryReceipt`): it opens
+   * sealed material for a person. A host with no key answers `keyConfigured: false` and reads nothing.
+   */
+  secretBoxCanaryPreflight(actor: PlatformActorId): Promise<SecretBoxCanaryPreflightReport>;
   /** Monotone directory fence against a carry from before subject erasure. */
   scopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
   /**

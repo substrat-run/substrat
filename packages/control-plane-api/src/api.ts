@@ -1,9 +1,9 @@
-import { addDecimal, connectorsOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { SourceBuildInterrupted } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -296,7 +296,7 @@ import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
-import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
@@ -344,6 +344,7 @@ import {
   verticalUploadBindings,
   migrationsDigestBindings,
   scopeWorkBindings,
+  servedOutboundBindings,
   deployManifest,
   storedDeployManifest,
   pushedOwnerGrantProblems,
@@ -772,6 +773,15 @@ export interface ControlPlaneApiOptions {
    */
   storeDrivers?: readonly StoreDriverRegistration[];
   /**
+   * #3476 M2: every upload this plane makes (a push's version script, a channel's serving script on
+   * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
+   * uploaded version's declared outbound hosts from its stored manifest, beside
+   * `SUBSTRAT_VERSION_ID`. Off unless `true`, and the hosted worker sets nothing: with it off, no
+   * upload carries the binding. Nothing reads it yet; it is what a future egress gate takes its
+   * hosts from, exact to the running code.
+   */
+  servedOutboundBinding?: boolean;
+  /**
    * RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment for the envelope's
    * verifier, and which deployments they give it to (`wireUploadFor`). Absent, or with the rollout
    * unset, no upload gives anything, and each still records that it gave nothing.
@@ -816,6 +826,8 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
+  acceptedSourceBytesMax?: number;
   /**
    * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
    * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
@@ -878,6 +890,14 @@ export interface ControlPlaneApiOptions {
     fingerprint?: () => Promise<string>;
     /** The rebuild's settle window (`STORE_REBUILD_SETTLE_MS` by default). */
     settleMs?: number;
+    /**
+     * The first-rollout attestation gate (D-65, approval RFC §5 step 5). `'enforce'`: a driver's
+     * first rollout is refused (409) until a person has attested, with `store-driver rebuild
+     * --deploy-finished` on a control plane holding the same registration, that the deploy
+     * registering the driver has finished. Absent ⇒ not judged (the default), and the first
+     * rollout waits on the runbook alone.
+     */
+    deployAttestation?: 'enforce';
   };
   /**
    * The actor a request's credential names when that credential is a person's staff session,
@@ -2475,6 +2495,7 @@ async function answeredMessage(res: Response): Promise<string> {
 export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ Variables: Vars }> {
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
+  const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
   const copyMaxBytes = options.copyMaxBytes ?? COPY_MAX_BYTES;
 
   /** The stores of the version the scope's deployment runs (`scopeStoresOf`, #2207). */
@@ -8008,7 +8029,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     try {
-      return c.json(await vertical.ownerSeat(tenantId, scopeId));
+      const seat = await vertical.ownerSeat(tenantId, scopeId);
+      // An app that takes its people from another (K-63) has no seat of its own to claim: its
+      // directory may still read `unclaimed`, and its door refuses a claim link. Say where its
+      // people come from, read off the RUNNING version's declaration, so the dashboard does not
+      // offer a link that can only be refused.
+      const { versionId } = await runningVersionOf(c.var.admin, c.get('actor'), scope);
+      const master = scope.vertical && versionId
+        ? peopleOfManifestJson(await c.var.admin.versionManifest(c.get('actor'), scope.vertical, versionId))?.master
+        : undefined;
+      return c.json(master ? { ...seat, peopleFrom: master } : seat);
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
@@ -12667,6 +12697,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
             // #3316: what each scope object's row counts are stamped with — this is the live script.
             ...scopeWorkBindings(slug, 'live'),
+            // #3476 M2: the served version's outbound hosts, from the manifest it retained (read by
+            // its id above and validated, never the registry's pointer), so promote, backout and
+            // rollback all replace or drop it. None unless this plane opts in.
+            ...servedOutboundBindings(manifest, options.servedOutboundBinding),
           ],
         }),
         // #1242: the version now being served, injected as `SUBSTRAT_VERSION_ID` so the
@@ -12922,6 +12956,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
             // #3316: a preview's scope runs here, so its counts are a preview's, as on a version script.
             ...scopeWorkBindings(slug, 'preview'),
+            // #3476 M2: the environment's version's outbound hosts, from its retained, validated manifest.
+            ...servedOutboundBindings(manifest, options.servedOutboundBinding),
           ],
         }),
         versionId,
@@ -13963,6 +13999,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               ...(await migrationsDigestBindings(manifest.migrations ?? null)),
               // #3316: this version's own script, where its previews (and their forks) run.
               ...scopeWorkBindings(slug, 'preview'),
+              // #3476 M2: this version's outbound hosts, from the manifest validated above, which is
+              // the one the push stores (less `artifacts` for an unlisted app, `outbound` unchanged).
+              ...servedOutboundBindings(manifest, options.servedOutboundBinding),
             ],
           }),
           // #1242: the freshly minted version id — this archive script IS that version,
@@ -14150,7 +14189,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // above, the pin and ownership checks, has been judged for the caller by then. A preference is
       // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
       // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
-      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC)) {
+      // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
+      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC) && submittedSourceBytes(input) <= acceptedSourceBytesMax) {
         const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, input);
         input = undefined;
         const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
@@ -17207,6 +17247,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
     // A snapshot can be tens of MB: read past Hono's body cache, as the deploy route does.
     let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
+    // No caller waits here to build it for, so a snapshot the builder cannot yet keep is refused.
+    const submitted = submittedSourceBytes(input);
+    if (submitted > acceptedSourceBytesMax) {
+      return refuseStatus(c, 413, `the submitted source is ${submitted} bytes, more than the ${acceptedSourceBytesMax} a build is accepted for; pin a revision, or deploy it through POST /verticals/:slug/deploy without asking for an answer at once`);
+    }
     const pin = input.tenant;
     if (!pin) return refuse(c, 'validation_failed', 'tenant is required');
     const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
@@ -17688,6 +17733,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       ensureCanary: (to, approvals) => flow.ensureCanary({ driver: registration.driver, to, loadRelease, approvals }),
       callCanary: flow.callCanary,
+      ...(flow.deployAttestation ? { deployAttestation: flow.deployAttestation } : {}),
     });
     return c.json(result, result.complete ? 200 : 202);
   };
@@ -17736,11 +17782,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       readStoreDriverApprovals(c.var.admin, c.get('actor'), registration),
     ]);
     const rebuild = await rebuildView(c.var.admin, c.get('actor'), registration.driver);
+    // Where the first-rollout attestation gate stands for the next rollout, judged by the function the
+    // gate itself calls (approval RFC §5 step 5), whether or not this control plane enforces it.
+    const verdict = await storeDriverDeployVerdict({ admin: c.var.admin, actor: c.get('actor'), registration, rollouts: state.rollouts });
+    const deployAttestation = { enforced: options.storeReleases?.deployAttestation === 'enforce', ...verdict };
     // `pins` stays for released CLIs (RFC §5 step 3): the releases a move may go to now, one per live approval.
     const pins = approvals.records
       .filter((a) => liveApprovalOf(approvals, a.sha256) === a)
       .map((a) => ({ sha256: a.sha256, sourceCommit: a.sourceCommit, schema: a.schema, foundation: a.foundation }));
-    return c.json({ driver: registration.driver, pins, approvals: approvals.records, ...state, ...(rebuild ? { rebuild } : {}) });
+    return c.json({ driver: registration.driver, pins, approvals: approvals.records, ...state, deployAttestation, ...(rebuild ? { rebuild } : {}) });
   });
 
   // Store a release's bytes, before or after a person approves them (D-65). Idempotent per bundle.
@@ -17881,7 +17931,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw e;
     } finally {
       // Written however the pass ended, a refused one included: a staff request reached the fleet.
-      await c.var.admin.recordStoreDriverRebuildRun(actor, ran);
+      // An attestation names the registration it was made under, which is what the first-rollout
+      // gate matches (`findStoreDriverDeployAttestation`); the response does not carry it.
+      await c.var.admin.recordStoreDriverRebuildRun(
+        actor,
+        body.deployFinished ? { ...ran, registrationDigest: await storeDriverRegistrationDigest(registration) } : ran,
+      );
     }
     if (ran.outcome === 'error') throw new ControlPlaneError(502, `the rebuild of '${registration.driver}' failed: ${ran.error}`);
     const rebuild = (await rebuildView(c.var.admin, actor, registration.driver, fingerprint))!;

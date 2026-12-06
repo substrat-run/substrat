@@ -683,8 +683,25 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    * - `images` — the output fields the tool answers as MCP image content (#3459), each
    *   declared with `mcpImage`. The MCP mount sends them as image blocks, in this order,
    *   ahead of the text block, which carries the rest of the output.
+   * - `destructive` and `idempotent` — what a write does that its method cannot say. The tool's
+   *   hints are derived from the method (a `GET` reads, a `DELETE` destroys, a `PUT` or `DELETE`
+   *   can be repeated), so a `POST` that retracts, clears or archives reads as harmless, and a
+   *   client may then run it without asking. `destructive: true` marks the tool as destructive;
+   *   whether that means a confirmation is the client's decision, since MCP mandates no
+   *   interaction for a hint. `idempotent` says whether calling it again with the same input
+   *   changes anything more. Both describe a write: a `GET` is read-only and declares neither.
+   *   `destructive: false` on a `DELETE` is refused, since it would take away the hint the method
+   *   gives. Whether a tool is read-only is the method's alone, so no declaration can make a write
+   *   look like a read.
    */
-  readonly mcp?: false | { readonly description?: string; readonly images?: readonly McpImageKeys<O>[] };
+  readonly mcp?:
+    | false
+    | {
+        readonly description?: string;
+        readonly images?: readonly McpImageKeys<O>[];
+        readonly destructive?: boolean;
+        readonly idempotent?: boolean;
+      };
   /**
    * This read returns a PAGE, not the whole table (#811, #129).
    *
@@ -896,6 +913,7 @@ export function defineOperations<
       (ops) => assertHandlersDeclared(ops, entities),
       assertJoinTakesNoAddress,
       assertOneIdPerCheckedEntity,
+      assertMcpHintsFitTheMethod,
     ]);
     return operations;
   };
@@ -1535,6 +1553,46 @@ function assertJoinTakesNoAddress(operations: Record<string, unknown>): void {
         'and receive what was shared with it; drop `email` and read `ctx.verifiedEmail`, or if ' +
         'the address is somebody else\'s, name the operation for what it does',
     );
+  }
+}
+
+/**
+ * A declared MCP hint describes a write, and never makes one look safer than its method says.
+ *
+ * A client decides from the hints whether to ask before it runs a tool: one hinted destructive is
+ * the kind it may confirm first, one hinted read-only the kind it may run without asking. MCP
+ * mandates neither, so the hints are all the server can say. So `destructive` or `idempotent` on
+ * a `GET` is refused (a read is read-only, and the protocol gives both hints meaning only beside a
+ * write), and so is `destructive: false` on a `DELETE`, which would take away the hint the method
+ * earns. The other direction is the
+ * reason the hints exist: a `POST` that retracts or archives says `destructive: true`.
+ */
+function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { http?: { method?: string }; mcp?: unknown };
+    const mcp = op.mcp as { destructive?: unknown; idempotent?: unknown } | false | undefined;
+    if (!mcp || (mcp.destructive === undefined && mcp.idempotent === undefined)) continue;
+    // A client reads each as a boolean, so `destructive: 'true'` from untyped code would be no caution at all.
+    for (const hint of ['destructive', 'idempotent'] as const) {
+      if (mcp[hint] !== undefined && typeof mcp[hint] !== 'boolean') {
+        throw new Error(`model: '${name}' declares \`mcp.${hint}\` as ${JSON.stringify(mcp[hint])}; it is true or false`);
+      }
+    }
+    // No `http` here: an engine's operation, judged when a vertical binds its route
+    // (`defineEngineRoutes`).
+    const method = op.http?.method;
+    if (method === 'GET') {
+      throw new Error(
+        `model: '${name}' is served as GET, which is read-only, and declares \`mcp.${mcp.destructive !== undefined ? 'destructive' : 'idempotent'}\`, ` +
+          'which describes a write; drop it, or serve the operation with the method of the write it does',
+      );
+    }
+    if (method === 'DELETE' && mcp.destructive === false) {
+      throw new Error(
+        `model: '${name}' is served as DELETE and declares \`mcp.destructive: false\`, which would tell a client it may ` +
+          'run it without asking; drop it, or serve the operation with another method if it removes nothing',
+      );
+    }
   }
 }
 
@@ -3602,6 +3660,8 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       out[name] = { ...(op as object), http };
     }
     assertPatchInputs(out);
+    // The method is only known here for an engine's operation, so its MCP hints are judged here too.
+    assertMcpHintsFitTheMethod(out);
     return out as { [K in keyof R]: (K extends keyof Ops ? Ops[K] : never) & { http: R[K] } };
   };
 }

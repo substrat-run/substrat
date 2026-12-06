@@ -7,6 +7,7 @@ import {
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
   advanceDirectoryLakeBackfill,
+  directoryLakePruneVerdict,
   parseDirectoryLakeCapture,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
@@ -29,6 +30,8 @@ function directory() {
     CREATE TABLE _substrat_access_log (id TEXT PRIMARY KEY, actor TEXT NOT NULL, method TEXT NOT NULL,
       tenant_id TEXT, scope_id TEXT, params TEXT, result_count INTEGER NOT NULL, on_behalf_of TEXT,
       drained_at TEXT, at TEXT NOT NULL);
+    CREATE TABLE _substrat_ops_failures (id TEXT PRIMARY KEY, actor TEXT NOT NULL, operation TEXT NOT NULL,
+      tenant_id TEXT, scope_id TEXT, message TEXT NOT NULL, at TEXT NOT NULL);
     ${METER_DAYS_DDL}
     ${DIRECTORY_LAKE_DDL}
   `);
@@ -43,8 +46,11 @@ function directory() {
     sql(`INSERT INTO _substrat_meter_days (day, tenant_id, read_at, status, billable, scopes, verticals, entitlements)
          VALUES (?, 'T1', ?, ?, 1, '[]', '[]', '[]')
          ON CONFLICT (day, tenant_id) DO UPDATE SET status = excluded.status`, [day, NOW, status]);
+  const failure = (id: string, at: string, message = 'refused') =>
+    sql(`INSERT INTO _substrat_ops_failures (id, actor, operation, tenant_id, scope_id, message, at)
+         VALUES (?, 'staff', 'deliver', 'T1', NULL, ?, ?)`, [id, message, at]);
   const triggers = () => (sql(`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`, []) as { name: string }[]).map((t) => t.name);
-  return { db, sql, access, meter, triggers };
+  return { db, sql, access, meter, failure, triggers };
 }
 
 describe('the directory outbox (K-70)', () => {
@@ -172,6 +178,58 @@ describe('the directory outbox (K-70)', () => {
     expect(pruneDirectoryLakeWindow(d.sql, 'meter_days', '2026-11-25T00:00:00.000Z', 10).pruned).toBe(1);
   });
 
+  // ops_failures: the one data set a window prune shortens (kept 90 days, cut to 35), and one whose
+  // rows an erasure rewrites in place after they shipped.
+  const OLD = '2026-09-01T00:00:00.000Z';
+  const CUT = '2026-10-21T10:00:00.000Z';
+  const failureIds = (d: ReturnType<typeof directory>) =>
+    (d.sql(`SELECT id FROM _substrat_ops_failures ORDER BY id`, []) as { id: string }[]).map((r) => r.id);
+  /** ops_failures captured and backfilled, holding one old row the lake has (shipped and acknowledged). */
+  const shippedOldFailure = () => {
+    const d = directory();
+    setDirectoryLakeCapture(d.sql, ['ops_failures'], NOW);
+    advanceDirectoryLakeBackfill(d.sql, 'ops_failures', { after: 0, next: null, done: true }, NOW);
+    d.failure('F1', OLD, 'gave up for subject:S1');
+    ackDirectoryOutbox(d.sql, readDirectoryOutbox(d.sql, 10).at(-1)!.seq!);
+    return d;
+  };
+
+  it('a redaction of an old, shipped ops failure queues it again, and holds the prune until it ships', () => {
+    const d = shippedOldFailure();
+    // The erasure's in-place rewrite (`redactSubjectDirectoryText`): the lake's copy still names them.
+    d.sql(`UPDATE _substrat_ops_failures SET message = 'redacted' WHERE id = 'F1'`, []);
+    expect(readDirectoryOutbox(d.sql, 10).map((r) => [r.rowKey, r.at])).toEqual([['F1', OLD]]);
+    expect(pruneDirectoryLakeWindow(d.sql, 'ops_failures', CUT, 10)).toEqual({ pruned: 0, refused: 'queued-before-window' });
+    expect(failureIds(d)).toEqual(['F1']);
+    ackDirectoryOutbox(d.sql, readDirectoryOutbox(d.sql, 10).at(-1)!.seq!);
+    expect(pruneDirectoryLakeWindow(d.sql, 'ops_failures', CUT, 10)).toEqual({ pruned: 1, refused: null });
+  });
+
+  it('the prune verdict is the prune\'s own decision, in every state, and writes nothing', () => {
+    const d = directory();
+    d.failure('F1', OLD);
+    const snapshot = () => [failureIds(d), readDirectoryOutbox(d.sql, 10).map((r) => r.seq)];
+    const agree = (refused: string | null) => {
+      const before = snapshot();
+      const verdict = directoryLakePruneVerdict(d.sql, 'ops_failures', CUT);
+      expect(verdict.refused).toBe(refused);
+      expect(snapshot()).toEqual(before);
+      return verdict;
+    };
+    expect(agree('not-capturing')).toMatchObject({ capturing: false, backfilledAt: null, cut: CUT });
+    expect(pruneDirectoryLakeWindow(d.sql, 'ops_failures', CUT, 10).refused).toBe('not-capturing');
+    setDirectoryLakeCapture(d.sql, ['ops_failures'], NOW);
+    expect(agree('not-backfilled')).toMatchObject({ capturing: true, backfilledAt: null });
+    expect(pruneDirectoryLakeWindow(d.sql, 'ops_failures', CUT, 10).refused).toBe('not-backfilled');
+    advanceDirectoryLakeBackfill(d.sql, 'ops_failures', { after: 0, next: 1, done: true }, NOW);
+    d.failure('F2', OLD);
+    expect(agree('queued-before-window')).toMatchObject({ backfilledAt: NOW, queuedBeforeCut: true });
+    expect(pruneDirectoryLakeWindow(d.sql, 'ops_failures', CUT, 10).refused).toBe('queued-before-window');
+    ackDirectoryOutbox(d.sql, readDirectoryOutbox(d.sql, 10).at(-1)!.seq!);
+    expect(agree(null)).toMatchObject({ queuedBeforeCut: false });
+    expect(pruneDirectoryLakeWindow(d.sql, 'ops_failures', CUT, 10)).toEqual({ pruned: 2, refused: null });
+  });
+
   it('reads the switch from the environment, refusing a name it does not know', () => {
     expect(parseDirectoryLakeCapture(undefined)).toEqual([]);
     expect(parseDirectoryLakeCapture(' off ')).toEqual([]);
@@ -217,6 +275,24 @@ describe('the pass phase', () => {
       sink: { ship: async () => { throw new Error('stream down'); } }, capture: ['access_log'],
     }, report())).rejects.toThrow('stream down');
     expect(readDirectoryOutbox(d.sql, 10).map((r) => r.rowKey)).toEqual(['A4']);
+  });
+
+  it('a pass whose ship fails prunes nothing, not even an ops failure the lake already holds', async () => {
+    const d = directory();
+    const admin = adminOver(d.sql);
+    setDirectoryLakeCapture(d.sql, ['ops_failures'], NOW);
+    advanceDirectoryLakeBackfill(d.sql, 'ops_failures', { after: 0, next: null, done: true }, NOW);
+    d.failure('F1', '2026-09-01T00:00:00.000Z');
+    ackDirectoryOutbox(d.sql, readDirectoryOutbox(d.sql, 10).at(-1)!.seq!); // the lake holds F1
+    d.failure('F2', NOW); // queued, inside the window
+    const options = {
+      sink: { ship: async (): Promise<{ ref: string }> => { throw new Error('stream down'); } },
+      capture: ['ops_failures'] as const,
+      prune: ['ops_failures'] as const,
+      nowMs: Date.parse('2026-12-01T00:00:00.000Z'),
+    };
+    await expect(sweepDirectoryLake(admin, actor, options, report())).rejects.toThrow('stream down');
+    expect((d.sql(`SELECT id FROM _substrat_ops_failures ORDER BY id`, []) as { id: string }[]).map((r) => r.id)).toEqual(['F1', 'F2']);
   });
 
   it('prunes after the drain, only the listed data sets, and reports why one pruned nothing', async () => {

@@ -1,5 +1,62 @@
 # @substrat-run/kernel
 
+## 0.244.0
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.243.0
+
+### Patch Changes
+
+- a32f2d7: A container pass's `files.put` lands its file when the pass runs hosted. The boot hands the pass the runtime's own `fetch`, which takes no `SizedByteStream`: Node sent `"[object Object]"` under the file's `content-length` and failed every upload with `TypeError: fetch failed`. The pass SDK now passes `env.fetch` through `fetchLikeOf`, as every other holder of a runtime `fetch` does, for the door and for `pass.fetch` alike.
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.242.0
+
+### Minor Changes
+
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 7c49b08: Add an opt-in SecretBox canary (`secretBoxCanary`: `fresh-only` or `adopt-oldest`, off by default): every seal first proves the host's key is the directory's, so a wrong key refuses as no key does instead of writing what the right key cannot open.
+- fb6fde9: A store driver's rollout and rollback audit rows record the registration digest they were moved under (`registrationDigest` on `beginStoreDriverRollout` and `finishStoreDriverRollout`). With the first-rollout attestation gate on, a rollout is judged again after a deploy changes the driver's isolation basis, and needs an attestation written after the last good rollout.
+- 07bb24f: A store driver's first rollout can wait on a person's attestation that the deploy registering it has finished (`storeReleases.deployAttestation: 'enforce'`, off by default). The attestation is `store-driver rebuild --deploy-finished`, whose audit row now records the digest of the registration it was made under (`storeDriverRegistrationDigest`, `findStoreDriverDeployAttestation`).
+
+### Patch Changes
+
+- dc9c57e: The directory lake's window prune decides from one read-only verdict of its guards (capturing, backfilled, nothing older than the cut still queued). Behaviour is unchanged.
+- c13182e: A pure host's relay edge now settles an event its app is not owed, and holds a tenant whose answer is unknown, before time to live runs, so neither stops another tenant's lane.
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/contracts@0.235.0
+
+## 0.241.0
+
+### Minor Changes
+
+- a0bcbf3: `CrossVerticalRegistry.consumes()` carries the receiver policy an edge declares (K-74), and the pure host's `registeredImports()` with it; `importState` still answers the edges alone.
+  The `@substrat-run/adapter-sqlite/vertical-broker` subpath adds `createLocalRelayRouter`, a relay router for apps served side by side on the pure host (dev and test only, off unless a harness constructs it).
+- 6330a09: The reconcile parity read splits the batched pass's receipts by why it wrote them (K-69, #3540). Each version row of `GET /verticals/:slug/reconcile-parity` carries `passReceiptKinds`: the installs whose pass receipt was a first receipt, a follow-up, behind on a receipt, or unjudged, each judged from the admin-log row before it on the install, with at most 200 such reads a reading. For the app left to the wake, only `behind` is work the wake owns. The kernel exports `SWITCH_ACTIONS`.
+- b317e75: `InProcessDeliveryBroker`'s `relay.edges` applies a subscribing app's declared receiver policy (K-74): each (app, type) is its own subscription under that app's attempts, backoff and order, and the relay carries only the apps no edge covers.
+  The kernel exports `screenRelayError`, the relay's screen of a failure's text against erasure tombstones, which those edges reuse.
+  `BrokerSubscriptionSpec.eventTypes` (optional) owes a subscription only events of the listed types, so another message can hold none of its ordered lanes; unset is every message, as before.
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [6330a09]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+
 ## 0.240.0
 
 ## 0.239.0

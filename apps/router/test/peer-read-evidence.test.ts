@@ -8,9 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   PEER_READ_EVIDENCE_BOUND_MS,
+  PEER_REVOCATION_ESTIMATE_MS,
   peerComparisonsIn,
+  peerOnReadEvidence,
   peerReadEvidence,
+  renderPeerOnReadEvidence,
+  renderPeerReadEvidence,
   type PeerReadModelComparison,
+  type PeerReadModelOnRead,
 } from '@substrat-run/adapter-cloudflare/routing';
 
 const key = { tenantId: 'T', callerScopeId: 'C', callerVertical: 'acme/board-room', vertical: 'acme/crm' };
@@ -85,6 +90,50 @@ describe('peer read evidence (K-72)', () => {
     expect(alternating.gaps).toEqual(['persistent-mismatch']);
   });
 
+  it('reads out each revocation from the first call that saw it: stale at least until its last mismatch, right on KV by its first agreeing cold read', () => {
+    const estimate = PEER_REVOCATION_ESTIMATE_MS / 1000;
+    const bound = PEER_READ_EVIDENCE_BOUND_MS / 1000;
+    expect(estimate).toBe(240);
+    // Each revocation is first seen at `at` and restored 1,000 s later, so the next one starts clean.
+    const revocation = (at: number, stale: number | null, coldAgree: number | null) => [
+      ...(stale === null ? [] : [line(at, 'mismatch', 'memory', refused)]),
+      ...(stale !== null && stale > 0 ? [line(at + stale, 'mismatch', 'memory', refused)] : []),
+      ...(coldAgree === null ? [] : [line(at + coldAgree, 'agree', 'kv', refused, undefined)]),
+      line(at + 1_000, 'miss', 'kv'),
+    ];
+    const e = peerReadEvidence({
+      comparisons: [
+        ...BOTH,
+        ...revocation(10, 0, 1), // the todo ↔ notes shape: one warm mismatch, the next cold read agrees
+        ...revocation(2_000, 200, 230), // within the estimate
+        ...revocation(4_000, 270, 280), // past the estimate, within the bound
+        ...revocation(6_000, 0, 400), // wrong once, then no cold read until 400 s: right on KV not shown within the bound
+        ...revocation(8_000, 310, 320), // wrong past the bound
+        ...revocation(10_000, 50, null), // no cold read while it held
+        // Never seen wrong: the first call after the change was already a cold read that agreed. The
+        // change came at an unknown time before it, so nothing shows the delay at all.
+        ...revocation(12_000, null, 0),
+      ],
+    });
+    expect(e.seen.revocations).toBe(7);
+    expect(e.revocations.map((r) => [r.at, r.staleMs / 1000, r.coldAgreeMs === null ? null : r.coldAgreeMs / 1000, r.verdict])).toEqual([
+      [new Date(T0 + 10_000).toISOString(), 0, 1, 'within-estimate'],
+      [new Date(T0 + 2_000_000).toISOString(), 200, 230, 'within-estimate'],
+      [new Date(T0 + 4_000_000).toISOString(), 270, 280, 'within-bound'],
+      [new Date(T0 + 6_000_000).toISOString(), 0, 400, 'not-established'],
+      [new Date(T0 + 8_000_000).toISOString(), 310, 320, 'over-bound'],
+      [new Date(T0 + 10_000_000).toISOString(), 50, null, 'not-established'],
+      [new Date(T0 + 12_000_000).toISOString(), 0, 0, 'not-established'],
+    ]);
+    expect(e.revocations.every((r) => r.key === 'T/C/acme/board-room/acme/crm')).toBe(true);
+    // The readout informs; parity is still decided by the runs (the 310 s one is over the bound).
+    expect(e.gaps).toEqual(['persistent-mismatch']);
+    const report = renderPeerReadEvidence(e);
+    expect(report).toContain(`revocations (estimate ${estimate} s, bound ${bound} s):`);
+    expect(report).toMatch(/within-estimate\s+stale ≥\s+0\.0 s, KV right by\s+1\.0 s/);
+    expect(report).toMatch(/not-established\s+stale ≥\s+50\.0 s, KV right by\s+- {2}/);
+  });
+
   it('reads the lines out of a tail export and a Workers Logs export once each, and counts the ones it cannot judge', () => {
     const [a, b] = BOTH.map((c) => ({ router: 'peer-read-model', ...c }));
     const tail = { logs: [{ message: [JSON.stringify(a)], level: 'log' }], eventTimestamp: T0 };
@@ -93,7 +142,7 @@ describe('peer read evidence (K-72)', () => {
     const old = { router: 'peer-read-model', key, outcome: 'mismatch', directory: refused, readModel: dispatch() };
     const odd = { router: 'peer-read-model', key, outcome: 'agree', path: 'disk', at: 'x', directory: refused };
     const read = peerComparisonsIn([tail, workersLogs, old, odd, { router: 'route-read-model' }, 'peer-read-model is on']);
-    expect(read).toEqual({ comparisons: [a, b], unrecorded: 1, unrecognised: 1 });
+    expect(read).toEqual({ comparisons: [a, b], onReads: [], unrecorded: 1, unrecognised: 1 });
     expect(peerReadEvidence(read).gaps).toEqual(['no-warm', 'unrecorded', 'unrecognised']);
   });
 
@@ -106,5 +155,77 @@ describe('peer read evidence (K-72)', () => {
     const none = run('[]');
     expect([none.status, none.stdout]).toEqual([1, expect.stringContaining('no-comparisons: nothing was compared')]);
     expect(run('not json').status).toBe(2);
+  });
+});
+
+/** One read `on` writes (#3707), `s` seconds into the window. */
+const onRead = (
+  s: number,
+  source: PeerReadModelOnRead['source'],
+  reason?: PeerReadModelOnRead['reason'],
+  outcome: PeerReadModelOnRead['outcome'] = reason === 'refusal' ? 'refused' : 'dispatch',
+  k = key,
+): PeerReadModelOnRead => ({ mode: 'on', key: k, source, outcome, ...(reason ? { reason } : {}), at: new Date(T0 + s * 1000).toISOString() });
+
+/** A first ask, then KV, then memory: the shape of every key's first minutes under `on`. */
+const SERVED = [onRead(0, 'directory', 'unpublished'), onRead(1, 'kv'), onRead(2, 'memory')];
+
+describe('peer read evidence under PEER_READ_MODEL=on (#3707)', () => {
+  it('is established only when memory and KV served a dispatch and nothing failed; never on no lines', () => {
+    const bound = PEER_READ_EVIDENCE_BOUND_MS / 1000;
+    const other = { ...key, callerScopeId: 'C2' };
+    const cases: Array<[string, PeerReadModelOnRead[], string[], number?]> = [
+      ['served from memory and KV', SERVED, []],
+      ['no line at all', [], ['no-reads', 'no-warm', 'no-cold']],
+      // A remembered directory answer is `memory`, so only a KV dispatch shows the read model served.
+      ['the directory and its remembered answers only', [onRead(0, 'directory', 'unpublished'), onRead(1, 'memory')], ['no-cold']],
+      ['refusals from KV-less memory only', [onRead(0, 'directory', 'refusal'), onRead(1, 'memory', undefined, 'refused')], ['no-warm', 'no-cold']],
+      ['KV failed once', [...SERVED, onRead(3, 'directory', 'kv-error')], ['kv-error']],
+      // By design the directory's: listed, never a gap.
+      ['a refusal, an environment and a pinned call', [...SERVED, onRead(3, 'directory', 'refusal'), onRead(4, 'directory', 'environment'), onRead(5, 'directory', 'pinned')], []],
+      ['a key still unpublished past the bound', [...SERVED, onRead(10, 'directory', 'unpublished', 'dispatch', other), onRead(11 + bound, 'directory', 'unpublished', 'dispatch', other)], ['never-published']],
+      // A run ends at a KV read (published) or a refusal (the answer changed), so neither is one run.
+      ['unpublished again after KV served it', [...SERVED, onRead(10 + bound, 'directory', 'unpublished')], []],
+      ['unpublished again after a refusal', [onRead(0, 'directory', 'unpublished', 'dispatch', other), onRead(5, 'directory', 'refusal', 'refused', other), onRead(10 + bound, 'directory', 'unpublished', 'dispatch', other), ...SERVED], []],
+      ['compare lines in the same window', SERVED, ['mixed'], 1],
+    ];
+    for (const [name, onReads, gaps, comparisons] of cases) {
+      const e = peerOnReadEvidence({ onReads, comparisons: comparisons ? BOTH.slice(0, comparisons) : [] });
+      expect([e.gaps, e.established], name).toEqual([gaps, gaps.length === 0]);
+    }
+  });
+
+  it('accounts for every directory fallback by key and reason, and prints them', () => {
+    const e = peerOnReadEvidence({ onReads: [...SERVED, onRead(3, 'directory', 'pinned'), onRead(4, 'directory', 'pinned'), onRead(5, 'directory', 'refusal')] });
+    expect(e.bySource).toEqual({ memory: 1, kv: 1, directory: 4 });
+    expect(e.byReason).toEqual({ 'kv-error': 0, refusal: 1, environment: 0, pinned: 2, unpublished: 1 });
+    expect(e.fallbacks.map((f) => [f.reason, f.count, f.first, f.last])).toEqual([
+      ['unpublished', 1, onRead(0, 'kv').at, onRead(0, 'kv').at],
+      ['pinned', 2, onRead(3, 'kv').at, onRead(4, 'kv').at],
+      ['refusal', 1, onRead(5, 'kv').at, onRead(5, 'kv').at],
+    ]);
+    const report = renderPeerOnReadEvidence(e);
+    expect(report.split('\n')[0]).toBe('PEER_READ_MODEL on: ESTABLISHED');
+    expect(report).toMatch(/2 × pinned\s+residency-pinned \(K-36\)/);
+  });
+
+  it('reads on lines apart from compare lines, strictly', () => {
+    const on = { router: 'peer-read-model', ...onRead(1, 'kv') };
+    const bad = [
+      { router: 'peer-read-model', ...onRead(1, 'kv'), reason: 'pinned' }, // a reason only the directory has
+      { router: 'peer-read-model', ...onRead(1, 'directory') }, // the directory, without its reason
+      { router: 'peer-read-model', ...onRead(1, 'kv'), mode: 'shadow' },
+    ];
+    const r = peerComparisonsIn([{ logs: [{ message: [JSON.stringify(on)] }] }, ...bad]);
+    expect(r).toEqual({ comparisons: [], onReads: [on], unrecorded: 0, unrecognised: 3 });
+  });
+
+  it('the script judges an on window, and an empty one with --on fails as no-reads', () => {
+    const script = fileURLToPath(new URL('../scripts/peer-read-evidence.mjs', import.meta.url).href);
+    const run = (input: string, args: string[] = []) => spawnSync(process.execPath, [script, ...args], { input, encoding: 'utf8' });
+    const ok = run(SERVED.map((r) => JSON.stringify({ router: 'peer-read-model', ...r })).join('\n'));
+    expect([ok.status, ok.stdout.split('\n')[0]]).toEqual([0, 'PEER_READ_MODEL on: ESTABLISHED']);
+    const none = run('[]', ['--on']);
+    expect([none.status, none.stdout]).toEqual([1, expect.stringContaining('no-reads: no `on` read in the window')]);
   });
 });

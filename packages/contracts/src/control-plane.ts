@@ -604,12 +604,19 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * after provision); `claimLink` says whether a platform-minted claim link is outstanding.
  * `unknown` ⇒ the vertical keeps no record of this scope (never provisioned through its
  * directory). Read from the vertical's `/internal/owner-seat`, relayed to the dashboard.
+ *
+ * `peopleFrom` is added by the control plane, never by the vertical: the app whose people this
+ * one takes (K-63, `docs/rfc/dependent-people.md`), read off the running version's `people`
+ * declaration. Such an app has no owner seat of its own to claim, whatever `state` its directory
+ * reports, and its door refuses a claim link. ABSENT = not a dependent, or a control plane older
+ * than the field.
  */
 export const ownerSeat = z.object({
   state: z.enum(['claimed', 'unclaimed', 'unknown']),
   owner: principalId.nullable(),
   firstSignIn: z.object({ open: z.boolean(), until: z.string().nullable() }).nullable(),
   claimLink: z.object({ expiresAt: z.string() }).nullable(),
+  peopleFrom: verticalSlug.optional(),
 });
 export type OwnerSeat = z.infer<typeof ownerSeat>;
 
@@ -890,6 +897,12 @@ export const poolTopology = z.enum(['central', 'tenant-bound']);
 export type PoolTopology = z.infer<typeof poolTopology>;
 
 /**
+ * Persisted central identity-pool key shared by the dashboard and the control plane.
+ * It is independent of the runtime OIDC issuer. Existing identity links use this value.
+ */
+export const PLATFORM_IDENTITY_PROVIDER = 'authhero';
+
+/**
  * A registered identity provider. `provider` names exactly one pool, so separate
  * per-tenant deployments take distinct provider strings (`oidc:<issuer>`) — which the
  * `identityLink` comment above already assumed.
@@ -1037,7 +1050,7 @@ export const ACCESS_LOG_METHODS = [
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
-  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'shredSubject',
+  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
   'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
   'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',

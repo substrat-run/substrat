@@ -1,5 +1,45 @@
 # @substrat-run/contracts
 
+## 0.237.0
+
+### Minor Changes
+
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- dbb7b4f: A supervised scope's supervisor can check a peer call's router-signed envelope itself before its facet runs it (`admitSignedPeer`), behind `SUBSTRAT_SUPERVISOR_SIGNED_PEER`, off by default: the peer door hands the envelope on beside the call (`verticalInvokeLocal`'s `signedPeer`), and the facet runs the signed operation and input.
+
+## 0.236.0
+
+### Minor Changes
+
+- e15f2ae: The MCP surface says more about how its tools are used. `mountOperations`' `mcp.instructions` (and `mcp.code.instructions`) answers the handshake with the server's instructions, text or a per-request function, omitted when absent. An operation's `mcp: { destructive, idempotent }` hints what a write does that its method cannot say, so a `POST` that archives is marked destructive and the client decides whether to confirm it; `defineOperations` refuses one on a `GET` and `destructive: false` on a `DELETE`. A derived operation route now reads a field declared as an array from a repeated query parameter, as `mountRoutes` does (`?keys=a&keys=b` is `['a', 'b']`). The dev issuer registers clients dynamically (RFC 7591), serves RFC 8414 metadata and mints an access token for the `resource` a client names (RFC 8707), so an MCP client signs in to a vertical's local `/api/mcp` with the picker.
+
+## 0.235.0
+
+### Minor Changes
+
+- 2f55e01: Share the persisted platform identity-pool key across relying parties and describe the current OIDC configuration in the starter playbook.
+- 5928fc6: The egress gate, packaged for no upload yet: contracts gains zero-import `./egress-gate` and `./outbound-match` subpaths (`matchesOutboundHost` moved unchanged into a module that imports nothing, still re-exported where it was), the gate imports through it, and the platform entry emitter builds it into a self-contained module that exports `defineEgressGate` alone.
+- 83f01d3: Add `secretBoxCanaryPreflight`: what each SecretBox canary mode would do with a host's key on its directory. It seeds nothing and leaves one access-log receipt of verdicts (`secretBoxCanaryPreflight` joins the access-log methods).
+- 009aec8: The served version's declared outbound hosts as a platform binding (`SUBSTRAT_OUTBOUND_HOSTS`), written beside `SUBSTRAT_VERSION_ID` on a push and every in-place serve only when a control plane opts in with `servedOutboundBinding`; contracts gains its writer and reader.
+
+### Patch Changes
+
+- 3015eff: Have generated CI workflows report pending staff admission and skip promotion or test scope binding until the version is admitted.
+- 30a6a69: Queue generated preview and cleanup jobs per app and pull request. Skip both jobs on Dependabot pull requests.
+
+## 0.234.0
+
+### Minor Changes
+
+- 0cd0ce5: `checkRunExternalId` and `parseCheckRunExternalId`: a platform check run's `external_id` (`<buildId>:<stage>`), written and read back by one pair.
+- dbb0db4: `connectorCallFailureOf` reads a connector's caught error as the drain does (status, who refused, code), and a failed call answer may carry the permission key a platform refusal names, which `ConnectorCallFailed` keeps for the attribution.
+- 6330a09: The reconcile parity read splits the batched pass's receipts by why it wrote them (K-69, #3540). Each version row of `GET /verticals/:slug/reconcile-parity` carries `passReceiptKinds`: the installs whose pass receipt was a first receipt, a follow-up, behind on a receipt, or unjudged, each judged from the admin-log row before it on the install, with at most 200 such reads a reading. For the app left to the wake, only `behind` is work the wake owns. The kernel exports `SWITCH_ACTIONS`.
+- fe47c84: A trace can carry the broker's delivery events from the lake as an optional source (`sources.deliveries`), off unless the control plane passes `traceDeliveries: 'lake'`.
+
+### Patch Changes
+
+- cf6b19a: `judgeEgress` judges a call's host as its canonical name, so a trailing dot no longer gets a host past the platform deny list.
+
 ## 0.233.0
 
 ### Minor Changes
@@ -6722,7 +6762,7 @@ pull`, with one heuristic sweeping _both_ halves. Driving this surfaced a real g
 
 - 17eec41: Platform intent handlers for the manager-vertical capability (#412): `provision-tenant`
   and `set-entitlements`. A manager vertical (a console whose job is to add tenants — the
-  AuthHero console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
+  an issuer console is the first consumer) enqueues via `ctx.requestPlatform`; the drain now
   executes both kinds with `HostAdmin` authority. `provision-tenant` creates a NEW customer
   tenant, grants its entitlements, and materializes its first scope running the PAYLOAD's
   vertical exactly as a first install would (serving-deployment resolution, per-tenant store

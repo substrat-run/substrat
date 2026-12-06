@@ -259,7 +259,7 @@ verification, not by an arbitrary principal.
 
 ## 5. The flows
 
-**Sign up (bootstrap).** OIDC against AuthHero — the Dashboard is a relying party through
+**Sign up (bootstrap).** OIDC through the platform Auth Server — the Dashboard is a relying party through
 `@substrat-run/oidc-rp` (`apps/dashboard/src/worker.ts`), and runs no credential store of its
 own, so login/sign-up/password/reset all live at the issuer → the platform creates
 a tenant, a dashboard scope running the Dashboard vertical, links the login to a new owner

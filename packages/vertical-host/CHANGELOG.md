@@ -1,5 +1,71 @@
 # @substrat-run/vertical-host
 
+## 0.244.0
+
+### Minor Changes
+
+- dbb7b4f: A supervised scope's supervisor can check a peer call's router-signed envelope itself before its facet runs it (`admitSignedPeer`), behind `SUBSTRAT_SUPERVISOR_SIGNED_PEER`, off by default: the peer door hands the envelope on beside the call (`verticalInvokeLocal`'s `signedPeer`), and the facet runs the signed operation and input.
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/kernel@0.244.0
+
+## 0.243.0
+
+### Minor Changes
+
+- e15f2ae: The MCP surface says more about how its tools are used. `mountOperations`' `mcp.instructions` (and `mcp.code.instructions`) answers the handshake with the server's instructions, text or a per-request function, omitted when absent. An operation's `mcp: { destructive, idempotent }` hints what a write does that its method cannot say, so a `POST` that archives is marked destructive and the client decides whether to confirm it; `defineOperations` refuses one on a `GET` and `destructive: false` on a `DELETE`. A derived operation route now reads a field declared as an array from a repeated query parameter, as `mountRoutes` does (`?keys=a&keys=b` is `['a', 'b']`). The dev issuer registers clients dynamically (RFC 7591), serves RFC 8414 metadata and mints an access token for the `resource` a client names (RFC 8707), so an MCP client signs in to a vertical's local `/api/mcp` with the picker.
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+
+## 0.242.0
+
+### Minor Changes
+
+- 15dcae9: `devConnectorProfiles` in `@substrat-run/adapter-sqlite` answers a local run's connector calls from a recording selected per call, one per exact tenant, app, environment and scope, in memory or a scrubbed file; a call no profile is keyed for, or a request its profile did not record, is refused, never sent. `localConnectorCalls` in `@substrat-run/vertical-host/connectors` takes it as `fetchFor`, opt-in, and its target may carry the call's `tenantId` and `scopeId`; without `fetchFor` every call is sent on `fetch`, as before.
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.241.0
+
+### Minor Changes
+
+- de4e1b6: `workerDoor` gains `storeCall(c, { mint, mintInput, binding, operation, input })`, K-64's store call for the common case (#3378): it runs the vertical's own mint operation (which calls `ctx.storeProof`) as the signed-in caller, then the host's store door on the routed scope as the same caller, which spends the proof, and answers what the store answered. A mint that answers anything but a proof for that binding and operation is refused before the store is reached.
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/kernel@0.241.0
+
 ## 0.240.0
 
 ### Patch Changes

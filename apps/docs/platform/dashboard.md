@@ -57,7 +57,7 @@ shows them by name ("via Dashboard"). The
 
 ## Auth
 
-Login is [AuthHero OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
+Login is [OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
 [`@substrat-run/oidc-rp`](/reference/oidc-rp) relying party. Unlike the Console's staff-roster
 gate, the Dashboard does a **JIT tenant bootstrap**: a new user's first sign-in provisions their
 own tenant and dashboard scope, and makes them its owner.
@@ -100,7 +100,9 @@ link, shown once with a copy button and stored nowhere on the platform: open it 
 it to the person who should own the instance. Minting again retires the earlier link (the card
 names the outstanding one's expiry). A **claimed** seat shows its owner and offers no link — the
 vertical refuses to mint one for a seat that is no longer pending. An app whose vertical keeps no
-owner seat says that instead of a state. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
+owner seat says that instead of a state. An app that takes its people from another app of the
+team (a plugin, [Identity](/concepts/identity)) has no seat of its own either: the card names the
+app its people come from and offers no link, since its door would refuse one. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
 seat — is on the [vertical-auth reference](/reference/vertical-auth); the two hooks a vertical
 wires to answer the card are in [Deploying](/guide/deploying#ship-it-substrat-push).
 

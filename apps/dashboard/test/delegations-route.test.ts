@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { migrationDigestOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import type { PromoteReviewWire } from '../web/src/lib/promote-review.js';
@@ -112,8 +112,8 @@ beforeEach(async () => {
 
   const owner = principalId.parse(ulid());
   const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'review', name: 'Review' });
-  await host.admin.registerIdentityPool(staff, { provider: 'authhero', topology: 'central', tenantId: null });
-  await host.admin.linkIdentity(staff, { provider: 'authhero', externalId: 'sub-owner', principal: owner, tenantId: tenant, scopeId: dashScope });
+  await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
+  await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'sub-owner', principal: owner, tenantId: tenant, scopeId: dashScope });
   // The team's auth-server, and two apps signing in at it: notes (the host) and todo (the actor).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   for (const [appScopeId, verticalSlug, hostname] of [

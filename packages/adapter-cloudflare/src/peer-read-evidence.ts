@@ -26,19 +26,59 @@
  *   answer to the last mismatch while it held. That is a lower bound on how long the read model was
  *   wrong (the change came before the first call that saw it), so a run over the bound is a defect.
  *
+ * Each revocation is also read out (`revocations`, `PeerRevocation`), measured from the first
+ * comparison that saw the refusal, never from the change itself: how long its key was still seen
+ * wrong (a lower bound), and when a cold read first agreed (KV was right by then), against K-72's
+ * 240 s estimate and D-77's bound. It informs a window; parity is the runs'.
+ *
  * `miss` (the directory dispatches, the read model has no entry yet) is not a gap. `on` would ask
  * the directory, which is correct and slower. Every key's first call is one.
  */
-import type { PeerCallDecision, PeerReadModelComparison } from './route-resolver.js';
+import { ROUTE_KV_CACHE_TTL_S, ROUTE_MEMORY_TTL_MS } from './route-read-model.js';
+import type { RouteReadSource } from './route-read-model.js';
+import type { PeerCallDecision, PeerDirectoryReason, PeerReadModelComparison, PeerReadModelOnRead } from './route-resolver.js';
 
 type Outcome = PeerReadModelComparison['outcome'];
 type Path = PeerReadModelComparison['path'];
 
 const OUTCOMES: readonly Outcome[] = ['agree', 'miss', 'mismatch', 'error'];
 const PATHS: readonly Path[] = ['memory', 'kv'];
+const SOURCES: readonly RouteReadSource[] = ['memory', 'kv', 'directory'];
+const REASONS: readonly PeerDirectoryReason[] = ['kv-error', 'refusal', 'environment', 'pinned', 'unpublished'];
 
 /** D-77's five minutes: the longest a published peer answer may stay wrong after a change. */
 export const PEER_READ_EVIDENCE_BOUND_MS = 300_000;
+
+/**
+ * K-72's estimate of how long a revocation takes to reach a router that read the answer: an
+ * isolate's memory (`ROUTE_MEMORY_TTL_MS`) plus KV's edge cache (`ROUTE_KV_CACHE_TTL_S`), 240 s.
+ */
+export const PEER_REVOCATION_ESTIMATE_MS = ROUTE_MEMORY_TTL_MS + ROUTE_KV_CACHE_TTL_S * 1000;
+
+/**
+ * One revocation (the directory's answer for a key moved from a dispatch to a refusal), read out
+ * against K-72's estimate and D-77's bound. Both times are measured from `at`, the first comparison
+ * that saw the refusal, since a line cannot say when the directory changed:
+ *
+ * - `staleMs`: to the last mismatch while the refusal held (0 when none). The read model was wrong
+ *   at least this long, so it is a LOWER bound.
+ * - `coldAgreeMs`: to the first comparison read from KV (a cold isolate) that agreed: KV was right
+ *   by then. It bounds nothing about how long KV was wrong after the change, which came at an
+ *   unknown time before `at`. `null` when no cold read agreed while the refusal held.
+ *
+ * `verdict`: `over-bound` when the lower bound passes D-77's bound (the runs fail parity for the
+ * same reason); `not-established` when no comparison saw the key wrong (the first call after the
+ * change already agreed, so nothing shows the delay), or when KV was not seen right within the
+ * bound and nothing proves it wrong past it (too little cold traffic); `within-bound` when either
+ * time passes the estimate; `within-estimate` otherwise.
+ */
+export interface PeerRevocation {
+  key: string;
+  at: string;
+  staleMs: number;
+  coldAgreeMs: number | null;
+  verdict: 'within-estimate' | 'within-bound' | 'not-established' | 'over-bound';
+}
 
 /**
  * One key's mismatches while the directory gave one answer: `first` is the first comparison that saw
@@ -91,6 +131,8 @@ export interface PeerReadEvidence {
   /** How the directory's own answer moved for a key within the window (informational). */
   seen: { revocations: number; changes: number; grants: number };
   runs: PeerMismatchRun[];
+  /** Every revocation in the window, read out (informational: parity is decided by `runs`). */
+  revocations: PeerRevocation[];
   unrecorded: number;
   unrecognised: number;
   gaps: PeerReadGap[];
@@ -125,6 +167,16 @@ function comparisonOf(line: Record<string, unknown>): PeerReadModelComparison | 
   return line as unknown as PeerReadModelComparison;
 }
 
+/** A line `on` wrote (#3707), read strictly. `undefined` when it is not one. */
+function onReadOf(line: Record<string, unknown>): PeerReadModelOnRead | undefined {
+  const { key, source, outcome, reason, at } = line;
+  if (!isObject(key) || !['tenantId', 'callerScopeId', 'callerVertical', 'vertical'].every((f) => isString(key[f]))) return undefined;
+  if (!SOURCES.includes(source as RouteReadSource) || (outcome !== 'dispatch' && outcome !== 'refused')) return undefined;
+  if (source === 'directory' ? !REASONS.includes(reason as PeerDirectoryReason) : reason !== undefined) return undefined;
+  if (!isString(at) || Number.isNaN(Date.parse(at))) return undefined;
+  return line as unknown as PeerReadModelOnRead;
+}
+
 /**
  * Every `router: 'peer-read-model'` line in an export, whatever wraps it: the lines themselves, a
  * `wrangler tail --format json` event (its `logs[].message[]` strings), or a Workers Logs query's
@@ -136,11 +188,14 @@ function comparisonOf(line: Record<string, unknown>): PeerReadModelComparison | 
  */
 export function peerComparisonsIn(values: unknown): {
   comparisons: PeerReadModelComparison[];
+  /** `on`'s reads (#3707): a line carrying `mode: 'on'`. A compare line carries no `mode`. */
+  onReads: PeerReadModelOnRead[];
   unrecorded: number;
   unrecognised: number;
 } {
   const seen = new Set<string>();
   const comparisons: PeerReadModelComparison[] = [];
+  const onReads: PeerReadModelOnRead[] = [];
   let unrecorded = 0;
   let unrecognised = 0;
   const visit = (v: unknown, depth: number): void => {
@@ -163,6 +218,12 @@ export function peerComparisonsIn(values: unknown): {
       const id = JSON.stringify(v);
       if (seen.has(id)) return;
       seen.add(id);
+      if (v['mode'] !== undefined) {
+        const r = v['mode'] === 'on' ? onReadOf(v) : undefined;
+        if (r) onReads.push(r);
+        else unrecognised += 1;
+        return;
+      }
       const c = comparisonOf(v);
       if (c === 'old') unrecorded += 1;
       else if (c === undefined) unrecognised += 1;
@@ -172,7 +233,7 @@ export function peerComparisonsIn(values: unknown): {
     for (const child of Object.values(v)) visit(child, depth + 1);
   };
   visit(values, 0);
-  return { comparisons, unrecorded, unrecognised };
+  return { comparisons, onReads, unrecorded, unrecognised };
 }
 
 /** Judge a window's comparisons. */
@@ -196,6 +257,7 @@ export function peerReadEvidence(input: {
   }
 
   const runs: PeerMismatchRun[] = [];
+  const revocations: PeerRevocation[] = [];
   const seen = { revocations: 0, changes: 0, grants: 0 };
   for (const [key, list] of perKey) {
     // Split where the directory's answer changes: each segment is one answer, and its stale run (if
@@ -216,6 +278,30 @@ export function peerReadEvidence(input: {
         last.push(c);
       }
     }
+    segments.forEach((segment, i) => {
+      const before = segments[i - 1];
+      const first = segment[0]!;
+      if (!before || before[before.length - 1]!.directory.outcome !== 'dispatch' || first.directory.outcome !== 'refused') return;
+      const since = (c: PeerReadModelComparison) => Date.parse(c.at) - Date.parse(first.at);
+      const stale = segment.filter((c) => c.outcome === 'mismatch');
+      const coldAgree = segment.find((c) => c.path === 'kv' && c.outcome === 'agree');
+      const staleMs = stale.length ? since(stale[stale.length - 1]!) : 0;
+      const coldAgreeMs = coldAgree ? since(coldAgree) : null;
+      revocations.push({
+        key,
+        at: first.at,
+        staleMs,
+        coldAgreeMs,
+        verdict:
+          staleMs > PEER_READ_EVIDENCE_BOUND_MS
+            ? 'over-bound'
+            : stale.length === 0 || coldAgreeMs === null || coldAgreeMs > PEER_READ_EVIDENCE_BOUND_MS
+              ? 'not-established'
+              : Math.max(staleMs, coldAgreeMs) > PEER_REVOCATION_ESTIMATE_MS
+                ? 'within-bound'
+                : 'within-estimate',
+      });
+    });
     for (const segment of segments) {
       const mismatches = segment.filter((c) => c.outcome === 'mismatch');
       const lastMismatch = mismatches[mismatches.length - 1];
@@ -255,6 +341,7 @@ export function peerReadEvidence(input: {
     answered,
     seen,
     runs,
+    revocations: revocations.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
     unrecorded,
     unrecognised,
     gaps,
@@ -301,8 +388,217 @@ export function renderPeerReadEvidence(e: PeerReadEvidence, labels?: ReadonlyMap
       );
     }
   }
+  if (e.revocations.length > 0) {
+    lines.push(`revocations (estimate ${PEER_REVOCATION_ESTIMATE_MS / 1000} s, bound ${PEER_READ_EVIDENCE_BOUND_MS / 1000} s):`);
+    for (const r of e.revocations) {
+      const cold = r.coldAgreeMs === null ? '     -  ' : `${(r.coldAgreeMs / 1000).toFixed(1).padStart(6)} s`;
+      lines.push(
+        `  ${r.verdict.padEnd(16)} stale ≥ ${(r.staleMs / 1000).toFixed(1).padStart(6)} s, KV right by ${cold}  ${labels?.get(r.key) ?? r.key}`,
+      );
+    }
+  }
   if (e.unrecorded + e.unrecognised > 0) lines.push(`unread lines: ${e.unrecorded} pre-judge, ${e.unrecognised} unrecognised`);
   lines.push('');
   lines.push(e.gaps.length === 0 ? 'gaps: none' : `gaps:\n${e.gaps.map((g) => `  - ${g}: ${GAP_TEXT[g]}`).join('\n')}`);
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// `PEER_READ_MODEL=on` (#3707): where each answer came from
+// ---------------------------------------------------------------------------
+
+/**
+ * One key's directory fallbacks for one reason, in a window: every fallback is counted here, so the
+ * list accounts for each of them.
+ */
+export interface PeerDirectoryFallbacks {
+  key: string;
+  reason: PeerDirectoryReason;
+  count: number;
+  first: string;
+  last: string;
+}
+
+/**
+ * A key the directory kept answering with an unpublished dispatch: a run of `unpublished` fallbacks no
+ * read from KV and no refusal ended. Over D-77's bound, publishing is not working for the key.
+ */
+export interface PeerUnpublishedRun {
+  key: string;
+  first: string;
+  last: string;
+  spanMs: number;
+  fallbacks: number;
+}
+
+export type PeerOnReadGap =
+  /** No `on` read in the window: nothing shows the mode. */
+  | 'no-reads'
+  /** No dispatch was answered from an isolate's memory. */
+  | 'no-warm'
+  /** No dispatch was answered from KV, so nothing shows the read model served. */
+  | 'no-cold'
+  /** The read model could not be read at least once. */
+  | 'kv-error'
+  /** A key stayed unpublished past D-77's bound. */
+  | 'never-published'
+  /** The window holds `compare` lines too: two modes, so neither is established. */
+  | 'mixed'
+  /** A `peer-read-model` line this judge cannot read. */
+  | 'unrecognised';
+
+export interface PeerOnReadEvidence {
+  reads: number;
+  keys: number;
+  from: string | null;
+  to: string | null;
+  /** Every read, by where its answer came from. */
+  bySource: Record<RouteReadSource, number>;
+  /** The reads that dispatched, by where the answer came from. */
+  dispatches: Record<RouteReadSource, number>;
+  /** The directory's reads, by why it was asked. */
+  byReason: Record<PeerDirectoryReason, number>;
+  fallbacks: PeerDirectoryFallbacks[];
+  unpublished: PeerUnpublishedRun[];
+  /** `compare` lines in the same window (any is the `mixed` gap). */
+  comparisons: number;
+  unrecognised: number;
+  gaps: PeerOnReadGap[];
+  /** `on` served peer answers from memory and KV, every directory fallback had a reason it may have. */
+  established: boolean;
+}
+
+/**
+ * Judge a window of `on`'s reads. **Established** when the window holds reads, a dispatch was
+ * answered from memory and one from KV (only an answer the directory published is read from KV, so
+ * that one is the read model serving), and nothing failed: no KV error, and no key unpublished past
+ * D-77's bound. A refusal, a named environment's call and a pinned call are the directory's by design
+ * (K-72, D-83, K-36): listed with their reason, never a gap. `memory` includes an answer the isolate
+ * remembered from the directory, as a route's does, which is why the KV dispatch is required.
+ */
+export function peerOnReadEvidence(input: {
+  onReads: readonly PeerReadModelOnRead[];
+  comparisons?: readonly unknown[];
+  /** `compare` lines from a router that predates `path` and `at`: compare lines all the same. */
+  unrecorded?: number;
+  unrecognised?: number;
+}): PeerOnReadEvidence {
+  const sources = (): Record<RouteReadSource, number> => ({ memory: 0, kv: 0, directory: 0 });
+  const bySource = sources();
+  const dispatches = sources();
+  const byReason: Record<PeerDirectoryReason, number> = { 'kv-error': 0, refusal: 0, environment: 0, pinned: 0, unpublished: 0 };
+  const sorted = [...input.onReads].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const grouped = new Map<string, PeerDirectoryFallbacks>();
+  const perKey = new Map<string, PeerReadModelOnRead[]>();
+  for (const r of sorted) {
+    bySource[r.source] += 1;
+    if (r.outcome === 'dispatch') dispatches[r.source] += 1;
+    const key = keyOf(r.key);
+    const list = perKey.get(key);
+    if (list) list.push(r);
+    else perKey.set(key, [r]);
+    if (r.source !== 'directory' || !r.reason) continue;
+    byReason[r.reason] += 1;
+    const id = `${key}\n${r.reason}`;
+    const g = grouped.get(id);
+    if (g) {
+      g.count += 1;
+      g.last = r.at;
+    } else {
+      grouped.set(id, { key, reason: r.reason, count: 1, first: r.at, last: r.at });
+    }
+  }
+  // A run of `unpublished` fallbacks ends at a read from KV (the key was published) or a refusal (the
+  // answer changed). A dispatch from memory does not end it: that may be the directory's own answer
+  // this isolate remembered.
+  const unpublished: PeerUnpublishedRun[] = [];
+  for (const [key, list] of perKey) {
+    let run: PeerReadModelOnRead[] = [];
+    const close = () => {
+      if (run.length === 0) return;
+      const first = run[0]!;
+      const last = run[run.length - 1]!;
+      unpublished.push({ key, first: first.at, last: last.at, spanMs: Date.parse(last.at) - Date.parse(first.at), fallbacks: run.length });
+      run = [];
+    };
+    for (const r of list) {
+      if (r.reason === 'unpublished') run.push(r);
+      else if (r.source === 'kv' || r.outcome === 'refused') close();
+    }
+    close();
+  }
+  const over = unpublished.filter((u) => u.spanMs > PEER_READ_EVIDENCE_BOUND_MS);
+  const comparisons = (input.comparisons?.length ?? 0) + (input.unrecorded ?? 0);
+  const unrecognised = input.unrecognised ?? 0;
+  const gaps: PeerOnReadGap[] = [];
+  if (sorted.length === 0) gaps.push('no-reads');
+  if (dispatches.memory === 0) gaps.push('no-warm');
+  if (dispatches.kv === 0) gaps.push('no-cold');
+  if (byReason['kv-error'] > 0) gaps.push('kv-error');
+  if (over.length > 0) gaps.push('never-published');
+  if (comparisons > 0) gaps.push('mixed');
+  if (unrecognised > 0) gaps.push('unrecognised');
+  return {
+    reads: sorted.length,
+    keys: perKey.size,
+    from: sorted[0]?.at ?? null,
+    to: sorted[sorted.length - 1]?.at ?? null,
+    bySource,
+    dispatches,
+    byReason,
+    fallbacks: [...grouped.values()].sort((a, b) => Date.parse(a.first) - Date.parse(b.first) || a.key.localeCompare(b.key)),
+    // Only the runs over the bound: a short one is every key's first ask.
+    unpublished: over,
+    comparisons,
+    unrecognised,
+    gaps,
+    established: gaps.length === 0,
+  };
+}
+
+const ON_GAP_TEXT: Record<PeerOnReadGap, string> = {
+  'no-reads': 'no `on` read in the window (is PEER_READ_MODEL `on`, and were peer calls made?)',
+  'no-warm': 'no dispatch was answered from an isolate’s memory',
+  'no-cold': 'no dispatch was answered from KV, so nothing shows the read model served',
+  'kv-error': 'the read model could not be read at least once',
+  'never-published': `a key was still unpublished more than ${PEER_READ_EVIDENCE_BOUND_MS / 1000} s after its first ask`,
+  mixed: 'the window also holds `compare` lines: judge one mode per window',
+  unrecognised: 'lines this judge cannot read',
+};
+
+const REASON_TEXT: Record<PeerDirectoryReason, string> = {
+  'kv-error': 'KV could not be read',
+  refusal: 'a refusal (never published)',
+  environment: 'a named environment’s call (D-83)',
+  pinned: 'residency-pinned (K-36)',
+  unpublished: 'not published yet (first ask)',
+};
+
+/** `on`'s evidence as a person reads it. */
+export function renderPeerOnReadEvidence(e: PeerOnReadEvidence, labels?: ReadonlyMap<string, string>): string {
+  const pct = (n: number) => (e.reads > 0 ? `${((100 * n) / e.reads).toFixed(1)} %` : '-');
+  const lines = [
+    `PEER_READ_MODEL on: ${e.established ? 'ESTABLISHED' : 'NOT ESTABLISHED'}`,
+    `window: ${e.from ?? '-'} .. ${e.to ?? '-'}`,
+    `reads: ${e.reads} over ${e.keys} key(s)`,
+    '',
+    `  ${'source'.padEnd(14)}${'reads'.padStart(7)}${'share'.padStart(9)}${'dispatch'.padStart(10)}`,
+    ...SOURCES.map((s) => `  ${s.padEnd(14)}${String(e.bySource[s]).padStart(7)}${pct(e.bySource[s]).padStart(9)}${String(e.dispatches[s]).padStart(10)}`),
+    '',
+  ];
+  if (e.fallbacks.length === 0) {
+    lines.push('directory fallbacks: none');
+  } else {
+    lines.push('directory fallbacks, by key and reason:');
+    for (const f of e.fallbacks) {
+      lines.push(`  ${String(f.count).padStart(5)} × ${f.reason.padEnd(12)} ${REASON_TEXT[f.reason]}  ${labels?.get(f.key) ?? f.key}  (${f.first} .. ${f.last})`);
+    }
+  }
+  for (const u of e.unpublished) {
+    lines.push(`  FAIL unpublished for ${(u.spanMs / 1000).toFixed(1)} s over ${u.fallbacks} call(s)  ${labels?.get(u.key) ?? u.key}`);
+  }
+  if (e.comparisons + e.unrecognised > 0) lines.push(`other lines: ${e.comparisons} compare, ${e.unrecognised} unrecognised`);
+  lines.push('');
+  lines.push(e.gaps.length === 0 ? 'gaps: none' : `gaps:\n${e.gaps.map((g) => `  - ${g}: ${ON_GAP_TEXT[g]}`).join('\n')}`);
   return lines.join('\n');
 }

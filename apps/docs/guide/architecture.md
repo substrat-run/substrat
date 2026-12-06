@@ -53,6 +53,25 @@ Operations run *inside* the scope's execution domain: one hop to reach the scope
 local, synchronous SQL. This is what makes engine invariants enforceable — the handler
 sees `sql`, `emit`, and `check`; the caller sees only `invoke()`.
 
+A vertical may declare **scope types** (`scopeTypes` on `definePermissions`). A scope's type is
+named when it is provisioned and fixed for the scope's life: a re-provision naming another type is
+refused. The scope runs only its type's modules and holds only its type's roles, and it answers
+another type's operation `not_found`. A vertical that declares no types has one, `home`, which
+runs every module.
+
+A type may name **child** types, one level deep. A child scope has a parent of the same tenant and
+app. A request never supplies the link, and the link is fixed once written. A parent is named only by
+the platform's `provision-child` intent. On a host that declares its own types, a new scope of another
+type that names no parent, and is not a copy, becomes a child of its app's home scope in production.
+If there is no home scope, the provision is refused. The host refuses a parent in another tenant or app, a parent that is not
+active, a copy, a child of a child, and a type the parent's type does not name as a child. A child
+keeps its own database and its own serialization. Host code reaches it through its parent
+(`getChildScope`), as a person whose own grants in the child are checked. A child scope whose type
+accepts only its parent refuses a direct request, and its store is reached through the parent's door
+too. That refusal follows the parent link, not the type: a copy keeps its source's type but has no
+parent, so it takes direct requests.
+See [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes).
+
 See [Tenants & scopes](/concepts/tenancy) and
 [Operations & the scope host](/concepts/scope-host).
 
@@ -100,7 +119,21 @@ bundles:
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
 - **event consumers** — handlers for event types other modules emit;
 - **schedules** — recurring work, fired by the deployment's own sweeper under a system actor
-  rather than by a cron the module holds.
+  rather than by a cron the module holds. A schedule may also declare that it is due by an
+  event (`due: 'event'`). The operation that creates its work then writes when it is due
+  (`ctx.scheduleDue`), and the scope's own alarm runs it then. That path is behind a platform
+  switch, off by default, and until it is on the schedule's cadence decides;
+- **jobs** — work longer than one operation, such as an import or an encode. A module declares
+  each job with the key that starts it and the schema of its payload. An operation starts a run with
+  `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
+  checked against that key as the caller, so the run commits with the operation or not at all. A job
+  can be started only in a scope whose type runs its module. The host drives the run's passes under
+  a lease. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
+  the sweeper the platform supplies leaves that option off. When the due-by-event switch above is
+  on and a sweeper is bound, a Durable Object scope's own alarm drives them too (K-69). The run's
+  end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the
+  platform supplies. See
+  [Heavy work in a container](/concepts/platform#container-passes).
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
 handler completes without asking, the host writes a warning to the app's logs (finding
@@ -154,6 +187,12 @@ system beside the kernel. Instead, the platform says which app is calling:
 - **Same tenant only.** The target is found by slug, as the tenant's one primary, active
   instance of that vertical. It is never found by hostname or in another tenant, it is never a
   preview, and it is never guessed when a tenant runs two instances.
+- **An environment calls its own environment.** A synchronous call from a named
+  [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
+  target app, never its production instance, and it makes no outside effects there. If the target
+  app has no instance in that environment, the call is refused. The queued leg does the same only
+  behind a platform switch, off by default; until then a named environment's queued call is settled
+  without being delivered.
 - **Revocation takes effect on the next call.** A tenant can switch a peer off on a scope. That
   removes everything the peer held there, and no re-provision gives it back. The switch is
   recorded outside the scope too, so a restore or a point-in-time rewind to before it does not
@@ -246,7 +285,8 @@ not reactivate that choice until the admin binds it again.
 | `403` "switched off" | A tenant pulled the kill switch on this peer. Only restoring it gives access back. |
 | `409` "runs N instances … bind the instance first" | The tenant runs two live instances of the target. Choose one on the calling app's page. |
 | `409` "bound instance … unavailable" | The explicit choice no longer names a live target. Restore a suspended target, or clear or change the choice. |
-| `403` from a preview | A preview never makes peer calls. Run the two locally against the pure host instead. |
+| `403` from a preview | A preview never makes peer calls. Run the two locally against the pure host instead. A named environment is the exception: it calls the same environment of the target. |
+| A refusal from a named environment | The target app has no instance in that environment. Nothing falls back to production. |
 
 ### A complete local example
 

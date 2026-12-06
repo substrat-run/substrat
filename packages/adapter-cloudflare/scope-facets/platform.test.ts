@@ -149,8 +149,8 @@ async function kickWith(
  * The supervisor's `broker_guard` row on an `UnconfirmedScopeDO` scope: planted (`true`) or removed
  * (`false`) first when asked, as a supervisor that has the pin, or an earlier one, would have left it.
  */
-const guardRow = (s: ScopeId, set?: boolean) =>
-  runInDurableObject(stubIn(e.UNCONFIRMED_SCOPE, s) as DurableObjectStub, (_instance, state) => {
+const guardRow = (s: ScopeId, set?: boolean, ns: DurableObjectNamespace = e.UNCONFIRMED_SCOPE) =>
+  runInDurableObject(stubIn(ns, s) as DurableObjectStub, (_instance, state) => {
     const sql = state.storage.sql;
     if (set === true) sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('broker_guard', '1')`);
     if (set === false) sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'broker_guard'`);
@@ -403,6 +403,12 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
 
   it('in a standalone script, handing off on every commit with no control plane, production\'s broker answers from the start', async () => {
     const { t, s } = await pinnedScope(standalone);
+    // The pinning call's own handoff waits for the pin, so the guard still stands; the first handoff
+    // that reaches production's broker removes it, so a later managed config cannot erase empty.
+    expect(await guardRow(s, undefined, e.STANDALONE_SCOPE)).toBe(true);
+    await invoke(t, s, 'facets/touch', { noteId: 'second' }, standalone);
+    expect((await brokerMarks(t, s)).event).toEqual(expect.any(String));
+    expect(await guardRow(s, undefined, e.STANDALONE_SCOPE)).toBe(false);
     expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt(null, t, s)).toBeNull();
     expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt('preview-a', t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
   });

@@ -393,6 +393,7 @@ import {
   type LiveWithin,
 } from './live-reads.js';
 import { replyOf, type DoReply } from './do-reply.js';
+import { listedScopeObject } from './scope-object.js';
 import {
   assertNotSupervised,
   HOLDS_DATA_TABLES,
@@ -1920,10 +1921,16 @@ export function defineScopeDO(
    * #2430: `permissions` is the vertical's `definePermissions(...)` value, the one `substrat push`
    * and `lint:permissions` read. Given, a module in `modules` that its list leaves out is refused
    * when the class is defined, as `registerModule` refuses one on either host.
+   *
+   * #3466: `rpc: 'listed'` serves the scope behind a prototype holding only its listed RPC surface
+   * and the runtime's hooks (`listedScopeObject`), so none of the class's internal helpers is RPC.
+   * Opt-in: absent, the class is returned as before.
    */
-  options: { permissions?: DeclaredPermissions } = {},
+  options: { permissions?: DeclaredPermissions; rpc?: 'listed' } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
-  return scopeClass(modules, bareOps, options, 'object');
+  if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
+  const Scope = scopeClass(modules, bareOps, options, 'object');
+  return options.rpc === 'listed' ? listedScopeObject(Scope) : Scope;
 }
 
 /**
@@ -3844,6 +3851,13 @@ function scopeClass(
        * so the reply carries `delegation.honoured` and the coordinator refuses a success without it.
        */
       delegation?: ScopeDelegation,
+      /**
+       * #3466: the peer door's proof of a router-signed peer call (`SignedRelayProof`), passed on
+       * only while `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on. A scope's supervisor verifies it before
+       * the call reaches its facet (`admitSignedPeer`) and never hands it on; the scope itself never
+       * reads it.
+       */
+      _signedPeer?: unknown,
     ): Promise<{
       result: unknown;
       platformRequests: number;

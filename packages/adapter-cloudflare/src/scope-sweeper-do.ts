@@ -253,6 +253,25 @@ export interface ScopeSweeperDo {
  * // /internal/provision + /internal/reconcile → stub.noteScope(tenantId, scopeId)
  * // /internal/delete-scope                    → stub.forgetScope(scopeId)
  * ```
+ *
+ * What `intervalMs` and `runJobs` still decide (#4010). `noteScope` runs no pass: a new scope waits
+ * for the loop's next alarm. When `noteScope` arms the loop, that is one `intervalMs`. When an alarm
+ * is already pending (the loop is running, or `forgetScope` left one), it is whenever that alarm fires,
+ * which can be sooner. A scope noted during a running pass, after the pass read its roster, waits for
+ * the rest of that pass plus one `intervalMs`.
+ *
+ * - With `SUBSTRAT_PURGE_DUE=event` off (the binding the uploader adds from the control plane's
+ *   `VERTICAL_PURGE_DUE`), the pass is the only driver of everything here, so `intervalMs` is the
+ *   latency of every schedule, purge, executor retry and, with `runJobs`, every job run. A deployment
+ *   that starts job runs must set `runJobs`, or they are never driven.
+ * - With it on, a scope's purges run from its own alarm from the first commit that bins a row. A
+ *   `due: 'event'` schedule runs from the alarm once a pass has reached the scope and the schedule
+ *   has run once under that form, which writes its first due date; until then its cadence decides.
+ *   The scope's job runs run from the alarm only if it has at least one `due: 'event'` schedule, once
+ *   a pass has reached it (that schedule need not have run yet). Until then, and in a scope with no
+ *   such schedule, job runs need `runJobs` on the pass.
+ *   After that the pass is the net: it re-arms each scope's alarm and still runs cadence schedules
+ *   and executor retries, so `intervalMs` remains their latency.
  */
 export function defineScopeSweeperDO<Env>(
   config: ScopeSweeperDoConfig<Env>,

@@ -416,6 +416,22 @@ describe('query values against the declared input', () => {
     await app.request('/api/search?unknown=7');
     expect(calls[0]?.input).toEqual({ unknown: '7' });
   });
+
+  // As `mountRoutes` reads one (#2170): a field declared as an array is a list, from one value or several.
+  it.each([
+    ['?keys=a', { keys: ['a'] }],
+    ['?keys=a&keys=b', { keys: ['a', 'b'] }],
+    ['?years=2025&years=2026', { years: [2025, 2026] }],
+  ])('reads a declared array field from %s as a list', async (query, expected) => {
+    const { app, calls } = harness({
+      'todo/filter': {
+        input: z.object({ keys: z.array(z.string()).optional(), years: z.array(z.number()).optional() }),
+        http: { method: 'GET', path: '/filter' },
+      },
+    });
+    await app.request(`/api/filter${query}`);
+    expect(calls[0]?.input).toEqual(expected);
+  });
 });
 
 /**

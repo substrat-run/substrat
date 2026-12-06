@@ -24,6 +24,7 @@ import {
   type ConnectionProbe,
   type ConnectorCallConnection,
   type ConnectorCallRequest,
+  type ConnectorCallFailure,
   type ConnectorCallResponse,
   type ConnectorCallState,
   type ManifestConnectors,
@@ -39,6 +40,8 @@ import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client'
 import type { ConnectionInspector } from './api.js';
 import { unboundSecretFields } from './credential-binding-reads.js';
 import type { PlatformRequestHandler } from './platform-drain.js';
+import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 
 /**
@@ -90,6 +93,14 @@ export interface VerticalConnectorDeps {
   connectionSweep?: boolean;
   /** How long a call made under a scope's state lease may run, from the lease's taking (its `until`, less the lease's length), before its answer is dropped. Defaults to {@link LEASE_CALL_MS}. */
   leaseCallMs?: number;
+  /**
+   * #3377: settle a routed event by the HTTP status the vertical's failed answer carries, as a
+   * first-party dispatch is settled (#618: a non-retryable 4xx is final). Off (unset), a failure that
+   * is not a refusal is retried, as it always was. What the vertical says beyond the status is its
+   * own claim and is not taken at its word ({@link verticalFailureOf}). Set from
+   * `VERTICAL_CONNECTOR_FAILURE_FACTS`, which no environment sets yet.
+   */
+  failureFacts?: boolean;
 }
 
 /** The directory and registry reads {@link resolveVerticalConnectorTarget} decides from. */
@@ -176,7 +187,8 @@ export async function resolveVerticalConnectorTarget(
 }
 
 type ConnectionRow = Pick<Connection, 'id' | 'tenantId' | 'vertical' | 'provider' | 'externalAccountRef' | 'ownerScopeId'>;
-type CallOutcome = { ok: true; result: unknown } | { ok: false; refused: boolean; error: string };
+/** A failed call carries the vertical's answer (`answer`) when it produced one; a call that never answered carries none. */
+type CallOutcome = { ok: true; result: unknown } | { ok: false; refused: boolean; error: string; answer?: ConnectorCallFailure };
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const USE_ERROR_MAX = 600;
@@ -277,7 +289,7 @@ async function applyConnectorCall(
 /** A call that answered `ok: true`, with its uses not yet recorded; or why it did not. */
 type Answered =
   | { ok: true; response: Extract<ConnectorCallResponse, { ok: true }>; recordUses(): Promise<void> }
-  | { ok: false; refused: boolean; error: string };
+  | { ok: false; refused: boolean; error: string; answer?: ConnectorCallFailure };
 
 /**
  * Make one call and read its answer (§6.3): the half of {@link applyConnectorCall} that every role
@@ -312,7 +324,7 @@ async function answerOf(
   };
   if (!response.ok) {
     await recordUses();
-    return { ok: false, refused: response.refused, error: response.error };
+    return { ok: false, refused: response.refused, error: response.error, answer: response };
   }
   return { ok: true, response, recordUses };
 }
@@ -910,6 +922,31 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
       };
     }
     if (outcome.refused) return { status: 'failed', error: `the ${provider} connector refused event ${payload.event.id}: ${outcome.error}` };
+    // #3377, behind the switch: a status the vertical's answer carries decides terminality as a
+    // first-party dispatch's does (#618), and the attribution never takes the vertical's word for
+    // who refused. Off, or a call that produced no answer: retried, as it always was.
+    if (deps.failureFacts && outcome.answer) {
+      const failed = new ConnectorCallFailed(verticalFailureOf(outcome.answer));
+      if (isTerminalDispatchFailure(failed)) {
+        const failure = attributeFailure(failed);
+        return { status: 'failed', error: `the ${provider} connector failed event ${payload.event.id}: ${failed.message} — ${terminalFailureNote(failure, provider)}`, failure };
+      }
+      throw failed;
+    }
     throw new Error(outcome.error);
   };
+}
+
+/**
+ * A vertical's failed answer, as far as the platform takes it at its word (#3377). Its `status`
+ * decides whether the delivery is over, which only ever concerns the vertical's own delivery. WHO
+ * refused is a different claim: an operator reads "refused by this platform before anything was
+ * sent" as the platform's own word, and a vertical's answer must not be able to put it there. So a
+ * carried `origin: 'platform'` reads as `unknown`, and the taxonomy `code` and `permission` that only
+ * a platform refusal carries are dropped. A `provider` or `unknown` origin is kept: it blames no one
+ * the platform answers for.
+ */
+export function verticalFailureOf(answer: ConnectorCallFailure): ConnectorCallFailure {
+  const { code: _code, permission: _permission, origin, ...rest } = answer;
+  return { ...rest, ...(origin === undefined ? {} : { origin: origin === 'platform' ? 'unknown' : origin }) };
 }

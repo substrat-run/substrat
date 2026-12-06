@@ -272,20 +272,38 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
-  Not carried, and waiting on an owner decision: scope work (its meter) and the control plane's
-  reads. In a supervised scope both stay off, the path every environment takes by default today.
+  Not carried, and waiting on an owner decision: scope work (its meter) and the scope's own reads
+  of the control plane (the directory a permission check reads over RPC when the control plane is
+  the scope's permission source). In a supervised scope both stay off, the path every environment
+  takes by default today. These are calls out of the scope; the control plane's calls into it are
+  the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
   real delivery broker and a real scope sweeper, with the control plane's answer to the kick given
-  by the suite. The control plane's own calls into a supervised scope, and scope work, are still to
-  be run against one in a suite of their own.
+  by the suite. The control plane's own calls run against a supervised scope in Todo's suite
+  (`demos/todo/test/workerd/supervised.test.ts`), through the generated app's `/internal/*` door
+  with the platform secret, as the control plane makes them: the export, a query, a record's
+  history, the applied migrations, the database size (the facet's, never the supervisor's), the
+  object id, the role state a promote judges, and the scope's journals answer from the facet; a
+  snapshot and an export restored into a fresh scope each land in a facet of their own and leave
+  the source as it was; and a delete reaps the facet, after which the scope answers as one never
+  provisioned here, and the supervisor keeps its marker table (its pinned tenant included) and no
+  alarm. A rewind's claim on the scope, held on the switch-holds object (in this script a
+  supervisor too), is released by the delete, which swallows a failure to release it, so the suite
+  reads the claims back. A copy in pages holds its capture in the facet, so a write the pages never
+  read reaches the copy through the change batches, and the copy lands from its stage; a carried
+  copy unchanged since its export is wiped and takes a later restore, and one written since is kept
+  until a discard fenced on its load marker; a person's events are read in the facet and redacted
+  there. Not run: a point-in-time rewind and the bookmarks taken before a migration, which are the
+  facet's storage and which local workerd refuses. Scope work is still to be run against a
+  supervised scope.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)
   onto the header, and `@substrat-run/elements` sends it on reconnect.
 - **Envelope checks in the supervisor.** The supervisor forwards calls as the scope object takes
-  them. One path is checked at the supervisor, `switched` and off by default (#3466): a message
+  them. Two paths are checked at the supervisor, each `switched` and off by default (#3466). One is a message
   another app's broker relays here through the router (K-74). With `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`
   set to `on`, the relay door does not believe what the platform entry verified, since the script's
   isolate still runs the app's code: it hands the router's two wire headers and the exact body
@@ -305,8 +323,44 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   1 one, says the router does not sign version 2 for this deployment yet, so it is refused for now
   (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
-  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them. Every other
-  path, the control plane's calls included, is still forwarded unchecked.
+  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them.
+
+  The other is a peer call: one app's call to an operation of another's in the same tenant, which
+  the router signs for the target scope with the caller it took from its dispatch
+  (`/internal/vertical-invoke`). With `SUBSTRAT_SUPERVISOR_SIGNED_PEER` set to `on`, the peer door
+  hands the same proof on beside the call (`verticalInvokeLocal`'s `signedPeer`, a trailing argument
+  of the scope's `invoke` that the scope itself never reads). Before the call reaches the facet, the
+  supervisor verifies it with the same keys, audience and nonce store (`admitSignedPeer`). It admits
+  only a version 2 envelope the router signed, naming exactly its pinned tenant, its app and its own
+  scope, with the body's caller the signed one, and the call the script made (tenant,
+  scope, caller, operation, idempotency key) the signed call. The caller may arrive in the spelling
+  this app's `peers` declare (`peerCallerAt`). The facet then runs the signed body's operation and
+  input, whatever input the script passed, and is never handed the proof. A refusal is the invoke's
+  failure envelope, so its code crosses the hop. A call signed for another instance, or made other
+  than signed, is `forbidden`. One with no signature or only a version 1 one, one the platform
+  signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
+  `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
+  scope served as an object, which ignores the proof. Every other path, the control plane's calls
+  included, is still forwarded unchecked.
+
+  What this covers is production's synchronous peer call. Peer calls run in a matching named
+  environment too (D-83: a named environment's scope reaches the same environment's scope of the
+  target app, `environmentPeerResolutionIn`), and the control plane places the queued leg of one
+  through the router's peer transport. Neither is in this check's scope, and the switch changes
+  them as follows, which the suite pins. Off, the default, a named environment's call runs at its
+  pair as before. On, its envelope names no environment and the supervisor knows none of its own, so
+  it is judged by the same pins as production's: admitted only at the scope the router signed it
+  for, never at production's install, and on the router's key alone; the control plane's queued
+  leg, signed by the platform, is refused for now as `unavailable`. The switch widens no signer's
+  trust. A proof is admitted once, whatever happens to its call. When the facet answers a signed
+  call as moved (the scope restarted after the door's gate read it, and nothing ran), the door gates
+  again and sends the identical proof. Its nonce stays spent and nothing is admitted on it, but the
+  supervisor, which keeps a digest of that proof in memory until the proof expires (at most 64),
+  refuses the first such send as `unavailable` ("make the call again") rather than as a replay. Any
+  other send of it, and every send after a reset, is refused as a replay. The supervisor cannot re-run
+  the door's gate itself: the gate's hold half is the host's read of the deployment's hold store, not
+  the scope's. The switch stays off in every environment
+  until the app pair, the signers' coverage and the owner's choices are verified.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

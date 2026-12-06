@@ -5,8 +5,14 @@
  */
 import type { BuildEvent, PlanAssumption } from '@substrat-run/builder-generator';
 import type { GateRun } from '@substrat-run/builder-workspace';
+import type { ReleaseProgress } from './release-follow.js';
 
 export type { BuildEvent, GateRun, PlanAssumption };
+
+/** What **Build release** was answered: the version built, or the build the plane accepted to follow. */
+export type ReleaseStarted =
+	| { release: { id: string; admission: string } }
+	| { accepted: { buildId: string; slug: string } };
 
 /** Derived from the event union so the UI cannot drift from the server's ladder. */
 export type BuildPhase = Extract<BuildEvent, { type: 'phase' }>['phase'];
@@ -49,6 +55,9 @@ export interface ChatsInfo {
 export type StudioPreview =
 	| { state: 'none' }
 	| { state: 'ready'; url: string; versionId: string; reused: boolean; built?: boolean; authNote?: string };
+
+/** Run's answer while the build the plane accepted for it runs (STUDIO_ASYNC_BUILD): the build to follow. */
+export type StudioPreviewBuilding = { state: 'building'; buildId: string; slug: string };
 
 /** GET /api/preview/data — the production-data slot, and whether Run may make one (#3108). */
 export type StudioDataPreview = StudioPreview & { fork: { ok: true } | { ok: false; reason: string } };
@@ -228,9 +237,24 @@ export const api = {
 			body: JSON.stringify({ name, ...source }),
 		}).then((r) => j<ProjectInfo>(r)),
 	verticals: () => f('/api/verticals').then((r) => j<{ entries: Array<{ slug: string; name: string }> }>(r)),
-	buildRelease: (version: string) => f('/api/release', {
-		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }),
-	}).then((r) => j<{ id: string; admission: string }>(r)),
+	/**
+	 * A release of the base branch: the version, once built while the request waits, or the build
+	 * the plane accepted (202, with the builder's `STUDIO_ASYNC_BUILD` on), which the caller follows
+	 * with `releaseProgress` (release-follow.ts).
+	 */
+	buildRelease: async (version: string): Promise<ReleaseStarted> => {
+		const r = await f('/api/release', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }),
+		});
+		if (r.status === 202) {
+			const { buildId, slug } = await j<{ buildId: string; slug: string }>(r);
+			return { accepted: { buildId, slug } };
+		}
+		return { release: await j<{ id: string; admission: string }>(r) };
+	},
+	/** Where an accepted release has got to; the slug is the one its 202 answered. */
+	releaseProgress: (buildId: string, slug: string) =>
+		f(`/api/release/${encodeURIComponent(buildId)}?slug=${encodeURIComponent(slug)}`).then((r) => j<ReleaseProgress>(r)),
 	selectProject: (id: string) =>
 		f('/api/projects/select', {
 			method: 'POST',
@@ -309,10 +333,20 @@ export const api = {
 	/** Hosted Run (#2895): the studio's preview slot as it stands. */
 	studioPreview: () => f('/api/preview').then((r) => j<StudioPreview>(r)),
 	/** Release the saved revision onto the slot. Minutes: it is a full build. */
-	runStudioPreview: () => f('/api/preview', { method: 'POST' }).then((r) => j<StudioPreview>(r)),
+	runStudioPreview: () => f('/api/preview', { method: 'POST' }).then((r) => j<StudioPreview | StudioPreviewBuilding>(r)),
+	/** Where a Run's accepted build has got to; once published, the slot the worker bound it to. */
+	followStudioPreview: (buildId: string, slug: string) =>
+		f(`/api/preview/follow/${encodeURIComponent(buildId)}`, {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug }),
+		}).then((r) => j<ReleaseProgress<StudioPreview>>(r)),
 	/** A preview over a copy of the installed app's data, as the signed-in person (#3108). */
 	studioDataPreview: () => f('/api/preview/data').then((r) => j<StudioDataPreview>(r)),
-	runStudioDataPreview: () => f('/api/preview/data', { method: 'POST' }).then((r) => j<StudioPreview>(r)),
+	runStudioDataPreview: () => f('/api/preview/data', { method: 'POST' }).then((r) => j<StudioPreview | StudioPreviewBuilding>(r)),
+	/** Where a production-data Run's accepted build has got to; once published, the slot copied as the person. */
+	followStudioDataPreview: (buildId: string, slug: string, copying: string | null) =>
+		f(`/api/preview/data/follow/${encodeURIComponent(buildId)}`, {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, copying }),
+		}).then((r) => j<ReleaseProgress<StudioPreview>>(r)),
 	/** The seeded slot's people, and a one-time URL that signs the frame in as one of them (#3145). */
 	studioPersonas: () => f('/api/preview/personas').then((r) => j<{ personas: StudioPersona[]; note?: string }>(r)),
 	studioSignIn: (sub: string) =>
