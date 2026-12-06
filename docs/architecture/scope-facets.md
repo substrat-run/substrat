@@ -437,7 +437,14 @@ recorded still wins. The marker is in the platform's `SUBSTRAT_` namespace, whic
 declare and no env spec may name, and serve refuses a project that sets it. Todo's
 `test/workerd-supervised-broker/` runs both opt-ins with `serve`'s bindings, the whole packaged broker
 in its var: a write's events are handed off through the scope's supervisor and delivered by the
-supervised broker to each receiver they are owed. Whether production takes one opt-in or the two
+supervised broker to each receiver they are owed. A local run has no control plane for the broker's
+receivers to ask either. The live receiver reads an intent's state before it asks for a drain, so a mail
+intent is delivered once serve's own mail drain has settled it (on the kick a response carries, or the
+minute's sweep); until then its ask fails and it retries under the broker's policy, as any failed delivery
+does. Any other intent stays pending, as it does in a local run without the broker, and the lake
+receiver's ask fails and is retried the same way. The suite gives the broker's supervisor alone a
+control-plane address it answers, to show the lake receiver's ask; the scope's supervisor runs on serve's
+vars. Whether production takes one opt-in or the two
 together is an owner's rollout decision.
 
 Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and

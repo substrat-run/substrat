@@ -189,6 +189,7 @@ const RESERVED = new Set([
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
+  'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;

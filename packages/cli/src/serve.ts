@@ -67,7 +67,11 @@
  * with the broker opt-in, serve sets its own marker (`SUBSTRAT_LOCAL_SERVE`, refused when a project
  * sets it), and a scope supervisor on the dev node's tenant and scope reads that marker as a
  * standalone script's. A scope then hands off to the local broker only when
- * `SUBSTRAT_DELIVERY_HANDOFF` is `always`, and a receiver that asks the control plane retries.
+ * `SUBSTRAT_DELIVERY_HANDOFF` is `always`. The broker's receivers find no control plane to ask either:
+ * the live receiver reads an intent's state before asking for a drain, so a mail intent is delivered
+ * once this run's own mail drain (step 5) has settled it, and until then its failed ask is retried under
+ * the broker's policy. Any other intent stays pending, as it does here without the broker, and the lake
+ * receiver's ask fails and is retried the same way.
  *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
  * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
@@ -340,12 +344,45 @@ function brokerNamesOf(cfg: Record<string, unknown>) {
   return { objects, bindings, migrations, vars };
 }
 
-/** An authored binding, class, var or migration tag under a name serve binds the supervised broker by is refused, never replaced. */
+/**
+ * Every name an authored deploy config binds into the worker's env, whatever the kind: its vars' keys,
+ * and the `binding` or `name` of each entry in a binding list (`r2_buckets`, `durable_objects.bindings`,
+ * `queues.producers`, ...) or of a single binding object (`ai`, `browser`). A name serve binds is refused
+ * under any of them, since two bindings under one name would reach workerd.
+ */
+function authoredEnvNames(cfg: Record<string, unknown>): Set<string> {
+  const names = new Set(Object.keys(brokerNamesOf(cfg).vars));
+  const take = (entry: unknown) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    for (const key of ['binding', 'name'] as const) {
+      const v = (entry as Record<string, unknown>)[key];
+      if (typeof v === 'string') names.add(v);
+    }
+  };
+  for (const [key, value] of Object.entries(cfg)) {
+    // The worker's own name and the migrations' tags are not env names.
+    if (key === 'vars' || key === 'migrations' || !value || typeof value !== 'object') continue;
+    if (Array.isArray(value)) {
+      value.forEach(take);
+      continue;
+    }
+    take(value);
+    for (const inner of Object.values(value as Record<string, unknown>)) if (Array.isArray(inner)) inner.forEach(take);
+  }
+  return names;
+}
+
+/**
+ * An authored binding of any kind, class, var or migration tag under a name serve binds the supervised
+ * broker by is refused, never replaced.
+ */
 function assertBrokerNamesFree(project: string, cfg: Record<string, unknown>): void {
-  const { bindings, migrations, vars } = brokerNamesOf(cfg);
+  const { bindings, migrations } = brokerNamesOf(cfg);
+  const names = authoredEnvNames(cfg);
   if (
-    bindings.some((b) => b.name === DELIVERY_BROKER_BINDING || b.class_name === DELIVERY_BROKER_CLASS) ||
-    BROKER_FACET_VAR in vars ||
+    names.has(DELIVERY_BROKER_BINDING) ||
+    names.has(BROKER_FACET_VAR) ||
+    bindings.some((b) => b.class_name === DELIVERY_BROKER_CLASS) ||
     migrations.some((m) => m.tag === DELIVERY_BROKER_LOCAL_MIGRATION)
   ) {
     throw new Error(
@@ -357,7 +394,7 @@ function assertBrokerNamesFree(project: string, cfg: Record<string, unknown>): v
 
 /** #3466: the local-serve marker is serve's to set, in any mode; a project's own one authorises nothing and is refused. */
 function assertNoAuthoredLocalServeMarker(project: string, cfg: Record<string, unknown>): void {
-  if (LOCAL_SERVE_MARKER_VAR in brokerNamesOf(cfg).vars) {
+  if (authoredEnvNames(cfg).has(LOCAL_SERVE_MARKER_VAR)) {
     throw new Error(
       `the deploy config in ${project} sets '${LOCAL_SERVE_MARKER_VAR}', the platform's mark of a local run, which only ` +
         'substrat serve sets, and only for a supervised broker. Remove it.',

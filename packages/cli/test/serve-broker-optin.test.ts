@@ -65,12 +65,19 @@ describe('the supervised broker opt-in (#3466)', () => {
       worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     });
     expect(both).not.toHaveProperty('vars.CONTROL_PLANE_URL');
+    // Bindings of other kinds under other names stay valid beside it.
+    const others = { r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }], kv_namespaces: [{ binding: 'CACHE', id: 'c' }], ai: { binding: 'AI' } };
+    expect(() => localConfigFor(project(BOTH, others), SECRET, {}, 'scope-facet', 'broker-facet')).not.toThrow();
   });
 
   it.each([
     ['no scope facet beside it', () => localConfigFor(project(BOTH), SECRET, {}, undefined, 'broker-facet'), /only beside supervised scopes/],
     ['an authored broker binding', () => localConfigFor(project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_DELIVERY_BROKER', class_name: 'Mine' }] } }), SECRET, {}, 's', 'b'), /Rename the binding/],
     ['an authored facet var', () => localConfigFor(project(BOTH, { vars: { SUBSTRAT_BROKER_FACET: 'mine' } }), SECRET, {}, 's', 'b'), /Rename the binding/],
+    // A reserved name is refused under any kind of binding, not only the kind serve binds it as.
+    ['a var under the broker binding name', () => localConfigFor(project(BOTH, { vars: { SUBSTRAT_DELIVERY_BROKER: 'mine' } }), SECRET, {}, 's', 'b'), /Rename the binding/],
+    ['a Durable Object under the facet var name', () => localConfigFor(project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_BROKER_FACET', class_name: 'Mine' }] } }), SECRET, {}, 's', 'b'), /Rename the binding/],
+    ['an R2 bucket under the broker binding name', () => localConfigFor(project(BOTH, { r2_buckets: [{ binding: 'SUBSTRAT_DELIVERY_BROKER', bucket_name: 'mine' }] }), SECRET, {}, 's', 'b'), /Rename the binding/],
     ['an authored local-serve marker', () => localConfigFor(project(BOTH, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }), SECRET, {}, 's', 'b'), /mark of a local run/],
     ['an authored local-serve marker, with no opt-in at all', () => localConfigFor(project(undefined, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }), SECRET), /mark of a local run/],
   ])('refuses to bind it with %s', (_name, bind, message) => {

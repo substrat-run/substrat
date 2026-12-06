@@ -69,6 +69,19 @@ async function devNode(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId 
   return { t, s, owner };
 }
 
+/** The scope's newest committed event: its greatest outbox id, through the platform's read-only query. */
+async function newestEvent(s: ScopeId): Promise<string> {
+  const res = await SELF.fetch('https://todo.test/internal/query', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
+    body: JSON.stringify({ scopeId: s, sql: 'SELECT max(id) FROM _substrat_outbox' }),
+  });
+  expect(res.status).toBe(200);
+  const { rows } = (await res.json()) as { rows: unknown[][] };
+  expect(rows[0]?.[0]).toEqual(expect.any(String));
+  return rows[0]![0] as string;
+}
+
 async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 1_500): Promise<T> {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -119,8 +132,10 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
     await host.grantSelfShapesLocal(s, owner);
     await scope.invoke('todo/create-list', { name: 'Groceries' });
 
-    // Handed off through the scope's supervisor, to the broker of its (tenant, app).
-    expect((await until(() => brokerOf(t).marks(t, s), (m) => m.event !== undefined)).event).toEqual(expect.any(String));
+    // Handed off through the scope's supervisor, to the broker of its (tenant, app): up to the last
+    // event the scope committed, which is create-list's, not only the provision's and join's before it.
+    const newest = await newestEvent(s);
+    expect((await until(() => brokerOf(t).marks(t, s), (m) => (m.event ?? '') >= newest)).event).toBe(newest);
     // Each event the broker received (its intake count, under no receiver) is delivered once to the
     // recorder, the live receiver and the lake, with no other outcome anywhere.
     const delivered = await until(
