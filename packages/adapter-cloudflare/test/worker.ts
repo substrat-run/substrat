@@ -613,7 +613,7 @@ const relayBrokerOf = (app: string) =>
       net.attach(RELAY_RECEIVER, (e) => relayBrokerStub(env.RELAY_RECEIVER_BROKER, RELAY_RECEIVER).acceptRelayed(e));
       net.attach(RELAY_UNBROKERED, null);
       // Every retry due at once: the suite runs passes back to back, on its own clock.
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 const RelaySenderBrokerBase = relayBrokerOf(RELAY_SENDER);
@@ -670,7 +670,7 @@ const realRelayBrokerOf = (app: string) =>
       net.attach(RELAY_UNBROKERED, null);
       // The receiving app's host code takes a request and answers it later, as the suite does.
       net.useEnds(app, relayScopeEnds(relayAppHost(env, app).relayScopeDoors(app === RELAY_RECEIVER ? async () => {} : undefined)));
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 /** The broker of `app` in `net`'s tenant. */

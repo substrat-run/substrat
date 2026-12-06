@@ -197,6 +197,8 @@ export const INDEX_VALUE_EXPORTS = [
   'IMPORT_CURSOR_ADVANCE_SQL',
   'IMPORT_CURSOR_OF_SQL',
   'IMPORT_RECORD_SQL',
+  // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
+  'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
@@ -770,6 +772,9 @@ export const INDEX_VALUE_EXPORTS = [
   'impersonationRowValues',
   'impersonationStampOf',
   'importCursorSourceOf',
+  // K-74's receiver's half: a declared import's subscription, and the set an adapter registers.
+  'importSubscription',
+  'importSubscriptionsOf',
   'inUnitMovesToAudit',
   'inUnitRoleRefusal',
   'indexVersionScopeStores',
@@ -1133,6 +1138,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
+  // K-74's receiver's half: the id a relayed event is kept under in the receiving store.
+  'relayedMessageId',
   'releaseArtifactsOf',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',

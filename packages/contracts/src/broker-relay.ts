@@ -27,6 +27,9 @@ const messageId = z.string().min(1).max(64);
  * One message as the sending broker hands it to the router for ONE receiving app. Strict, so no
  * field naming the caller can ride along: who sent it is the router's to write ({@link relayEnvelope}).
  */
+/** The longest ordering key a relayed event carries. A longer one is left off: the event goes unordered rather than refused. */
+export const RELAY_KEY_MAX = 500;
+
 export const relayMessage = z
   .object({
     /** The message's own id: the event's, or the request's or reply's. Dedup at every hop is by this. */
@@ -47,6 +50,12 @@ export const relayMessage = z
     requestId: messageId.optional(),
     /** A request: epoch ms the requester stops waiting. The receiver may read it; the requester enforces it. */
     deadline: z.number().int().positive().optional(),
+    /**
+     * An event: the sender's ordering key (K-74, RFC §4.5), so a receiving subscription that asks for
+     * order keeps one lane per key. Carried only with an event the producer's export read released,
+     * never a withheld one, since a key can be read from the payload. Absent: unordered at the receiver.
+     */
+    key: z.string().min(1).max(RELAY_KEY_MAX).optional(),
   })
   .strict()
   .superRefine((m, ctx) => {
@@ -54,6 +63,7 @@ export const relayMessage = z
     if (m.kind !== 'reply' && m.requestId) ctx.addIssue({ code: 'custom', message: 'only a reply names a request' });
     if (m.kind === 'request' && m.deadline === undefined) ctx.addIssue({ code: 'custom', message: 'a request carries a deadline' });
     if (m.kind !== 'request' && m.deadline !== undefined) ctx.addIssue({ code: 'custom', message: 'only a request carries a deadline' });
+    if (m.kind !== 'event' && m.key !== undefined) ctx.addIssue({ code: 'custom', message: 'only an event carries an ordering key' });
   });
 export type RelayMessage = z.infer<typeof relayMessage>;
 
