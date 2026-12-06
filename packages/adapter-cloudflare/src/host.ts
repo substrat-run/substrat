@@ -347,6 +347,7 @@ import {
   type ScopeLifecycle,
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
+  OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -11189,6 +11190,9 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       recordWireWalk: async (actor, entry) => {
         await this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry);
+      },
+      recordOutsideConnectorRelease: async (actor, entry) => {
+        await this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry);
       },
       listScopeTables: async (actor, tenantId, scopeId): Promise<ScopeTable[]> => {
         // K-3 cross-check on the shared directory BEFORE reaching the scope DO: a pair

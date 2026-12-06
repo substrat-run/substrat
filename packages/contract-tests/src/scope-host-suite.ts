@@ -55,6 +55,8 @@ import {
   type ScopeTimelineEntry,
   lakeSealedPayload,
   type DrainedEvent,
+  type OutsideConnectorManifest,
+  type OutsideConnectorReleaseAudit,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -12183,6 +12185,29 @@ export function scopeHostContractSuite(
     });
 
     // -- the daily request rollup (#2501) ----------------------------------------
+
+    // -- outside connector releases (#2614) ------------------------------------------
+
+    describe('an outside connector release audit (#2614)', () => {
+      it('writes each step as its own action, the row being the record the control plane reads back', async () => {
+        const digest = ulid().toLowerCase().padEnd(64, '0');
+        const manifest = {
+          provider: 'docbox', packageName: '@acme/docbox-connector', packageVersion: '1.2.0', protocolMajor: 1, entry: 'index.js',
+          roles: ['probe', 'sweep'] as ('probe' | 'sweep')[], grants: [], outbound: ['api.docbox.example'], credentialFields: [],
+        } as OutsideConnectorManifest;
+        const steps: OutsideConnectorReleaseAudit[] = [
+          { action: 'upload', provider: 'docbox', digest, manifest, sourceReferences: [] },
+          { action: 'revoke', provider: 'docbox', digest, approvalId: 'A1', reason: 'withdrawn', emergency: true },
+        ];
+        for (const step of steps) await host.admin.recordOutsideConnectorRelease!(staff, step);
+        for (const [action, step] of [['uploadOutsideConnectorRelease', steps[0]], ['revokeOutsideConnectorRelease', steps[1]]] as const) {
+          const rows = (await host.admin.auditLog(staff, { action })).filter((r) => (r.after as { digest?: string }).digest === digest);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.actor).toBe(staff);
+          expect(rows[0]!.after).toEqual(step);
+        }
+      });
+    });
 
     // -- the capability record (RFC wire-signing §7, Q8) ---------------------------
 
