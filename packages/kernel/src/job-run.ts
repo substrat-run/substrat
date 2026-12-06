@@ -3,6 +3,7 @@ import { backoffAt, resolveRetryPolicy, type ExecutorRetryPolicy } from './conne
 import {
   PROCESS_APPROVAL_DENIED_NOTE,
   PROCESS_COMPENSATING_STEP,
+  PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
@@ -1270,6 +1271,22 @@ const stepOutcomeUnknown = (err: unknown): boolean => UNKNOWN_OUTCOME_CODES.has(
 
 const needsActionNote = (step: string, known: string): string => `${PROCESS_NEEDS_ACTION_NOTE}: step '${step}' ${known}`;
 
+/** A process's compensations as the ledger lists them (`PROCESS_COMPENSATIONS_STEP`); none when unreadable. */
+function compensationsOf(raw: string | null): { step: string; operation: string; input: unknown }[] {
+  if (raw === null) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (!Array.isArray(v)) return [];
+    return v.filter(
+      (c): c is { step: string; operation: string; input: unknown } =>
+        typeof c === 'object' && c !== null && typeof (c as { step?: unknown }).step === 'string' &&
+        typeof (c as { operation?: unknown }).operation === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** Why a process marked compensating is failing, or null when it is not marked. */
 function compensatingReason(raw: string | null): string | null {
   if (raw === null) return null;
@@ -1424,8 +1441,6 @@ export async function runJobPass(options: {
   /** D-85: set once `pass.detach()` has handed the pass on; the pass then writes nothing here. */
   let detached: DetachedPassTicket | null = null;
   const proc = options.process;
-  /** Process: the compensations of the steps this pass ran or replayed, in the order they completed. */
-  const compensations: { step: string; operation: string; input: unknown }[] = [];
   /**
    * Process: why this pass stops — a park or a refusal — the first time it is said. Read after the
    * handler, whatever it did with the throw, so a handler that catches one cannot step past it. A
@@ -1438,8 +1453,8 @@ export async function runJobPass(options: {
   };
   /**
    * Once the pass has stopped, a door is an INERT stub whose every call rejects with why: opening one
-   * still succeeds, so a handler that opens its door before its first step reaches the steps it
-   * remembers, and learns what to compensate, without anything acting.
+   * still succeeds, and nothing acts. What to compensate never depends on how far the handler gets:
+   * it is the ledger's list (`PROCESS_COMPENSATIONS_STEP`).
    */
   const inert = <T extends object>(): T =>
     new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
@@ -1470,20 +1485,30 @@ export async function runJobPass(options: {
    * outcome when it could not be, which keeps the run `running` on the backoff so cleanup is retried.
    */
   const compensate = async (reason: string): Promise<JobPassOutcome | null> => {
-    if (!proc || compensations.length === 0) return null;
-    // A lapsed hold: others were free to change the entity since, and a compensation writes from
-    // what the process last saw. Nothing is undone; the run fails naming what was left, for a person.
-    const holdUntil = run.hold_until ?? null;
-    if (holdUntil !== null && holdUntil <= now()) {
-      const left = compensations.map((c) => `'${c.step}'`).join(', ');
-      return failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (steps ${left})`, PROCESS_REFUSAL_POLICY, undefined, now);
-    }
+    if (!proc) return null;
     try {
+      // What to undo is the ledger's list, written as each step completed — never what this pass's
+      // handler happened to reach.
+      const listed = await store.beginStep(run.id, PROCESS_COMPENSATIONS_STEP, owner, leaseMs);
+      held(listed.held);
+      const compensations = compensationsOf(listed.row?.result ?? null);
+      if (compensations.length === 0) return null;
+      // A lapsed hold: others were free to change the entity since, and a compensation writes from
+      // what the process last saw. Nothing is undone; the run fails naming what was left, for a person.
+      const holdUntil = run.hold_until ?? null;
+      if (holdUntil !== null && holdUntil <= now()) {
+        const left = compensations.map((c) => `'${c.step}'`).join(', ');
+        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (steps ${left})`, PROCESS_REFUSAL_POLICY, undefined, now);
+      }
       // Marked before anything is undone: every later pass then only finishes this, and fails with
       // `reason`, even when what stopped the process has cleared in between.
       held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
       const door = await proc.openCompensation(passToken);
       for (const c of [...compensations].reverse()) {
+        // One already done is on the record, and is not run again however long the cleanup took.
+        const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
+        held(done.held);
+        if (done.row?.result != null) continue;
         await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
         const record = JSON.stringify({ operation: c.operation, as: `system:${run.module_id}`, onBehalfOf: run.started_by ?? null });
         held(await store.recordStep(run.id, processCompensatedStep(c.step), record, 1, null, now(), owner, leaseMs));
@@ -1638,19 +1663,10 @@ export async function runJobPass(options: {
         const begun = await store.beginStep(run.id, name, owner, leaseMs);
         held(begun.held);
         const prior = begun.row;
-        /** A completed step's value, and its compensation noted, whether it ran now or is remembered. */
-        const completed = (stored: string): T => {
-          const value = JSON.parse(stored) as T;
-          if (stepOptions?.compensate) {
-            const { operation, input } = stepOptions.compensate(value);
-            compensations.push({ step: name, operation, input });
-          }
-          return value;
-        };
         // A NON-NULL result is what means completed: a step that threw left its row
         // with a null result and a raised count, and must run again.
-        if (prior && prior.result !== null) return completed(prior.result);
-        // Process: a stopped pass only replays what is remembered, to learn what to compensate.
+        if (prior && prior.result !== null) return JSON.parse(prior.result) as T;
+        // Process: a stopped pass acts no further; a remembered step still answers from its memo.
         if (halt.by) throw halt.by;
         if (proc && prior?.last_error === PROCESS_STEP_STARTED) {
           throw stop(new ProcessWaiting(passToken, needsActionNote(name, 'was started and it is not known whether it took effect')));
@@ -1696,9 +1712,18 @@ export async function runJobPass(options: {
         // `undefined` becomes the JSON text 'null', not SQL NULL: a step done purely
         // for its effect must still read as completed on the next pass.
         const stored = JSON.stringify(value) ?? 'null';
+        // Process: the step's compensation joins the ledger's list BEFORE its result is recorded, so
+        // a completed step is never without one; computed from the stored form, as a replay sees it.
+        if (stepOptions?.compensate) {
+          const { operation, input } = stepOptions.compensate(JSON.parse(stored) as T);
+          assertQueueSafe(input, 'compensation input');
+          const listed = await store.beginStep(run.id, PROCESS_COMPENSATIONS_STEP, owner, leaseMs);
+          held(listed.held);
+          const list = [...compensationsOf(listed.row?.result ?? null).filter((c) => c.step !== name), { step: name, operation, input }];
+          held(await store.recordStep(run.id, PROCESS_COMPENSATIONS_STEP, JSON.stringify(list), 1, null, now(), owner, leaseMs));
+        }
         const at = now();
         held(await store.recordStep(run.id, name, stored, attempts, null, at, owner, leaseMs));
-        // Process: the compensation is noted only once the step's result is on the record.
         // RETURNED THROUGH THE STORED FORM, not as the raw value. The resume path
         // returns `JSON.parse(row.result)`, so returning `value` here would hand the
         // handler a `Date` on the first pass and the string `"2026-01-01T…"` on the
@@ -1706,12 +1731,12 @@ export async function runJobPass(options: {
         // was interrupted, which is the determinism failure this driver is most
         // exposed to and the one least likely to be noticed in a test that never
         // resumes. Both paths now return the same shape.
-        return completed(stored);
+        return JSON.parse(stored) as T;
       },
     };
 
-    // Process v0: refused before the handler, a process still replays its remembered steps — never
-    // acting, since every door and every new step throws the refusal — so what they did is undone.
+    // Process v0: refused before the handler, a process still goes through it — never acting, since
+    // every door is inert and every new step throws the refusal — and then undoes what the ledger lists.
     if (proc) {
       // A process already compensating only finishes that, for the reason it was failing.
       const marked = await store.beginStep(run.id, PROCESS_COMPENSATING_STEP, owner, leaseMs);

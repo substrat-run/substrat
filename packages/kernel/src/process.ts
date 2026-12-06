@@ -43,7 +43,9 @@
  * 5. **Compensations, as the app on the person's behalf** (§5.6, §5.7). A step may declare how to
  *    undo it (`pass.step(name, fn, retry, { compensate })`): an operation and its input, from the
  *    step's result. When the process fails for good — a refusal, a denial, a step out of retries —
- *    the kernel runs the compensations of the steps that completed, in reverse, through the module's
+ *    the kernel runs the compensations of the steps that completed — listed on the ledger as each
+ *    completed, so the handler need not reach them again — in reverse, skipping any already done,
+ *    through the module's
  *    SYSTEM door (`system:<module>`, so a person's revoked role never stops the cleanup), marked with
  *    the pass so it may write the held entity, each keyed to the run so a replay is answered from
  *    the record. Each one done is written to the run's step ledger with the starter it acted for;
@@ -183,6 +185,14 @@ export const processApprovalStep = (name: string): string => `:approval:${name}`
 
 /** The step ledger row a compensation that ran is recorded in. */
 export const processCompensatedStep = (step: string): string => `:compensated:${step}`;
+
+/**
+ * The step ledger row that lists a process's compensations, in the order their steps completed:
+ * `[{ step, operation, input }]`. Written as each compensatable step completes, BEFORE its result,
+ * so what to undo never depends on the handler reaching the step again; dropped with the ledger
+ * when the run ends `done`.
+ */
+export const PROCESS_COMPENSATIONS_STEP = ':compensations';
 
 /**
  * The step ledger row a process writes before its first compensation, holding why it is failing.

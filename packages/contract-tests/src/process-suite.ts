@@ -104,12 +104,13 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
       /**
        * Rename the document to a draft as the starter, undone by restoring it as the app; then `finish`.
-       * The door is opened BEFORE the first step, deliberately: a pass refused before its handler must
-       * still reach the steps it remembers through a door opened there.
+       * The door is opened, and read through, BEFORE the first step, deliberately: a pass refused
+       * before its handler throws at that read, and must still undo the draft it never reaches.
        */
       const drafted = (finish: (pass: JobPassContext, docId: string, title: string) => Promise<unknown>) => async (pass: JobPassContext) => {
         const { docId, title: next } = pass.payload as { docId: string; title: string };
         const door = await pass.scope();
+        await door.invoke('proc/read-doc', { docId });
         await pass.step(
           'draft',
           () => door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` }),
