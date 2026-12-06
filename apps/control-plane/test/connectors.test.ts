@@ -1,5 +1,5 @@
 import { isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
-import { attributeFailure, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
+import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
@@ -762,8 +762,8 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     });
 
   /** A drain context whose state lives in a map, holding a Scrive connection or not. */
-  function world(connected = true) {
-    const mock = new ScriveMock();
+  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string> } = {}) {
+    const mock = new ScriveMock(opts.failWith === undefined ? {} : { failWith: opts.failWith });
     const state = new Map<string, unknown>();
     const unsealed: string[] = [];
     const ctx = {
@@ -788,7 +788,7 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
           fetch: mock.fetch,
           unseal: async (cell: { ciphertext: string }) => {
             unsealed.push(cell.ciphertext);
-            return JSON.stringify({ email: 'anstalld@example.se' });
+            return opts.unseal ? opts.unseal() : JSON.stringify({ email: 'anstalld@example.se' });
           },
           openAttachmentStream: async () => null,
           grants: async () => [],
@@ -807,6 +807,36 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, tenantId: T, vertical: 'meridian', instanceId: INSTANCE });
     await w.run(requested());
     expect(w.mock.documents.size).toBe(1);
+  });
+
+  // #3377: Scrive answers a failure rather than throwing it, and the dispatch rethrows the answer as the
+  // error the drain reads. The drain asks it two questions (platform-drain's connector handler): is it
+  // over (`isTerminalDispatchFailure`, the status) and who refused (`attributeFailure`, #841).
+  it("hands the drain Scrive's refusal and the vertical's from the call's answer, each settled as the throw was", async () => {
+    const caught = async (run: () => unknown): Promise<unknown> => {
+      try {
+        await run();
+        return null;
+      } catch (e) {
+        return e;
+      }
+    };
+    const provider = await caught(() => world(true, { failWith: 409 }).run(requested()));
+    expect(provider).toMatchObject({ name: 'ConnectorCallFailed', status: 409 });
+    expect(isTerminalDispatchFailure(provider)).toBe(true);
+    expect(attributeFailure(provider)).toEqual({ origin: 'provider', code: null, permission: null });
+
+    // #841's own case: the vertical refused a delivery door, so Scrive never saw the request.
+    const w = world(true, {
+      unseal: async () => {
+        throw new ControlPlaneError(403, 'permission denied: protocol:read');
+      },
+    });
+    const platform = await caught(() => w.run(requested()));
+    expect(isTerminalDispatchFailure(platform)).toBe(true);
+    expect(attributeFailure(platform)).toEqual({ origin: 'platform', code: null, permission: 'protocol:read' });
+    expect(isConnectorRefusal(platform)).toBe(false);
+    expect(w.mock.documents.size).toBe(0);
   });
 
   it('passes over a withdrawal for a tenant with no Scrive connection, and fails a request without one', async () => {
