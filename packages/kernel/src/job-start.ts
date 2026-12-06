@@ -190,6 +190,13 @@ export interface JobVerbDeps {
   /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
   subject: CheckSubject;
   /**
+   * Process v0: the call is not the person's own — made under an impersonation session (K-42) or a
+   * delegation (#3161). A process acts as its starter for as long as its hold lasts, through their
+   * plain door, so neither the session's stamp and end nor the delegation's ceiling would follow it
+   * into its steps. Such a call may not start a process (`process_start_not_own`).
+   */
+  onBehalf?: 'impersonation' | 'delegation';
+  /**
    * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
    */
@@ -235,6 +242,13 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       const runId = deps.mintId();
       const { moduleId } = declared;
       const { version, process } = declared.declaration;
+      if (process && deps.onBehalf) {
+        throw substratError(
+          'forbidden',
+          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation'} is not theirs to start one with`,
+          { reason: 'process_start_not_own' },
+        );
+      }
       const startedBy = process ? String(deps.subject.id) : null;
       const hold = process && input.holdFor ? await takeHold(deps, job, input.holdFor, process.holdMs, moduleId, instance) : null;
       if (!process && input.holdFor !== undefined) {

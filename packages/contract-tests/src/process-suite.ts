@@ -119,6 +119,15 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect((await host.jobRuns(t, s)).length).toBe(1);
     });
 
+    it('is never started by a call that is not the person’s own', async () => {
+      const s = await newScope();
+      // Delegated: the steps would run with the person's whole grants, past the ceiling.
+      const delegated = await host.getScope(starter, t, s, { delegation: { actor: 'client-process', scope: [PROCESS_START_KEY, PROCESS_WRITE_KEY] } });
+      const refused = await refusal(() => delegated.invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }));
+      expect(refused).toEqual({ code: 'forbidden', reason: 'process_start_not_own' });
+      expect(await host.jobRuns(t, s)).toEqual([]);
+    });
+
     it('fails without a retry when the starter lost the start key, and frees the entity', async () => {
       const s = await newScope();
       await start(s, {});
