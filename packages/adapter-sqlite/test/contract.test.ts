@@ -52,6 +52,7 @@ import {
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
   jobStartContractSuite,
+  processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
   adminRowFaultSql,
@@ -1611,6 +1612,23 @@ dependentErasureContractSuite('adapter-sqlite', async () => {
 // failed on its record. The default checker: the start key is the caller's own check.
 jobStartContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-job-start-'));
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// Track C process v0: a process job's run records its starter, holds the entity its operation
+// addresses, and runs each step as the starter, re-checked before the step.
+processContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-process-'));
   const host = new SqliteScopeHost({
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),

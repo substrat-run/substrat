@@ -39,7 +39,9 @@ import {
   substratError,
   type CheckSubject,
   type Decision,
+  type EntityRef,
   type Instant,
+  type OperationTarget,
   type ModuleId,
   type PermissionKey,
   type ScopeId,
@@ -47,6 +49,7 @@ import {
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
+import { assertProcessDeclaration, ENTITY_HELD, holdEntityOf, holdingRunOf, type ProcessDeclaration } from './process.js';
 import type { OutcomeEventStamp } from './email-intent.js';
 import { assertQueueSafe, type JobRunRow } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
@@ -72,6 +75,13 @@ export interface JobDeclaration {
    * declares.
    */
   readonly permissions?: readonly PermissionKey[];
+  /**
+   * Track C process v0 (`process.ts`): this job is a PROCESS. A run records the person who started
+   * it, may hold the entity its operation addresses (`JobStartInput.holdFor`) for `holdMs`, and each
+   * pass acts as that person — `pass.scope()` is their door, and the start key is checked for them
+   * again before every step — instead of as `system:<module>`.
+   */
+  readonly process?: ProcessDeclaration;
 }
 
 /** A module's jobs, keyed by name. A name is unique across every module a host registers. */
@@ -89,6 +99,13 @@ export interface JobStartInput {
   /** What is being walked: a source id, an episode id. Default `'default'`, one run per scope. */
   instance?: string;
   payload?: unknown;
+  /**
+   * A process job only: the operation the process will run and its input. The run holds the entity
+   * that operation addresses (its declared `permission: { entity, idFrom }`; nothing, for one that
+   * addresses no entity by id) for the declared `holdMs`, and the caller must pass that operation's key on that entity to take the hold. A start
+   * that joins a live run takes no second hold.
+   */
+  holdFor?: { readonly operation: string; readonly input: unknown };
 }
 
 /** What `ctx.jobs.start` answers. */
@@ -140,6 +157,7 @@ export function declaredJobsOf(
       for (const key of declaration.permissions ?? []) {
         if (!keys.has(key)) throw new Error(`${where} holding '${key}', which its manifest does not declare`);
       }
+      if (declaration.process) assertProcessDeclaration(where, declaration.process);
       out.set(name, { moduleId, name, declaration });
     }
   }
@@ -163,12 +181,21 @@ export interface JobVerbDeps {
   /** The declared jobs (`declaredJobsOf`). */
   jobs: ReadonlyMap<string, DeclaredJob>;
   /** The operation's OWN check, so the start is one of its authorizations. */
-  check: (permission: PermissionKey) => Promise<Decision>;
+  check: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
+  /** Process v0: the entity an operation of this host addresses by id, for a process's hold. */
+  targetOf?: (operation: string) => OperationTarget | undefined;
   now: Instant;
   mintId: () => string;
   assertWrites: (verb: string) => void;
   /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
   subject: CheckSubject;
+  /**
+   * Process v0: the call is not the person's own — made under an impersonation session (K-42) or a
+   * delegation (#3161). A process acts as its starter for as long as its hold lasts, through their
+   * plain door, so neither the session's stamp and end nor the delegation's ceiling would follow it
+   * into its steps. Such a call may not start a process (`process_start_not_own`).
+   */
+  onBehalf?: 'impersonation' | 'delegation';
   /**
    * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
@@ -214,31 +241,89 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       assertNoSecret(`${VERB}: '${job}'`, { instance, payload }, deps.minted);
       const runId = deps.mintId();
       const { moduleId } = declared;
-      const { version } = declared.declaration;
+      const { version, process } = declared.declaration;
+      if (process && deps.onBehalf) {
+        throw substratError(
+          'forbidden',
+          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation'} is not theirs to start one with`,
+          { reason: 'process_start_not_own' },
+        );
+      }
+      const startedBy = process ? String(deps.subject.id) : null;
+      const hold = process && input.holdFor ? await takeHold(deps, job, input.holdFor, process.holdMs, moduleId, instance) : null;
+      if (!process && input.holdFor !== undefined) {
+        throw substratError('validation_failed', `${VERB}: '${job}' is not a process, so it holds nothing`, { reason: 'job_not_a_process' });
+      }
       // One statement, so a concurrent start cannot insert a second live run: the coalescing rule
       // `startJobRun` keeps, as the attachment text run writes it (`attachment-text.ts`).
       deps.sql.exec(
         `INSERT INTO _substrat_job_runs
            (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
-            last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version)
-         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?
+            last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version,
+            started_by, hold_entity_type, hold_entity_id, hold_until)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM _substrat_job_runs
              WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           )`,
-        [runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version, moduleId, job, instance],
+        [
+          runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
+          startedBy, hold?.entity.entityType ?? null, hold?.entity.entityId ?? null, hold?.until ?? null,
+          moduleId, job, instance,
+        ],
       );
-      const [live] = deps.sql.query<{ id: string; definition_version: number | null }>(
-        `SELECT id, definition_version FROM _substrat_job_runs
+      const [live] = deps.sql.query<{ id: string; definition_version: number | null; started_by: string | null }>(
+        `SELECT id, definition_version, started_by FROM _substrat_job_runs
           WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           ORDER BY id DESC LIMIT 1`,
         [moduleId, job, instance],
       );
       if (!live) throw new Error(`${VERB}: no live run for '${job}' after the start`);
+      // A process acts as the person who started it, so another person cannot join it: their start
+      // would otherwise run as someone else. Thrown inside the operation, so nothing it wrote stays.
+      if (process && live.id !== runId && live.started_by !== startedBy) {
+        throw substratError('conflict', `${VERB}: a '${job}' process for this instance was started by someone else and is still running`, {
+          reason: 'process_started_by_another',
+        });
+      }
       // A run started by host code before this field existed has none; it reads as the oldest.
       return { runId: live.id, joined: live.id !== runId, version: live.definition_version ?? 1 };
     },
   };
+}
+
+/**
+ * Process v0: the hold a start takes — the entity `holdFor`'s operation addresses, checked as the
+ * caller with that operation's key on it, and refused while another live process holds it. A start
+ * that will join the instance's live run takes none (the live run's hold stands).
+ */
+async function takeHold(
+  deps: JobVerbDeps,
+  job: string,
+  holdFor: NonNullable<JobStartInput['holdFor']>,
+  holdMs: number,
+  moduleId: ModuleId,
+  instance: string,
+): Promise<{ entity: EntityRef; until: string } | null> {
+  const joins = deps.sql.query(
+    `SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'`,
+    [moduleId, job, instance],
+  ).length > 0;
+  if (joins) return null;
+  if (typeof holdFor?.operation !== 'string') {
+    throw substratError('validation_failed', `${VERB}: holdFor names the operation the process will run`, { reason: 'process_hold_unaddressed' });
+  }
+  const addressed = holdEntityOf(deps.targetOf?.(holdFor.operation), holdFor.operation, holdFor.input);
+  if (!addressed) return null;
+  const { entity, key } = addressed;
+  assertAllowed(await deps.check(key as PermissionKey, entity));
+  const holder = holdingRunOf(deps.sql, entity, deps.now);
+  if (holder !== null) {
+    throw substratError('conflict', `${VERB}: ${entity.entityType}:${entity.entityId} is already held by a process in progress (run ${holder})`, {
+      reason: ENTITY_HELD,
+    });
+  }
+  return { entity, until: new Date(Date.parse(deps.now) + holdMs).toISOString() };
 }
 
 /**
