@@ -905,7 +905,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // spends the proof once, or refuses. The proof is handed to it and to nothing else.
     const host = deps.hostFor(c.env);
     if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
-    const store = await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding, call.onBehalf ? { onBehalf: call.onBehalf } : undefined);
+    // K-67: options only for a person's call, so a call without a token reaches the door exactly as before.
+    const store = call.onBehalf
+      ? await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding, { onBehalf: call.onBehalf })
+      : await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding);
     return store.invoke(call.operation, call.input, minted.proof);
   };
   /** The caller's files, once they have arrived as `scope` has them arrive (#3139). */
