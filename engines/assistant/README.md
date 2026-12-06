@@ -48,6 +48,21 @@ go on). If a turn is abandoned, because the host never came back, a later run ta
 once the holder is stale and closes it the same way. The owner has no way to end a turn
 without a run; closing the thread is their only way out.
 
+**An approved call is a process.** Approving starts the `assistant-tool-call` job as the person who
+approved, holding the entity the call's operation addresses, so nobody else writes it before the
+call runs. A host that runs approved calls registers its handler once, with its deployed version:
+
+```ts
+import { APPROVED_CALL_JOB, assistantManifest } from '@substrat-run/engine-assistant';
+import { assistantToolCallJob } from '@substrat-run/engine-assistant/process';
+
+host.registerJob(assistantManifest.id, APPROVED_CALL_JOB, assistantToolCallJob({ version }));
+```
+
+The handler claims the call (`assistant/claim-approved`), runs its operation as the approver,
+checked again for them then, and records `tool-output`, or `tool-error` when the operation refuses
+them. It does not finish the turn: the host's next run does, after the outcome is on the record.
+
 ## Two keys
 
 `assistant:use` is a person's: open and read their own threads, say something, approve or deny.
