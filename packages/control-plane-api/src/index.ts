@@ -282,6 +282,22 @@ export {
   bundleDigestOf,
   type BundleAdmissionOutcome,
 } from './bundle-digest.js';
+// #2614: an outside connector's release, stored and approved on the same digest.
+export {
+  OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  admitOutsideConnectorRelease,
+  approveOutsideConnectorRelease,
+  decodeOutsideConnectorRelease,
+  liveOutsideConnectorApproval,
+  outsideConnectorReleaseKey,
+  readOutsideConnectorRelease,
+  revokeOutsideConnectorRelease,
+  storeOutsideConnectorRelease,
+  type OutsideConnectorApproval,
+  type OutsideConnectorRelease,
+  type OutsideConnectorReleaseBytes,
+} from './outside-connectors.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {

@@ -24,6 +24,7 @@ import {
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
   contractTestBareOps,
+  contractPersonProfiles,
   trashMod,
   dueMod,
   orderedSenderMod,
@@ -72,8 +73,10 @@ import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
+// K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
 export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
   permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  personProfiles: (_env, at) => contractPersonProfiles(at),
 });
 
 /**

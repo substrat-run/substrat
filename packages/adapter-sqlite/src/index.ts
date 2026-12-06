@@ -293,6 +293,7 @@ import {
   storeDriverDumpPageBytes,
   type AccessLogMethod,
   storeOperationKeyOf,
+  OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -1085,6 +1086,7 @@ import {
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
 import {
   childDoorRefusal,
@@ -1585,6 +1587,13 @@ export interface SqliteScopeHostOptions {
    * admin-log entry) are untouched and stay on the real clock.
    */
   clock?: Clock;
+  /**
+   * K-63: where `ctx.personProfile` reads the platform's profile copy of a person, for an app that
+   * takes its people from another. A dev server passes its people store's read (the door's copy is
+   * kept there, never in the scope); a test passes a fixture. Omitted, every read answers null, as
+   * it should for an app that owns its people.
+   */
+  personProfiles?: PersonProfileReader;
   /**
    * #3540 (K-69's first step): `event` makes the derived purge schedules (`trash: { purgeAfterDays }`)
    * due by the trashed rows themselves, the Durable Object's `SUBSTRAT_PURGE_DUE=event` on this host.
@@ -2846,6 +2855,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
   private readonly clock: Clock;
+  /** K-63: `SqliteScopeHostOptions.personProfiles`, the read behind `ctx.personProfile`. */
+  private readonly personProfiles: PersonProfileReader | undefined;
   /** #3540: whether purge schedules are due by their rows (`SqliteScopeHostOptions.purgeDue`). */
   private readonly purgeDueByEvent: boolean;
   /**
@@ -2894,6 +2905,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.streamIdleMs = options.streamIdleTimeoutMs;
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
+    this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
     this.deliveryBroker = options.deliveryBroker ?? null;
@@ -13853,6 +13865,9 @@ export class SqliteScopeHost implements ScopeHost {
       recordWireWalk: async (actor, entry) => {
         this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry, this.clock());
       },
+      recordOutsideConnectorRelease: async (actor, entry) => {
+        this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
+      },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
           | ScopeRow
@@ -17007,6 +17022,9 @@ export class SqliteScopeHost implements ScopeHost {
         return requestIdNow();
       },
       verifiedEmail,
+      // K-63: the platform's profile copy, read for this scope only, through the one kernel function.
+      personProfile: (person: PrincipalId) =>
+        readPersonProfile(this.personProfiles, { tenantId: rt.tenantId, scopeId: rt.scopeId, principal: person }),
       emit: (event: DomainEventInput) => writeEvent(event, 'module'),
       requestPlatform: (request: PlatformRequestInput): PlatformRequestId => {
         assertImpersonationWrites(impersonation, 'ctx.requestPlatform');

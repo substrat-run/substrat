@@ -12,6 +12,7 @@ import {
   admitDelegated,
   admitPerson,
   erasePerson,
+  migratePeople,
   sqlPeopleStore,
   type DelegatedDoor,
   type PeopleDeps,
@@ -167,7 +168,7 @@ describe('admitPerson', () => {
 
   // K-63: the name is the platform's copy, renewed with the answer, and never authorisation.
   it('keeps the master\'s answer to the profile question, and lets the person in when it fails', async () => {
-    let profile: unknown = { profile: { name: 'Björn' } };
+    let profile: unknown = { profile: { name: 'Björn', email: 'bjorn@example.com' } };
     const deps: PeopleDeps = {
       ...w.deps,
       profile: async () => {
@@ -176,17 +177,33 @@ describe('admitPerson', () => {
       },
     };
     await admitPerson(deps, SCOPE, login('bjorn'));
-    expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn' });
+    expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn', email: 'bjorn@example.com' });
 
     profile = new Error('master did not answer for a name');
     w.later(PEOPLE_TTL_SECONDS);
     expect(await admitPerson(deps, SCOPE, login('bjorn'))).toEqual({ admitted: true, principal: BJORN });
+    expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn', email: 'bjorn@example.com' });
+
+    // The copy is the master's latest answer: an address it no longer gives is not kept.
+    profile = { profile: { name: 'Björn' } };
+    w.later(PEOPLE_TTL_SECONDS);
+    await admitPerson(deps, SCOPE, login('bjorn'));
     expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn' });
 
     profile = { profile: null };
     w.later(PEOPLE_TTL_SECONDS);
     await admitPerson(deps, SCOPE, login('bjorn'));
     expect(await w.deps.store.profile(SCOPE, BJORN)).toBeNull();
+  });
+
+  it('gives a profile table made before the address its column, once', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE person_profile (scope_id TEXT NOT NULL, principal TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope_id, principal))');
+    db.prepare("INSERT INTO person_profile VALUES ('s', 'p', 'Björn')").run();
+    for (const stmt of PEOPLE_DDL) db.exec(stmt);
+    migratePeople(sqlOver(db));
+    migratePeople(sqlOver(db));
+    expect(db.prepare('SELECT name, email FROM person_profile').all()).toEqual([{ name: 'Björn', email: null }]);
   });
 
   it('seats a person once for two logins', async () => {
