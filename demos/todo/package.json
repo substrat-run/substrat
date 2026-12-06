@@ -72,6 +72,7 @@
     },
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",
+      "build": "pnpm --dir app build",
       "stores": [
         {
           "binding": "SCOPE",
@@ -85,7 +86,16 @@
           "binding": "AUTH",
           "class": "IdentityDO"
         }
-      ]
+      ],
+      "assets": {
+        "directory": "app/dist",
+        "notFoundHandling": "single-page-application",
+        "runWorkerFirst": [
+          "/api/*",
+          "/internal/*",
+          "/plugins/*"
+        ]
+      }
     },
     "devServers": [
       {
