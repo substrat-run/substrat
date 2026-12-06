@@ -1601,6 +1601,24 @@ export function declaresSupervisedScopes(dir: string): boolean {
 }
 
 /**
+ * #3466: refuse an entry that serves its broker through the supervisor (`substrat.entry.broker`), on
+ * every push path and before anything is built or uploaded. It is a local run's opt-in: no plane
+ * uploads the broker's facet or binds its supervisor yet. Read here rather than through entry.ts,
+ * which imports this module.
+ */
+export function assertNoSupervisedBroker(dir: string): void {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { broker?: unknown } } }).substrat;
+  if (s?.entry?.broker === undefined) return;
+  throw new Error(
+    'substrat push refused: substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, ' +
+      "and no platform uploads the broker's facet yet (scope-facets.md §8).\n" +
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+  );
+}
+
+/**
  * Does the target control plane upload a supervised scope's facet (#3466)? A release whose entry
  * declares `substrat.entry.scopes: "supervised"` carries its facet as a Text module, and only a plane
  * that binds the Worker Loader beside it and hands the text to the supervisor can serve one: anything
@@ -2096,7 +2114,9 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   }
   // K-63: the platform builds the release, so the people declaration is judged here, before upload.
   checkedPeopleDeclaration(opts.people, opts.calls);
-  // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader.
+  // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
+  // says it uploads the facet with its loader.
+  assertNoSupervisedBroker(opts.dir);
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
@@ -2113,6 +2133,8 @@ export async function buildRelease(
   opts: PushOptions,
 ): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
   const concept = readPublishedConcept(opts.dir);
+  // #3466: a supervised broker is a local run's only, refused before anything is built.
+  assertNoSupervisedBroker(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
   // after a wrangler build whose output was never going to be admissible. Skipped only for

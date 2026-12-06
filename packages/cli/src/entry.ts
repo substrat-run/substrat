@@ -26,7 +26,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { CannotRun } from './changeset.js';
-import { deployConfigIfAny, importBundledAsData } from './push.js';
+import { assertNoSupervisedBroker, deployConfigIfAny, importBundledAsData } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -63,6 +63,12 @@ export interface EntryDeclaration {
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
    */
   scopes?: 'supervised';
+  /**
+   * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
+   * packaged broker (#3466). Off by default, only beside `scopes: "supervised"`, and local only: a
+   * push refuses it, since no plane uploads the broker's facet yet.
+   */
+  broker?: 'supervised';
 }
 
 interface Pkg {
@@ -385,12 +391,15 @@ export async function emitEntry(
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
   // app's slug, so a supervised entry needs the slug the push deploys under.
-  let supervisor: { app: string } | undefined;
+  let supervisor: { app: string; broker?: boolean } | undefined;
   if (decl.scopes !== undefined) {
     if (decl.scopes !== 'supervised') throw new CannotRun(`substrat.entry.scopes is "supervised" or absent`);
     if (typeof s.slug !== 'string' || !s.slug) throw new CannotRun(`substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
     supervisor = { app: s.slug };
   }
+  const brokerWhy = supervisedBrokerDeclarationRefusal(decl);
+  if (brokerWhy) throw new CannotRun(brokerWhy);
+  if (decl.broker !== undefined && supervisor) supervisor = { ...supervisor, broker: true };
 
   let content: string;
   try {
@@ -461,6 +470,13 @@ export async function emitEntry(
     );
   }
 
+  // An older emitter ignores the field: the app would run its broker as before while its declaration says otherwise.
+  if (supervisor?.broker && !content.includes('defineDeliveryBrokerSupervisorDO')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.broker.\n  Remedy: upgrade it to a release that serves the broker through the supervisor.`,
+    );
+  }
+
   const artifact = join(dir, out);
   const raw = opts.check && opts.read ? opts.read(out) : existsSync(artifact) ? readFileSync(artifact, 'utf8') : undefined;
   // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
@@ -494,6 +510,49 @@ function declaredEntry(dir: string): EntryDeclaration | undefined {
 /** Whether the project's `substrat.entry` serves its scopes through the supervisor (#3466). */
 export function servesScopesSupervised(dirArg: string): boolean {
   return declaredEntry(resolve(dirArg))?.scopes === 'supervised';
+}
+
+/**
+ * Why `substrat.entry.broker` cannot be read, or null when it is absent or well formed (#3466). The
+ * broker opt-in rides on the supervised one: its supervisor reaches the app's scopes through the
+ * scope supervisor's pins and loads its facet through the same Worker Loader, so it is refused, before
+ * anything is rendered or bound, unless `scopes: "supervised"` is declared beside it.
+ */
+export function supervisedBrokerDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.broker === undefined) return null;
+  if (decl.broker !== 'supervised') return 'substrat.entry.broker is "supervised" or absent';
+  if (decl.scopes !== 'supervised') {
+    return (
+      'substrat.entry.broker is "supervised", and substrat.entry.scopes is not: the broker\'s supervisor reaches the app\'s ' +
+      'scopes through their supervisor and loads its facet through the same loader.\n' +
+      '  Remedy: declare substrat.entry.scopes: "supervised" beside it, or remove substrat.entry.broker.'
+    );
+  }
+  return null;
+}
+
+/**
+ * Whether the project's `substrat.entry` serves its broker through the supervisor (#3466), a local
+ * run's opt-in. Throws the declaration's refusal, early, when the opt-in is malformed or alone.
+ */
+export function servesBrokerSupervised(dirArg: string): boolean {
+  const decl = declaredEntry(resolve(dirArg));
+  const why = supervisedBrokerDeclarationRefusal(decl);
+  if (why) throw new Error(`substrat serve refused: ${why}`);
+  return decl?.broker === 'supervised';
+}
+
+/**
+ * Why a release whose entry serves its broker through the supervisor is refused on every push path
+ * (#3466), or null when the declaration does not ask for it. No plane uploads the broker's facet or
+ * binds its supervisor yet, so nothing can ship it: the opt-in is a local run's only.
+ */
+export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.broker === undefined) return null;
+  return (
+    'substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, and no platform ' +
+    'uploads the broker\'s facet yet (scope-facets.md §8).'
+  );
 }
 
 /**
@@ -564,6 +623,7 @@ export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): str
  * `substrat serve` runs neither: a local run binds the facet and the loader itself (`localConfigFor`).
  */
 export function assertScopesDeployable(dirArg: string): void {
+  assertNoSupervisedBroker(dirArg);
   const why = supervisedScopesRefusal(declaredEntry(resolve(dirArg)));
   if (!why) return;
   throw new Error(
@@ -668,6 +728,14 @@ export async function entryVerdict(
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
   // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
   // switch, off by default). Told so, it is judged like any declared entry (#3466).
+  // #3466: the broker's opt-in is a local run's only, whatever the build is told about scope facets.
+  const brokerSupervised = supervisedBrokerRefusal(decl);
+  if (brokerSupervised) {
+    return {
+      line: 'entry: refused\n  ✗ substrat.entry.broker is "supervised", which no platform ships yet',
+      refusal: `the release's worker entry serves its broker through the supervisor: ${brokerSupervised} Remove substrat.entry.broker, run \`substrat entry\`, commit the result and push again.`,
+    };
+  }
   const supervised = options.scopeFacets ? null : supervisedScopesRefusal(decl);
   if (supervised) {
     return {

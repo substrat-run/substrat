@@ -56,22 +56,25 @@ src/provision.ts    roles and the permission surface `substrat push` reads
 src/seed.ts         a world to develop against
 src/personas.ts     the local dev cast you sign in as
 src/world.ts        the sample world: the seed's records, and what a seeded preview holds
-src/routes.ts       the HTTP API — operation routes derived from operations.ts
-src/server.ts       a Node dev server (SQLite adapter)
-src/worker.ts       the Cloudflare entry, via @substrat-run/vertical-host
+src/routes.ts       the hand-written `POST /api/invoke` transport, beside the declared routes
+src/entry-routes.ts the worker's routes of its own, mounted behind sign-in
+src/worker.generated.ts  the worker entry, generated from package.json — never edited
 spec/concept.md     the design document you approve before any code
 test/scenario.test.ts · test/entities.test.ts · test/setup.ts (and the suites that guard it)
 AGENTS.md · .substrat/playbook.md · .claude/ · .cursor/ · .opencode/
 ```
 
 An operation route is never written by hand: declare `http` on the operation in
-`src/operations.ts` and both `server.ts` and `worker.ts` serve it. What stays hand-written is
-only what the operations do not declare — the generic `POST /api/invoke` transport in
-`routes.ts`, and the dev server's own sign-in (`/api/auth/*` and `/api/me` in `server.ts`).
-The deployed worker writes no sign-in of its own: `workerDoor` from
-`@substrat-run/vertical-host` serves `/api/auth/*`, `/api/me` and the owner claim, against the
-issuer the dashboard delivers. The one line `src/worker.ts` must keep first is its
-`invocationLog` mount — see [create-substrat](/reference/create-substrat#signing-in-locally).
+`src/operations.ts` and the worker entry serves it. That entry, `src/worker.generated.ts`, is
+itself generated from the `substrat.entry` block in `package.json`: `pnpm exec substrat entry`
+re-emits it and `pnpm exec substrat entry --check` says whether it is current (the CLI is one of
+the project's own devDependencies, so it runs through `pnpm exec`). What stays hand-written is only
+what the operations do not declare — the generic `POST /api/invoke` transport in `routes.ts`,
+mounted through `src/entry-routes.ts`. The entry writes no sign-in of its own either:
+`workerDoor` from `@substrat-run/vertical-host` serves `/api/auth/*`, `/api/me` and the owner
+claim, against the issuer the dashboard delivers. `pnpm dev` runs the same entry locally in
+workerd (`substrat serve`) beside a dev issuer you sign in at by picking a name — see
+[create-substrat](/reference/create-substrat#signing-in-locally).
 
 There is no `wrangler.jsonc` and you never write one. The `substrat` block in
 `package.json` declares what the deploy needs — the entry, the durable-object stores — and
@@ -136,8 +139,8 @@ const scope = scopeId.parse('01JZX6ZH2EAB4CD9EF3GH5JK2M');
 
 // A scope belongs to a tenant, so the tenant record comes first. Entitlements are
 // default-deny: grant the module's SKU flag or its operations won't resolve.
-host.admin.createTenant(actor, { id: tenant, slug: 'acme', name: 'Acme' });
-host.admin.grantEntitlement(actor, tenant, 'notes');
+await host.admin.createTenant(actor, { id: tenant, slug: 'acme', name: 'Acme' });
+await host.admin.grantEntitlement(actor, tenant, 'notes');
 await host.provisionScope(actor, { tenantId: tenant, scopeId: scope, jurisdiction: 'eu' });
 ```
 

@@ -146,6 +146,12 @@ export interface EntryConfig {
 export interface EntrySupervisor {
   /** The app's slug (`substrat.slug`): the last part of the facet's isolate id when the env names none. */
   readonly app: string;
+  /**
+   * Also serve the delivery broker through the platform's supervisor (#3466, `substrat.entry.broker:
+   * "supervised"`): the entry exports `DeliveryBrokerDO`, whose facet is the packaged broker
+   * (`brokerFacetCodeFrom`). Absent: the entry exports no broker, byte for byte as before.
+   */
+  readonly broker?: boolean;
 }
 
 /** An open sign-up, as `renderEntry` writes it into the door (#3378). */
@@ -183,6 +189,7 @@ const RESERVED = new Set([
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
+  'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -286,6 +293,10 @@ export function renderEntry(config: EntryConfig): string {
   line('  defineScopeSweeperDO,');
   line('  SCOPE_SWEEPER_NAME,');
   if (supervisor !== undefined) line('  scopeFacetCodeFrom,');
+  if (supervisor?.broker) {
+    line('  brokerFacetCodeFrom,');
+    line('  defineDeliveryBrokerSupervisorDO,');
+  }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
   line("import type { ScopeStub } from '@substrat-run/kernel';");
@@ -322,6 +333,15 @@ export function renderEntry(config: EntryConfig): string {
     line(' * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).');
     line(' */');
     line(`export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+    if (supervisor.broker) {
+      line();
+      line('/**');
+      line(' * The delivery broker, served through the platform\'s supervisor too (#3466): it holds the alarm and');
+      line(' * the platform\'s bindings, and runs the packaged broker as its facet, with no network and an empty');
+      line(' * env. Bound as SUBSTRAT_DELIVERY_BROKER by a local run only; nothing uploads it yet.');
+      line(' */');
+      line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+    }
   } else {
     line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
     line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
@@ -350,6 +370,11 @@ export function renderEntry(config: EntryConfig): string {
     line('  SCOPE_LOADER: WorkerLoader;');
     line('  /** The facet bundle as text: the scope class over this vertical\'s modules, never imported here. */');
     line('  SCOPE_FACET?: string;');
+  }
+  if (supervisor?.broker) {
+    line('  /** The packaged broker facet as text, never imported here (#3466). */');
+    line('  SUBSTRAT_BROKER_FACET?: string;');
+    line('  SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;');
   }
   line('  SWEEPER: DurableObjectNamespace;');
   line('  AUTH: DurableObjectNamespace<IdentityDO>;');
