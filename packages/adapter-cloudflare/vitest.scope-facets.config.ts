@@ -85,6 +85,8 @@ export default defineConfig({
     // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
     fsModuleCache: false,
     include: ['scope-facets/**/*.test.ts'],
+    // Spike (scope-facets.md §6): let move.test.ts's MOVE-SPIKE lines reach the CI log.
+    disableConsoleIntercept: true,
     fileParallelism: false,
     // A rejection nobody handles fails its test; one an RPC caller awaited does not (#2131).
     setupFiles: ['../../tools/vitest/workerd-rejections.mjs'],
