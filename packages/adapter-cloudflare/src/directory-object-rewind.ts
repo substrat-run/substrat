@@ -1,0 +1,185 @@
+/**
+ * Point-in-time restore of a directory object, the first recovery tool (D-78, rfc/tenant-scale.md §13).
+ * A SQLite-backed Durable Object can be restored in place to any point in the past 30 days, and the
+ * restore can be undone. This is that restore for the registry and each tenant's directory object
+ * (K-68), on the rule a scope's rewind keeps (K-33, `ScopeDO.rewindToBookmark`):
+ *
+ * - **a bookmark before the object's own schema changes.** With the switch on, an object whose table
+ *   statements differ from the ones it last built (a deploy that adds a table or a column) records the
+ *   bookmark of its storage as it was, before it runs them. A fresh object has nothing to keep.
+ * - **a rewind is a staff action, audited before it acts and time-boxed.** Without `force` the target
+ *   must be a bookmark this object recorded, younger than 24 hours: the backout window where "nothing
+ *   happened since" is plausible. `force` admits any bookmark Cloudflare still holds, or a time in the
+ *   past 30 days. The audit row is the directory's (`ControlPlaneDO.rewindDirectoryObject`).
+ * - **it can be undone.** The answer carries the bookmark of the storage just before the restore; a
+ *   forced rewind to it undoes the rewind.
+ *
+ * The restore completes on restart: the object answers, then aborts, and its next call finds its storage
+ * as it was. Everything in the object rewinds together: its rows, the split's bookkeeping (versions,
+ * parked changes, the owed ledger), and its export state (D-78's export), whose next write exports again.
+ * What the rewind does not do is reconcile with the directory: what the directory wrote to the object
+ * since the point is missing from it until the mirror sends it again, and the comparison (K-68 step 3d)
+ * reports it. That is why the directory refuses, without `force`, the rewind of a tenant cut over.
+ *
+ * Bookmarks are off by default: without the switch, no object records one or builds the table. The
+ * rewind itself needs no switch, but without a recorded bookmark only a forced one is admitted.
+ */
+
+/** The prefix of a refusal, so the directory can tell a refusal from a failure across the hop. */
+export const DIRECTORY_OBJECT_REWIND_REFUSED = 'directory object rewind refused: ';
+/** Without `force`: how old a recorded bookmark may be (a scope's rewind keeps the same window). */
+export const DIRECTORY_OBJECT_REWIND_WINDOW_MS = 24 * 3_600_000;
+/** How far back Cloudflare holds a SQLite object's history. */
+const PITR_HORIZON_MS = 30 * 24 * 3_600_000;
+/** Recorded bookmarks kept per object; the oldest go first. */
+const KEEP_BOOKMARKS = 50;
+
+const BOOKMARKS = '_substrat_directory_bookmarks';
+const SCHEMA = '_substrat_directory_schema';
+
+const BOOKMARK_DDL = [
+  `CREATE TABLE IF NOT EXISTS ${BOOKMARKS} (
+    bookmark  TEXT PRIMARY KEY,
+    taken_at  TEXT NOT NULL,
+    reason    TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS ${SCHEMA} (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    digest  TEXT NOT NULL,
+    at      TEXT NOT NULL
+  )`,
+];
+
+/** Whether the deployment has switched bookmarks on. */
+export const directoryObjectBookmarksOn = (env: unknown): boolean =>
+  Reflect.get((env ?? {}) as object, 'DIRECTORY_OBJECT_BOOKMARKS') === 'on';
+
+/** The point-in-time calls a SQLite-backed object's storage carries on the production plane. */
+interface PitrStorage {
+  getCurrentBookmark?: () => Promise<string>;
+  getBookmarkForTime?: (timestamp: number | Date) => Promise<string>;
+  onNextSessionRestoreBookmark?: (bookmark: string) => Promise<string>;
+}
+
+const pitrOf = (storage: DurableObjectStorage): PitrStorage => storage as unknown as PitrStorage;
+
+/** The digest of the statements an object builds its schema with. */
+export async function schemaDigestOf(statements: unknown): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(statements)));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const tableExists = (sql: SqlStorage, name: string): boolean =>
+  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+
+/**
+ * Before the object builds its schema: the bookmark of its storage as it is, when the statements it is
+ * about to run differ from those it last built and it holds anything; null otherwise (a fresh object,
+ * an unchanged schema, or a host without point-in-time recovery). Reads only.
+ */
+export async function bookmarkBeforeSchema(storage: DurableObjectStorage, digest: string): Promise<string | null> {
+  const sql = storage.sql;
+  const holdsAnything =
+    sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' AND name NOT GLOB 'sqlite_*' LIMIT 1`).toArray().length > 0;
+  if (!holdsAnything) return null;
+  const stored = tableExists(sql, SCHEMA) ? (sql.exec(`SELECT digest FROM ${SCHEMA} WHERE id = 1`).toArray()[0]?.digest as string | undefined) : undefined;
+  if (stored === digest) return null;
+  const pitr = pitrOf(storage);
+  if (typeof pitr.getCurrentBookmark !== 'function') return null;
+  return pitr.getCurrentBookmark();
+}
+
+/** In the schema's own transaction: the digest built, and the bookmark taken before it, when one was. */
+export function recordDirectorySchema(sql: SqlStorage, digest: string, bookmark: string | null, nowIso: string): void {
+  for (const stmt of BOOKMARK_DDL) sql.exec(stmt);
+  sql.exec(`INSERT INTO ${SCHEMA} (id, digest, at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET digest = excluded.digest, at = excluded.at`, digest, nowIso);
+  if (bookmark === null) return;
+  sql.exec(`INSERT OR IGNORE INTO ${BOOKMARKS} (bookmark, taken_at, reason) VALUES (?, ?, 'schema')`, bookmark, nowIso);
+  sql.exec(
+    `DELETE FROM ${BOOKMARKS} WHERE bookmark NOT IN (SELECT bookmark FROM ${BOOKMARKS} ORDER BY taken_at DESC LIMIT ?)`,
+    KEEP_BOOKMARKS,
+  );
+}
+
+export interface DirectoryObjectBookmark {
+  bookmark: string;
+  takenAt: string;
+  /** Why it was taken: `schema`, before the object's own schema changed. */
+  reason: string;
+}
+
+export interface DirectoryObjectBookmarks {
+  /** Newest first. Empty where bookmarks were never switched on. */
+  recorded: DirectoryObjectBookmark[];
+  /** The storage's bookmark now, or null on a host without point-in-time recovery. */
+  current: string | null;
+}
+
+export async function listDirectoryObjectBookmarks(storage: DurableObjectStorage): Promise<DirectoryObjectBookmarks> {
+  const sql = storage.sql;
+  const recorded = tableExists(sql, BOOKMARKS)
+    ? (sql.exec(`SELECT bookmark, taken_at, reason FROM ${BOOKMARKS} ORDER BY taken_at DESC`).toArray() as { bookmark: string; taken_at: string; reason: string }[])
+        .map((r) => ({ bookmark: r.bookmark, takenAt: r.taken_at, reason: r.reason }))
+    : [];
+  const pitr = pitrOf(storage);
+  const current = typeof pitr.getCurrentBookmark === 'function' ? await pitr.getCurrentBookmark() : null;
+  return { recorded, current };
+}
+
+/** A rewind's target: a bookmark, or (forced only) a time. */
+export interface DirectoryObjectRewindInput {
+  bookmark?: string;
+  /** ISO 8601. Admitted with `force` only: a time is not a bookmark the object recorded. */
+  at?: string;
+  force?: boolean;
+}
+
+export interface DirectoryObjectRewound {
+  /** The bookmark the storage is restored to on restart. */
+  rewindingTo: string;
+  /** The storage just before the restore: a forced rewind to it undoes this one. */
+  undo: string;
+}
+
+function refuse(why: string): never {
+  throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}${why}`);
+}
+
+/**
+ * Judge the target, arm the restore, and schedule the abort that completes it. Refusals throw with
+ * `DIRECTORY_OBJECT_REWIND_REFUSED` and arm nothing.
+ */
+export async function rewindDirectoryObjectStorage(
+  ctx: DurableObjectState,
+  input: DirectoryObjectRewindInput,
+  nowMs: number,
+): Promise<DirectoryObjectRewound> {
+  const pitr = pitrOf(ctx.storage);
+  if (typeof pitr.onNextSessionRestoreBookmark !== 'function' || typeof pitr.getBookmarkForTime !== 'function') {
+    refuse('point-in-time recovery is not available on this host (it is production-plane only)');
+  }
+  if ((input.bookmark === undefined) === (input.at === undefined)) refuse('name exactly one of a bookmark or a time');
+  let bookmark = input.bookmark;
+  if (input.at !== undefined) {
+    if (!input.force) refuse('a time is not a bookmark this object recorded: rewinding to one needs force');
+    const t = Date.parse(input.at);
+    if (!Number.isFinite(t)) refuse(`${input.at} is not a time`);
+    if (t > nowMs) refuse('the time is in the future');
+    if (nowMs - t > PITR_HORIZON_MS) refuse('the time is older than the 30 days point-in-time recovery holds');
+    bookmark = await pitr.getBookmarkForTime!(t);
+  } else if (!input.force) {
+    const sql = ctx.storage.sql;
+    const row = tableExists(sql, BOOKMARKS)
+      ? (sql.exec(`SELECT taken_at FROM ${BOOKMARKS} WHERE bookmark = ?`, bookmark!).toArray()[0] as { taken_at: string } | undefined)
+      : undefined;
+    if (!row) refuse('not a bookmark this object recorded before a schema change (force admits any bookmark Cloudflare holds)');
+    const age = nowMs - Date.parse(row!.taken_at);
+    if (age > DIRECTORY_OBJECT_REWIND_WINDOW_MS) {
+      refuse(`the bookmark is ${Math.round(age / 3_600_000)}h old, and rewinding discards every write since it: force if that loss is intended`);
+    }
+  }
+  const undo = await pitr.onNextSessionRestoreBookmark!(bookmark!);
+  // Answer first, then restart to complete the restore: an immediate abort would take the answer with it.
+  setTimeout(() => ctx.abort(), 100);
+  return { rewindingTo: bookmark!, undo };
+}

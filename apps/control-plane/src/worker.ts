@@ -4673,6 +4673,8 @@ interface DirectorySplitDirectory {
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
+  directoryObjectBookmarks(target: string): Promise<unknown>;
+  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -6374,6 +6376,43 @@ export default {
       console.log(JSON.stringify({ directoryCutover: to, actor, tenantId: c.req.param('tenantId'), ...('refused' in result ? { refused: result.refused } : {}) }));
       if ('refused' in result) return refuse('conflict', result.refused);
       return c.json(result.row);
+    });
+
+    // D-78: point-in-time restore of a directory object (`registry`, or a tenant's id), the first
+    // recovery tool. Staff only: the read lists the bookmarks an object recorded before its schema
+    // changed and its storage's bookmark now; the rewind restores the object's whole storage, audited
+    // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
+    // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
+    // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
+    app.get('/api/directory-split/objects/:object/bookmarks', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'));
+      if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
+      return c.json(result);
+    });
+    app.post('/api/directory-split/objects/:object/rewind', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body: unknown = await c.req.json().catch(() => null);
+      const field = (key: string): unknown => (typeof body === 'object' && body !== null ? Reflect.get(body, key) : undefined);
+      const bookmark = field('bookmark');
+      const at = field('at');
+      const force = field('force');
+      if ((bookmark !== undefined && typeof bookmark !== 'string') || (at !== undefined && typeof at !== 'string') || (force !== undefined && typeof force !== 'boolean')) {
+        return refuse('validation_failed', 'the body is {"bookmark": string} or {"at": ISO time}, with an optional "force": boolean');
+      }
+      const target = c.req.param('object');
+      const result = await directorySplit(c.env).rewindDirectoryObject(
+        target,
+        { ...(typeof bookmark === 'string' ? { bookmark } : {}), ...(typeof at === 'string' ? { at } : {}), ...(typeof force === 'boolean' ? { force } : {}) },
+        actor,
+      );
+      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo }) }));
+      if ('refused' in result) return refuse('conflict', result.refused);
+      return c.json(result);
     });
 
     // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on
