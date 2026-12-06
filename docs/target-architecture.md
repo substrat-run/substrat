@@ -94,7 +94,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 8 | Credentials are injected by the platform; app code never sees one | `rfc` | `switched`, and `partly` |
 | 8 | A public read: GET and HEAD to any public host, without credentials, capped and metered | `ratified` D-86 | `partly` |
 | 9 | One version rule: follow within a major, a breaking change is a new major | `ratified` K-65 | `partly` |
-| 9 | An app has environments: production always, and named ones beside it | `ratified` D-83 | `built` |
+| 9 | An app has environments: production always, and named ones beside it | `ratified` D-83 | `partly` |
 | 10 | The router reads routes from an edge read model | `proposed` K-72, D-77 | `switched` |
 | 10 | The directory is a small registry and one object per tenant | `proposed` K-68 | `partly` |
 | 10 | Nothing walks every tenant on a schedule | `proposed` K-69 | `partly` |
