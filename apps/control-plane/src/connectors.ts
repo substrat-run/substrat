@@ -8,7 +8,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type CredentialBindings } from '@substrat-run/contracts';
 import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -187,13 +187,14 @@ import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
 import { placedActivity, placedBind, placedDispatch, placedProbes, placedSend, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
+import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
 
 /**
  * The env slice the connectors read — declared HERE rather than in `worker.ts`, so a
  * second connector's configuration arrives with the connector instead of in a second
  * file. `Env` extends this, which is what makes one entry below the whole edit.
  */
-export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv, CredentialGuardEnv {
+export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv, CredentialGuardEnv, LoopbackMailEnv {
   /**
    * Scrive API base for the platform-run connector pass (#574/#96) — the sweep, the
    * webhook ingress and the inspection reads (#605) all go through it.
@@ -376,6 +377,13 @@ export interface ConnectorRegistration {
    * create one either.
    */
   readonly minted?: true;
+  /**
+   * #3530 step 6: a fixture for gathering evidence on a test deployment, never a provider a tenant
+   * connects (loopback mail). No dashboard door offers it, and `pnpm lint:connector-grants` refuses
+   * one that does; its probes refuse every credential on a deployment that does not offer it, so
+   * production can store none.
+   */
+  readonly testOnly?: true;
   /**
    * #2732: this provider's connector opens a scope's OWN connection (`openConnection`'s owner
    * selector) wherever it opens one, so a scope may hold its own through the relay's
@@ -1428,6 +1436,37 @@ const MAIL_IN: ConnectorRegistration = {
 };
 
 /**
+ * Loopback mail (#3530 step 6, D-83): a test deployment's mail connection that delivers to this
+ * worker's log (`loopback-mail.ts`), so an environment's own connection and its own mail can be
+ * proven with no external mail account. `environmentOwned`: the scope of a named environment given
+ * connections of its own may hold one as its own, which reconciles that scope when it is stored.
+ * Sends nothing anywhere, so it carries no grant and its one field is bound to no host; its sweep has
+ * nothing to poll. Refused outright where `LOOPBACK_MAIL` is not `on` (production).
+ */
+const openLoopback = async (h: ScopeHost, row: Connection): Promise<Readonly<Record<string, unknown>>> =>
+  (
+    await openKeyedConnection(h.admin, LOOPBACK_MAIL_PROVIDER, row.tenantId, row.vertical, {
+      account: row.externalAccountRef,
+      owner: row.ownerScopeId,
+      expected: connectionId.parse(row.id),
+    })
+  ).secret as Readonly<Record<string, unknown>>;
+
+const LOOPBACK_MAIL: ConnectorRegistration = {
+  provider: LOOPBACK_MAIL_PROVIDER,
+  grants: [],
+  credentialHosts: () => credentialBindingsOf({ addresses: { hosts: [] } }),
+  testOnly: true,
+  environmentOwned: true,
+  inspector: (env) => ({
+    probeCandidate: async (secret) => loopbackProbe(env, secret),
+    probe: async (h, row) => loopbackProbe(env, await openLoopback(h, row)),
+  }),
+  sweep: () => async () => ({ found: 0 }),
+  mail: (env) => loopbackMailSender(env, openLoopback),
+};
+
+/**
  * Microsoft 365's sweep over the one call contract (D-73, #3377): every bound scope swept with one call of
  * the `sweep` role, opened where that scope's binding says the connection lives (the tenant's, or a named
  * environment's scope's own while it may make effects) and carrying the deployment's configuration in the
@@ -1473,7 +1512,7 @@ function microsoft365Options(env: ConnectorEnv) {
  * — the inspector map, the drain handlers, the sweeper map, the declared grants and the
  * callback routes in `worker.ts` are all derived from this array.
  */
-export const CONNECTORS: readonly ConnectorRegistration[] = [SCRIVE, FORTNOX, PLANIMA, WOOCOMMERCE, SHOPIFY, ICS, STRIPE, BOLAGSVERKET, MICROSOFT365, MAIL_IN];
+export const CONNECTORS: readonly ConnectorRegistration[] = [SCRIVE, FORTNOX, PLANIMA, WOOCOMMERCE, SHOPIFY, ICS, STRIPE, BOLAGSVERKET, MICROSOFT365, MAIL_IN, LOOPBACK_MAIL];
 
 /**
  * The `{ provider → inspector }` shape `control-plane-api` and the relay both take. A `scopeOwned`

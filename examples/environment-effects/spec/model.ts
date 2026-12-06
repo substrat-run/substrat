@@ -1,0 +1,73 @@
+/**
+ * What exists in the environment-effects fixture, declared once.
+ *
+ * One entity (a mail this scope queued) and three operations: queue a mail, read back what the
+ * platform made of every mail this scope asked for, and the permission check the fixture's own
+ * routes (`src/routes.ts`) make before they relay anything. The generated worker entry mounts each
+ * at the `http` it declares, under `/api`.
+ */
+import { defineEntities, defineOperations, z } from '@substrat-run/contracts';
+
+export const fixtureEntities = defineEntities({
+  /** A mail this scope queued. Its outcome event (`email.sent`, `email.refused`, …) is written on it. */
+  mail: {
+    table: 'fixture_mails',
+    fields: z.object({
+      id: z.string(),
+      to_address: z.string(),
+      /** The sender address asked for, or null for none (the platform's own, which an environment may not use). */
+      from_address: z.string().nullable(),
+      created_at: z.string(),
+    }),
+  },
+});
+
+export const FIXTURE_PERMISSIONS = ['fixture:send', 'fixture:connect'] as const;
+
+/** What `fixture/mail-requests` answers for each `send-email` intent this scope wrote, newest first. */
+export const mailRequest = z.object({
+  id: z.string(),
+  status: z.string(),
+  attempts: z.number(),
+  from: z.string().nullable(),
+  to: z.string().nullable(),
+  /** The refusal or the last transient failure, as the platform settled it. */
+  lastError: z.string().nullable(),
+  /** The sender's id for the message: a loopback delivery's is `loopback-…`. */
+  messageId: z.string().nullable(),
+  requestedAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+
+export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMISSIONS)({
+  'fixture/queue-mail': {
+    summary: 'Queue one mail as a platform intent, from an address or from none',
+    permission: 'fixture:send',
+    input: z.object({ to: z.string().email(), from: z.string().email().optional() }),
+    output: fixtureEntities.mail.fields,
+    http: { method: 'POST', path: '/mails' },
+    emits: {
+      entity: 'mail',
+      entityIdFrom: 'id',
+      type: 'fixture.mail-queued',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: ['id'],
+    },
+  },
+
+  'fixture/mail-requests': {
+    summary: "What the platform made of this scope's queued mail",
+    permission: 'fixture:send',
+    input: z.object({}),
+    output: z.object({ requests: z.array(mailRequest) }),
+    http: { method: 'GET', path: '/mail-requests' },
+  },
+
+  'fixture/authorize-relay': {
+    summary: 'The check the fixture routes make before they store a connection or relay a mail',
+    permission: 'fixture:connect',
+    input: z.object({}),
+    output: z.object({ principal: z.string() }),
+  },
+});
