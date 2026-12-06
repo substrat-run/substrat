@@ -681,7 +681,7 @@ describe('router', () => {
         entityTypes: 'repair,visit',
         route: 'POST /api/repairs/:id',
         processStates: 'repair:closed,visit:done',
-        // #3707: no ROUTE_READ_MODEL, so the directory answered, read in `off`.
+        // #3707: no ROUTES namespace bound, so the directory answered, recorded as `off`.
         routeMode: 'off',
         routeSource: 'directory',
         durationMs: expect.any(Number),

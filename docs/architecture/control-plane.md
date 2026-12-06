@@ -1162,30 +1162,26 @@ a suspended tenant or a removed hostname, and takes a promote's policy, in an es
 minutes: 180 s in memory and 60 s of KV edge cache, plus KV's propagation, which Cloudflare
 documents as "60 seconds or more" and which has not been measured here. That aims at D-77's
 five minutes (proposed), a target chosen for request latency and KV reads over freshness, not a
-guaranteed maximum: an operator who suspends a tenant or removes a hostname with
-`ROUTE_READ_MODEL` set to `on` should expect the router to keep serving it for up to about five
-minutes, and possibly longer if KV propagates late. A scope whose lifecycle delivery has landed
+guaranteed maximum: an operator who suspends a tenant or removes a hostname should expect the
+router to keep serving it for up to about five minutes, and possibly longer if KV propagates late. A scope whose lifecycle delivery has landed
 (§4.2) refuses sooner, at its own door, with no new mechanism. A residency-pinned route is
-never written to KV (K-36); the router keeps reading it from the directory. The router's flag
-`ROUTE_READ_MODEL` (`off` / `compare` / `on`) decides whether it reads the read model at all.
+never written to KV (K-36); the router keeps reading it from the directory.
 
-The mode comes from two places ([#3707](https://github.com/substrat-run/substrat/issues/3707)).
-`ROUTE_READ_MODEL_DEFAULT` is a plain variable in the router's `wrangler.jsonc` (`vars`, in
-production and in test), read in configuration like any other. The `ROUTE_READ_MODEL` secret,
-while it exists, overrides it whatever it says: a value it does not read is `off`, never the
-default, so a mistyped override falls back to the directory. Both are absent-means-`off`, and the
-committed default is `on` in production and `off` in test. The two cannot share a name:
-Cloudflare refuses a variable and a secret with the same
-binding name. Production runs from the committed default after the verified deploy and removal
-of its override on 2026-12-03 (#3707). Removing an override restores the deployed environment's
-default. Check a fresh traffic window after that change. To restore an explicit mode, set the
-`ROUTE_READ_MODEL` secret to the previously verified value.
+**There is no switch.** The router reads routes and peer-call answers from the read model wherever
+its `ROUTES` namespace is bound, which it is in production and in test, and the directory is the
+fallback for every key the read model does not hold: a key not published yet (asked with `publish`,
+so the next read finds it), a residency-pinned one, a refusal, or a read KV failed. A router with no
+namespace bound (a local run, a test) reads the directory alone. The modes that once chose between
+these were removed once production had run on the read model (routes from 2026-12-03, peer answers
+from 2026-12-06, with no directory fallback in a clean window; #3707): `ROUTE_READ_MODEL` (`off` /
+`compare` / `on`), its `vars` default `ROUTE_READ_MODEL_DEFAULT`, and `PEER_READ_MODEL`. A secret
+still set under one of those names is not read, and deleting it is housekeeping, not a change of
+behaviour. Going back to the directory on every request is a code change to the router.
 
-A secret's value cannot be read from configuration or read back from Cloudflare, so while one is
-set, what establishes the mode is the router's own traffic. Every request the router routes writes a line
+What answered is read from the router's own traffic. Every request the router routes writes a line
 (`router: 'request'`) carrying
-`routeMode` (the mode that ran: `off` also when the `ROUTES` namespace is unbound, whatever the
-flag says) and `routeSource` (what answered: `memory` for this isolate alone, from read-model
+`routeMode` (`on`, or `off` when the `ROUTES` namespace is unbound; a window from before the modes
+were removed may also hold `compare`) and `routeSource` (what answered: `memory` for this isolate alone, from read-model
 entries it already held or a directory answer it remembered, `kv` when an entry
 came from Workers KV, `directory` when the control plane answered, which in `on` means a miss or a
 KV failure). The router's datapoint carries the same two values as `ROUTER_REQUEST_POINT.routeMode`
@@ -1216,14 +1212,13 @@ the read model not answering, which has two causes the datapoint does not tell a
 router falls back to the directory for both: KV reads failing (check Workers KV's own status and
 the `ROUTES` namespace's read errors first, since a complete read model shows the same split
 while KV is down), or KV holding no entry for the hostname (then the publisher or the backfill
-needs looking at). Neither is a reason to change the flag. A
+needs looking at). A
 hostname that resolves to nothing is answered 404 and writes neither a line nor a datapoint, so
 the query counts routed requests only. A datapoint from a router built before these fields reads
-both as `''`. The `compare` mode's own
-disagreement lines (`router: 'route-read-model'`) are written only for a disagreement, so their
-absence says nothing about the mode.
+both as `''`.
 
-**Peer-call answers have their own check.** Under `PEER_READ_MODEL=compare` the router writes one
+**Peer-call answers have their own check.** Under `PEER_READ_MODEL=compare`, before the modes were
+removed, the router wrote one
 line (`router: 'peer-read-model'`) for **every** peer call it compares, agreements included, with
 the outcome (`agree`, `miss`, `mismatch`, `error`), the path the read model answered from (`memory`
 for a warm isolate, `kv` for a cold one) and the time. `peerReadEvidence`
@@ -1241,19 +1236,20 @@ judge reads the workerd parity check (`packages/adapter-cloudflare/test/peer-rea
 cache, a promote, a moved binding, a suspended caller and a suspended tenant. A second check
 (`test/peer-parity-todo-notes.test.ts`) runs the same judge over a legitimate pair: `todo` and
 `notes`, whose `substrat.calls` name each other, pushed and installed in one tenant through the
-host's admin calls, and called both ways through the router's own peer handler with the caller its
-dispatch set. `compare` keeps no empty read in memory, so it cannot show the 60 s an isolate under
-`on` holds a refusal after access is restored; that delay is a late answer, never a late revoke. In production the
-lines exist only while the router runs `compare`, and they are collected read-only, with an **unfiltered** tail. The
+host's admin calls, and called both ways through the resolver the router's peer handler builds,
+with the caller the router's dispatch set. `compare` keeps no empty read in memory, so it cannot show the 60 s an isolate under
+`on` holds a refusal after access is restored; that delay is a late answer, never a late revoke. Both
+checks stay as checks on the resolver and the publisher. No router writes `compare` lines any more;
+the judge still reads a window from before. Peer lines are collected read-only, with an **unfiltered** tail. The
 lines are logged inside the router's `PeerCalls` RPC events, which `wrangler tail --search` does not match, so a
 `--search peer-read-model` tail captures nothing. The judge picks the lines out of everything else the tail holds:
 
 ```sh
 wrangler tail substrat-router --format json > peer.ndjson   # unfiltered; Ctrl-C to end the window
-node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
+node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # a `compare` window: exit 0 is parity
 ```
 
-A window under `off` holds no line, and the report says `no-comparisons` rather than passing.
+A window with no `compare` line reports `no-comparisons` rather than passing.
 
 **Under `on` the router says where each peer answer came from** (#3707). One line per peer call that
 reaches the read (`router: 'peer-read-model'`, `mode: 'on'`): the key, the source (`memory`, `kv` or
@@ -1262,7 +1258,7 @@ answer carries the reason it was asked, the first that holds: `kv-error` (KV cou
 `refusal` (never published), `environment` (a named environment's call, D-83), `pinned` (K-36: the
 directory says so only to `on`, which asks it with `explain`) or `unpublished` (a dispatch KV does not hold
 yet: the key's first ask, or one before the flush). A call refused on its depth or its declared
-`calls` reads nothing and writes no line. `off` and `compare` write exactly what they wrote before.
+`calls` reads nothing and writes no line, and neither does a router with no `ROUTES` namespace bound.
 `peerOnReadEvidence` judges a window of them: **established** only when the window holds a read, a
 dispatch was answered from memory and one from KV, KV never failed and no key stayed `unpublished`
 past D-77's five minutes (a run ends at a read from KV or a refusal). `memory` includes an answer an
@@ -1280,8 +1276,8 @@ session for that environment's control plane) says whether the window can show a
 directory publishes to its routing namespace, one tenant holds one live, primary, unpinned install
 of `todo` and of `notes` with a hostname each, each install's version declares the call to the
 other, and whether a router has asked for a peer answer yet. It prints the steps still owed, then
-the window's own (the switch, the collection, a call each way, the judge). The switch is a secret,
-so it is always the owner's step.
+the window's own (the collection, a call each way, the judge). It was written for the `compare`
+window, and still prints that switch's step, which no router reads any more.
 
 ### 4.8 Tenant delete lifecycle ([#36](https://github.com/substrat-run/substrat/issues/36))
 

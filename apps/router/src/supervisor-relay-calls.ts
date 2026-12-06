@@ -11,7 +11,7 @@ import type { BrokerRelayOutcome, Env } from './worker.js';
  */
 export class SupervisorRelayCalls extends WorkerEntrypoint<Env> {
   relay(sender: unknown, handoff: unknown): Promise<BrokerRelayOutcome> {
-    return handleSupervisorRelay(this.env, this.ctx.props, sender, handoff, 'held', this.ctx);
+    return handleSupervisorRelay(this.env, this.ctx.props, sender, handoff, 'held');
   }
 
   /** Which apps of the tenant subscribe to one type from the calling app, each with its declared receiver policy (K-74). Held as `relay` is. */
