@@ -11,16 +11,18 @@ import {
   WIRE_ROUTER_KEYS_VAR,
   WIRE_SIGNATURE_HEADER,
   WIRE_STATE_VAR,
-  WIRE_UNSIGNED_ROUTES,
+  WIRE_STREAM_CALLS,
+  WIRE_STREAM_MARKER_TAG,
   wireDigest,
   wireVerifiedCallerOf,
   type WireClaims,
   type WireVerificationLine,
 } from '@substrat-run/contracts/wire-signing';
+import { CONNECTOR_ATTACHMENT_META_HEADER } from '@substrat-run/contracts/wire-headers';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { readRoutedNode, withInvocationLog } from '@substrat-run/vertical-host';
 import { withWireGate, type GatedWorker } from '../platform-entry/wire-gate.js';
-import { platformCallScope, platformSignedFetch, platformWireVersionOf, PlatformWireVersionRefused, topLevelIds } from '../src/platform-wire.js';
+import { platformCallScope, platformSignedFetch, platformWireVersionOf, PlatformWireVersionRefused, streamedCallBinding, topLevelIds } from '../src/platform-wire.js';
 import { PAGE_CALL_DEADLINE_MS, VerticalClient } from '../src/vertical-client.js';
 
 /**
@@ -300,7 +302,12 @@ describe('on: every call a client makes carries a call envelope beside the legac
   });
 });
 
-describe('a streamed call (#2498): never signed, and its body never read by the signer (RFC §3.6, Q5)', () => {
+/** The streamed route, a metadata header naming `T`/`S` at `size`, and a body stream of one byte. */
+const STREAM = WIRE_STREAM_CALLS[0]!;
+const streamMeta = (size = 1) => encodeURIComponent(JSON.stringify({ tenantId: T, scopeId: S, size }));
+const streamOf = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array([1])), c.close()) });
+
+describe('a streamed call (#2498): signed with a stream marker, its body never read by the signer (RFC §3.6, Q5)', () => {
   /** A sized stream that records whether anything has read it. */
   function sizedStream() {
     let read = false;
@@ -328,7 +335,7 @@ describe('a streamed call (#2498): never signed, and its body never read by the 
     return { send, calls };
   }
 
-  it('on: it goes exactly as given, with its legacy header and no envelope, counted skipped and never failed', async () => {
+  it('on: the envelope binds the size and the metadata header, beside the legacy header, and the body object goes as given', async () => {
     const s = sizedStream();
     const d = deployment(s);
     const lines: string[] = [];
@@ -340,10 +347,30 @@ describe('a streamed call (#2498): never signed, and its body never read by the 
     expect(String(input)).toMatch(/\/internal\/connector-attachment-stream$/);
     expect(typeof (init!.body as ReadableStream).getReader).toBe('function');
     const headers = new Headers(init!.headers);
-    expect(headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(headers.has(WIRE_SIGNATURE_HEADER)).toBe(false);
+    const meta = headers.get(CONNECTOR_ATTACHMENT_META_HEADER)!;
+    expect(decodeWireEnvelope(headers.get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({
+      iss: 'platform',
+      kind: 'call',
+      method: 'POST',
+      tenantId: T,
+      scopeId: S,
+      bodyDigest: `${WIRE_STREAM_MARKER_TAG}:3:${await wireDigest(meta)}`,
+    });
     expect(headers.get('x-substrat-platform')).toBe(SECRET);
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'skipped', reason: 'stream' }]);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'signed' }]);
+  });
+
+  it('a metadata header that does not name the size and the scope cannot be signed: sent as given, counted stream-meta', async () => {
+    expect(streamedCallBinding(streamMeta(3))).toEqual({ length: 3, tenantId: T, scopeId: S });
+    for (const bad of [null, '%', '[]', encodeURIComponent(JSON.stringify({ tenantId: T, scopeId: S })), encodeURIComponent(JSON.stringify({ tenantId: T, size: 1 })), encodeURIComponent(JSON.stringify({ tenantId: T, scopeId: S, size: -1 }))]) {
+      expect(streamedCallBinding(bad), String(bad)).toBeNull();
+    }
+    const lines: string[] = [];
+    const calls: RequestInit[] = [];
+    const send = (async (_input: RequestInfo | URL, init?: RequestInit) => (calls.push(init!), Response.json({}))) as typeof globalThis.fetch;
+    await signed(send, active.privateKey, (l) => lines.push(l))(`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: streamOf(), duplex: 'half' } as RequestInit);
+    expect(new Headers(calls[0]!.headers).has(WIRE_ENVELOPE_HEADER)).toBe(false);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-meta' }]);
   });
 
   it('off: the client is handed the very fetch it had, so the streamed call reaches it unchanged and nothing is counted', async () => {
@@ -358,30 +385,20 @@ describe('a streamed call (#2498): never signed, and its body never read by the 
     expect(lines).toEqual([]);
   });
 
-  it('only a route listed as unsigned by design is a deliberate skip; a streamed call to any other is sent as given and counted a failure', async () => {
+  it('a streamed call to any other route is sent as given and counted a failure: no route is unsigned by design now', async () => {
     const lines: string[] = [];
     const calls: string[] = [];
     const send = (async (input: RequestInfo | URL) => (calls.push(String(input)), Response.json({}))) as typeof globalThis.fetch;
     const fetch = signed(send, active.privateKey, (l) => lines.push(l));
-    const streamOf = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array([1])), c.close()) });
-    for (const route of WIRE_UNSIGNED_ROUTES) {
-      await fetch(`https://vertical.invalid${route.path}`, { method: route.method, body: streamOf(), duplex: 'half' } as RequestInit);
-    }
-    // The same path under another method, and another path, are not listed.
-    await fetch('https://vertical.invalid/internal/connector-attachment-stream', { method: 'PUT', body: streamOf(), duplex: 'half' } as RequestInit);
-    await fetch('https://vertical.invalid/internal/another-stream', { method: 'POST', body: streamOf(), duplex: 'half' } as RequestInit);
-    expect(calls).toHaveLength(WIRE_UNSIGNED_ROUTES.length + 2);
+    const headers = { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() };
+    // The same path under another method, and another path, take no marker.
+    await fetch(`https://vertical.invalid${STREAM.path}`, { method: 'PUT', headers, body: streamOf(), duplex: 'half' } as RequestInit);
+    await fetch('https://vertical.invalid/internal/another-stream', { method: 'POST', headers, body: streamOf(), duplex: 'half' } as RequestInit);
+    expect(calls).toHaveLength(2);
     expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
-      ...WIRE_UNSIGNED_ROUTES.map(() => ({ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'skipped', reason: 'stream' })),
       { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
       { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
     ]);
-    // Every route listed carries its method, its path and a fixed reason.
-    for (const route of WIRE_UNSIGNED_ROUTES) {
-      expect(route.method).toMatch(/^[A-Z]+$/);
-      expect(route.path).toMatch(/^\/internal\//);
-      expect(route.reason.length).toBeGreaterThan(20);
-    }
   });
 
   it('a Request handed whole with a body is not read either, whatever it was built from: sent as given, an unlisted route counted a failure', async () => {
@@ -403,9 +420,14 @@ describe('a streamed call (#2498): never signed, and its body never read by the 
       { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
       { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
     ]);
-    // Handed whole to the listed route, it is the deliberate skip.
-    await fetch(new Request('https://vertical.invalid/internal/connector-attachment-stream', { method: 'POST', body: 'x' }));
-    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ outcome: 'skipped', reason: 'stream' });
+    // Handed whole to the streamed route with its metadata, it is signed with a marker and still not read.
+    const toStream = new Request(`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: 'x', headers: { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() } });
+    await fetch(toStream);
+    expect(toStream.bodyUsed).toBe(false);
+    expect(calls.at(-1)!.input).toBe(toStream);
+    expect(new Headers(calls.at(-1)!.init!.headers).get(CONNECTOR_ATTACHMENT_META_HEADER)).toBe(streamMeta());
+    expect(new Headers(calls.at(-1)!.init!.headers).has(WIRE_ENVELOPE_HEADER)).toBe(true);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ outcome: 'signed' });
   });
 
   it('its twins by call style: a Request with no body, and a Request given a held body in `init`, are signed', async () => {
@@ -491,17 +513,20 @@ describe('version 2 (K-66): the platform row, and never a fall back to version 1
     ]);
   });
 
-  it('a streamed call to an unlisted route is refused; one to a listed route still goes unsigned by design', async () => {
-    const calls: string[] = [];
-    const send = (async (input: RequestInfo | URL) => (calls.push(String(input)), Response.json({}))) as typeof globalThis.fetch;
+  it('a streamed call is signed version 2 with its marker; one it cannot bind, or to an unlisted route, is refused', async () => {
+    const calls: RequestInit[] = [];
+    const send = (async (_input: RequestInfo | URL, init?: RequestInit) => (calls.push(init!), Response.json({}))) as typeof globalThis.fetch;
     const fetch = v2(send, {}, () => {});
-    const streamOf = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array([1])), c.close()) });
-    const listed = WIRE_UNSIGNED_ROUTES[0]!;
-    await fetch(`https://vertical.invalid${listed.path}`, { method: listed.method, body: streamOf(), duplex: 'half' } as RequestInit);
-    await expect(fetch('https://vertical.invalid/internal/another-stream', { method: 'POST', body: streamOf(), duplex: 'half' } as RequestInit)).rejects.toBeInstanceOf(
-      PlatformWireVersionRefused,
-    );
-    expect(calls).toEqual([`https://vertical.invalid${listed.path}`]);
+    const headers = { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() };
+    await fetch(`https://vertical.invalid${STREAM.path}`, { method: 'POST', headers, body: streamOf(), duplex: 'half' } as RequestInit);
+    expect(decodeWireEnvelope(new Headers(calls[0]!.headers).get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({ v: 2, actor: 'platform', scopeId: S });
+    for (const [url, init] of [
+      [`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: streamOf(), duplex: 'half' }],
+      ['https://vertical.invalid/internal/another-stream', { method: 'POST', headers, body: streamOf(), duplex: 'half' }],
+    ] as const) {
+      await expect(fetch(url, init as RequestInit)).rejects.toBeInstanceOf(PlatformWireVersionRefused);
+    }
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -543,6 +568,26 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
     return { fetch, lines, handed };
   }
+
+  it('signed-only: the streamed upload is admitted on its envelope alone, its nonce spent in the scope its metadata names', async () => {
+    const claimed: string[] = [];
+    const d = deployment(deploymentEnv('signed-only'), (_e, scope) => ({ claim: () => (claimed.push(scope), true) }));
+    const body = { stream: new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array([1, 2, 3])), c.close()) }), length: 3 };
+    await new VerticalClient({ fetch: signed(d.fetch), platformSecret: SECRET }).connectorUploadAttachment({
+      connectionId: '01JZ0000000000000000CNN001',
+      tenantId: T,
+      scopeId: S,
+      entity: { entityType: 'document', entityId: 'd1' },
+      filename: 'a.pdf',
+      contentType: 'application/pdf',
+      visibility: 'internal',
+      body,
+    } as never);
+    expect(d.lines).toEqual([expect.objectContaining({ state: 'signed-only', outcome: 'signed-accepted', scopeId: S })]);
+    expect(claimed).toEqual([S]);
+    // The route reads its metadata from the request it is handed: the bound header goes on.
+    expect(JSON.parse(decodeURIComponent(d.handed[0]!.headers.get(CONNECTOR_ATTACHMENT_META_HEADER)!))).toMatchObject({ tenantId: T, scopeId: S, size: 3 });
+  });
 
   it('no verifier configured: the envelope is carried and ignored, by a current entry with no key lists, the entry before it, and no entry at all', async () => {
     const seen: Request[] = [];

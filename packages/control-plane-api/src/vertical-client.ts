@@ -250,6 +250,49 @@ function attachmentIntegrity(record: AttachmentRecord, why: string, cause?: unkn
   );
 }
 
+/**
+ * A streamed upload the deployment stored under a sha256 other than the bytes sent hash to (RFC
+ * wire-signing §3.6, Q5): the stream's envelope binds its size and metadata but not its bytes, so this
+ * is the check that does. `discarded` says whether the attachment was taken back out; when it was not
+ * (a deployment built before the discard route, or a discard that failed), it is still stored and a
+ * person removes it. The caller files it as an operational failure as well as failing the delivery.
+ */
+export class StreamedUploadMismatch extends ControlPlaneError {
+  constructor(
+    readonly attachmentId: string,
+    readonly discarded: boolean,
+    message: string,
+    cause?: unknown,
+  ) {
+    super(502, message, undefined, { code: 'internal', ...(cause !== undefined ? { cause } : {}) });
+    this.name = 'StreamedUploadMismatch';
+  }
+}
+
+/**
+ * The source of a streamed upload, read only as the request reads it and fed to `digest` on the way, so
+ * the bytes sent are hashed without being held or read ahead (RFC wire-signing §3.6, Q5).
+ */
+function hashedAsSent(source: SizedByteStream['stream'], digest: IncrementalSha256): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        if (!value) return;
+        await digest.update(value);
+        controller.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /** A `deadlineFetch` bound ran out (#2514): the deployment was slow, which is retryable, never an integrity fault. */
 const isTimeout = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === 'TimeoutError';
 
@@ -475,6 +518,12 @@ export interface VerticalClientOptions {
    * and needed only where the runtime has none (Node).
    */
   attachmentStream?: DeadlineOptions & { timeoutMs?: number; sha256?: () => IncrementalSha256 };
+  /**
+   * Where the client's own wire line goes: a streamed upload whose stored bytes do not hash to the
+   * bytes sent writes one `wire-sign` line, `outcome: 'mismatch'` (RFC wire-signing §3.6, Q5).
+   * `console.log` unless a test injects one.
+   */
+  log?: (line: string) => void;
 }
 
 export interface ProvisionInstanceInput {
@@ -1273,7 +1322,7 @@ export class VerticalClient {
    */
   private async connectorStreamAttachment(
     meta: Omit<Parameters<VerticalClient['connectorUploadAttachment']>[0], 'body'>,
-    body: SizedByteStream,
+    sized: SizedByteStream,
   ): Promise<AttachmentRecord> {
     const verb = 'connector-attachment-stream';
     const path = '/internal/connector-attachment-stream';
@@ -1287,9 +1336,15 @@ export class VerticalClient {
     // `content-type` is the plain octet-stream it is.
     // Counted without `size`, as the multipart route's `meta` is, so one name passes or fails alike.
     this.assertWithinAttachmentBounds(verb, connectorAttachmentMetaBytes(JSON.stringify(meta)), {
-      length: body.length,
+      length: sized.length,
       held: 'streamed',
     });
+    // The envelope binds this upload's size and metadata, never its bytes (RFC wire-signing §3.6, Q5),
+    // so the bytes are hashed as they are sent and held to the record the deployment answers with. A
+    // runtime with no running sha256 (Node; the control plane runs on workerd, which has one) sends
+    // them unhashed, as before the guard.
+    const digest = (this.options.attachmentStream?.sha256 ?? runtimeSha256())?.();
+    const body: SizedByteStream = digest ? { stream: hashedAsSent(sized.stream, digest), length: sized.length } : sized;
     const encodedMeta = encodeURIComponent(JSON.stringify({ ...meta, size: body.length }));
     const init = knownLengthInit({
       method: 'POST',
@@ -1312,7 +1367,56 @@ export class VerticalClient {
       }
       throw refused;
     }
-    return this.parseInternal<AttachmentRecord>(verb, path, res);
+    const record = await this.parseInternal<AttachmentRecord>(verb, path, res);
+    if (digest) {
+      const sent = await digest.hex();
+      if (sent !== record.sha256) throw await this.discardMismatchedUpload(meta, record, sent);
+    }
+    return record;
+  }
+
+  /**
+   * The streamed upload's guard, on a mismatch (RFC wire-signing §3.6, Q5): take the attachment back
+   * out, write the `wire-sign` `mismatch` line, and answer the {@link StreamedUploadMismatch} to throw.
+   * A deployment built before the discard route answers a route miss (or a host before it, a 501), so
+   * the attachment stays stored and the error says to re-push the deployment and remove it.
+   */
+  private async discardMismatchedUpload(
+    meta: Pick<Parameters<VerticalClient['connectorUploadAttachment']>[0], 'connectionId' | 'tenantId' | 'scopeId'>,
+    record: AttachmentRecord,
+    sent: string,
+  ): Promise<StreamedUploadMismatch> {
+    let discarded = false;
+    let outcome: string;
+    let cause: unknown;
+    try {
+      await this.postInternal<{ removed: boolean }>(
+        '/internal/connector-attachment-discard',
+        { connectionId: meta.connectionId, tenantId: meta.tenantId, scopeId: meta.scopeId, attachmentId: record.id },
+        'connector-attachment-discard',
+      );
+      discarded = true;
+      outcome = 'It was discarded.';
+    } catch (err) {
+      cause = err;
+      const old = err instanceof ControlPlaneError && (isRouteMiss(err) || err.status === 501);
+      outcome = old
+        ? `The deployment serving scope ${meta.scopeId} cannot discard it, so it is still stored: re-push the deployment, then remove attachment ${record.id}.`
+        : `Discarding it failed (${err instanceof Error ? err.message : String(err)}), so it may still be stored: remove attachment ${record.id}.`;
+    }
+    const log = this.options.log ?? ((line: string) => console.log(line));
+    try {
+      log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', outcome: 'mismatch', reason: 'stream-sha256', discarded }));
+    } catch {
+      // A counter is never what fails the delivery.
+    }
+    return new StreamedUploadMismatch(
+      record.id,
+      discarded,
+      `connector-attachment-stream: attachment ${record.id} failed its integrity check: the deployment stored ${record.size} bytes ` +
+        `under sha256 ${record.sha256}, and the bytes sent hash to ${sent} (RFC wire-signing §3.6). ${outcome}`,
+      cause,
+    );
   }
 
   /**

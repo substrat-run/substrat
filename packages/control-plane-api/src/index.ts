@@ -93,6 +93,7 @@ export {
   AUDITED_CALL_DEADLINE_MS,
   COPY_MAX_BYTES,
   STREAMED_ATTACHMENT_UNVERIFIED,
+  StreamedUploadMismatch,
   isRouteMiss,
   isScopeNotHeld,
   notHeldIsBenign,

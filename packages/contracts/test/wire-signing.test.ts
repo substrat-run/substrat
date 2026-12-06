@@ -58,6 +58,12 @@ import {
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
   WIRE_STATES,
+  WIRE_STREAM_CALLS,
+  WIRE_STREAM_MARKER_TAG,
+  WIRE_UNSIGNED_ROUTES,
+  wireStreamCallOf,
+  wireStreamMarkerOf,
+  wireStreamSignerOf,
   type WireBodyReader,
   type WireBytes,
   type WireClaims,
@@ -66,8 +72,10 @@ import {
   type WireIssuer,
   type WireNonceCache,
   type WireRefusalReason,
+  type WireStreamExpectation,
   type WireVerificationKeys,
 } from '../src/wire-signing.js';
+import { CONNECTOR_ATTACHMENT_META_HEADER } from '../src/wire-headers.js';
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER } from '../src/invocation-record.js';
 import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeoHeaders } from '../src/routed-geo.js';
 import { wireAuthRecord } from '../src/control-plane.js';
@@ -955,6 +963,9 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
     expect(wireAuthRecord.safeParse({ ...given, state: 'dual', envelope: WIRE_ENVELOPE_VERSION + 1 }).success).toBe(false);
     const none = { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured' };
     expect(wireAuthRecord.safeParse(none).success).toBe(true);
+    // The stream marker is a fact about an entry that verifies, so only beside an envelope (RFC §3.6, Q5).
+    expect(wireAuthRecord.safeParse({ ...given, state: 'dual', streamMarker: 1 }).success).toBe(true);
+    expect(wireAuthRecord.safeParse({ ...given, state: 'dual', envelope: null, entrySkipped: 'an older bundle', streamMarker: 1 }).success).toBe(false);
   });
 
   it('refuses what the verifier would refuse, a missing list, and an audience the encoder would not carry', async () => {
@@ -1435,5 +1446,113 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     }
     // A header naming a caller is the caller's word, never read.
     expect(wireVerifiedCallerOf(new Request('https://vertical/', { headers: { 'x-substrat-actor': 'app' } }))).toBeNull();
+  });
+});
+
+describe('a streamed call: a stream marker in the body line (RFC §3.6, Q5)', () => {
+  const STREAM = WIRE_STREAM_CALLS[0]!;
+  const META = encodeURIComponent(JSON.stringify({ connectionId: 'c', filename: 'a.pdf', size: 5 }));
+  const markerOf = async (length: number, header = META) => `${WIRE_STREAM_MARKER_TAG}:${length}:${await wireDigest(header)}`;
+  /** The vector's call, to the streamed route, signed with a marker instead of its body. */
+  const streamed = (vector: Vector, stream = { length: 5, header: META }) =>
+    signed(vector, { method: 'POST', target: STREAM.path, body: undefined, stream });
+  const atStream = (over: Partial<WireStreamExpectation> = {}) =>
+    ({ method: 'POST', target: STREAM.path, body: undefined, stream: { contentLength: '5', header: META, ...over } }) as Partial<WireExpectation>;
+  /** The body line's index in the vector's canonical text. */
+  const bodyLine = (vector: Vector) => (vector.input.v === 2 ? 14 : 11);
+
+  it('names the streamed attachment upload and the header its route reads, and leaves no route unsigned', () => {
+    expect(WIRE_STREAM_CALLS).toEqual([{ method: 'POST', path: '/internal/connector-attachment-stream', header: CONNECTOR_ATTACHMENT_META_HEADER }]);
+    expect(wireStreamCallOf('post', STREAM.path)).toBe(STREAM);
+    for (const [method, path] of [['PUT', STREAM.path], ['POST', `${STREAM.path}/`], ['POST', '/INTERNAL/connector-attachment-stream']]) {
+      expect(wireStreamCallOf(method!, path!), `${method} ${path}`).toBeUndefined();
+    }
+    expect(WIRE_UNSIGNED_ROUTES).toEqual([]);
+  });
+
+  it('parses a marker only in the platform call’s body line, and only as the signer writes it', async () => {
+    const digest = await wireDigest(META);
+    expect(wireStreamMarkerOf(await markerOf(5))).toEqual({ length: 5, headerDigest: digest });
+    expect(parseWireEnvelope(withLine(CALL, 11, await markerOf(0)))).toMatchObject({ bodyDigest: await markerOf(0) });
+    expect(parseWireEnvelope(withLine(PLATFORM_V2, 14, await markerOf(5)))).toMatchObject({ v: 2, bodyDigest: await markerOf(5) });
+    for (const line of [
+      `${WIRE_STREAM_MARKER_TAG}:-1:${digest}`,
+      `${WIRE_STREAM_MARKER_TAG}:05:${digest}`,
+      `${WIRE_STREAM_MARKER_TAG}:${2 ** 53}:${digest}`,
+      `${WIRE_STREAM_MARKER_TAG}:5:${digest.toUpperCase()}`,
+      `${WIRE_STREAM_MARKER_TAG}:5:${digest}:x`,
+      `${WIRE_STREAM_MARKER_TAG}:5`,
+      `substrat-wire-stream/2:5:${digest}`,
+      `stream:5:${digest}`,
+    ]) {
+      expect(wireStreamMarkerOf(line), line).toBeUndefined();
+      expect(parseWireEnvelope(withLine(CALL, 11, line)), line).toBeUndefined();
+    }
+    // The router never streams a body to a deployment.
+    expect(parseWireEnvelope(withLine(ROUTER_CALL, 11, await markerOf(5)))).toBeUndefined();
+  });
+
+  it('verifies on both versions with the body unread, holding the content-length and the header to the marker', async () => {
+    for (const vector of [CALL, PLATFORM_V2]) {
+      const env = await streamed(vector);
+      expect(env.claims.bodyDigest).toBe(await markerOf(5));
+      expect(env.canonical.split('\n')).toHaveLength(vector.canonical.split('\n').length);
+      const sent = { vector, header: env.header, signature: env.signature };
+      expect((await check({ ...sent, expected: atStream() })).verdict, vector.name).toMatchObject({ ok: true });
+      for (const over of [{ contentLength: '6' }, { contentLength: '05' }, { contentLength: null }, { header: `${META}x` }, { header: null }]) {
+        expect(await reason({ ...sent, expected: atStream(over) }), `${vector.name}: ${JSON.stringify(over)}`).toBe('body');
+      }
+      // A digest where the route takes a marker binds bytes this endpoint never reads.
+      const digested = await signed(vector, { method: 'POST', target: STREAM.path });
+      expect(await reason({ vector, header: digested.header, signature: digested.signature, expected: atStream() })).toBe('body');
+      // A marker where the endpoint reads a body is not its body line: refused before any key.
+      const elsewhere = await rawSigned(withLine(vector, bodyLine(vector), await markerOf(5)), 'platform');
+      expect(await reason({ vector, ...elsewhere })).toBe('malformed');
+      expect(await reason({ ...sent, expected: { method: 'POST', target: STREAM.path } })).toBe('malformed');
+    }
+  });
+
+  it('a stream expectation anywhere but a streamed route is the deployment’s fault, and the signer mints no marker there', async () => {
+    await expect(check({ vector: CALL, expected: { body: undefined, stream: { contentLength: '5', header: META } } as Partial<WireExpectation> })).rejects.toThrow(
+      /only a streamed route/,
+    );
+    const key = await importWireSigningKey(fixture.keys.platform.privateKeyPkcs8);
+    const stream = { length: 5, header: META };
+    for (const input of [
+      { ...CALL.input, stream }, // another route
+      { ...CALL.input, target: STREAM.path, stream }, // a body beside the marker
+      { ...CALL.input, body: undefined, target: STREAM.path, method: 'PUT', stream },
+      { ...CALL.input, body: undefined, target: STREAM.path, stream: { length: -1, header: META } },
+      { ...CALL.input, body: undefined, target: STREAM.path, stream: { length: 1.5, header: META } },
+    ]) {
+      await expect(signWireEnvelope(key, input as WireEnvelopeInput)).rejects.toThrow(WireClaimsError);
+    }
+    const router = await importWireSigningKey(fixture.keys.router.privateKeyPkcs8);
+    await expect(signWireEnvelope(router, { ...ROUTER_CALL.input, body: undefined, target: STREAM.path, stream })).rejects.toThrow(WireClaimsError);
+  });
+
+  it('wireStreamSignerOf: off adds nothing; on, its headers verify without the body', async () => {
+    expect(wireStreamSignerOf({ sign: 'off', key: fixture.keys.platform.privateKeyPkcs8 })).toBeNull();
+    expect(await wireStreamSignerOf({ sign: 'on' })!({ method: 'POST', url: `https://v${STREAM.path}` }, { iss: 'platform', kind: 'call', aud: 'todo' }, { length: 5, header: META })).toEqual({
+      outcome: 'failed',
+      reason: 'unset',
+    });
+    const signer = wireStreamSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })!;
+    const { tenantId, scopeId } = PLATFORM_V2.input;
+    const result = await signer(
+      { method: 'post', url: `https://v${STREAM.path}` },
+      { iss: 'platform', kind: 'call', aud: PLATFORM_V2.input.aud, v: 2, actor: 'platform', tenantId, scopeId },
+      { length: 5, header: META },
+    );
+    expect(result.outcome).toBe('signed');
+    const headers = new Headers(result.outcome === 'signed' ? result.headers.map(([n, v]) => [n, v] as [string, string]) : []);
+    const now = Math.floor(Date.now() / 1000);
+    expect(
+      (await check({ vector: PLATFORM_V2, header: headers.get(WIRE_ENVELOPE_HEADER), signature: headers.get(WIRE_SIGNATURE_HEADER), now, expected: atStream() })).verdict,
+    ).toMatchObject({ ok: true, claims: { tenantId, scopeId, actor: 'platform' } });
+    expect(await signer({ method: 'POST', url: 'https://v/internal/example' }, { iss: 'platform', kind: 'call', aud: 'todo' }, { length: 5, header: META })).toEqual({
+      outcome: 'failed',
+      reason: 'claims',
+    });
   });
 });
