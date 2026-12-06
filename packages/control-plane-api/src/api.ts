@@ -15829,11 +15829,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!sourceClient || !target) {
         throw new ControlPlaneError(501, 'the parent or preview deployment cannot deliver declared preview settings');
       }
+      const deliverTo = target;
       const requested = new Set(keys);
       const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
-        await retryTransient(() => target.configureInstance({ tenantId, scopeId: previewId, entries }));
+        await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
       }
     };
 
@@ -15854,8 +15855,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           previewHostname: hostname,
           appName: parent?.name ?? slug.split('/').at(-1)!,
           deliver: async (entries) => {
-            if (!target) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await retryTransient(() => target.configureInstance({ tenantId, scopeId: previewId, entries }));
+            const deliverTo = target;
+            if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
+            await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
           },
         });
       } catch (e) {
@@ -15886,10 +15888,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const callbackUrl = oidcCallbackUrl(hostname);
       const issuer = options.personaIssuer;
       if (!issuer) throw new ControlPlaneError(501, 'this control plane runs no persona issuer, so a seeded preview has nobody to sign in with');
-      if (!target) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
+      const seedInto = target;
+      if (!seedInto) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
       let personas: SeededPersona[];
       try {
-        personas = await retryTransient(() => target.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
+        personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
       } catch (e) {
         if (!(e instanceof ControlPlaneError) || e.status !== 501) throw e;
         return {
@@ -15903,7 +15906,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       await retryTransient(() =>
-        target.configureInstance({
+        seedInto.configureInstance({
           tenantId,
           scopeId: previewId,
           entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }],
@@ -16053,7 +16056,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           let parent: Scope | null;
           try {
             const lease = await c.var.admin.renewScopeScriptCopy(actor, tenantId, preview.id, spec.moveId, { leaseMs: copyLeaseMs });
-            if (!lease || !target || !done || !preview.forkedFrom) {
+            const loadInto = target;
+            if (!lease || !loadInto || !done || !preview.forkedFrom) {
               throw new ControlPlaneError(409, `the copy into preview '${opts.tag}' was settled before it could be loaded; nothing was moved`);
             }
             const forkedFrom = preview.forkedFrom;
@@ -16061,7 +16065,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             parent = (await c.var.admin.getScopeRecord(actor, tenantId, forkedFrom)) ?? null;
             const lineage = copyLineageOf({ kind: preview.kind ?? '', forkedFrom });
             const fence = copyRestoreFence(spec.moveId, lease.renewedAt, copyLeaseMs, spec.erasureEpoch);
-            load = () => target.restoreScope(tenantId, preview.id, done.dump, {
+            load = () => loadInto.restoreScope(tenantId, preview.id, done.dump, {
               sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
               loadStamp: spec.restoredStamp, fence,
             });
