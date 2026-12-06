@@ -1,5 +1,13 @@
 # @substrat-run/vertical-host
 
+## 0.244.1
+
+### Patch Changes
+
+- 679a1a1: A vertical-defined connector's failed answer carries its HTTP status and who refused; behind `VERTICAL_CONNECTOR_FAILURE_FACTS` (off by default) the control plane settles a routed event by that status, and never takes the vertical's word that the platform refused.
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.244.0
 
 ### Minor Changes

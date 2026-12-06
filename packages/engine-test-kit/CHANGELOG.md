@@ -1,5 +1,12 @@
 # @substrat-run/engine-test-kit
 
+## 0.3.172
+
+### Patch Changes
+
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.3.171
 
 ### Patch Changes

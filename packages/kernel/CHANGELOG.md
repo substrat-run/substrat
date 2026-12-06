@@ -1,5 +1,12 @@
 # @substrat-run/kernel
 
+## 0.244.1
+
+### Patch Changes
+
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.244.0
 
 ### Patch Changes

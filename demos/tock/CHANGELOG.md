@@ -1,5 +1,12 @@
 # @substrat-run/demo-tock
 
+## 0.2.18
+
+### Patch Changes
+
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.2.17
 
 ### Patch Changes

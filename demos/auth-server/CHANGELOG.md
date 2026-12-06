@@ -1,5 +1,12 @@
 # @substrat-run/demo-auth-server
 
+## 0.22.34
+
+### Patch Changes
+
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.22.33
 
 ### Patch Changes
