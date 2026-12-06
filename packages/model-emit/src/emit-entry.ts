@@ -168,6 +168,11 @@ export interface EntryPeople {
   readonly master: string;
   /** The master's resolve operation, e.g. `todo/resolve-person`. */
   readonly resolve: string;
+  /**
+   * The master's profile operation, e.g. `todo/person-profile` (K-63): named, the door keeps each
+   * admitted person's name as the platform's profile copy. Absent, it keeps none.
+   */
+  readonly profile?: string;
   /** How long an answer is kept, `substrat.people.ttlSeconds`; absent is the door's ceiling. */
   readonly ttlSeconds?: number;
 }
@@ -220,6 +225,9 @@ export function renderEntry(config: EntryConfig): string {
   if (people !== undefined) {
     if (!SLUG.test(people.master)) fail(`people: "${people.master}" is not a vertical slug`);
     if (!OPERATION.test(people.resolve)) fail(`people: "${people.resolve}" is not an operation name (<namespace>/<name>)`);
+    if (people.profile !== undefined && !OPERATION.test(people.profile)) {
+      fail(`people: profile "${people.profile}" is not an operation name (<namespace>/<name>)`);
+    }
     const ttl = people.ttlSeconds;
     if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 0 || ttl > PEOPLE_TTL_SECONDS)) {
       fail(`people: ttlSeconds ${ttl} is not a whole number of seconds from 0 to ${PEOPLE_TTL_SECONDS} (K-63)`);
@@ -466,6 +474,10 @@ export function renderEntry(config: EntryConfig): string {
     line('  people: {');
     line(`    master: ${lit(people.master)},`);
     line(`    resolveOperation: ${lit(people.resolve)},`);
+    if (people.profile !== undefined) {
+      line('    // Each person\'s name, kept by the platform beside their login and erased with it (K-63).');
+      line(`    profileOperation: ${lit(people.profile)},`);
+    }
     line('    roles: rolesFromMaster,');
     if (people.ttlSeconds !== undefined) line(`    ttlSeconds: ${people.ttlSeconds},`);
     line('    // What the master may do here for a person, as this version declares it: the token is capped to it.');

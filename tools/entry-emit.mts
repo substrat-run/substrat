@@ -69,7 +69,7 @@ interface EntryDeclaration {
   door?: string;
   host?: string;
   services?: string;
-  people?: { resolve?: string };
+  people?: { resolve?: string; profile?: string };
   refreshTokens?: boolean;
   /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
   signUp?: { role?: string; record?: string };
@@ -283,7 +283,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
   const calls = s.calls ?? [];
-  let people: { master: string; resolve: string; ttlSeconds?: number } | undefined;
+  let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       cannot(`${rel}: substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
@@ -299,8 +299,18 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (typeof provision.rolesFromMaster !== 'function') {
       cannot(`${rel}: substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
     }
+    // K-63: the master's profile operation, when the platform is to keep each person's name.
+    const profile = decl.people.profile;
+    if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
+      cannot(`${rel}: substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
+    }
     const ttlSeconds = s.people!.ttlSeconds;
-    people = { master, resolve: decl.people.resolve, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) };
+    people = {
+      master,
+      resolve: decl.people.resolve,
+      ...(profile !== undefined ? { profile } : {}),
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    };
   } else if (s.people !== undefined) {
     cannot(
       `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +

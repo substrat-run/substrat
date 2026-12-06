@@ -25,6 +25,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
+  isUndecodablePlatformRequest,
   LOCAL_SERVE_MARKER,
   principalId,
   scopeId,
@@ -492,6 +493,61 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     await invoke(t, s, 'facets/touch', { noteId: 'after-reset' });
     expect(await stub(s).brokerAt('preview-a', t, s)).toBeNull();
     expect(await stub(s).brokerAt(null, t, s)).toEqual(expect.stringMatching(/refused: it names another environment/));
+  });
+
+  // A managed configuration hands nothing off before its first trusted kick, and that kick's mode
+  // starts the delivery window past what the scope holds then. What came before is the drain's: the
+  // existing path, which lists the scope's pending intents and settles each, as the control plane does.
+  it('leaves an intent from before the first trusted kick to the drain, once, and hands the broker only what follows', async () => {
+    const scope = await pinnedScope(unconfirmed);
+    const { t, s } = scope;
+    const request = async (slug: string) => String(await invoke(t, s, 'facets/request', { slug }, unconfirmed));
+    const runs: string[] = [];
+    const drain = async (): Promise<void> => {
+      for (const r of await unconfirmed.listPlatformRequests(t, s)) {
+        if (isUndecodablePlatformRequest(r) || r.status !== 'pending') continue;
+        runs.push(r.id);
+        await unconfirmed.settlePlatformRequest(t, s, r.id, { status: 'done' });
+      }
+    };
+    /** The intents the scope's production broker took in from it. */
+    const brokerIntents = async (): Promise<number> => {
+      const days = await (e.FACET_BROKER.get(e.FACET_BROKER.idFromName(brokerName(t, PLATFORM_APP))) as unknown as {
+        counts(): Promise<BrokerCountDay[]>;
+      }).counts();
+      return days
+        .filter((c) => c.scopeId === s && c.channel === 'intent' && c.receiver === '' && c.outcome === 'received')
+        .reduce((n, c) => n + c.n, 0);
+    };
+
+    const before = await request('before');
+    expect((await brokerMarks(t, s)).intent).toBeUndefined();
+
+    // The first trusted kick, in shadow: the drain stays the real path, and the window starts past `before`.
+    await kickWith(scope, { broker: 'shadow' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    expect(await brokerIntents()).toBe(0);
+    await drain();
+    expect(runs).toEqual([before]);
+
+    // Work after the window reaches the broker; handed off in shadow, it stays the drain's to deliver.
+    const inShadow = await request('in-shadow');
+    expect((await brokerMarks(t, s)).intent).toBe(inShadow);
+    expect(await brokerIntents()).toBe(1);
+
+    // The cut over to live, kicked while `inShadow` is pending, keeps the window: nothing from before
+    // it is handed off again, and the drain delivers what was handed off in shadow.
+    await kickWith(scope, { broker: 'live' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    expect(await brokerIntents()).toBe(1);
+    await drain();
+    expect(runs).toEqual([before, inShadow]);
+    const live = await request('live');
+    expect((await brokerMarks(t, s)).intent).toBe(live);
+    expect(await brokerIntents()).toBe(2);
+    expect(before < inShadow && inShadow < live).toBe(true);
+
+    // Exactly once: `before` ran once, by the drain, and is settled; the broker never took it in.
+    expect(runs.filter((id) => id === before)).toHaveLength(1);
+    expect((await unconfirmed.listPlatformRequests(t, s)).map((r) => String(r.id))).not.toContain(before);
   });
 
   // The pinning call's own commit hands off inside the call, before the supervisor reads the reply

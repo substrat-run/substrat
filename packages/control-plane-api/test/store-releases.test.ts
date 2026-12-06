@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -84,6 +84,16 @@ const COMMIT = 'c'.repeat(40);
 
 /** The registry these tests hand the control plane: an id and a basis, nothing about a release (D-65). */
 const GRAPH: StoreDriverRegistration = { driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 };
+/**
+ * A person's attestation, under `registration`, that the deploy registering it has finished: the
+ * audit row `store-driver rebuild --deploy-finished` writes, which every control plane's first
+ * rollout of a driver waits for (approval RFC §5 step 5). A suite whose subject is not the gate
+ * writes one in its setup.
+ */
+const attestDeploy = async (admin: SqliteScopeHost['admin'], actor: PlatformActorId, registration: StoreDriverRegistration = GRAPH) =>
+  admin.recordStoreDriverRebuildRun(actor, {
+    driver: registration.driver, outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest: await storeDriverRegistrationDigest(registration),
+  });
 
 /** A person's review of a stored release, with the facts it fixes. The repository is the platform's. */
 const reviewed = (schema: number) => ({
@@ -451,6 +461,7 @@ describe('a rollout canaries, then moves every vertical that declared the driver
     }
     await host.admin.recordStoreDriverRelease(staff, { driver: 'graph', sha256: sha('4'), sourceCommit: COMMIT });
     for (const slug of ['va', 'vb', 'vc']) await declare(slug);
+    await attestDeploy(host.admin, staff, registration);
   });
   /** An emergency revoke: it skips the walk, so it can revoke a release that is current. */
   const revoke = (s: string) =>
@@ -999,9 +1010,10 @@ describe('the release routes: a person stores, approves and rolls out a release 
   /** The foundation each release's code reports in its selfcheck (#3175), by sha256; none when absent. */
   const foundations = new Map<string, number>();
 
+  /** Off for the attestation gate's own tests, which start where no person has attested. */
+  let attestInSetup = true;
   const appWith = (
     humanStaffActor?: (r: Request) => Promise<PlatformActorId | null>,
-    gate?: { deployAttestation: 'enforce' },
     drivers: StoreDriverRegistration[] = [registration],
   ) =>
     createControlPlaneApi({
@@ -1019,7 +1031,6 @@ describe('the release routes: a person stores, approves and rolls out a release 
         moves.push(move);
       },
       storeReleases: {
-        ...gate,
         bytes: storedBytes(bytes),
         ensureCanary: async ({ to }) => {
           scripts.set('substrat-store-graph--canary', to);
@@ -1073,6 +1084,7 @@ describe('the release routes: a person stores, approves and rolls out a release 
       deploymentRef: null,
       manifestJson: JSON.stringify({ scopeStores: [{ binding: 'GRAPH', driver: 'graph' }] }),
     });
+    if (attestInSetup) await attestDeploy(host.admin, person, registration);
   });
   afterEach(async () => {
     await host.close();
@@ -1511,142 +1523,143 @@ describe('the release routes: a person stores, approves and rolls out a release 
     expect(moves).toEqual([]);
   });
 
-  it('refuses a first rollout, while the gate is on, until a person attested the registering deploy under this registration (RFC §5 step 5)', async () => {
-    const app = appWith(asPerson, { deployAttestation: 'enforce' });
-    await publish(app, 1);
-    const attest = (after: Record<string, unknown>) =>
-      host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], ...after });
-    const roll = (n: number) => call(app, 'POST', '/store-drivers/graph/rollouts', person, { sha256: shas[n - 1] });
-    const digest = await storeDriverRegistrationDigest(registration);
-    // None of these is this registration's attestation: a plain run, one from a control plane that
-    // recorded no digest, one made under another isolation basis, and one for another driver.
-    await attest({});
-    await attest({ deployFinished: true });
-    await attest({ deployFinished: true, registrationDigest: await storeDriverRegistrationDigest({ driver: 'graph', isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' } }) });
-    await attest({ driver: 'other', deployFinished: true, registrationDigest: digest });
-    const refused = await roll(1);
-    expect(refused.status).toBe(409);
-    expect(await refused.text()).toMatch(/store-driver rebuild --driver graph --deploy-finished/);
-    expect(moves).toEqual([]);
-    expect((await host.admin.storeDriverState(person, 'graph')).rollouts).toEqual([]);
-    // The attestation itself opens it; a later rollout, with a release current, is not judged again.
-    await attest({ deployFinished: true, registrationDigest: digest });
-    expect((await roll(1)).status).toBe(200);
-    expect(moves).toEqual(['va:1']);
-    await publish(app, 2);
-    // It reads the registration the current release was rolled out under, finds this one, and
-    // reads no attestation: with attestations unreadable, it still moves.
-    const read = host.admin.auditLog.bind(host.admin);
-    const spy = vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
-      if (filter?.action === 'rebuildStoreDriver') throw new Error('directory unavailable');
-      return read(actor, filter);
+  describe('the first-rollout attestation gate, on every control plane (approval RFC §5 step 5)', () => {
+    beforeAll(() => {
+      attestInSetup = false;
     });
-    expect((await roll(2)).status).toBe(200);
-    expect(spy.mock.calls.map(([, filter]) => filter?.action)).not.toContain('rebuildStoreDriver');
-    spy.mockRestore();
-  });
-
-  /** The same driver registered on a decision record that lifts D-63's isolation sentence: another basis. */
-  const LIFTED: StoreDriverRegistration = { ...GRAPH, isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' }, verticals: ['va'] };
-  const ENFORCE = { deployAttestation: 'enforce' } as const;
-  const attestUnder = async (r: StoreDriverRegistration) =>
-    host.admin.recordStoreDriverRebuildRun(person, {
-      driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest: await storeDriverRegistrationDigest(r),
+    afterAll(() => {
+      attestInSetup = true;
     });
-  const rollTo = (app: ReturnType<typeof createControlPlaneApi>, n: number) => call(app, 'POST', '/store-drivers/graph/rollouts', person, { sha256: shas[n - 1] });
 
-  it('re-arms after a deploy changes the isolation basis; a rollback does not stand in, and an earlier attestation does not count again', async () => {
-    const onA = appWith(asPerson, ENFORCE);
-    const onB = appWith(asPerson, ENFORCE, [LIFTED]);
-    await publish(onA, 2);
-    await publish(onA, 3);
-    await attestUnder(registration);
-    expect((await rollTo(onA, 2)).status).toBe(200);
-    expect((await rollTo(onA, 3)).status).toBe(200);
-    // Under the other basis: a rollback is not judged, and its good end does not open rollouts.
-    expect((await call(onB, 'POST', '/store-drivers/graph/rollback', person)).status).toBe(200);
-    const rearmed = await rollTo(onB, 3);
-    expect(rearmed.status).toBe(409);
-    expect(await rearmed.text()).toMatch(/changed which of its releases it admits.*--deploy-finished/);
-    await attestUnder(LIFTED);
-    expect((await rollTo(onB, 3)).status).toBe(200);
-    // Back under the first basis: its attestation predates the rollout made under the other one.
-    expect((await rollTo(onA, 2)).status).toBe(409);
-    await attestUnder(registration);
-    expect((await rollTo(onA, 2)).status).toBe(200);
-    expect(moves).toEqual(['va:2', 'va:3', 'va:2', 'va:3', 'va:2']);
-  });
-
-  it('reports on the status read the verdict the gate acts on: first, attested, not judged, basis changed, not found', async () => {
-    const onA = appWith(asPerson, ENFORCE);
-    const onB = appWith(asPerson, ENFORCE, [LIFTED]);
-    await publish(onA, 2);
-    await publish(onA, 3);
-    /** Read the status, then post the rollout: the status says beforehand whether the gate refuses. */
-    const agree = async (app: ReturnType<typeof createControlPlaneApi>, n: number) => {
-      const status = await call(app, 'GET', '/store-drivers/graph', person);
-      expect(status.status).toBe(200);
-      const verdict = ((await status.json()) as { deployAttestation: { enforced: boolean; judged: boolean; reason: string | null; attestation: { actor: string } | null } }).deployAttestation;
-      const posted = await rollTo(app, n);
-      expect(posted.status === 409, JSON.stringify(verdict)).toBe(verdict.judged && verdict.attestation === null);
-      expect([200, 409]).toContain(posted.status);
-      return verdict;
-    };
-    expect(await agree(onA, 2)).toEqual({ enforced: true, registrationDigest: await storeDriverRegistrationDigest(registration), judged: true, reason: 'first', attestation: null });
-    await attestUnder(registration);
-    expect(await agree(onA, 2)).toMatchObject({ judged: true, reason: 'first', attestation: { actor: person } });
-    expect(await agree(onA, 3)).toMatchObject({ judged: false, reason: null, attestation: null });
-    expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: null });
-    await attestUnder(LIFTED);
-    expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: { actor: person } });
-    const read = host.admin.auditLog.bind(host.admin);
-    const hide = (actions: string[]) =>
-      vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) =>
-        [filter?.action ?? []].flat().some((a) => actions.includes(a)) ? [] : read(actor, filter));
-    let spy = hide(['rollOutStoreDriver']);
-    expect(await agree(onB, 3)).toMatchObject({ judged: true, reason: 'notFound', attestation: { actor: person } });
-    spy.mockRestore();
-    spy = hide(['rollOutStoreDriver', 'rebuildStoreDriver']);
-    expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'notFound', attestation: null });
-    spy.mockRestore();
-    // A control plane that does not enforce it still reports where it stands: it holds the first
-    // basis, and the last good rollout was moved under the other.
-    expect(((await (await call(appWith(asPerson), 'GET', '/store-drivers/graph', person)).json()) as { deployAttestation: { enforced: boolean } }).deployAttestation)
-      .toMatchObject({ enforced: false, judged: true, reason: 'basisChanged' });
-  });
-
-  it('judges a rollout whose last good rollout is not among the rows it reads (fails closed)', async () => {
-    const app = appWith(asPerson, ENFORCE);
-    await publish(app, 2);
-    await attestUnder(registration);
-    expect((await rollTo(app, 2)).status).toBe(200);
-    await publish(app, 3);
-    const read = host.admin.auditLog.bind(host.admin);
-    const hide = (actions: string[]) =>
-      vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
-        const asked = [filter?.action ?? []].flat();
-        return asked.some((a) => actions.includes(a)) ? [] : read(actor, filter);
+    it('refuses a first rollout until a person attested the registering deploy under this registration (RFC §5 step 5)', async () => {
+      const app = appWith(asPerson);
+      await publish(app, 1);
+      const attest = (after: Record<string, unknown>) =>
+        host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], ...after });
+      const roll = (n: number) => call(app, 'POST', '/store-drivers/graph/rollouts', person, { sha256: shas[n - 1] });
+      const digest = await storeDriverRegistrationDigest(registration);
+      // None of these is this registration's attestation: a plain run, one from a control plane that
+      // recorded no digest, one made under another isolation basis, and one for another driver.
+      await attest({});
+      await attest({ deployFinished: true });
+      await attest({ deployFinished: true, registrationDigest: await storeDriverRegistrationDigest({ driver: 'graph', isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' } }) });
+      await attest({ driver: 'other', deployFinished: true, registrationDigest: digest });
+      const refused = await roll(1);
+      expect(refused.status).toBe(409);
+      expect(await refused.text()).toMatch(/store-driver rebuild --driver graph --deploy-finished/);
+      expect(moves).toEqual([]);
+      expect((await host.admin.storeDriverState(person, 'graph')).rollouts).toEqual([]);
+      // The attestation itself opens it; a later rollout, with a release current, is not judged again.
+      await attest({ deployFinished: true, registrationDigest: digest });
+      expect((await roll(1)).status).toBe(200);
+      expect(moves).toEqual(['va:1']);
+      await publish(app, 2);
+      // It reads the registration the current release was rolled out under, finds this one, and
+      // reads no attestation: with attestations unreadable, it still moves.
+      const read = host.admin.auditLog.bind(host.admin);
+      const spy = vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
+        if (filter?.action === 'rebuildStoreDriver') throw new Error('directory unavailable');
+        return read(actor, filter);
       });
-    // Attestations hidden, the rollout row found: not judged.
-    let spy = hide(['rebuildStoreDriver']);
-    expect((await rollTo(app, 3)).status).toBe(200);
-    spy.mockRestore();
-    // The rollout rows hidden too: judged, and with no attestation in sight, refused.
-    spy = hide(['rebuildStoreDriver', 'rollOutStoreDriver']);
-    expect((await rollTo(app, 2)).status).toBe(409);
-    spy.mockRestore();
-  });
+      expect((await roll(2)).status).toBe(200);
+      expect(spy.mock.calls.map(([, filter]) => filter?.action)).not.toContain('rebuildStoreDriver');
+      spy.mockRestore();
+    });
 
-  it('reads attestations newest first within its bound, and refuses (503) a log it cannot read', async () => {
-    const find = (scan?: number) => findStoreDriverDeployAttestation({ admin: host.admin, actor: person, registration, ...(scan === undefined ? {} : { scan }) });
-    const registrationDigest = await storeDriverRegistrationDigest(registration);
-    await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest });
-    for (let i = 0; i < 3; i++) await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [] });
-    expect(await find(3)).toBeUndefined();
-    expect(await find(4)).toMatchObject({ actor: person, registrationDigest });
-    expect(await find()).toMatchObject({ actor: person });
-    const broken = { ...host.admin, auditLog: async () => { throw new Error('directory unavailable'); } } as typeof host.admin;
-    await expect(findStoreDriverDeployAttestation({ admin: broken, actor: person, registration })).rejects.toMatchObject({ status: 503 });
+    /** The same driver registered on a decision record that lifts D-63's isolation sentence: another basis. */
+    const LIFTED: StoreDriverRegistration = { ...GRAPH, isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' }, verticals: ['va'] };
+    const attestUnder = (r: StoreDriverRegistration) => attestDeploy(host.admin, person, r);
+    const rollTo = (app: ReturnType<typeof createControlPlaneApi>, n: number) => call(app, 'POST', '/store-drivers/graph/rollouts', person, { sha256: shas[n - 1] });
+
+    it('re-arms after a deploy changes the isolation basis; a rollback does not stand in, and an earlier attestation does not count again', async () => {
+      const onA = appWith(asPerson);
+      const onB = appWith(asPerson, [LIFTED]);
+      await publish(onA, 2);
+      await publish(onA, 3);
+      await attestUnder(registration);
+      expect((await rollTo(onA, 2)).status).toBe(200);
+      expect((await rollTo(onA, 3)).status).toBe(200);
+      // Under the other basis: a rollback is not judged, and its good end does not open rollouts.
+      expect((await call(onB, 'POST', '/store-drivers/graph/rollback', person)).status).toBe(200);
+      const rearmed = await rollTo(onB, 3);
+      expect(rearmed.status).toBe(409);
+      expect(await rearmed.text()).toMatch(/changed which of its releases it admits.*--deploy-finished/);
+      await attestUnder(LIFTED);
+      expect((await rollTo(onB, 3)).status).toBe(200);
+      // Back under the first basis: its attestation predates the rollout made under the other one.
+      expect((await rollTo(onA, 2)).status).toBe(409);
+      await attestUnder(registration);
+      expect((await rollTo(onA, 2)).status).toBe(200);
+      expect(moves).toEqual(['va:2', 'va:3', 'va:2', 'va:3', 'va:2']);
+    });
+
+    it('reports on the status read the verdict the gate acts on: first, attested, not judged, basis changed, not found', async () => {
+      const onA = appWith(asPerson);
+      const onB = appWith(asPerson, [LIFTED]);
+      await publish(onA, 2);
+      await publish(onA, 3);
+      /** Read the status, then post the rollout: the status says beforehand whether the gate refuses. */
+      const agree = async (app: ReturnType<typeof createControlPlaneApi>, n: number) => {
+        const status = await call(app, 'GET', '/store-drivers/graph', person);
+        expect(status.status).toBe(200);
+        const verdict = ((await status.json()) as { deployAttestation: { enforced: boolean; judged: boolean; reason: string | null; attestation: { actor: string } | null } }).deployAttestation;
+        const posted = await rollTo(app, n);
+        expect(posted.status === 409, JSON.stringify(verdict)).toBe(verdict.judged && verdict.attestation === null);
+        expect([200, 409]).toContain(posted.status);
+        return verdict;
+      };
+      expect(await agree(onA, 2)).toEqual({ enforced: true, registrationDigest: await storeDriverRegistrationDigest(registration), judged: true, reason: 'first', attestation: null });
+      await attestUnder(registration);
+      expect(await agree(onA, 2)).toMatchObject({ judged: true, reason: 'first', attestation: { actor: person } });
+      expect(await agree(onA, 3)).toMatchObject({ judged: false, reason: null, attestation: null });
+      expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: null });
+      await attestUnder(LIFTED);
+      expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: { actor: person } });
+      const read = host.admin.auditLog.bind(host.admin);
+      const hide = (actions: string[]) =>
+        vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) =>
+          [filter?.action ?? []].flat().some((a) => actions.includes(a)) ? [] : read(actor, filter));
+      let spy = hide(['rollOutStoreDriver']);
+      expect(await agree(onB, 3)).toMatchObject({ judged: true, reason: 'notFound', attestation: { actor: person } });
+      spy.mockRestore();
+      spy = hide(['rollOutStoreDriver', 'rebuildStoreDriver']);
+      expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'notFound', attestation: null });
+      spy.mockRestore();
+    });
+
+    it('judges a rollout whose last good rollout is not among the rows it reads (fails closed)', async () => {
+      const app = appWith(asPerson);
+      await publish(app, 2);
+      await attestUnder(registration);
+      expect((await rollTo(app, 2)).status).toBe(200);
+      await publish(app, 3);
+      const read = host.admin.auditLog.bind(host.admin);
+      const hide = (actions: string[]) =>
+        vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
+          const asked = [filter?.action ?? []].flat();
+          return asked.some((a) => actions.includes(a)) ? [] : read(actor, filter);
+        });
+      // Attestations hidden, the rollout row found: not judged.
+      let spy = hide(['rebuildStoreDriver']);
+      expect((await rollTo(app, 3)).status).toBe(200);
+      spy.mockRestore();
+      // The rollout rows hidden too: judged, and with no attestation in sight, refused.
+      spy = hide(['rebuildStoreDriver', 'rollOutStoreDriver']);
+      expect((await rollTo(app, 2)).status).toBe(409);
+      spy.mockRestore();
+    });
+
+    it('reads attestations newest first within its bound, and refuses (503) a log it cannot read', async () => {
+      const find = (scan?: number) => findStoreDriverDeployAttestation({ admin: host.admin, actor: person, registration, ...(scan === undefined ? {} : { scan }) });
+      const registrationDigest = await storeDriverRegistrationDigest(registration);
+      await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest });
+      for (let i = 0; i < 3; i++) await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [] });
+      expect(await find(3)).toBeUndefined();
+      expect(await find(4)).toMatchObject({ actor: person, registrationDigest });
+      expect(await find()).toMatchObject({ actor: person });
+      const broken = { ...host.admin, auditLog: async () => { throw new Error('directory unavailable'); } } as typeof host.admin;
+      await expect(findStoreDriverDeployAttestation({ admin: broken, actor: person, registration })).rejects.toMatchObject({ status: 503 });
+    });
   });
 
   it('never moves below the stored foundation, at an unchanged schema (#3175)', async () => {
@@ -1841,9 +1854,10 @@ describe('the real ensurer holds every move to the schema a script runs (#2300)'
   const failPut = new Set<string>();
   const release = (script: string) => scripts.get(script)?.find((b) => b.name === STORE_RELEASE_VAR)?.text;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-store-schema-'));
     host = new SqliteScopeHost({ dir });
+    await attestDeploy(host.admin, person);
     scripts.clear();
     failPut.clear();
     vi.stubGlobal(
