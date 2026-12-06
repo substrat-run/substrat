@@ -1,0 +1,158 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { tenantDirectoryStub, type TenantDirectoryDO } from '../src/directory-objects.js';
+import {
+  armDirectoryObjectExport,
+  directoryObjectExportConfigOf,
+  ensureDirectoryObjectExport,
+  readDirectoryObjectExportState,
+  runDirectoryObjectExport,
+  s3CompatibleSink,
+  signV4,
+  type DirectoryObjectExportConfig,
+  type ExportSink,
+} from '../src/directory-object-export.js';
+
+/**
+ * D-78: a directory object exports itself from its alarm when it changed, at most once an interval, to
+ * the copy in the account and, where one is configured, the copy outside it. The test environment does
+ * not switch the export on, so these drive the object's own functions with an injected configuration.
+ */
+const HOUR = 3_600_000;
+
+function memorySink(): ExportSink & { puts: { key: string; body: ArrayBuffer }[] } {
+  const puts: { key: string; body: ArrayBuffer }[] = [];
+  return { puts, put: async (key, body) => void puts.push({ key, body }) };
+}
+
+const refusing: ExportSink = { put: async () => Promise.reject(new Error('refused')) };
+
+async function bodyOf(buf: ArrayBuffer): Promise<{ format: string; changeSeq: number; tables: { name: string; rows: unknown[][] }[] }> {
+  const text = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  return JSON.parse(text);
+}
+
+function crossingOf(tenantId: string): Parameters<TenantDirectoryDO['recordCrossing']>[2] {
+  return { crossingId: ulid(), kind: 'export-test', namespace: 'hostname', key: `${ulid().toLowerCase()}.example`, holder: tenantOwnerOf(tenantId) };
+}
+
+describe('directory object export (D-78)', () => {
+  it('a write arms the alarm, and the alarm exports every table but the lake data sets', async () => {
+    const tenantId = `t-${ulid()}`;
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, state) => {
+      const sink = memorySink();
+      ensureDirectoryObjectExport(state.storage.sql);
+      // The deployment's switch, as `directoryObjectExportConfigOf` would read it.
+      Object.assign(instance, { exportConfig: { intervalMs: 24 * HOUR, retryMs: HOUR, inAccount: sink, outside: null } satisfies DirectoryObjectExportConfig });
+
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      state.storage.sql.exec(`INSERT INTO _substrat_admin_log (id, at, actor, action) VALUES (?, ?, 'test', 'test')`, ulid(), new Date().toISOString());
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      await state.storage.deleteAlarm();
+
+      await instance.alarm();
+      expect(sink.puts).toHaveLength(1);
+      expect(sink.puts[0]!.key).toMatch(new RegExp(`^directory-objects/tenant/global/${tenantId}/\\d{8}T\\d{9}Z-\\d+\\.json\\.gz$`));
+      const body = await bodyOf(sink.puts[0]!.body);
+      const names = body.tables.map((t) => t.name);
+      expect(names).toEqual(expect.arrayContaining(['_substrat_directory_crossings', '_substrat_directory_self', '_substrat_roles']));
+      expect(names).not.toContain('_substrat_admin_log');
+      expect(names).not.toContain('_substrat_access_log');
+      expect(names).not.toContain('_substrat_directory_export');
+      expect(body.tables.find((t) => t.name === '_substrat_directory_crossings')!.rows).toHaveLength(1);
+      expect(instance.exportStatus()).toMatchObject({
+        exportedSeq: body.changeSeq, outside: false, dueAt: null, failures: 0,
+        lastError: 'no copy outside the account is configured',
+      });
+      // Nothing changed since: the next write-free alarm exports nothing.
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it('waits out the interval, retries a refused outside copy, and skips an object in a jurisdiction', async () => {
+    const tenantId = `t-${ulid()}`;
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, state) => {
+      const { storage } = state;
+      ensureDirectoryObjectExport(storage.sql);
+      const inAccount = memorySink();
+      const id = { kind: 'tenant' as const, tenantId, jurisdiction: 'global' as const };
+      const config = (outside: ExportSink | null): DirectoryObjectExportConfig => ({ intervalMs: 24 * HOUR, retryMs: HOUR, inAccount, outside });
+      const t0 = Date.now();
+
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      expect(await runDirectoryObjectExport(storage, id, config(memorySink()), t0)).toMatchObject({ exported: { outside: true } });
+      expect(await runDirectoryObjectExport(storage, id, config(null), t0 + HOUR)).toEqual({ skipped: 'unchanged' });
+
+      // A change an hour later is due a day after the last export, not at once.
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      armDirectoryObjectExport(storage, config(null), t0 + HOUR);
+      expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0 + 24 * HOUR).toISOString());
+      expect(await runDirectoryObjectExport(storage, id, config(null), t0 + 2 * HOUR)).toEqual({ skipped: 'not-due' });
+      expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0 + 24 * HOUR).toISOString());
+
+      // The outside copy refused: the export does not count, and is tried again an hour on.
+      const exportedSeq = readDirectoryObjectExportState(storage.sql)!.exportedSeq;
+      expect(await runDirectoryObjectExport(storage, id, config(refusing), t0 + 24 * HOUR)).toEqual({ failed: 'export failed: refused' });
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({
+        exportedSeq, failures: 1, dueAt: new Date(t0 + 25 * HOUR).toISOString(),
+      });
+      expect(await runDirectoryObjectExport(storage, id, config(memorySink()), t0 + 25 * HOUR)).toMatchObject({ exported: { outside: true } });
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ failures: 0, lastError: null, outside: true });
+      expect(inAccount.puts).toHaveLength(3);
+
+      // A tenant in a jurisdiction has no destination configured: nothing is written, and it waits an interval.
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      expect(await runDirectoryObjectExport(storage, { ...id, jurisdiction: 'eu' }, config(null), t0 + 50 * HOUR)).toEqual({ skipped: 'jurisdiction' });
+      expect(inAccount.puts).toHaveLength(3);
+      expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0 + 74 * HOUR).toISOString());
+      await storage.deleteAlarm();
+    });
+  });
+
+  it('is on only with the switch and the bucket, and copies outside only with a URL and both credentials', () => {
+    const bucket = {} as R2Bucket;
+    const outside = { DIRECTORY_OBJECT_EXPORT_OUTSIDE_URL: 'https://example.invalid/b', DIRECTORY_OBJECT_EXPORT_OUTSIDE_KEY_ID: 'k', DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET: 's' };
+    expect(directoryObjectExportConfigOf({ DIRECTORY_BACKUPS: bucket })).toBeNull();
+    expect(directoryObjectExportConfigOf({ DIRECTORY_OBJECT_EXPORT: 'on' })).toBeNull();
+    expect(directoryObjectExportConfigOf({ DIRECTORY_OBJECT_EXPORT: 'on', DIRECTORY_BACKUPS: bucket })).toMatchObject({ intervalMs: 24 * HOUR, outside: null });
+    expect(directoryObjectExportConfigOf({ DIRECTORY_OBJECT_EXPORT: 'on', DIRECTORY_BACKUPS: bucket, DIRECTORY_OBJECT_EXPORT_HOURS: '6', ...outside, DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET: undefined }))
+      .toMatchObject({ intervalMs: 6 * HOUR, outside: null });
+    expect(directoryObjectExportConfigOf({ DIRECTORY_OBJECT_EXPORT: 'on', DIRECTORY_BACKUPS: bucket, ...outside })!.outside).not.toBeNull();
+  });
+
+  it('signs as AWS publishes, and the outside sink sends a signed PUT and refuses a refusal', async () => {
+    const empty = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    // AWS's "GET Object" example for Signature Version 4 in S3.
+    const authorization = await signV4({
+      method: 'GET', path: '/test.txt', payloadHash: empty, region: 'us-east-1', service: 's3',
+      keyId: 'AKIAIOSFODNN7EXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      headers: { host: 'examplebucket.s3.amazonaws.com', range: 'bytes=0-9', 'x-amz-content-sha256': empty, 'x-amz-date': '20130524T000000Z' },
+    });
+    expect(authorization).toBe(
+      'AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, ' +
+        'SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41',
+    );
+
+    const sent: Request[] = [];
+    let status = 200;
+    const sink = s3CompatibleSink(
+      { url: 'https://store.example.invalid/exports/', region: 'auto', keyId: 'KEY', secret: 'SECRET' },
+      async (input, init) => {
+        sent.push(new Request(input, init));
+        return new Response(null, { status });
+      },
+      () => new Date('2026-12-07T10:00:00.000Z'),
+    );
+    const body = new TextEncoder().encode('x').buffer as ArrayBuffer;
+    await sink.put('directory-objects/registry/20261207T100000000Z-3.json.gz', body, { contentType: 'application/json', contentEncoding: 'gzip' });
+    expect(sent[0]!.method).toBe('PUT');
+    expect(sent[0]!.url).toBe('https://store.example.invalid/exports/directory-objects/registry/20261207T100000000Z-3.json.gz');
+    expect(sent[0]!.headers.get('authorization')).toMatch(/^AWS4-HMAC-SHA256 Credential=KEY\/20261207\/auto\/s3\/aws4_request, SignedHeaders=content-encoding;content-type;host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/);
+    expect(sent[0]!.headers.get('x-amz-date')).toBe('20261207T100000Z');
+    status = 403;
+    await expect(sink.put('k', body, { contentType: 'application/json', contentEncoding: 'gzip' })).rejects.toThrow('the outside copy answered 403');
+  });
+});
