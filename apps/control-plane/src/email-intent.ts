@@ -48,7 +48,7 @@ export function sendEmailDepsOf(w: EmailIntentWiring): SendEmailDeps {
     sendAsTenant: (input) => sendAsAddress(w, input),
     // #3530 step 6: an environment's mail, through a mail connection its scope owns and none of the
     // tenant's. The drain hands this one only the scope of a named environment given connections of
-    // its own, and only while the control plane lets its mail through (`ENVIRONMENT_OWN_MAIL`).
+    // its own.
     sendAsOwn: (input) => sendAsAddress(w, input, input.scopeId),
   };
 }

@@ -627,9 +627,11 @@ export async function kickConnectionDrains(env: Env, tenantId: TenantId, vertica
 }
 
 /**
- * D-83, #3530 step 6: a scope's own connection was just stored. When `ENVIRONMENT_OWN_CONNECTION_RECONCILE`
- * is `on` and that scope is a named environment's given connections of its own, reconcile it now, so its
- * deployment holds its own connection's sealing key before its next request is sealed. Never throws: the
+ * D-83, #3530 step 6: a scope's own connection was just stored. When that scope is a named environment's
+ * given connections of its own, reconcile it now, so its deployment holds its own connection's sealing
+ * key before its next request is sealed. Installs and the tenant's connections are never reconciled by it
+ * (`reconcileEnvironmentOwnScope` skips them). Once behind `ENVIRONMENT_OWN_CONNECTION_RECONCILE`, now the
+ * only path (D-83, owner decision 2026-12-06). Never throws: the
  * credential is stored, and a failed reconcile leaves the scope where it was before this existed, to be
  * repaired by `substrat scope provision`.
  */
@@ -637,7 +639,7 @@ export async function reconcileOwnConnectionScope(
   env: Env,
   connection: { tenantId: TenantId; ownerScopeId: ScopeId | null },
 ): Promise<void> {
-  if (env.ENVIRONMENT_OWN_CONNECTION_RECONCILE !== 'on' || connection.ownerScopeId === null) return;
+  if (connection.ownerScopeId === null) return;
   try {
     const outcome = await reconcileEnvironmentOwnScope(
       {
@@ -916,23 +918,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * environment's events stay the drain's.
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
-  /**
-   * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
-   * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
-   * to its own Scrive account's key without a `substrat scope provision`. Unset or anything else (the
-   * default): nothing runs, and that scope takes the key at its next reconcile, as before. Installs and
-   * the tenant's connections are never reconciled by it.
-   */
-  ENVIRONMENT_OWN_CONNECTION_RECONCILE?: string;
-  /**
-   * D-83, #3530 step 6: `on` lets the drain send the mail (`send-email`) of a named environment given
-   * connections of its own, through a mail connection that environment's scope owns and none of the
-   * tenant's, never as the platform (`drainOwnConnectionKind`). Unset or anything else (the default):
-   * such mail is settled inert, as before. An install's mail is untouched either way. The same switch
-   * opens the synchronous email relay to such an environment, on a call proven to come from its own
-   * scope (`environmentRelayMail`).
-   */
-  ENVIRONMENT_OWN_MAIL?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -4240,15 +4225,12 @@ export const ownConnectionKind = (kind: string): boolean => {
 
 /**
  * #3530 step 6: what the drain lets a named environment given connections of its own raise: the
- * connector kinds above, and its mail (`send-email`) when `ENVIRONMENT_OWN_MAIL` is `on`. Its mail then
- * goes through a mail connection the environment's scope owns and none of the tenant's, and never as the
- * platform (`sendEmailHandler`). Unset or anything else (the default): an environment's mail is settled
- * inert, as every preview's is. An install's mail is untouched either way.
+ * connector kinds above, and its mail (`send-email`), which goes through a mail connection the
+ * environment's scope owns and none of the tenant's, and never as the platform (`sendEmailHandler`). An
+ * install's mail is untouched. Once behind `ENVIRONMENT_OWN_MAIL`, now the only path (D-83, owner
+ * decision 2026-12-06).
  */
-export const drainOwnConnectionKind =
-  (env: Pick<Env, 'ENVIRONMENT_OWN_MAIL'>) =>
-  (kind: string): boolean =>
-    ownConnectionKind(kind) || (env.ENVIRONMENT_OWN_MAIL === 'on' && kind === SEND_EMAIL_KIND);
+export const drainOwnConnectionKind = (kind: string): boolean => ownConnectionKind(kind) || kind === SEND_EMAIL_KIND;
 
 /**
  * #3530 step 5: what the drain needs to place a named environment's queued peer call, or `undefined`
@@ -4432,7 +4414,7 @@ async function drainOneScope(
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
         ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
-      ownConnectionKind: drainOwnConnectionKind(env),
+      ownConnectionKind: drainOwnConnectionKind,
       ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
       // #3365: a kicked drain's rounds and budget (`PlatformDrainKickDO`); the sweep lists once.
@@ -5656,13 +5638,11 @@ export default {
       const rec = await host.admin.getScopeRecord(SWEEP_ACTOR, t, s);
       if (!rec?.vertical) return refuse('not_found', 'scope has no vertical bound');
       // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent. The one
-      // exception (#3530 step 6): with `ENVIRONMENT_OWN_MAIL` on, a named environment given connections of
-      // its own sends, on a call proven to come from its own scope, through a mail connection it owns.
-      // Off, the refusal is what it was and nothing more is read.
+      // exception (#3530 step 6): a named environment given connections of its own sends, on a call
+      // proven to come from its own scope, through a mail connection it owns.
       let ownerScopeId: ScopeId | undefined;
       if (!isPrimaryScope(rec)) {
         const own = await environmentRelayMail({
-          setting: c.env.ENVIRONMENT_OWN_MAIL,
           tenantId: t,
           scopeId: s,
           from,
