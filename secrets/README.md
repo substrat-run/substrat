@@ -4,6 +4,12 @@ One flat env file per environment → every platform worker's secrets, dev and p
 Keep the filled files in a password manager; only the `.example` templates are committed
 (`secrets/*.env` is gitignored).
 
+Bringing up a whole new environment — the Cloudflare products and domains it needs, the
+bootstrap token, sign-in through the Auth Server, the GitHub App, what stays manual, and what it
+costs to run — is one guide: [Setting up a new Substrat environment](../apps/docs/platform/new-environment.md)
+([published](https://substrat.net/platform/new-environment)). This file stays the reference for
+the env files and `scripts/secrets.mjs`.
+
 ## Workers covered
 
 | Worker | Dir | Deployed name (prod / test) |
