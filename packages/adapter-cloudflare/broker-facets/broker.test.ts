@@ -211,10 +211,15 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     await broker.handOff([await intent(t, s)], { mode: 'live' });
     expect(await until(() => live(t, broker), (c) => c.delivered === 1, 5_000)).toEqual({ retried: 1, delivered: 1 });
 
-    // The points, in the dataset the supervisor binds, each naming this broker.
-    const points = sink.points.filter((p) => p.indexes[0] === t);
+    // The points, in the dataset the supervisor binds, each naming this broker. A pass hands its points
+    // on at the end of its call, after its counts commit, so wait for them rather than read once.
+    const kinds = ['receipt', 'retry', 'delivery', 'state'];
+    const points = await until(
+      async () => sink.points.filter((p) => p.indexes[0] === t),
+      (ps) => kinds.every((k) => ps.some((p) => p.blobs[1] === k)),
+    );
     expect(points.every((p) => p.blobs[0] === FIXTURE_APP && p.blobs[8] === '')).toBe(true);
-    expect([...new Set(points.map((p) => p.blobs[1]))]).toEqual(expect.arrayContaining(['receipt', 'retry', 'delivery', 'state']));
+    expect([...new Set(points.map((p) => p.blobs[1]))]).toEqual(expect.arrayContaining(kinds));
     // The retry's delivery event, shipped right after the pass that made it.
     const events = await until(async () => mine(sink.deliveryEvents), (r) => r.length > 0);
     expect(events).toEqual([
