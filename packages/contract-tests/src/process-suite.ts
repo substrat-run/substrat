@@ -119,6 +119,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       const s = await newScope();
       await start(s, { job: 'proc-pair', noteId: 'n1' });
       expect((await host.jobRuns(t, s))[0]).toMatchObject({ heldAlso: [{ entityType: 'pnote', entityId: 'n1' }] });
+      // `admits` names `proc/edit-note` (the document's lifecycle), which frees the document only, never the note.
       expect(await refusal(() => call(s, other, 'proc/edit-note', { noteId: 'n1' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
       await call(s, other, 'proc/comment-doc', { docId: 'd1' });
       // Another process on another document is refused for the note alone.

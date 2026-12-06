@@ -29,13 +29,17 @@ const entities = defineEntities({
   pnote: { table: 'process_notes', fields: z.object({ id: z.string(), body: z.string() }) },
 });
 
-/** While a process waits, the document stands in `waiting`, where only a comment is legal. */
+/**
+ * While a process waits, the document stands in `waiting`, where a comment is legal — and, for the
+ * suite's sake, an edit of a note, so `admits` names an operation that writes the OTHER held entity.
+ * The hold on the note must refuse it: what the document's lifecycle admits never frees the note.
+ */
 export const pdocLifecycle: LifecycleDef = {
   field: 'state',
   initial: 'open',
   states: {
     open: { allow: ['proc/rename-doc', 'proc/touch-doc', 'proc/comment-doc'] },
-    waiting: { allow: ['proc/comment-doc'] },
+    waiting: { allow: ['proc/comment-doc', 'proc/edit-note'] },
   },
 };
 const PERMISSIONS = [PROCESS_WRITE_KEY, PROCESS_START_KEY] as const;

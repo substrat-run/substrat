@@ -38,9 +38,9 @@
  *    payload field carrying its id, and the key the caller must pass on it. A run holds every one of
  *    them beside the addressed entity, on the same terms and until the same expiry. The extra
  *    entities live in the run's `hold_terms` column (JSON), beside the three columns of the first.
- * 5. **What the lifecycle admits while it waits** (`ProcessDeclaration.admits`): the operations a
- *    hold lets through, usually derived from the entity's declared lifecycle with `admittedIn(…,
- *    waitingState)`. An admitted operation still runs its own check and its own `assertTransition`,
+ * 5. **What the lifecycle admits while it waits** (`ProcessDeclaration.admits`): the operations the
+ *    hold on the ADDRESSED entity lets through, derived from that entity's declared lifecycle with
+ *    `admittedIn(…, waitingState)`. It never lifts the hold on an entity held through `holds`. An admitted operation still runs its own check and its own `assertTransition`,
  *    so the lifecycle, not the hold, judges what it may do in the waiting state. Snapshotted on the
  *    run when it starts, so a run keeps the terms it started under.
  * 6. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
@@ -71,8 +71,9 @@ export interface ProcessDeclaration {
    */
   readonly holds?: readonly ProcessHold[];
   /**
-   * The operations a hold lets through while the run waits: the writes the entity's lifecycle admits
-   * in its waiting state (`admittedIn(lifecycle, state)`). Each still runs its own check and its own
+   * The operations the hold on the addressed entity lets through while the run waits: the writes that
+   * entity's lifecycle admits in its waiting state (`admittedIn(lifecycle, state)`). An entity held
+   * through `holds` admits nothing. Each still runs its own check and its own
    * transition assertion; every other writer is refused.
    */
   readonly admits?: readonly string[];
@@ -192,19 +193,23 @@ export function processPassHolds(sql: ScopedSql, pass: ProcessPass | undefined):
 /**
  * The live run holding `entity` at `now`, or null — as the addressed entity or one of its `holds`.
  * Seeks the running runs only, through the due index's leading `status`, so it costs what is in
- * flight, not what the scope ever ran. A run whose `admits` names `operation` does not hold against
- * it: that write is one the entity's lifecycle admits while the process waits.
+ * flight, not what the scope ever ran. A run whose `admits` names `operation` does not hold its
+ * ADDRESSED entity against it: that write is one the entity's lifecycle admits while the process
+ * waits. `admits` is derived from that one entity's lifecycle, so it never lifts the hold on an
+ * entity the run holds through `holds`.
  */
 export function holdingRunOf(sql: ScopedSql, entity: EntityRef, now: string, exceptRunId?: string, operation?: string): string | null {
-  const rows = sql.query<{ id: string; hold_terms: string | null }>(
-    `SELECT id, hold_terms FROM _substrat_job_runs AS r
+  const rows = sql.query<{ id: string; hold_terms: string | null; addressed: number | null }>(
+    `SELECT id, hold_terms, (hold_entity_type = ? AND hold_entity_id = ?) AS addressed FROM _substrat_job_runs AS r
       WHERE status = 'running' AND hold_until > ? AND id IS NOT ?
         AND ((hold_entity_type = ? AND hold_entity_id = ?)
           OR EXISTS (SELECT 1 FROM json_each(r.hold_terms, '$.also') AS j
                       WHERE json_extract(j.value, '$.entityType') = ? AND json_extract(j.value, '$.entityId') = ?))`,
-    [now, exceptRunId ?? null, entity.entityType, entity.entityId, entity.entityType, entity.entityId],
+    [entity.entityType, entity.entityId, now, exceptRunId ?? null, entity.entityType, entity.entityId, entity.entityType, entity.entityId],
   );
-  const holder = rows.find((row) => operation === undefined || !holdTermsOf(row.hold_terms).admits.includes(operation));
+  const holder = rows.find(
+    (row) => operation === undefined || !row.addressed || !holdTermsOf(row.hold_terms).admits.includes(operation),
+  );
   return holder?.id ?? null;
 }
 
