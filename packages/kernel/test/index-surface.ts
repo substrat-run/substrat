@@ -1351,6 +1351,8 @@ export const INDEX_VALUE_EXPORTS = [
   'systemScheduleState',
   'systemSwitchedOff',
   'systemSwitchedOffMessage',
+  // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
+  'takeScopeStorageReading',
   'telemetryRetentionStatements',
   'tenantCoverage',
   'tenantHeldOf',

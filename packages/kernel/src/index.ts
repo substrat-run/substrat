@@ -1382,7 +1382,6 @@ export {
   UNREADABLE_SCOPE_ROWS_NAMED,
   startPlatformSweeper,
   StorageReadUnsupported,
-  readScopeStorage,
   takeScopeStorageReading,
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
