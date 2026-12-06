@@ -52,7 +52,7 @@ const operations = defineOperations(entities, PERMISSIONS)({
     summary: "Who renamed a document, from the spine's own record",
     permission: PROCESS_WRITE_KEY,
     input: z.object({ docId: z.string() }),
-    output: z.array(z.unknown()),
+    output: z.object({ actors: z.array(z.unknown()) }),
   },
   'proc/start': {
     summary: 'Start a process that renames a document, holding it',
@@ -107,12 +107,13 @@ export const processMod: ModuleRegistration = {
       }) as Handler,
       'proc/renamed-by': (async (ctx, i: { docId: string }) => {
         assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY)));
-        return ctx.sql
+        const actors = ctx.sql
           .query<{ actor: string }>(
             `SELECT actor FROM _substrat_outbox WHERE type = 'pdoc.renamed' AND entity_id = ? ORDER BY id`,
             [i.docId],
           )
           .map((r) => JSON.parse(r.actor) as unknown);
+        return { actors };
       }) as Handler,
       'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string }) => {
         assertAllowed(await ctx.check(P(PROCESS_START_KEY)));
