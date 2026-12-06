@@ -11,17 +11,25 @@
  * version 2 never falls back: a call that cannot be signed as version 2 (the `sign` flag off, no key, a
  * key that will not import, claims the encoder refuses, a streamed call to a route not listed as
  * unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never sent
- * with the legacy header alone. A streamed call to a listed route still goes unsigned, as it does on
- * version 1: it is unsigned by design. When to set it is a person's decision, read off the same
- * fail-closed preflight as the router's (`pnpm wire-keys version2-preflight`).
+ * with the legacy header alone. When to set it is a person's decision, read off the same fail-closed
+ * preflight as the router's (`pnpm wire-keys version2-preflight`).
+ *
+ * **A streamed call (RFC §3.6, Q5).** The streamed attachment upload's body is the file, sent as it is
+ * read, so its envelope binds a stream marker instead (contracts' `WIRE_STREAM_CALLS`): the size and
+ * the metadata header, which also names the scope the call's nonce is spent in. The body is never read
+ * here and its object is sent untouched. Whether the bytes that arrived are the ones sent is the
+ * client's to check against the record the deployment answers with (`connectorUploadAttachment`).
  */
 import { ULID_PATTERN } from '@substrat-run/contracts';
 import {
   wireSignerOf,
+  wireStreamCallOf,
+  wireStreamSignerOf,
   wireUnsignedRouteOf,
   type WireEnvelopeVersion,
   type WireRequestClaims,
   type WireSignResult,
+  type WireStreamCall,
 } from '@substrat-run/contracts/wire-signing';
 
 /** The control plane's own signing settings, as its env holds them. */
@@ -164,8 +172,9 @@ const isStream = (body: unknown) =>
 
 /**
  * A call whose body is sent as it is read (a streamed attachment, #2498): binding it would mean
- * holding all of it, which is what streaming it exists to avoid, so version 1 does not sign it
- * (RFC §3.6, Q5). Judged on the body the call would send, whatever its call style: `init.body` when
+ * holding all of it, which is what streaming it exists to avoid, so its envelope binds a stream marker
+ * when its route takes one, and nothing otherwise (RFC §3.6, Q5). Judged on the body the call would
+ * send, whatever its call style: `init.body` when
  * it gives one, else (a null `init.body` keeps it, as the Request constructor reads it) the body of a
  * `Request` handed whole, which is a stream whatever it was built from, so it is never read to be
  * bound either. Every client call today passes a URL and an `init`.
@@ -173,6 +182,42 @@ const isStream = (body: unknown) =>
 function streamed(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
   if (init?.body != null) return isStream(init.body);
   return input instanceof Request && input.body !== null;
+}
+
+/** The method and URL a call would send, read as the Request constructor reads them, or null when there is none. */
+function bindingOf(input: RequestInfo | URL, init: RequestInit | undefined): { method: string; url: string } | null {
+  try {
+    const url = new URL(input instanceof Request ? input.url : String(input)).href;
+    return { method: init?.method ?? (input instanceof Request ? input.method : 'GET'), url };
+  } catch {
+    return null;
+  }
+}
+
+/** The streamed route (`WIRE_STREAM_CALLS`) a call goes to, with what it would send, or null. */
+function streamCallOf(input: RequestInfo | URL, init: RequestInit | undefined): { call: WireStreamCall; method: string; url: string } | null {
+  const binding = bindingOf(input, init);
+  const call = binding ? wireStreamCallOf(binding.method, new URL(binding.url).pathname) : undefined;
+  return binding && call ? { call, ...binding } : null;
+}
+
+/**
+ * What a streamed upload's metadata header says that its envelope binds: the size its body is sent at,
+ * which its `content-length` must say, and the tenant and scope it lands in, where its nonce is spent.
+ * Null when the header is absent or does not say all three: such a call cannot be signed (`stream-meta`).
+ */
+export function streamedCallBinding(value: string | null): { length: number; tenantId: string; scopeId: string } | null {
+  if (value === null) return null;
+  let meta: unknown;
+  try {
+    meta = JSON.parse(decodeURIComponent(value));
+  } catch {
+    return null;
+  }
+  const { size, tenantId, scopeId } = (typeof meta === 'object' && meta !== null ? meta : {}) as Record<string, unknown>;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null;
+  if (typeof tenantId !== 'string' || typeof scopeId !== 'string' || !ULID_PATTERN.test(tenantId) || !ULID_PATTERN.test(scopeId)) return null;
+  return { length: size, tenantId, scopeId };
 }
 
 /**
@@ -197,13 +242,15 @@ function listedStream(input: RequestInfo | URL, init: RequestInit | undefined): 
  * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
  * dispatch stub from, so the envelope always names the script the call reaches. A signer that cannot
  * sign never fails the call: it goes with its legacy header and its whole body, and the line says
- * why, never a key. A streamed call is not signed and its body is not read: it goes exactly as
- * given, counted `skipped` when its route is listed as unsigned by design, which is a decision, not a
- * failure, and `failed` (`stream-unlisted`) when it is not.
+ * why, never a key. A streamed call's body is never read: to a streamed route it is signed with a
+ * stream marker, its envelope added beside the headers it was given and its body object sent as it came;
+ * to any other route it goes exactly as given, counted `skipped` when its route is listed as unsigned
+ * by design, which is a decision, not a failure, and `failed` (`stream-unlisted`) when it is not.
  */
 export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch): typeof fetch {
   const version = platformWireVersionOf(settings.version);
   const signer = wireSignerOf(settings);
+  const streamSigner = wireStreamSignerOf(settings);
   if (!signer && version === 1) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
   const v2 = version === 2 ? { v: 2 } : {};
@@ -216,8 +263,28 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   // K-66's `(platform, call)` row: no caller, the actor `platform`. Version 1 names neither.
   const claims: WireRequestClaims =
     version === 2 ? { iss: 'platform', kind: 'call', aud, v: 2, actor: 'platform' } : { iss: 'platform', kind: 'call', aud };
+  /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
+  const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>) => {
+    if (!streamSigner) return refuse('unsigned');
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    const header = headers.get(to.call.header);
+    const bound = streamedCallBinding(header);
+    const result =
+      bound === null || header === null
+        ? ({ outcome: 'failed', reason: 'stream-meta' } as const)
+        : await streamSigner(to, { ...claims, tenantId: bound.tenantId, scopeId: bound.scopeId }, { length: bound.length, header });
+    count(result.outcome, result.outcome === 'failed' ? result.reason : undefined);
+    if (result.outcome === 'failed') {
+      if (version === 2) refuse(result.reason);
+      return send(input, init);
+    }
+    for (const [name, value] of result.headers) headers.set(name, value);
+    return send(input, { ...init, headers });
+  };
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (streamed(input, init)) {
+      const to = streamCallOf(input, init);
+      if (to) return sendStream(input, init, to);
       if (listedStream(input, init)) count('skipped', 'stream');
       else if (version === 2) refuse('stream-unlisted');
       else count('failed', 'stream-unlisted');
