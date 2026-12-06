@@ -705,13 +705,6 @@ export interface StoreDriverRolloutDeps {
   perRequest?: number;
   /** For a test: fewer verticals walked per request than {@link ROLLOUT_WALKS_PER_REQUEST}. */
   perRequestWalks?: number;
-  /**
-   * The first-rollout attestation gate (approval RFC §5 step 5). `'enforce'`: a driver's first
-   * rollout, while no release of it has reached good, is refused until a person has attested, under
-   * this registration, that the deploy registering it has finished
-   * ({@link findStoreDriverDeployAttestation}). Absent ⇒ not judged (the default).
-   */
-  deployAttestation?: 'enforce';
   /** For a test: fewer audit rows read than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
   attestationScan?: number;
 }
@@ -767,9 +760,9 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
     throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or a vertical declaring it is being pushed; try again shortly`);
   }
   try {
-    // Written on every rollout's audit rows, whether or not the gate is on, so turning it on later
-    // can tell which registration the current release was moved under. Taken after the hold, so
-    // nothing comes between a request and its claim on the driver.
+    // Written on every rollout's and rollback's audit rows, so the attestation gate can tell which
+    // registration the current release was moved under. Taken after the hold, so nothing comes
+    // between a request and its claim on the driver.
     const registrationDigest = await storeDriverRegistrationDigest(registration);
     if (!(await admin.getStoreDriverRelease(actor, driver, sha256))) {
       throw new ControlPlaneError(404, `release ${sha256} of '${driver}' is not stored`);
@@ -780,9 +773,12 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
       throw new ControlPlaneError(422, `release ${sha256} of '${driver}' has no live approval; a person approves it first`);
     }
     const { current, rollouts } = await admin.storeDriverState(actor, driver);
-    // Judged under the hold, so a rollout another request made good before it is seen. A rollback
-    // is not judged: it is the way back, and an owner question (approval RFC §5 step 5).
-    if (deps.deployAttestation === 'enforce' && deps.action === 'rollout') {
+    // The first-rollout attestation gate (approval RFC §5 step 5), on every control plane: a driver's
+    // first rollout, and one after a deploy changed its registration, waits for a person's attestation
+    // (`storeDriverDeployVerdict`). Judged under the hold, so a rollout another request made good
+    // before it is seen. A rollback is not judged, by the owner's decision of 2026-12-06: it is the way
+    // back, revoking the approval is what stops a release, and its audit rows record the digest.
+    if (deps.action === 'rollout') {
       await assertStoreDriverDeployAttested({
         admin,
         actor,

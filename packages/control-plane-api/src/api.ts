@@ -894,19 +894,13 @@ export interface ControlPlaneApiOptions {
     readScriptRelease?: (scriptName: string) => Promise<{ exists: boolean; release?: string }>;
     /**
      * What the platform builds every store script from now (`storePlatformFingerprint`, #2309).
-     * Absent ⇒ no fleet rebuild: the status reports none and the rebuild route answers 501.
+     * Absent ⇒ no fleet rebuild: the status reports none and the rebuild route answers 501. That
+     * route is where a person attests that a deploy has finished (`--deploy-finished`), and the
+     * first-rollout gate always asks for one, so without it no driver's first rollout runs either.
      */
     fingerprint?: () => Promise<string>;
     /** The rebuild's settle window (`STORE_REBUILD_SETTLE_MS` by default). */
     settleMs?: number;
-    /**
-     * The first-rollout attestation gate (D-65, approval RFC §5 step 5). `'enforce'`: a driver's
-     * first rollout is refused (409) until a person has attested, with `store-driver rebuild
-     * --deploy-finished` on a control plane holding the same registration, that the deploy
-     * registering the driver has finished. Absent ⇒ not judged (the default), and the first
-     * rollout waits on the runbook alone.
-     */
-    deployAttestation?: 'enforce';
   };
   /**
    * The actor a request's credential names when that credential is a person's staff session,
@@ -17904,7 +17898,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       ensureCanary: (to, approvals) => flow.ensureCanary({ driver: registration.driver, to, loadRelease, approvals }),
       callCanary: flow.callCanary,
-      ...(flow.deployAttestation ? { deployAttestation: flow.deployAttestation } : {}),
     });
     return c.json(result, result.complete ? 200 : 202);
   };
@@ -17954,9 +17947,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     ]);
     const rebuild = await rebuildView(c.var.admin, c.get('actor'), registration.driver);
     // Where the first-rollout attestation gate stands for the next rollout, judged by the function the
-    // gate itself calls (approval RFC §5 step 5), whether or not this control plane enforces it.
+    // gate itself calls (approval RFC §5 step 5). Every control plane enforces it; `enforced` stays in
+    // the answer for released CLIs, which print it.
     const verdict = await storeDriverDeployVerdict({ admin: c.var.admin, actor: c.get('actor'), registration, rollouts: state.rollouts });
-    const deployAttestation = { enforced: options.storeReleases?.deployAttestation === 'enforce', ...verdict };
+    const deployAttestation = { enforced: true, ...verdict };
     // `pins` stays for released CLIs (RFC §5 step 3): the releases a move may go to now, one per live approval.
     const pins = approvals.records
       .filter((a) => liveApprovalOf(approvals, a.sha256) === a)

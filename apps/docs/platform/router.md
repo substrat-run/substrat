@@ -80,9 +80,10 @@ the same option `readRoutedNode` takes. With it, the headers are read as the req
 a test or a dev request sets the ones `routedGeoHeaders` (contracts) writes for a given geo, the
 same ones the router writes.
 
-The route envelope (wire signing) does not sign these headers, and the platform entry lists them
-nowhere as unsigned, so a deployment admitted by the envelope alone (`signed-only`) does not see
-them. Every state that runs today serves the router's headers as sent.
+The route envelope (wire signing) does not sign these headers. They are listed as carrying no
+authority instead (contracts' `WIRE_UNSIGNED_HEADERS`), so when the envelope alone admits a route
+(`signed-only`) the platform entry hands each one on when its value is a code exactly as the router
+writes it, and drops it otherwise. Decide nothing on them that a client could not have chosen.
 
 ## Status
 
