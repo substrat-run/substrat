@@ -980,6 +980,8 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
+  'ownerRoleOfScopeType',
   // #2995: a type other than home is provisioned under a parent (the owner's word on #3604).
   'parentlessScopeRefusal',
   // K-70: the control plane's capture switch.
