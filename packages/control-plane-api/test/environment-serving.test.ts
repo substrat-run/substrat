@@ -314,18 +314,22 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   });
 
   it('serves a listed app\'s newer major from a fresh script, keeps the one it left until its rollback point is gone, then deletes it (D-83 with K-65)', async () => {
+    let deleteFails = false;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
       if (init?.method === 'PUT' && init.body instanceof FormData) {
         const script = decodeURIComponent(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length).split('/')[0]!);
         puts.push({ script, meta: JSON.parse(await (init.body.get('metadata') as File).text()) });
       }
-      if (init?.method === 'DELETE') deletes.push(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length));
+      if (init?.method === 'DELETE') {
+        if (deleteFails) return new Response('upstream unavailable', { status: 500 });
+        deletes.push(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length));
+      }
       return new Response('{}', { status: 200 });
     }));
     const v5 = await push('5.0.0');
     const slug = v5.verticalSlug;
     await host.admin.setVerticalListed(staff, slug, true);
-    const [v6, v61, v62] = [await push('6.0.0'), await push('6.1.0'), await push('6.2.0')];
+    const [v6, v61, v62, v63] = [await push('6.0.0'), await push('6.1.0'), await push('6.2.0'), await push('6.3.0')];
     const base = `/verticals/${encodeURIComponent(slug)}`;
     const env: ScopeId = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: env, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'major') });
@@ -364,7 +368,13 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     for (const copy of await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: env })) {
       if (copy.scriptRef === ref5 && copy.state !== 'done') await host.admin.settleScopeScriptCopy(staff, t, env, ref5, copy.moveId, 'done');
     }
+    // A delete the namespace fails never fails the serve (the review on #4036): served, and the script kept for the next one.
+    deleteFails = true;
     await serve(v62.id);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ servingRef: ref6, verticalVersionId: v62.id });
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    deleteFails = false;
+    await serve(v63.id);
     expect(deletes.filter((d) => d.startsWith(ref5))).toEqual([`${ref5}?force=true`]);
     expect((await named()).earlierMajors).toEqual([]);
     expect(deletes).not.toContain(`${ref6}?force=true`);

@@ -12940,6 +12940,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
+    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
+    // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
+    // old script can leave this serve's upload without its record (the review on #4036); and before the
+    // record forgets it, so a delete whose record failed is found again, deleted again (a 404) and
+    // forgotten by the next serve.
+    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
@@ -13000,10 +13006,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     await recordWireUpload(admin, actor, versionId, wire);
     const addedClasses = base ? doClasses.some((cls) => !base.doClasses.includes(cls)) : false;
     const migrated = !base || addedClasses;
-    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
-    // has expired (the guard finds no scope and no copy on it). Deleted before the record forgets it, so
-    // a delete whose record failed is found again, deleted again (a 404) and forgotten by the next serve.
-    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     await admin.setEnvironmentServing(actor, { tenantId, vertical: slug, name }, {
       ref,
       versionId,
@@ -13080,7 +13082,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * D-83 with K-65: delete each script in `left` (scripts a named environment left for a newer major)
    * that `environmentScriptDeleteRefusal` lets go, and answer the ones deleted, for the record to forget.
    * One the guard keeps (its rollback point not yet expired, a copy not yet swept) is kept, and asked
-   * again at the next serve. Nothing is deleted without a deleter.
+   * again at the next serve. Nothing is deleted without a deleter. A delete that fails (a 5xx, a 429) is
+   * logged and kept too: an old script must never fail the serve it rides on (the review on #4036).
    */
   const deleteLeftEnvironmentScripts = async (
     c: ReqCtx,
@@ -13095,10 +13098,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const gone: string[] = [];
     for (const e of left) {
       const kept = environmentScriptDeleteRefusal({ slug, name, ref: e.ref, storageStranded: false, ...inputs });
-      console.log(JSON.stringify({ substrat: 'environment-script-delete', vertical: slug, ref: e.ref, outcome: kept === null ? 'deleted' : 'kept' }));
-      if (kept !== null) continue;
-      await options.deleteVerticalScript(e.ref);
-      gone.push(e.ref);
+      let failed: string | undefined;
+      if (kept === null) {
+        try {
+          await options.deleteVerticalScript(e.ref);
+          gone.push(e.ref);
+        } catch (err) {
+          failed = err instanceof Error ? err.message : String(err);
+        }
+      }
+      console.log(JSON.stringify({
+        substrat: 'environment-script-delete', vertical: slug, ref: e.ref,
+        outcome: kept === null && failed === undefined ? 'deleted' : 'kept', ...(failed ? { failed } : {}),
+      }));
     }
     return gone;
   };
