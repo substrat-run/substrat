@@ -786,6 +786,15 @@ describe('the router’s prefix, as the vertical sees it', () => {
       expect(prefixed(seen)).toEqual([...IDENTITY, 'x-substrat-field-coverage'].sort());
     });
 
+    it('signed-only, a route admitted on its envelope alone: the router’s geo codes are handed on, a value it would not write is dropped', async () => {
+      const g = gated();
+      const headers = new Headers({ ...(await routeEnvelope()), 'X-Substrat-Geo-Country': 'SE', 'x-substrat-geo-region': 'SE-AB', 'x-substrat-geo-continent': 'Europe' });
+      await g.fetch(new Request(URL_ROUTE, { headers }), envOf('signed-only'));
+      const seen = g.seen[0]!;
+      expect([seen.headers.get('x-substrat-geo-country'), seen.headers.get('x-substrat-geo-region')]).toEqual(['SE', 'SE-AB']);
+      expect(prefixed(seen)).toEqual([...IDENTITY, 'x-substrat-geo-country', 'x-substrat-geo-region'].sort());
+    });
+
     it.each([
       ['not a ULID', 'not-a-dispatch-id'],
       ['lower case', COVERAGE.toLowerCase()],

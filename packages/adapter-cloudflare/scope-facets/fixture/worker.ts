@@ -21,6 +21,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   PLATFORM_SCOPE: DurableObjectNamespace;
   FACET_BROKER: DurableObjectNamespace;
   FACET_SWEEPER: DurableObjectNamespace;
+  /** #3466: the same supervised scope as `PLATFORM_SCOPE`, handing off only under a mode a kick gave it. */
+  UNCONFIRMED_SCOPE: DurableObjectNamespace;
+  /** #3466: a standalone script's supervised scope, with no control plane configured. */
+  STANDALONE_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -59,7 +63,7 @@ const PlatformBase = defineScopeSupervisorDO({
   }),
   app: PLATFORM_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow'],
+  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
 });
 export class PlatformScopeDO extends PlatformBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -72,6 +76,39 @@ export class PlatformScopeDO extends PlatformBase {
       SWEEPER: env.FACET_SWEEPER,
       CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
       PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: `PlatformScopeDO` without `SUBSTRAT_DELIVERY_HANDOFF=always`, as a script with a control plane
+ * runs: the scope hands off only under a mode the control plane's answer to a kick gave it, so nothing
+ * confirms its broker's environment until a kick does.
+ */
+export class UnconfirmedScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: a standalone script's supervised scope: it hands off on every commit
+ * (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane configured, neither origin nor secret,
+ * so no kick will ever confirm its broker's environment and production's answers from the start.
+ */
+export class StandaloneScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
     } as FixtureEnv);
   }
 }
