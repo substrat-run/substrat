@@ -7,6 +7,7 @@ import {
   releaseNoticeVersionIds,
   scriptMajorOf,
   type MajorsServed,
+  type NoticeVersionFacts,
 } from '../src/index.js';
 
 /** K-65 between majors (#3539 part 3): the rules a move, a bind and an install's notice are judged by. */
@@ -80,7 +81,7 @@ describe('crossMajorBindRefusal', () => {
 });
 
 describe('installReleaseNoticeOf', () => {
-  const versions = new Map([
+  const versions = new Map<string, NoticeVersionFacts>([
     ['v100', { version: '1.0.0', migrationDigest: 'g1' }],
     ['v105', { version: '1.0.5', migrationDigest: 'g1' }],
     ['v110', { version: '1.1.0', migrationDigest: 'g2' }],
