@@ -1560,6 +1560,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_ENVELOPE_MIN?: string;
   /**
+   * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
+   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, a week
+   * of clean cutover counts) and an upload only after an applied walk gave it, each to a script whose
+   * bundle can serve it. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
+   * and reads as `dual`. Setting it back to `dual` and walking is the revert.
+   */
+  WIRE_DOWN_CHANNEL?: string;
+  /**
    * The public halves a store script verifies with (#2287): raw Ed25519 keys, base64url,
    * comma-separated, one list per audience, read through `scopeStorePublicKeysFrom`. Not secret. The
    * store upload writes them into each store script; a list so a key can rotate.
@@ -6487,6 +6495,7 @@ export default {
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
           platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
           envelopeMin: env.WIRE_ENVELOPE_MIN,
+          downChannel: env.WIRE_DOWN_CHANNEL,
         },
         ...(wireSettings ? { wireSettings } : {}),
         ensureScopeStores: ensureScopeStoresFor(env),

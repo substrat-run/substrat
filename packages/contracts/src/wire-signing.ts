@@ -1048,11 +1048,16 @@ export function wireStateOf(config: { readonly routerKeys?: unknown; readonly pl
 }
 
 /**
- * The only state an upload gives a deployment in step 2 (RFC §9): `dual`. Moving a deployment to
- * `signed-only` is a later, separate step (the flip, follow-on 7), a person's act behind its own
- * gate, so no code that injects settings here can name it.
+ * The state an upload gives a deployment unless the flip says otherwise (RFC §9): `dual`. Moving a
+ * deployment to `signed-only` is the flip (follow-on 7), a person's act behind its own gate: the
+ * control plane's down-channel setting asks for it, and the uploader and the fleet walk give it only
+ * while that gate holds and only to a deployment whose bundle can serve it (control-plane-api's
+ * `wireDownChannelFor` and `wireSignedOnlyHolds`).
  */
 export const WIRE_UPLOAD_STATE = 'dual' satisfies WireState;
+
+/** The states an upload may give a deployment it gives lists to: {@link WIRE_UPLOAD_STATE}, or `signed-only` after the flip. */
+export type WireGivenState = Exclude<WireState, 'legacy-only'>;
 
 /**
  * What one upload gives the deployment it uploads as `audience` (RFC §5, §6, step 2), as the settings
@@ -1073,6 +1078,11 @@ export async function wireUploadSettings(input: {
    * adds nothing, so the settings are the four they were before version 1 could be refused.
    */
   readonly envelopeMin?: WireEnvelopeVersion;
+  /**
+   * The state to give (RFC §5): {@link WIRE_UPLOAD_STATE} when absent. `signed-only` only when the
+   * caller has judged the flip's gate and the deployment's own bundle; nothing here judges either.
+   */
+  readonly state?: WireGivenState;
 }): Promise<{
   readonly settings: readonly { readonly name: string; readonly text: string }[];
   readonly routerKids: string[];
@@ -1088,7 +1098,7 @@ export async function wireUploadSettings(input: {
       { name: WIRE_ROUTER_KEYS_VAR, text: input.routerKeys.trim() },
       { name: WIRE_PLATFORM_KEYS_VAR, text: input.platformKeys.trim() },
       { name: WIRE_AUDIENCE_VAR, text: input.audience },
-      { name: WIRE_STATE_VAR, text: WIRE_UPLOAD_STATE },
+      { name: WIRE_STATE_VAR, text: input.state ?? WIRE_UPLOAD_STATE },
       ...(input.envelopeMin === 2 ? [{ name: WIRE_ENVELOPE_MIN_VAR, text: '2' }] : []),
     ],
     routerKids,

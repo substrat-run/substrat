@@ -55,6 +55,7 @@ import {
  */
 import { authChecksOf } from '@substrat-run/contracts/auth-diagnostics';
 import { AE_DATASET_NAME } from './broker-dataset.js';
+import type { WireCountRow } from './wire-down-channel.js';
 
 export const HTTP_METHOD_PATTERN = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$";
 
@@ -354,6 +355,9 @@ const MAX_FILL_QUERIES = 8;
  * take. Past the cap a span is refused rather than cached in part.
  */
 const GROUP_PAGE = 2000;
+
+/** The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8). */
+const WIRE_COUNT_GROUPS = ['outcome', 'reason', 'fault', 'legacy'] as const;
 const GROUP_PAGE_CAP = 20;
 /** How many times a full span is halved before a single grain is paged instead. */
 const SPLIT_DEPTH_CAP = 6;
@@ -1176,6 +1180,37 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
 
   return {
     absoluteTenantWindows: true,
+    /**
+     * RFC wire-signing §8, follow-on 7: every entry's `wire` lines over a window, counted by outcome,
+     * refusal reason, fault and legacy credential, for the cutover criterion the flip's gate reads.
+     * The one read that opts in to the line by name; every other reader leaves it out. One bucket for
+     * the whole window, so each group is one point; `complete` is false when the answer was full.
+     */
+    async wireCounts({ since, until }) {
+      const calc = await queryCalculation(
+        [{ key: 'substrat', operation: 'eq', type: 'string', value: 'wire' }],
+        { from: Date.parse(since), to: Date.parse(until) },
+        { groupBys: WIRE_COUNT_GROUPS.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE },
+      );
+      const byGroup = new Map<string, WireCountRow>();
+      let estimated = false;
+      for (const point of calc.series ?? []) {
+        for (const d of point.data ?? []) {
+          const n = countOf(d);
+          if (n === 0) continue;
+          estimated ||= sampled(d);
+          const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+          const text = (key: string) => {
+            const v = groups.get(key);
+            return typeof v === 'string' && v !== '' ? v : null;
+          };
+          const row = { outcome: text('outcome'), reason: text('reason'), fault: text('fault'), legacy: text('legacy') };
+          const key = JSON.stringify(row);
+          byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
+        }
+      }
+      return { since, until, rows: [...byGroup.values()], sampled: estimated, complete: byGroup.size < GROUP_PAGE };
+    },
     async serviceMetrics({ hours }) {
       const to = new Date();
       const from = new Date(to.getTime() - hours * 3_600_000);
