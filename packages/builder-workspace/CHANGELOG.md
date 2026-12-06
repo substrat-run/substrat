@@ -1,5 +1,13 @@
 # @substrat-run/builder-workspace
 
+## 0.14.18
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
 ## 0.14.17
 
 ### Patch Changes
