@@ -189,6 +189,7 @@ export function guideSidebar() {
     {
       text: 'Concepts',
       items: [
+        { text: 'Glossary', link: '/concepts/glossary' },
         { text: 'Tenants & scopes', link: '/concepts/tenancy' },
         { text: 'Scope stores', link: '/concepts/scope-stores' },
         { text: 'The platform layer', link: '/concepts/platform' },
