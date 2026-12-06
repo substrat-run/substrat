@@ -304,7 +304,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       // K-74: the imports this deployed version declares, fixed for the version: the option a test
       // passes, or the uploader's var. Absent or unreadable, every relayed event is undeclared.
       const imports = relayed
-        ? (relayOptions.imports ?? relayImportsOf((env as Record<string, unknown> | undefined)?.[RELAY_IMPORTS_BINDING]) ?? [])
+        ? (relayed.imports ?? relayImportsOf((env as Record<string, unknown> | undefined)?.[RELAY_IMPORTS_BINDING]) ?? [])
         : [];
       this.relay = relayed
         ? new BrokerRelay(brokerSql, { ...(relayOptions as Omit<BrokerRelayOptions, 'store'>), imports, store: () => this.store, now })
