@@ -350,11 +350,14 @@ interface PlatformPins {
   readonly env: ScopeSupervisorEnv;
   /**
    * The environment confirmed for this scope's broker (undefined inside for production's), or null
-   * while nothing trusted has confirmed one.
+   * while nothing trusted has confirmed one. `standalone` marks production's taken without a record,
+   * by a standalone script (below), which a later upload's config can take away.
    */
-  brokerEnvironment(): { readonly environment: string | undefined } | null;
+  brokerEnvironment(): { readonly environment: string | undefined; readonly standalone?: true } | null;
   /** Whether `KEY_BROKER_GUARD` still stands: no broker can hold this scope's messages from before. */
   brokerGuarded(): boolean;
+  /** Remove `KEY_BROKER_GUARD` for good: a broker is about to hold this scope's messages. */
+  clearBrokerGuard(): void;
   /** Record what a kick's answer named, undefined for production's (`KEY_BROKER_ENVIRONMENT`). */
   recordBrokerEnvironment(environment: string | undefined): void;
 }
@@ -442,6 +445,11 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     if (named !== pinned.environment) {
       throw new Error('scope supervisor: a broker call refused: it names another environment than the one the control plane gave this scope');
     }
+    // A standalone script reaches production's broker with no pin recorded. Should a later upload
+    // give it a managed configuration, nothing would be recorded and the guard would still stand, so
+    // its erasure would answer empty while that broker holds its messages: the guard goes first,
+    // synchronously, before the broker is reached, so a call that then fails has removed it too.
+    if (pinned.standalone === true) this.#pins.clearBrokerGuard();
     const stub = ns.get(ns.idFromName(brokerName(tenant, this.#pins.app, named))) as unknown as Record<
       ScopeBrokerMethod,
       (...a: unknown[]) => Promise<unknown>
@@ -641,9 +649,10 @@ export function defineScopeSupervisorDO(
             // waits for a trusted kick.
             const env = this.env;
             const standalone = env.SUBSTRAT_DELIVERY_HANDOFF === 'always' && !env.CONTROL_PLANE_URL && !env.PLATFORM_SECRET;
-            return standalone ? { environment: undefined } : null;
+            return standalone ? { environment: undefined, standalone: true } : null;
           },
           brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,
+          clearBrokerGuard: () => this.#write(KEY_BROKER_GUARD, null),
           recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? PRODUCTION_ENVIRONMENT),
         }),
       };
@@ -970,6 +979,10 @@ export function defineScopeSupervisorDO(
       }
       const ns = this.env.SUBSTRAT_DELIVERY_BROKER;
       if (!ns) return { outcome: 'no-broker' };
+      // An accepted relay is held by this scope's broker and names its people, so an unconfirmed
+      // erasure must no longer answer empty (`KEY_BROKER_GUARD`): removed for good, before the broker
+      // is reached, so a relay that then fails has removed it too.
+      this.#write(KEY_BROKER_GUARD, null);
       const broker = ns.get(ns.idFromName(brokerName(tenantId, this.#app()))) as unknown as {
         acceptRelayed(envelope: unknown): Promise<unknown>;
       };
