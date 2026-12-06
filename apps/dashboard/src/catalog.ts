@@ -193,7 +193,7 @@ export function availableCatalog(
   verticals: readonly CatalogRow[],
   opts: { tenantId: string | null },
 ): CatalogListing[] {
-  const owned = (v: Vertical) => opts.tenantId !== null && v.ownerTenant === opts.tenantId;
+  const owned = (v: Pick<CatalogRow, 'ownerTenant'>) => opts.tenantId !== null && v.ownerTenant === opts.tenantId;
   return verticals
     // Install-blocked verticals are offered to NOBODY, owner included — the catalog is
     // the offer side of the kill-switch; the control plane's instances route is the gate.
