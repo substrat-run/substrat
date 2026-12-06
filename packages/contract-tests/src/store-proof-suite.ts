@@ -103,6 +103,16 @@ export function storeProofContractSuite(
       expect(await read()).toBe(before);
     });
 
+    it("refuses a store door asked for with a person's token, since no router here verifies it (K-67), and spends nothing", async () => {
+      const before = (await read()) as number;
+      const proof = await mint(alice, 'increment');
+      const refused = await refusal(host.getScopeStore(alice, tenant, s1, 'GRAPH', { onBehalf: { token: 'a.person.token' } }));
+      expect(errorCodeOf(refused)).toBe('forbidden');
+      expect(String((refused as Error).message)).not.toContain('a.person.token');
+      // The proof was not spent: the same call without the token is made, as the app.
+      expect(await (await store(alice)).invoke('increment', { by: 1 }, proof)).toBe(before + 1);
+    });
+
     it('mints nothing for a caller without the key, or for a store operation with no declared key', async () => {
       expect(errorCodeOf(await refusal(mint(nobody, 'increment')))).toBe('permission_denied');
       expect(errorCodeOf(await refusal(mint(alice, 'guarded')))).toBe('permission_denied');

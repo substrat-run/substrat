@@ -172,6 +172,10 @@ export interface Env {
   STORE_CALLER_KEY?: string;
   /** K-67: use envelope v2 with the app actor for this exact rebuilt store script. */
   STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
+  /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
+  STORE_ACTOR_KEY?: string;
+  /** K-67: JSON from `<tenant id>:<app slug>` to the `{ issuer, clientId }` recorded for it. Unset ⇒ none recorded. */
+  STORE_PERSON_ISSUERS?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.

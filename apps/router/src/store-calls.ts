@@ -17,6 +17,7 @@ import {
   type StoreCallRequest,
   type StoreResponse,
 } from '@substrat-run/contracts';
+import { recordedIssuerOf, verifiedPersonActor, type FetchLike } from './store-person.js';
 
 /**
  * A scope-store call, after the egress worker has named the caller from the
@@ -49,6 +50,18 @@ export interface StoreCallEnv {
   readonly STORE_CALLER_KEY?: string;
   /** One rebuilt store script that accepts the app actor on envelope v2 (K-67). */
   readonly STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
+  /**
+   * K-67: the platform's actor key, base64url of at least 32 bytes, which the person actor's HMAC is
+   * keyed with. The control plane holds the same value, to find a person's actor at erasure. Unset,
+   * no call names a person.
+   */
+  readonly STORE_ACTOR_KEY?: string;
+  /**
+   * K-67: the sign-in issuer the platform records per app, as JSON from `<tenant id>:<app slug>` to
+   * `{ issuer, clientId }` (`store-person.ts`). Set nowhere: no app has one recorded, so a call
+   * carrying a person's token is refused and a call without one is made as the app.
+   */
+  readonly STORE_PERSON_ISSUERS?: string;
   readonly DISPATCH?: {
     get(scriptName: string): { fetch(request: Request): Promise<Response> };
   };
@@ -68,6 +81,8 @@ export async function handleStoreCall(
    * request to the store. A correlation id only: the envelope above is what the store admits by.
    */
   rawContext?: unknown,
+  /** The issuer's network for a person's token (K-67), and the clock it is judged by. A test hands in its own. */
+  deps: { readonly fetch?: FetchLike; readonly now?: () => number } = {},
 ): Promise<StoreCallOutcome> {
   const parsed = storeCallRequest.safeParse(rawRequest);
   if (!parsed.success) {
@@ -110,8 +125,16 @@ export async function handleStoreCall(
   }
   const objectName = scopeStoreObjectName(caller.tenantId, caller.vertical, request.scopeId, request.binding);
   const scriptName = scopeStoreScriptName(caller.vertical, declared.driver);
-  // The proof stops here: a store is never handed a bearer secret, spent or not.
-  const { proof: _proof, ...call } = request;
+  const v2 = env.STORE_CALLER_ENVELOPE_V2_SCRIPT?.trim() === scriptName;
+  // K-67: a call carrying a person's token is made as that person or refused, never made as the app.
+  let actor: 'app' | `person:${string}` = 'app';
+  if (request.onBehalf !== undefined) {
+    const person = await personOf(env, caller, scriptName, v2, request.onBehalf.token, deps);
+    if (!person.ok) return person;
+    actor = person.actor;
+  }
+  // The proof and the person's token stop here: a store is never handed a bearer secret, spent or not.
+  const { proof: _proof, onBehalf: _onBehalf, ...call } = request;
   const body = JSON.stringify({ ...call, objectName });
   // The store entry refuses a body over the limit (#2811), so it is refused here, before it is signed.
   const bytes = scopeStoreBodyBytes(body);
@@ -131,7 +154,7 @@ export async function handleStoreCall(
       name: objectName,
       op: request.operation,
       body,
-      ...(env.STORE_CALLER_ENVELOPE_V2_SCRIPT?.trim() === scriptName ? { v: 2, actor: 'app' } as const : {}),
+      ...(v2 ? ({ v: 2, actor } as const) : {}),
     });
   } catch (error) {
     if (!(error instanceof ScopeStoreKeyError)) throw error;
@@ -162,6 +185,43 @@ export async function handleStoreCall(
   return storeAnswer(scriptName, response);
 }
 
+/** The runtime's fetch, called rather than handed on (workerd checks the receiver). Stable, so its key cache is too. */
+const runtimeFetch: FetchLike = (input, init) => fetch(input, init);
+
+/**
+ * K-67: the person a call carrying a token is made for, or the refusal. In this order, so a call the
+ * router could never sign as a person is refused before the issuer is asked: the app has a recorded
+ * issuer, the store script takes version 2 (only that version carries an actor), the actor key is set,
+ * then the token verifies.
+ */
+async function personOf(
+  env: StoreCallEnv,
+  caller: StoreCallCaller,
+  scriptName: string,
+  v2: boolean,
+  token: string,
+  deps: { readonly fetch?: FetchLike; readonly now?: () => number },
+): Promise<{ ok: true; actor: `person:${string}` } | StoreCallRefusal> {
+  const recorded = recordedIssuerOf(env.STORE_PERSON_ISSUERS, caller.tenantId, caller.vertical);
+  if (!recorded) {
+    return refused(
+      403,
+      PLATFORM_STORE_CODE.personRefused,
+      'store call refused: the platform records no sign-in issuer for this app, so a store call cannot name a person. Make it without the token to call as the app.',
+    );
+  }
+  if (!v2) {
+    return refused(403, PLATFORM_STORE_CODE.personRefused, 'store call refused: this store does not take a person yet (store envelope version 2)');
+  }
+  if (!env.STORE_ACTOR_KEY) {
+    console.warn('scope store call refused: a person was named and STORE_ACTOR_KEY is not set');
+    return unavailable('this router is not configured to name a person to a scope store');
+  }
+  const outcome = await verifiedPersonActor(token, recorded, env.STORE_ACTOR_KEY, deps.fetch ?? runtimeFetch, (deps.now ?? Date.now)());
+  if (outcome.ok) return outcome;
+  return outcome.kind === 'refused' ? refused(401, PLATFORM_STORE_CODE.personRefused, outcome.message) : unavailable(outcome.message);
+}
+
 /**
  * What a log line may say about a dispatch that threw. A driver's uncaught exception comes
  * back through dispatch with its message, and a Python entry's message is its traceback,
@@ -175,8 +235,9 @@ function dispatchFailure(error: unknown): string {
 }
 
 /** The platform's own refusal: its rule's code (#2406), and a message for a person. */
-const refused = (status: number, code: PlatformStoreCode, message: string): StoreCallOutcome => ({ ok: false, status, code, message });
-const unavailable = (message: string): StoreCallOutcome => refused(503, PLATFORM_STORE_CODE.unavailable, message);
+type StoreCallRefusal = Extract<StoreCallOutcome, { ok: false }>;
+const refused = (status: number, code: PlatformStoreCode, message: string): StoreCallRefusal => ({ ok: false, status, code, message });
+const unavailable = (message: string): StoreCallRefusal => refused(503, PLATFORM_STORE_CODE.unavailable, message);
 
 /**
  * Read what the store script answered. An `{ error }` envelope is the store's refusal

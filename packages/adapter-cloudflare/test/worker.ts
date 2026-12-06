@@ -1294,6 +1294,8 @@ export class ScopeStoreCounterDO extends DurableObject {
       return Response.json({ result: next });
     }
     if (operation === 'read') return Response.json({ result: current });
+    // K-67: the actor the host's direct binding handed it, as a store entry hands a verified one.
+    if (operation === 'actor') return Response.json({ result: request.headers.get('x-substrat-store-actor') });
     // Test lever: after it, this object's reserved answers are not JSON.
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS broken (x INTEGER)');
     if (operation === 'break-envelope') {

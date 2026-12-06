@@ -49,7 +49,7 @@ export const storeProofMod: ModuleRegistration = {
 
 /** The store operations the scope-store suites call on a runner, keyed `sp:call`. */
 const SUITE_OPERATIONS = [
-  'address', 'break-envelope', 'erased', 'fail', 'fail-wipe', 'held', 'increment', 'missing', 'page-calls',
+  'actor', 'address', 'break-envelope', 'erased', 'fail', 'fail-wipe', 'held', 'increment', 'missing', 'page-calls',
   'plain', 'plant', 'read', 'refuse', 'result-on-500', 'wiped',
 ] as const;
 

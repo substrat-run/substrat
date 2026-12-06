@@ -719,8 +719,8 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
-import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
+import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
@@ -3655,11 +3655,14 @@ interface ScopeStoreNamespace {
  * calls alike. A body that is not JSON, or a `{ result }` on a non-2xx, is the store's failure,
  * answered as a bad envelope.
  */
-function storeObjectSend(object: ReturnType<ScopeStoreNamespace['get']>): (request: StoreRequest) => Promise<unknown> {
+function storeObjectSend(object: ReturnType<ScopeStoreNamespace['get']>, actor: 'app' | 'platform'): (request: StoreRequest) => Promise<unknown> {
   return async (request) => {
     const response = await object.fetch('https://scope-store/', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // K-67: who the call acts for, as a store entry hands a verified version 2 call's actor: the app
+      // for its own host's call, the platform for a reserved operation. Never a person here, since no
+      // router verified one. A driver that ties sessions to an actor reads it the same on every path.
+      headers: { 'content-type': 'application/json', [SCOPE_STORE_ACTOR_HEADER]: actor },
       body: JSON.stringify(request),
     });
     // The same judgement the router makes on the platform hop (#2810).
@@ -6995,7 +6998,15 @@ export class CloudflareScopeHost implements ScopeHost {
               method: 'POST',
               headers: { 'content-type': 'application/json', ...(parseTraceparent(trace) ? { [TRACEPARENT_HEADER]: trace! } : {}) },
               // The spent proof rides along, so the router can refuse a call that did not pass this door.
-              body: JSON.stringify({ scopeId, binding, operation: request.operation, input: request.input, proof }),
+              // K-67: so does the person's token, which the router verifies, signs as the person and strips.
+              body: JSON.stringify({
+                scopeId,
+                binding,
+                operation: request.operation,
+                input: request.input,
+                proof,
+                ...(options?.onBehalf ? { onBehalf: { token: options.onBehalf.token } } : {}),
+              }),
             });
             try {
               return await response.json();
@@ -7007,6 +7018,8 @@ export class CloudflareScopeHost implements ScopeHost {
         }),
       };
     }
+    // K-67: no router stands in front of a runner or a direct binding to verify a person's token.
+    if (options?.onBehalf) throw storeOnBehalfUnverifiable("this host's store transport");
     // A missing binding is answered before any directory read. A CP-less host's
     // directory throws a plain Error, and a vertical with no store must not meet it.
     const runner = this.scopeStoreRunners.get(binding);
@@ -7037,7 +7050,7 @@ export class CloudflareScopeHost implements ScopeHost {
       tenantId,
       scopeId,
       subjectKind: 'principal',
-      invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object), onStoreCall: options?.onStoreCall }),
+      invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object, 'app'), onStoreCall: options?.onStoreCall }),
     };
   }
 
@@ -7106,7 +7119,7 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     const objectName = scopeStoreObjectName(address.tenantId, address.vertical, address.scopeId, address.binding);
     const object = bound.get(bound.idFromName(objectName));
-    return callReservedStoreOperation(storeObjectSend(object), operation, input);
+    return callReservedStoreOperation(storeObjectSend(object, 'platform'), operation, input);
   }
 
   /**
