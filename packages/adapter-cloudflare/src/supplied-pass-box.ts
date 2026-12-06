@@ -63,6 +63,22 @@ const ENDED_GRACE_MS = 15_000;
  * "stopped reporting"; far past the cold start the spike measured (under 12 s on a first pull).
  */
 const START_WINDOW_MS = 120_000;
+/**
+ * The most a container may be kept past its Durable Object going idle: the runtime refuses more than
+ * six hours, which is also the longest pass a placement may declare (`CONTAINER_PASS_DEADLINE_MAX_MS`).
+ */
+const MAX_INACTIVITY_TIMEOUT_MS = 6 * 60 * 60_000;
+
+/**
+ * How long the runtime keeps a pass's container once the box is idle. Without one it stops the
+ * container shortly after the box goes inactive, and the box IS inactive while its pass runs: the
+ * container talks to the door, a separate entrypoint, so nothing reaches the box between `start()`
+ * and the pass's end. A pass of more than a minute or two was killed mid-work, its child processes
+ * with it. The box's own alarm still ends the container at the deadline; this is only
+ * the runtime's leash, so it outlasts the deadline and the grace after a pass ends.
+ */
+const keepContainerFor = (placement: Placement) =>
+  Math.min(MAX_INACTIVITY_TIMEOUT_MS, Math.max(START_WINDOW_MS, placement.passDeadlineMs) + ENDED_GRACE_MS + 60_000);
 
 /**
  * What the container runs: fetch the pass's bundle from the door, import it, and call its default
@@ -121,6 +137,7 @@ interface PassHost {
 interface PassContainer {
   readonly running: boolean;
   readonly images?: Readonly<Record<string, string>>;
+  setInactivityTimeout(durationMs: number): Promise<void>;
   start(options: {
     image: string;
     instance: string;
@@ -195,6 +212,19 @@ globals[Symbol.for(CONTAINER_PASSES_KEY)] ??= {
 };
 
 export class SubstratPassBox extends DurableObject {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    // A box that restarts (a deploy, an eviction) starts without the inactivity timeout `start()` set,
+    // and its container would stop as soon as the box is idle again: set it once more.
+    const c = (ctx as unknown as { container?: PassContainer }).container;
+    if (c?.running) {
+      void ctx.blockConcurrencyWhile(async () => {
+        const launch = await ctx.storage.get<Launch>('launch');
+        if (launch) await c.setInactivityTimeout(keepContainerFor(launch.placement)).catch(() => undefined);
+      });
+    }
+  }
+
   private container(): PassContainer {
     const c = (this.ctx as unknown as { container?: PassContainer }).container;
     if (!c) throw new Error('this deployment carries no container for its passes');
@@ -242,6 +272,7 @@ export class SubstratPassBox extends DurableObject {
       await this.ctx.storage.deleteAll();
       throw new Error(`the container could not start (runtime '${runtime}', instance '${instance}', image '${image}'): ${messageOf(err)}`);
     }
+    await c.setInactivityTimeout(keepContainerFor(launch.placement));
     // #3995: a container that cannot start says so only here, and only some time later. The
     // window's alarm covers a box evicted before it does.
     c.monitor()
