@@ -1,6 +1,6 @@
 # Notes (a plugin of Todo)
 
-`demos/notes` — a second vertical in the same tenant as Todo that owns no people. It keeps a
+`demos/notes` — a second app in the same tenant as Todo that owns no people. It keeps a
 workspace notepad and notes on Todo's items, and has no owner seat, invitations or members of its
 own: who gets in is decided in Todo, and who sees an item's notes too.
 
@@ -9,7 +9,7 @@ own: who gets in is decided in Todo, and who sees an item's notes too.
 Notes exists to show one shape: **an app that takes its people from another app**. A shared
 notepad is the whole product, so the only thing on the page is who is let in. It proves:
 
-- **A plugin is its own vertical.** Its own scope, its own database, its own deploys. It cannot
+- **A plugin is its own app.** Its own scope, its own database, its own deploys. It cannot
   read a Todo table and Todo cannot read a note. The two cooperate through one
   [peer call](/concepts/cross-vertical).
 - **The other app answers who a login is.** When someone Notes has not seen signs in, its door
@@ -50,7 +50,7 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 | | |
 |---|---|
 | **Package** | `@substrat-run/demo-notes` |
-| **Engines composed** | *none* — kernel only |
+| **Published modules composed** | *none* — kernel only |
 | **Own tables** | `notes_notes` · `notes_item_notes` |
 | **Roles** | `writer` (read and write notes, on the notepad and on items), seated only by the door: Todo's `member` answer maps to it |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/notes/PERMISSIONS.md) — 4 keys, 1 module, 1 role, 1 delegation (`todo`, notepad keys, `peer`) |

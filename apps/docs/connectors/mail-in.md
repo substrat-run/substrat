@@ -90,7 +90,7 @@ never names one, so the original is not deleted unnoticed.
 
 ## Getting an address
 
-**From the dashboard.** An app whose vertical declares a mail-in landing shows an **Inbound email**
+**From the dashboard.** An installed app that declares a mail-in landing shows an **Inbound email**
 card under Settings → Integrations. There a team owner or admin gets the address, copies it, sets
 who may send, replaces it, or turns it off, and sees what it has received: delivered, waiting,
 refused and failed counts, and why the last message was refused. The address is shown only to those

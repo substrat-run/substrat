@@ -55,7 +55,7 @@ have lapsed and the slot been taken since.
 
 | Table | Holds |
 |---|---|
-| `booking_resources` | id, kind (vertical vocabulary), name, `capacity`, active |
+| `booking_resources` | id, kind (app vocabulary), name, `capacity`, active |
 | `booking_reservations` | resource, `starts_at`/`ends_at`, state, `quantity`, `expires_at`, `fill_target`, note |
 | `booking_participants` | reservation, `party_ref`, share, `joined_at`, `left_at` — append-only |
 

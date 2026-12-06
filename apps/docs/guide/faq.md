@@ -23,7 +23,7 @@ For one app for one organization, take the framework — it will beat us, and it
 Supabase does enforce at runtime, but the guarantee is contingent on row-level-security
 policies **you** write correctly — precisely the surface inexperienced builders and LLMs
 misconfigure most. Substrat's isolation is not a policy you author. It is also
-vertical-SaaS-shaped rather than app-shaped: nested tenancy, a module system, domain engines.
+vertical-SaaS-shaped rather than app-shaped: nested tenancy, a module system, domain modules.
 → [Backend-as-a-service](/guide/comparisons#backend-as-a-service)
 
 ## How is this different from Lovable, Bolt, or Base44?
@@ -40,7 +40,7 @@ generates *above* the guarantees instead of reinventing them.
 
 Yes, and it runs without us. The whole stack boots on the pure-SQLite adapter with no
 platform in the loop — that is how CI runs on every commit. Contracts and the build surface
-are Apache-2.0; the runtime (kernel, adapters, engines) is AGPL + commercial, with escrow.
+are Apache-2.0; the runtime (kernel, adapters, published modules) is AGPL + commercial, with escrow.
 
 Said plainly: *"open source"* here means **copyleft and inspectable, not permissive**. If MIT
 is a requirement, this is a real reason to pick something else.
@@ -48,7 +48,7 @@ is a requirement, this is a real reason to pick something else.
 
 ## Can I self-host it?
 
-Your **vertical**, yes — it is published, AGPL, has one runtime dependency, and is
+Your **app**, yes — it is published, AGPL, has one runtime dependency, and is
 contract-tested on two adapters. The multi-tenant **hosting product** — router, control
 plane, PR previews, per-tenant database minting — is private and Cloudflare-native.
 
@@ -97,9 +97,9 @@ states, an append-only ledger, an invoice that is immutable after export. You ex
 **composition**: call its in-scope functions inside your own operation, in your own
 transaction, with your own permission check.
 
-You *can* fork one; nothing stops you. But if you need to, the engine drew its line wrong —
+You *can* fork one; nothing stops you. But if you need to, the published module drew its line wrong —
 that's the design test, and we'd rather hear about it.
-→ [What is an engine?](/engines/)
+→ [What is a published module?](/engines/)
 
 ## Why two levels of tenancy?
 
@@ -111,8 +111,8 @@ the tree; data does not leak up it.
 
 ## Is it production-ready?
 
-It is 0.x, and interfaces change without notice until the first vertical ships. There are
-verticals deployed and serving real data on it today, on custom domains. Whether that adds up
+It is 0.x, and interfaces change without notice until the first app ships. There are
+apps deployed and serving real data on it today, on custom domains. Whether that adds up
 to "ready" depends entirely on what you need — the honest inventory of what is missing is
 [here](/guide/what-substrat-lacks), and it is not short.
 

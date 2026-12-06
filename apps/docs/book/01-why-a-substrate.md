@@ -42,7 +42,7 @@ book takes it as given and shows the machinery.
 
 ## The three layers
 
-<LayerStack />
+<LayerStack words="edition" />
 
 Read it bottom-up.
 

@@ -128,8 +128,12 @@ only, so the two never trip each other.
 
 ## 6. Moving and rolling back: the order, not yet run
 
-Neither has been run. No environment serves a scope through the supervisor, and no scope's data
+Neither has been run in an environment. No environment serves a scope through the supervisor, and no scope's data
 has been moved. This is the order the fences allow, written down so the first run follows it.
+Steps 4 to 6 have since run once, in workerd and in no environment
+([spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)): the copy, the check and the
+rollback work, step 5's read-only old object does not exist, and a rollback lands in the scope's own
+object. The spike proposes a corrected order.
 
 **Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
 generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
@@ -388,8 +392,10 @@ is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.co
 - **The pins** come from the object's name, never from the facet. An object with no name, or named for
   another app than the script's, refuses every call. A call naming another tenant than the name's
   (`handOff`, `marks`, `eraseSubject`, and a relayed envelope's `acceptRelayed`) is refused before it reaches the facet. The isolate id is
-  `<release>:broker:<name>`, so the name is compiled into the facet's entry as its one constant
-  (`SUBSTRAT_BROKER_NAME`): no two objects of one isolate differ in it.
+  `<release>:broker:<name>`, so the name is compiled into the facet's entry as a constant
+  (`SUBSTRAT_BROKER_NAME`): no two objects of one isolate differ in it. When the script binds anything
+  the broker is observed by (below), what it binds is the other constant (`SUBSTRAT_BROKER_CARRIED`),
+  and the id ends with it, `<release>:broker:<name>:<carried>`, so it cannot differ in that either.
 - **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope's intent
   or event state, a scope's witness, the control plane's drain and lake ship. The `SCOPE` namespace, the
   control plane's origin and the platform secret stay in the supervisor. A scope is reachable only once a
@@ -447,10 +453,21 @@ control-plane address it answers, to show the lake receiver's ask; the scope's s
 vars. Whether production takes one opt-in or the two
 together is an owner's rollout decision.
 
-Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and
-the delivery events') and the relay (#3469). Each is a binding the broker reads from its env, and a
-facet's env holds none, so the broker opens without them, as one in a script that binds none does
-today: its counts and delivery events are kept in the facet, bounded, and shipped nowhere. Carrying
-them is the supervisor writing on the facet's behalf, and waits on a decision, as scope work does
-(§7). Also not built: an upload carrying the packaged facet, the uploader supplying the supervisor,
+What a broker is observed by is carried through the same handle (#3474, #3472): the telemetry dataset
+and the two lake streams, the counts' and the delivery events'. Each is a binding a broker as an object
+reads from its env. The supervisor names the ones its script binds to the facet, and the facet's
+broker opens with a sink for each that hands what it would have written to the handle
+(`definePlatformDeliveryBrokerFacet`): its points are held through a call and handed on at its end, in
+one batch, and a ship resolves once the supervisor's stream has the rows, so a count or a delivery event
+is marked shipped only then, as one sent straight to a stream is. The supervisor writes nothing the
+broker it serves would not: every point and delivery event must name its tenant, app and environment,
+and each count row must be the one its pins build for that count (key and row both), or the whole batch
+is refused. A refused batch of counts or delivery events stays in the facet for the next ship; a refused
+or failed telemetry batch is dropped, as a failed `writeDataPoint` is, since the facet has let go of its
+points when it hands them on. A binding the script lacks is off, as in a script that binds none, and the
+facet records no delivery events for it. Held in local workerd
+(`packages/adapter-cloudflare/broker-facets/`).
+
+Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds none, so the broker
+opens without one, as a script that binds none does today. Also not built: an upload carrying the packaged facet, the uploader supplying the supervisor,
 and the switch that would do either.

@@ -295,14 +295,14 @@ async function replay(
   }, 0);
   // Nothing authored, nothing the fence judges — and no reason to need SQLite.
   if (authoredCount === 0) return { status: 'passed', authored: 0 };
-  if (!kernel || !inputs.kernelUrl) return { status: 'skipped', why: 'no @substrat-run/kernel resolves from the vertical' };
+  if (!kernel || !inputs.kernelUrl) return { status: 'skipped', why: 'no @substrat-run/kernel resolves from the app' };
   if (typeof kernel.replayMigrations !== 'function') {
-    return { status: 'skipped', why: "the vertical's @substrat-run/kernel has no migration replay (upgrade it)" };
+    return { status: 'skipped', why: "the app's @substrat-run/kernel has no migration replay (upgrade it)" };
   }
   if (kernel.MIGRATION_REPLAY_API !== REPLAY_API) {
     return {
       status: 'skipped',
-      why: `the vertical's @substrat-run/kernel has migration replay API ${String(kernel.MIGRATION_REPLAY_API)}, this CLI calls ${REPLAY_API} (upgrade the CLI)`,
+      why: `the app's @substrat-run/kernel has migration replay API ${String(kernel.MIGRATION_REPLAY_API)}, this CLI calls ${REPLAY_API} (upgrade the CLI)`,
     };
   }
   // The registrations as data — what the replay reads of them, without the handlers no
@@ -335,7 +335,7 @@ async function replay(
     };
   }
   const outcome = result.outcome;
-  if (!isOutcome(outcome)) return { status: 'skipped', why: "the vertical's kernel returned a replay outcome this CLI does not recognise" };
+  if (!isOutcome(outcome)) return { status: 'skipped', why: "the app's kernel returned a replay outcome this CLI does not recognise" };
   for (const line of outcome.declared) log(`declared  ${line}`);
   if (outcome.refused) {
     throw new Error(

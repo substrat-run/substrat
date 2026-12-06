@@ -1,6 +1,6 @@
 # Environments & previews
 
-A vertical you own has exactly **one channel — `prod`** ([the deploy model](/concepts/deploying#the-one-channel-prod)).
+An app you own has exactly **one channel — `prod`** ([the deploy model](/concepts/deploying#the-one-channel-prod)).
 There is no `dev`, no `staging`. That is not a missing feature; it is the point. On most
 platforms an *environment* is a second deployment — another machine running other code. Substrat
 inverted both halves: code is shared and nearly free (one hibernating Durable Object class per
@@ -35,7 +35,7 @@ are the *same shape* — a stable scope + a stable hostname whose binding moves.
 differs is **what triggers the rebind, and how gated it is**:
 
 - **prod** — the binding moves on an explicit, acknowledged [promote](/guide/deploying#promote-to-prod);
-  across a shared vertical's tenants it cascades.
+  across a shared app's tenants it cascades.
 - **test** — the binding moves through an explicit preview push or scope bind. CI can run
   that step on every merge to `main`; production promotion does not do it.
 
@@ -53,7 +53,7 @@ substrat preview ls
 substrat preview delete --tag pr-42            # reap it (idempotent)
 ```
 
-`create` pushes the working tree (so the bound version is exactly this code), forks the vertical's
+`create` pushes the working tree (so the bound version is exactly this code), forks the app's
 prod scope, binds the pushed version to the fork, and mints a non-canonical `--<tag>` hostname. Two
 properties do the heavy lifting:
 
@@ -120,11 +120,11 @@ Every preview carries a TTL (`--ttl 72h` by default) so an abandoned one is garb
 if never deleted — and reuse **renews** the deadline, so an actively-pushed preview never dies under
 you. `--ttl none` **pins** it until you delete it (see [the test environment](#a-long-lived-test-environment) below).
 
-::: tip Previews are for a vertical you own
-A preview forks *your own tenant's* scope and serves no install, so a builder may preview a vertical
+::: tip Previews are for an app you own
+A preview forks *your own tenant's* scope and serves no install, so a builder may preview an app
 they own whether it is **private or listed** — publishing widens who may *install*, not who may
 preview their own pending code (#513). What a preview will not do is fork a scope pinned tighter than
-`global`-jurisdiction, or fork a first-party vertical you don't own.
+`global`-jurisdiction, or fork a first-party app you don't own.
 :::
 
 ### What a fork carries over, and what it doesn't
@@ -209,7 +209,7 @@ substrat preview create . --tag pr-42 --max-rows 200000        # refuse a copy l
 substrat preview create . --tag pr-42 --max-rows 200000 --sample-over-cap 1000   # whole while small, a sample once not
 ```
 
-- **`--sample <n>`** copies the newest `n` rows of each of your tables (and your engines'), among
+- **`--sample <n>`** copies the newest `n` rows of each of your tables (and your published modules'), among
   the rows whose parents it copied. A parent is what a column's `REFERENCES` names, so a message
   is copied only with its conversation, and a conversation only with its contact. The spine
   follows: an event, an attachment, a grant or a link about a row the sample left behind is left
@@ -231,9 +231,9 @@ In the [generated workflow](#sticky-per-pr-and-per-build-urls), the repository v
 `SUBSTRAT_PREVIEW_SAMPLE`, `SUBSTRAT_PREVIEW_MAX_ROWS` and `SUBSTRAT_PREVIEW_SAMPLE_OVER_CAP` pass
 these to the preview step. Unset, a preview copies prod whole.
 
-### A vertical's *first* environment — the clean room
+### An app's *first* environment — the clean room
 
-A fork needs something to fork. A brand-new vertical has no prod scope yet — exactly when a
+A fork needs something to fork. A brand-new app has no prod scope yet — exactly when a
 throwaway environment is most useful. `--empty` provisions a **clean-room** scope instead of forking:
 module tables migrated, version bound, hostname minted, no data.
 
@@ -303,8 +303,8 @@ that is a snapshot of the sticky preview, not a per-build one.
 
 ## Which pull requests get a preview
 
-Hosted builds run **one at a time per vertical**: a preview build, a deploy from `main` and a
-builder-studio turn for the same vertical queue behind each other. A preview of every push to every PR
+Hosted builds run **one at a time per app**: a preview build, a deploy from `main` and a
+builder-studio turn for the same app queue behind each other. A preview of every push to every PR
 puts every one of those builds in front of the merge that deploys prod, and each preview forks prod's
 data, which is billed per row written. So the generated workflow has two modes:
 
@@ -313,7 +313,7 @@ data, which is billed per row written. So the generated workflow has two modes:
 | **On request** (`on-request`) | only a PR carrying the `preview` label | press **Build preview** in the PR comment, or add the label on GitHub |
 | **Every PR** (`every-pr`) | every PR, on every push | nothing to ask: opening the PR is enough |
 
-**Previews are on request unless you ask for every PR.** Choose where the repo is set up (Verticals →
+**Previews are on request unless you ask for every PR.** Choose where the repo is set up (Apps →
 **Deploy from GitHub**, pick the repo, **Preview every PR**): updating the deployment commits the workflow
 again in the chosen mode. A workflow committed before on-request became the default keeps previewing every
 PR until then, and updating it without ticking the box turns that off. `substrat init --ci github` writes
@@ -322,11 +322,11 @@ PR until then, and updating it without ticking the box turns that off. `substrat
 On request, it works like this:
 
 1. **A PR opens.** The platform comments on it: *no preview yet*, with a **Build preview** link. In a
-   monorepo, only a PR that changes the vertical's directory, a workflow, or the root `package.json` or
+   monorepo, only a PR that changes the app's directory, a workflow, or the root `package.json` or
    `pnpm-lock.yaml` gets the comment: the workflow is filtered to those paths, so any other PR could never
    build a preview, label or not.
 2. **Build preview.** The link opens a dashboard page that shows the PR and a button; opening the page
-   changes nothing. Pressing the button checks you may deploy this vertical (the same role that promotes
+   changes nothing. Pressing the button checks you may deploy this app (the same role that promotes
    it), then the GitHub App adds the `preview` label to the PR, creating the label in the repo if it has
    none. The page says *building…*.
 3. **CI builds it.** The label starts the workflow's preview job. When the preview exists, the comment
@@ -388,7 +388,7 @@ composes with any branching model. Revisit only if you have many test slots want
 ## Canary & pinned tenants — per-scope rollout
 
 The same [`scope bind`](/reference/cli#scope-bind) primitive is the whole rollout axis for a **shared**
-vertical with many tenant scopes. A prod promote cascades every tenant to the new version (for a
+app with many tenant scopes. A prod promote cascades every tenant to the new version (for a
 listed app, every install on the same major version; an install on an earlier major keeps that
 major's own serving script). When you want *tenant A first*, bind that one scope ahead:
 
@@ -442,14 +442,14 @@ substrat init --ci github --release changesets
 [one-click CI setup](/guide/deploying#deploy-from-ci) render the **same** workflow from the same
 generator — merge-to-main release, the test-env rebind, and the PR previews with their comment. The
 label discipline and the two-`preview`-per-push recipe are not something you should have to re-derive
-per vertical, and the reason this command exists is that the first workflow we shipped got the label
+per app, and the reason this command exists is that the first workflow we shipped got the label
 part wrong: it pushed `--version 0.1.<run number>` on every run, claiming a real registry coordinate
 each time and punching holes in the version sequence.
 :::
 
 ## See also
 
-- [Deploying a vertical](/guide/deploying) — push, admission, promote prod, serve-in-place.
+- [Deploying an app](/guide/deploying) — push, admission, promote prod, serve-in-place.
 - [The deploy model](/concepts/deploying) — the concepts behind the one channel and in-place serving.
 - [Snapshots & test copies](/concepts/snapshots) — the data-fork machinery a preview is built on.
 - [`@substrat-run/cli`](/reference/cli) — `preview`, `scope bind`, `scope domain`, `promote`.

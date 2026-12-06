@@ -72,7 +72,7 @@ type Scope = {
 
 Design decisions worth knowing:
 
-- **`kind` is vertical vocabulary, not a kernel enum.** The kernel never branches on it.
+- **`kind` is app vocabulary, not a kernel enum.** The kernel never branches on it.
   Call your scopes whatever your domain calls them.
 - **Scope IDs are globally unique**, so an event or an opaque ref never needs the tenant
   for disambiguation — but every kernel API still requires the pair
@@ -171,8 +171,8 @@ The choice is per-scope, fixed at provisioning, and invisible to module code —
 scope-host contract is identical either way. On the pure-SQLite adapter both shapes are
 one SQLite file per scope.
 
-`storageShape` is not the only store a vertical can hold. Orthogonal to shape A/B, a
-vertical's manifest can declare stores the platform mints for it, one per *tenant*:
+`storageShape` is not the only store an app can hold. Orthogonal to shape A/B, an
+app's manifest can declare stores the platform mints for it, one per *tenant*:
 
 - **`tenantStores`** — one platform-minted store per tenant. `kind` defaults to
   `relational`: an independent SQL database (D1 on Cloudflare, a separate `.sqlite` file
@@ -190,7 +190,7 @@ vertical's manifest can declare stores the platform mints for it, one per *tenan
 
 A **scope store** is the level below those. `scopeStores` declares one platform-run object
 per scope: a binding and a driver, with no default driver. The only driver named so far is
-`graph`. A hosted upload carries no store binding: the vertical's calls go through the
+`graph`. A hosted upload carries no store binding: the app's calls go through the
 platform, which addresses the object. A binding used by another store, and the name
 `ATTACHMENTS`, are refused. A driver with no registration is refused too, and none is
 registered yet, so a push that declares a scope store does not succeed until that
@@ -198,9 +198,9 @@ registration exists. Hosted upload of the store script is a later step. See
 [Scope stores](./scope-stores.md).
 
 The per-tenant stores follow one ownership rule, and it is the load-bearing part: **the builder supplies
-no id.** The vertical declares a *need*; the platform mints the database or bucket, holds the
+no id.** The app declares a *need*; the platform mints the database or bucket, holds the
 cloud credential, and attaches a binding to the serving script, re-derived from the ledger on
-every upload. A vertical is *handed* a store — it never names one, so it can never name
+every upload. An app is *handed* a store — it never names one, so it can never name
 someone else's.
 
 ## Addressing is capability-shaped

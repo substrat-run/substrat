@@ -3,7 +3,7 @@
 The model-provider seam. One `provider:model` grammar, one table of providers, one
 hosting disclosure per provider, one generated rate card and the list-price math over
 it. Anything on the platform that calls a language model — the builder studio today, a
-hosted vertical's assistant next — resolves a model through this package, and **no
+hosted app's assistant next — resolves a model through this package, and **no
 provider has a code path of its own**. Cloudflare is one row in the table, on par with
 Anthropic, Scaleway or any other provider; its gateway features (unified billing,
 per-request metadata, spend limits) are extras a host may layer on that row, never a
@@ -111,7 +111,7 @@ USD decimal string, or `null` for a model the card does not know. Unpriced, neve
 
 **Margin is the caller's vocabulary.** The builder studio charges list × 1.2 for its own
 spend; the platform will charge list × (1 + its margin) for inference it provides
-([#1054](https://github.com/substrat-run/substrat/issues/1054)). The metering engine owns
+([#1054](https://github.com/substrat-run/substrat/issues/1054)). The metering module owns
 quantities and never prices. Each is a one-line wrapper over `listCostOfSteps`.
 
 ## What is deliberately not here
@@ -121,4 +121,4 @@ quantities and never prices. Each is a one-line wrapper over `listCostOfSteps`.
 - No provider-specific branch: Cloudflare's catalog endpoint and Qwen's cache markers are
   declared *on their rows* (`catalog`, `wire`) and dispatched on those fields.
 - No margin, no ledger, no budget — those are the host's (builder metering today, the
-  platform's model host for verticals next).
+  platform's model host for apps next).

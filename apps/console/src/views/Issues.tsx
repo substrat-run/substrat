@@ -93,7 +93,7 @@ export function Issues({ api, onExemplars, onToast }: IssuesProps) {
       </div>
 
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <Input placeholder="Filter by operation, code, message, or vertical…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 320 }} />
+        <Input placeholder="Filter by operation, code, message, or app…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 320 }} />
         <Select
           options={[
             { value: 'all', label: 'All statuses' },

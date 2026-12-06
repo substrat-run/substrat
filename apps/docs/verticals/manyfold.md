@@ -14,16 +14,16 @@ principal — with a different role — in each. Café Nordlys, Padel Nordic and
 share one codebase and one tenant, and nothing published on one is visible from another.
 
 Like [Meridian](/verticals/meridian), it is a **shape-breaker: its core domain composes no
-engine at all.** There is no CMS engine to lean on — the editorial state machine,
+published module at all.** There is no CMS module to lean on — the editorial state machine,
 append-only revisions, the freeze-on-publish hash, and reference resolution are all
-**vertical code on the kernel**. That is deliberate (decision 27): the engine extraction
-waits for a *second* content vertical to force it, the same "second consumer, different
-shape" signal every other engine was extracted on. So the invariants are written cleanly
-in the vertical now — a state machine that can't skip, revisions that only ever append, a
+**app code on the kernel**. That is deliberate (decision 27): the published module extraction
+waits for a *second* content app to force it, the same "second consumer, different
+shape" signal every other published module was extracted on. So the invariants are written cleanly
+in the app now — a state machine that can't skip, revisions that only ever append, a
 projection kept consistent inside the publish transaction — positioned so the later
 extraction is mechanical rather than a rewrite. Until then, Manyfold is the proof that the
 kernel's guarantees (nested tenancy, permissions, the event spine, per-scope isolation)
-carry a whole domain with **zero engine support**.
+carry a whole domain with **zero published module support**.
 
 It is interesting for reasons the field-service demos can't show:
 
@@ -46,19 +46,19 @@ It is interesting for reasons the field-service demos can't show:
 |---|---|
 | **Package** | `demos/manyfold` (private) |
 | **Tenancy shape** | 1 tenant — Nordlys Studio · **3 sites, each its own scope**: Café Nordlys · Padel Nordic · Lindqvist & Ruiz |
-| **Engines composed** | *none* — the editorial lifecycle is vertical code on the kernel alone (decision 27; the CMS-engine extraction waits for a second content vertical) |
+| **Published modules composed** | *none* — the editorial lifecycle is app code on the kernel alone (decision 27; the CMS-published module extraction waits for a second content app) |
 | **Own tables** | `manyfold_entry` · `manyfold_revision` (append-only) · `manyfold_status_log` (append-only) · `manyfold_delivery` (published read model) · `manyfold_content_type` (types are data) |
 | **Roles** | `admin` (owner, tenant-wide) · `publisher` / `editor` / `author` / `viewer` (per site) — a role ladder, no entity-narrowed grants |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/manyfold/PERMISSIONS.md) — 5 keys · 5 roles |
 | **App** | one content-studio React app over one API, signed in through OIDC (locally, the dev issuer's persona picker) with a **site** switcher (`x-site`) that selects the scope — never the caller |
 | **Status** | Working — a 10-case scenario green on the pure-SQLite adapter |
 
-## No engine, and why that's the point
+## No published module, and why that's the point
 
-Every other demo borrows an invariant from an engine — a work-order state machine, an
+Every other demo borrows an invariant from a published module — a work-order state machine, an
 allocation arbiter, an invoice basis. Manyfold's central invariant is the **editorial
-lifecycle**, and there is no engine that owns it. So the vertical does, and it does so
-under exactly the discipline an engine would enforce:
+lifecycle**, and there is no published module that owns it. So the app does, and it does so
+under exactly the discipline a published module would enforce:
 
 - a **state machine** that rejects any transition not on the allowed graph;
 - **append-only** revisions and an append-only status log — a correction is a new row;
@@ -67,11 +67,11 @@ under exactly the discipline an engine would enforce:
 
 That the same four properties keep reappearing — here, in Handlebar's work orders, in
 Meridian's ledgers — is the extraction signal itself. The line Manyfold draws for a future
-`content` / editorial engine is visible in `module.ts`: the lifecycle helpers
+`content` / editorial module is visible in `module.ts`: the lifecycle helpers
 (`transition`, the `ALLOWED` graph, `contentHash`, the delivery projection) are the piece
 that would move; the content-type *modelling* and the vocabulary would stay in the
-vertical. It isn't extracted yet **on purpose** — a single consumer is a guess, and D-27 is
-the rule against designing an engine off one demo's wishlist.
+app. It isn't extracted yet **on purpose** — a single consumer is a guess, and D-27 is
+the rule against designing a published module off one demo's wishlist.
 
 ## The editorial state machine
 
@@ -128,7 +128,7 @@ reference "heals" the moment its target is published, without touching the refer
 
 Authority is a **role ladder**, held per site (K-22: the same login is a different
 principal, with a different role, in each scope). There are **no entity-narrowed grants** —
-this vertical's access is node-level, not per-entity, which is itself a contrast with
+this app's access is node-level, not per-entity, which is itself a contrast with
 Meridian and Todo:
 
 | Role | Holds | Can |
@@ -156,7 +156,7 @@ consumer is host code, the documented next step, not module code.
 
 ## The app
 
-One content-studio React app, composed over the vertical's single API. The twist over the
+One content-studio React app, composed over the app's single API. The twist over the
 other demos is **multi-scope**: *who* you are comes from the login — an ordinary OIDC
 session, which locally is [`@substrat-run/dev-issuer`](/reference/dev-issuer) rendering the
 personas in `src/personas.ts` as a picker — and *where* you are working comes from the

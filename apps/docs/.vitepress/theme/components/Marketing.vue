@@ -79,18 +79,18 @@ onMounted(() => {
 const demos = [
   {
     name: 'Handlebar', domain: 'bike workshop', layer: 'engine', href: '/verticals/handlebar',
-    body: 'Engines cooperating through events with zero imports between them, the pricing moment where vertical logic meets an engine transition — and the second shape that forced the protocol engine out of vertical code.',
+    body: 'Published modules cooperating through events with zero imports between them, the pricing moment where app logic meets a published module transition — and the second shape that forced the protocol module out of app code.',
     uses: 'workorder · invoicing · protocol',
   },
   {
     name: 'Meridian', domain: 'HR', layer: 'kernel', href: '/verticals/meridian',
-    body: 'The shape-breaker: its core domain has no engine, so leave, time and expenses are vertical code on the kernel alone. Multi-country scopes from one codebase.',
+    body: 'The shape-breaker: its core domain has no published module, so leave, time and expenses are app code on the kernel alone. Multi-country scopes from one codebase.',
     uses: 'kernel — protocol for onboarding only',
   },
   {
     name: 'Manyfold', domain: 'headless CMS', layer: 'kernel', href: '/verticals/manyfold',
     body: 'Draft → review → publish that cannot skip, append-only revisions, freeze-on-publish with a content hash. One tenant runs many sites, each its own scope.',
-    uses: 'kernel only — no engine',
+    uses: 'kernel only — no published module',
   },
   {
     name: 'Kallkälla', domain: 'coffee shop', layer: 'engine', href: '/verticals/shop',
@@ -105,12 +105,12 @@ const demos = [
   {
     name: 'Todo', domain: 'shared lists', layer: 'kernel', href: '/verticals/todo',
     body: 'Sharing one list with one person is a grant on that entity — revocable, transactional, never an org per row. A 403 wall told apart from an empty list.',
-    uses: 'kernel only — no engine',
+    uses: 'kernel only — no published module',
   },
   {
     name: 'Tock', domain: 'measured file loads', layer: 'kernel', href: '/verticals/tock',
     body: 'A runtime schema the data may disagree with — the mismatch is recorded as a finding, not refused. A re-run supersedes without destroying: the old run keeps its numbers.',
-    uses: 'kernel only — no engine',
+    uses: 'kernel only — no published module',
   },
 ];
 
@@ -120,7 +120,7 @@ const demos = [
 const inventory: [string, [string, string][]][] = [
   ['The API', [
     ['A typed HTTP API', 'emitted from your declared model — no hand-written routes'],
-    ['OpenAPI + live docs', 'served by the vertical, gated against drift in CI'],
+    ['OpenAPI + live docs', 'served by the app, gated against drift in CI'],
     ['A generated browser client', 'paths, bodies, paged link walks'],
     ['Inputs parsed at the boundary', 'by the host, on every path in'],
     ['Full-text search', 'declare searchables, get a per-scope index'],
@@ -216,7 +216,7 @@ const didnt: [string, string][] = [
   ],
   [
     'No audit call',
-    'The engine emitted a work-order event stamped with tenant, scope, actor and time — below this code, which cannot forge or suppress it.',
+    'The published module emitted a work-order event stamped with tenant, scope, actor and time — below this code, which cannot forge or suppress it.',
   ],
   [
     'No transaction management',
@@ -227,8 +227,8 @@ const didnt: [string, string][] = [
     'One operation runs in this scope at a time, to completion. Read-modify-write needs no ceremony.',
   ],
   [
-    'No fork of the engine',
-    'createWorkOrder is a plain export called inside the vertical’s own handler — extension by composition, so upgrading the engine stays an upgrade.',
+    'No fork of the published module',
+    'createWorkOrder is a plain export called inside the app’s own handler — extension by composition, so upgrading the published module stays an upgrade.',
   ],
 ];
 
@@ -238,7 +238,7 @@ const didnt: [string, string][] = [
 // contradict what this section and the engine section below actually claim.
 const stack = [
   {
-    key: 'vertical', name: 'Verticals', owner: 'yours',
+    key: 'vertical', name: 'Apps', owner: 'yours',
     role: 'Vocabulary, workflows, screens, pricing.',
     chips: [
       ['Handlebar', 'bike workshop'], ['Meridian', 'HR'], ['Kallkälla', 'coffee shop'],
@@ -246,7 +246,7 @@ const stack = [
     ],
   },
   {
-    key: 'engine', name: 'Engines', owner: 'ours — headless, versioned',
+    key: 'engine', name: 'Published modules', owner: 'ours — headless, versioned',
     role: 'Shared domain machinery that owns invariants. Optional — compose them, or don’t.',
     chips: [
       ['workorder', 'state machine'], ['booking', 'allocation'],
@@ -315,7 +315,7 @@ const bookTakeaways = [
             loop
             playsinline
             preload="auto"
-            aria-label="Why Substrat, in 42 seconds. AI writes software faster than anyone can review it. Today you pick a trap: too open, where the AI invents the foundation and forgets part of it, or too closed, where a fixed API rejects what you need. Substrat is the middle: your app is open, engines are reused, and the kernel enforces tenancy, permissions, audit and GDPR. An agent tries five risky lines and each is scoped, refused, blocked, rejected or held for review. Not because you told it not to. Because it can't."
+            aria-label="Why Substrat, in 42 seconds. AI writes software faster than anyone can review it. Today you pick a trap: too open, where the AI invents the foundation and forgets part of it, or too closed, where a fixed API rejects what you need. Substrat is the middle: your app is open, published modules are reused, and the kernel enforces tenancy, permissions, audit and GDPR. An agent tries five risky lines and each is scoped, refused, blocked, rejected or held for review. Not because you told it not to. Because it can't."
           />
         </div>
       </div>
@@ -443,9 +443,9 @@ const bookTakeaways = [
     <section class="bleed band">
       <div class="wrap section">
         <div class="kicker">The idea in three layers</div>
-        <h2>We build the substrate. You build the verticals.</h2>
+        <h2>We build the substrate. You build the apps.</h2>
         <p class="muted lede-narrow">
-          The engines in the middle are optional — compose them where your domain
+          The published modules in the middle are optional — compose them where your domain
           matches one, and skip them where it doesn’t.
         </p>
         <div class="stack">
@@ -475,19 +475,19 @@ const bookTakeaways = [
     <section class="bleed band-engine">
       <div class="wrap section">
         <div class="kicker kicker-engine">Where a domain already exists</div>
-        <h2>Seven engines you don’t have to write.</h2>
+        <h2>Seven modules you don’t have to write.</h2>
         <p class="muted lede-narrow">
           They own the invariants that are the same in every business: a state
           machine that can’t skip, an invoice immutable once exported, a booking
           that can’t double-allocate. <strong>Four of the seven demos above need none
-          for their core domain</strong>, and three compose none at all — engines are
-          there when your domain matches one, not a tax when it doesn’t. And no engine talks to a sibling: with <em>N</em>
-          engines talking to the kernel there are <em>N</em> contracts to keep
+          for their core domain</strong>, and three compose none at all — published modules are
+          there when your domain matches one, not a tax when it doesn’t. And no published module talks to a sibling: with <em>N</em>
+          published modules talking to the kernel there are <em>N</em> contracts to keep
           compatible; between each other there are <em>N</em>².
         </p>
 
         <figure class="starbox" role="img"
-          aria-label="Seven engines — work orders, bookings, invoicing, protocols, invites, absence and metering — each connected to a central kernel and to nothing else. A crossed-out dashed line between two neighbouring engines marks the edge that never exists.">
+          aria-label="Seven published modules — work orders, bookings, invoicing, protocols, invites, absence and metering — each connected to a central kernel and to nothing else. A crossed-out dashed line between two neighbouring published modules marks the edge that never exists.">
           <svg viewBox="0 0 1016 476" aria-hidden="true">
             <g class="spokes">
               <line v-for="n in ring" :key="n.name" :x1="n.cx" :y1="n.cy" x2="508" y2="258" />
@@ -508,9 +508,9 @@ const bookTakeaways = [
         </figure>
 
         <div class="legend">
-          <span><i class="k" />every engine talks to the kernel, and only to the kernel</span>
-          <span><i class="kd" />by event — the vertical emits, the engine consumes</span>
-          <span><i class="kx">✕</i>no engine imports, calls or reads a sibling</span>
+          <span><i class="k" />every published module talks to the kernel, and only to the kernel</span>
+          <span><i class="kd" />by event — the app emits, the published module consumes</span>
+          <span><i class="kx">✕</i>no published module imports, calls or reads a sibling</span>
         </div>
       </div>
     </section>
@@ -608,7 +608,7 @@ const bookTakeaways = [
         <p class="muted lede-narrow">
           <strong>The code is not gated.</strong>
           <code class="cmd-inline">npm create substrat my-app</code> works right now,
-          against SQLite on your laptop, with the same kernel and the same engines the
+          against SQLite on your laptop, with the same kernel and the same published modules the
           hosted platform runs. An invite is what moves that from your machine to ours.
         </p>
         <SignupForm kind="waitlist" :desk="desk" />
@@ -624,7 +624,7 @@ const bookTakeaways = [
             <span class="cta-bar layer-engine" />
             <span class="cta-bar layer-kernel" />
           </div>
-          <div class="cta-title">Build the vertical.<br />The substrate holds.</div>
+          <div class="cta-title">Build the app.<br />The substrate holds.</div>
         </div>
         <div class="cta-actions">
           <a class="btn btn-primary" href="/guide/getting-started">Get started</a>

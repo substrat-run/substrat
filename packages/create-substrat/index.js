@@ -33,7 +33,7 @@ function usage() {
   process.stdout.write(
     [
       '',
-      '  Scaffold a Substrat vertical.',
+      '  Scaffold a Substrat app.',
       '',
       '    npm create substrat <dir>',
       '    npm create substrat .        # scaffold into the current directory',
@@ -74,7 +74,7 @@ function readme(name) {
 
 A multi-tenant business app built on [Substrat](${DOCS}).
 
-\`src/\` ships with a small **working reference vertical** (a bike-repair shop, green via
+\`src/\` ships with a small **working reference app** (a bike-repair shop, green via
 \`npm test\`) — your worked example and starting point. The build flow reshapes it into your
 own domain; it is not meant to survive as-is.
 

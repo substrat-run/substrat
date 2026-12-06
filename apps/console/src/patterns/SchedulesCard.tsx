@@ -158,7 +158,7 @@ export function SchedulesCard({
           <Badge status="warning">Redeploy needed</Badge>
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)', lineHeight: '18px' }}>
             This scope's deployment predates the schedule switch (#1666/#1674). Redeploy the
-            vertical, then retry — nothing here can be read or moved until then.
+            app, then retry — nothing here can be read or moved until then.
           </p>
         </div>
       )}
