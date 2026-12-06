@@ -172,7 +172,7 @@ Usage:
   substrat review upload [dir] [--base <ref>] [--slug <s>] [--json]
                                                upload a committed branch for review; the plane's
                                                reader half reads it (no gates run yet). A builder
-                                               names a vertical its workspace owns (--slug, default
+                                               names an app its workspace owns (--slug, default
                                                the project's); staff grant the workspace the
                                                \`review\` entitlement first. 5 in progress at once
   substrat review <id> [--wait]                print your review in the checklist's report
@@ -192,13 +192,13 @@ Usage:
                                                Workers AI through your login's workspace, as with dev.
                                                --port defaults to $PORT, else 8891;
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
-                                               --peer serves another vertical beside it, and carries
+                                               --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
                                                peers, each signs in as the OIDC client named by its slug
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
-  substrat push     [dir] [--promote prod]     push a vertical (slug/name/version default
+  substrat push     [dir] [--promote prod]     push an app (slug/name/version default
                                                from package.json; version auto-bumps);
                                                --promote prod points the serving channel at
                                                it in the same run (merge-to-main deploys
@@ -214,13 +214,13 @@ Usage:
                                                refuses the push; --skip-lint deploys
                                                ungated code deliberately.
                                                Declared schedules (yours or a composed
-                                               engine's) with no exported, bound
+                                               published module's) with no exported, bound
                                                defineScopeSweeperDO are refused — they
                                                would never fire; --allow-unswept-schedules
                                                pushes them anyway
                                                Authored migrations are replayed against a
                                                populated in-memory scope through the
-                                               vertical's own kernel's data-loss fence;
+                                               app's own kernel's data-loss fence;
                                                one that would lose undeclared data is
                                                refused (declare it: moves / discards).
                                                A check skipped (no node:sqlite, Node
@@ -232,7 +232,7 @@ Usage:
                                                makes it a refusal
                                                --require-generated-entry (or
                                                SUBSTRAT_REQUIRE_GENERATED_ENTRY=1/true/yes)
-                                               refuses a vertical whose worker entry is
+                                               refuses an app whose worker entry is
                                                written by hand (no substrat.entry), naming
                                                the remedy; off by default, so a
                                                hand-written entry still pushes
@@ -254,7 +254,7 @@ Usage:
                                                derive the registry, print it with the
                                                digest promotion compares. No login, no
                                                network; non-zero exit on any failure, so a
-                                               vertical's CI gates its surface with the CLI
+                                               app's CI gates its surface with the CLI
                                                instead of the CLI's internals. --json prints
                                                the registry as data instead of prose
                                                --store-drivers <file.json> judges scope stores
@@ -277,7 +277,7 @@ Usage:
                                               breaks, the acks it needs and its --review
                                               token. --version defaults to the newest
                                               admitted version, the slug to this project's
-  substrat status   [slug] [--json]           one vertical at a glance: what prod serves,
+  substrat status   [slug] [--json]           one app at a glance: what prod serves,
                                               the promote waiting for a person and what it
                                               needs, recent versions, live previews, recent
                                               failures. The slug defaults to this project's
@@ -313,8 +313,8 @@ Usage:
                                               --deploy-finished attests no control-plane
                                               deploy is rolling out
   substrat unpublish <slug>                   remove from the public marketplace (staff)
-  substrat versions <slug>                    list a vertical's versions + channels
-  substrat installs <slug>                    list this workspace's installs of a vertical
+  substrat versions <slug>                    list an app's versions + channels
+  substrat installs <slug>                    list this workspace's installs of an app
                                               (directory status + served hostname; #424)
   substrat scope status <scopeId>             one scope's directory truth: status, bound
                                               version, serving script, role health
@@ -334,7 +334,7 @@ Usage:
                                               load a backup into an existing hosted scope,
                                               REPLACING its data (a pull's .sqlite, a local
                                               adapter-sqlite scope file, or a .dump.json)
-  substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its vertical's
+  substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its app's
                                               stable serving script so promotes stop
                                               stranding its data (idempotent). The old
                                               copy is deleted once the move is confirmed:
@@ -344,7 +344,7 @@ Usage:
                                               served drops an export another app imports
   substrat scope bind <scopeId> --version <id> [--snapshot] [--ack-export-break]
                                               pin ONE scope to a version of the same
-                                              vertical — the per-scope rollout primitive
+                                              app — the per-scope rollout primitive
                                               (canary a tenant, pin a tenant behind the
                                               fleet). --snapshot archives the pre-migration
                                               data first when the bind crosses a migration
@@ -358,7 +358,7 @@ Usage:
                                               issuance; --canonical makes it the surface's
                                               primary URL (default: an additive alias)
   substrat scope rebind <scopeId> --to <vertical>
-                                              move a scope onto a DIFFERENT vertical
+                                              move a scope onto a DIFFERENT app
                                               lineage's serving script, data carried;
                                               the old copy is deleted once the move is
                                               confirmed, so snapshot first to keep a way
@@ -382,15 +382,15 @@ Usage:
   substrat entitlements list                  a workspace's entitlement keys
   substrat entitlements grant <key> [--plan <name>] [--expires <iso>] [--quota <n>]
                                               grant a key (a workspace credential may grant
-                                              only keys a vertical declares, without plan
+                                              only keys an app declares, without plan
                                               fields; the plane's refusal is printed as-is)
   substrat entitlements revoke <key>          withdraw a key (staff only). All three take
                                               --tenant <id-or-slug> and print the key list
   substrat preview create [dir] --tag <tag>   push this tree and run it against a FORK of
                     [--source-scope <id>] [--empty] [--ttl 72h|none] [--surface app] [--refresh]
                                               prod on its own --<tag> URL (private
-                                              verticals only). --empty provisions a clean-room
-                                              scope instead of forking prod (a vertical's first
+                                              apps only). --empty provisions a clean-room
+                                              scope instead of forking prod (an app's first
                                               environment, before any prod scope exists).
                                               Re-running the same --tag rebinds the new push
                                               onto the same scope and renews its TTL; --refresh
@@ -413,7 +413,7 @@ Usage:
                                               already pushed instead of pushing again, so the
                                               acknowledgement answers the review it printed
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
-  substrat preview ls [--slug <s>]            list a vertical's active previews
+  substrat preview ls [--slug <s>]            list an app's active previews
   substrat environment ls [--slug <s>]        list the app's environments: production, which
                                               is what runs, then each named one
   substrat environment add <name> [--slug <s>]  name the app's pinned preview tagged <name>
@@ -488,7 +488,7 @@ Usage:
                                               labelled 'preview' gets one; every-pr previews
                                               every push to every PR
 
-'substrat push' defaults everything from the vertical's package.json — run it from inside the
+'substrat push' defaults everything from the app's package.json — run it from inside the
 directory with no flags. Override any of: --slug, --name, --version. The slug/name come from a
 "substrat": { "slug", "name" } block (else derived from the package name); --version omitted
 means "the registry's latest, patch-bumped".
@@ -504,8 +504,8 @@ Options (any command):
                    commands fall back to the workspace stored at login.
 
 A builder pushes a BARE --slug; the control plane forms '<tenantSlug>/<slug>' (§5). A
-PRIVATE vertical's push lands ADMITTED and prod (the one serving channel) is self-serve,
-so '--promote prod' is a complete deploy. Once a vertical is LISTED on the marketplace its
+PRIVATE app's push lands ADMITTED and prod (the one serving channel) is self-serve,
+so '--promote prod' is a complete deploy. Once an app is LISTED on the marketplace its
 pushes land PENDING and prod promotion + admission are a staff decision again. A promotion
 that changes the permission or migration surface is refused until the change is
 acknowledged (--ack-permissions / --ack-migrations) — the refusal prints the permission
@@ -871,7 +871,7 @@ function projectSlug(): string {
   const named = argv[1] && !argv[1].startsWith('--') ? argv[1] : undefined;
   const slug = named ?? readVerticalMeta('.').slug;
   if (!slug) {
-    console.error(`usage: substrat ${argv[0]} <slug> — or run it in a vertical's directory`);
+    console.error(`usage: substrat ${argv[0]} <slug> — or run it in an app's directory`);
     process.exit(1);
   }
   return slug;
@@ -1125,8 +1125,8 @@ async function cmdStoreDriver(): Promise<void> {
     sub === 'rollback'
       ? await rollBackStoreDriver(plane)
       : await rollOutStoreDriver({ ...plane, sha256: sha256! });
-  console.log(`✓ ${driver} ${result.rollout.action} to ${result.rollout.sha256}: ${result.rollout.state} (${result.moved.length} vertical(s) this run)`);
-  if (!result.complete) console.log('  verticals remain: run the same command again to continue');
+  console.log(`✓ ${driver} ${result.rollout.action} to ${result.rollout.sha256}: ${result.rollout.state} (${result.moved.length} app(s) this run)`);
+  if (!result.complete) console.log('  apps remain: run the same command again to continue');
 }
 
 

@@ -274,7 +274,7 @@ export function localConfigFor(
   if (!cfg) {
     throw new Error(
       `nothing to serve in ${project}: declare substrat.runtimeNeeds in package.json (or keep a wrangler.jsonc), ` +
-        'as substrat push reads it. A vertical on a generated entry (substrat.entry) points runtimeNeeds.entry at it.',
+        'as substrat push reads it. An app on a generated entry (substrat.entry) points runtimeNeeds.entry at it.',
     );
   }
   const main = cfg.main;

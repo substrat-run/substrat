@@ -62,9 +62,9 @@ describe('the reviewed surface (D-76)', () => {
     ]);
     expect(surfaceRefusal(report)).toBe(
       "the release's reviewed surface is not what its source emits (D-76). PERMISSIONS.md is not what the source emits, " +
-        'first at line 3: the revision has nothing there where re-emitting gives "- agent". Fix: in the vertical\'s directory run ' +
+        'first at line 3: the revision has nothing there where re-emitting gives "- agent". Fix: in the app\'s directory run ' +
         '`substrat surface`, which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the ' +
-        '@substrat-run/model-emit the vertical pins. Commit the result and push again. PERMISSIONS.md is a human ' +
+        '@substrat-run/model-emit the app pins. Commit the result and push again. PERMISSIONS.md is a human ' +
         'checkpoint: read its diff before committing it.',
     );
   });
@@ -94,11 +94,11 @@ describe('the reviewed surface (D-76)', () => {
     });
     expect(surfaceRefusal(missing)).toBe(
       "the release's reviewed surface is not what its source emits (D-76). model.json is not in the revision, and spec/model.ts " +
-        'declares what it would describe: a missing file is a difference (D-76). PERMISSIONS.md cannot be judged: this vertical ' +
+        'declares what it would describe: a missing file is a difference (D-76). PERMISSIONS.md cannot be judged: this app ' +
         'pins no @substrat-run/model-emit, so nothing renders PERMISSIONS.md at a version it chose: the file cannot be held to ' +
-        "its source. Fix: in the vertical's " +
+        "its source. Fix: in the app's " +
         'directory first pin @substrat-run/model-emit ^0.14.0 or later as a devDependency and install; then run `substrat surface`, ' +
-        'which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the @substrat-run/model-emit the vertical ' +
+        'which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the @substrat-run/model-emit the app ' +
         'pins. Commit the result and push again. PERMISSIONS.md is a human checkpoint: read its diff before committing it.',
     );
 
