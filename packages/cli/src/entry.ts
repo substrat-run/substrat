@@ -49,8 +49,11 @@ export interface EntryDeclaration {
   host?: string;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
-  /** A dependent's people (#3161): the master's resolve operation; master and ttl are `substrat.people`'s. */
-  people?: { resolve?: string };
+  /**
+   * A dependent's people (#3161): the master's resolve operation, and its profile operation when the
+   * platform is to keep each person's name (K-63); master and ttl are `substrat.people`'s.
+   */
+  people?: { resolve?: string; profile?: string };
   /** A master's half (#3161): keep each session's refresh token, so a route can `door.peerAs`. */
   refreshTokens?: boolean;
   /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
@@ -319,7 +322,7 @@ export async function emitEntry(
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
   const calls = s.calls ?? [];
-  let people: { master: string; resolve: string; ttlSeconds?: number } | undefined;
+  let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       throw new CannotRun(`substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
@@ -335,8 +338,17 @@ export async function emitEntry(
     if (typeof provision.rolesFromMaster !== 'function') {
       throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
     }
+    const profile = decl.people.profile;
+    if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
+      throw new CannotRun(`substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
+    }
     const ttlSeconds = s.people!.ttlSeconds;
-    people = { master, resolve: decl.people.resolve, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) };
+    people = {
+      master,
+      resolve: decl.people.resolve,
+      ...(profile !== undefined ? { profile } : {}),
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    };
   } else if (s.people !== undefined) {
     throw new CannotRun(
       "substrat.people takes this app's people from another app, but substrat.entry does not.\n" +
@@ -419,6 +431,7 @@ export async function emitEntry(
     ['host', host, "configures the host a vertical declares"],
     ['services', decl.services, "mints a vertical's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
+    ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
   ] as const) {
     if (spec !== undefined && !content.includes(q(spec)) && !content.includes(`'${spec}'`)) {
       throw new CannotRun(

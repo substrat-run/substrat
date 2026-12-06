@@ -267,3 +267,8 @@ _No lifecycle is declared: nothing here moves through stages._
   for its session and trades it for a short-lived token Notes verifies itself. The other-verticals
   section of `PERMISSIONS.md` now says a peer's admission also gates the calls it makes for a person.
   No key or role of Todo's changed.
+- 2026-12-06: A plugin may ask what a person is called (`todo/person-profile`, the person contract's
+  profile question, K-63): the name a member joined with. The plugin's door asks it right after
+  `todo/resolve-person`, under the same key (`people:resolve`, held only by the `notes` peer), and the
+  platform keeps the answer beside the plugin's login copies and erases it when Todo erases the person.
+  No key or role changed.

@@ -59,7 +59,7 @@ import {
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
 import { PEOPLE_DDL, sqlPeopleStore, type LoginCopy } from './people.js';
-import type { PersonErasure } from '@substrat-run/contracts';
+import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
 
 /**
@@ -95,7 +95,8 @@ const SCHEMA_STATEMENTS: string[] = [
   // table/queries live in `site-registry.ts` so they are unit-testable without a DO.
   ...SITE_REGISTRY_DDL,
   // A plugin's copies of the people its master app answers for (`people.ts`, #3161): per login,
-  // who the master said it is and until when, and per person, the roles seated for them here.
+  // who the master said it is and until when, and per person, the roles seated for them here and
+  // the platform's copy of their name (K-63).
   ...PEOPLE_DDL,
   // A master app's refresh tokens, keyed by the session that holds them (`session-refresh.ts`):
   // what lets it obtain a live token of a signed-in person to call a plugin as them.
@@ -500,6 +501,16 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return sqlPeopleStore(this.registrySql).isErased(scopeId, principal);
   }
 
+  /** `PeopleStore.profile` (K-63): the platform's copy of a person's name, as the master last answered it. */
+  async personProfile(scopeId: string, principal: string): Promise<PersonProfile | null> {
+    return sqlPeopleStore(this.registrySql).profile(scopeId, principal);
+  }
+
+  /** `PeopleStore.saveProfile`. */
+  async savePersonProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void> {
+    return sqlPeopleStore(this.registrySql).saveProfile(scopeId, principal, profile);
+  }
+
   /** The refresh token a session keeps (#3161) — `RefreshStore.get`, for `identityRefreshStore`. */
   async sessionRefresh(sid: string): Promise<RefreshEntry | null> {
     return sqlRefreshStore(this.registrySql).get(sid);
@@ -572,6 +583,8 @@ export type IdentityStub = {
   forgetPerson(scopeId: string, principal: string): Promise<PersonErasure>;
   markPersonErased(scopeId: string, principal: string): Promise<void>;
   personErased(scopeId: string, principal: string): Promise<boolean>;
+  personProfile(scopeId: string, principal: string): Promise<PersonProfile | null>;
+  savePersonProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void>;
   sessionRefresh(sid: string): Promise<RefreshEntry | null>;
   putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void>;
   deleteSessionRefresh(sid: string): Promise<void>;
