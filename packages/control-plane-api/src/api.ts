@@ -345,6 +345,7 @@ import {
   migrationsDigestBindings,
   scopeWorkBindings,
   servedOutboundBindings,
+  relayImportsBindings,
   deployManifest,
   storedDeployManifest,
   pushedOwnerGrantProblems,
@@ -12701,6 +12702,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             // its id above and validated, never the registry's pointer), so promote, backout and
             // rollback all replace or drop it. None unless this plane opts in.
             ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+            // K-74's receiver's half: the imports this version declares, with their receiver policies.
+            ...relayImportsBindings(manifest),
           ],
         }),
         // #1242: the version now being served, injected as `SUBSTRAT_VERSION_ID` so the
@@ -12958,6 +12961,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...scopeWorkBindings(slug, 'preview'),
             // #3476 M2: the environment's version's outbound hosts, from its retained, validated manifest.
             ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+            // K-74's receiver's half: the imports this version declares, with their receiver policies.
+            ...relayImportsBindings(manifest),
           ],
         }),
         versionId,
@@ -14002,6 +14007,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               // #3476 M2: this version's outbound hosts, from the manifest validated above, which is
               // the one the push stores (less `artifacts` for an unlisted app, `outbound` unchanged).
               ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+              // K-74's receiver's half: the imports this version declares, with their receiver policies.
+              ...relayImportsBindings(manifest),
             ],
           }),
           // #1242: the freshly minted version id — this archive script IS that version,

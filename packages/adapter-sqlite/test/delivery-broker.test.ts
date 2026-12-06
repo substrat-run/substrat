@@ -302,7 +302,7 @@ const relayBrokers = (network: RelayTestNetwork) => {
     const seams = network.seamsFor(app);
     const broker = new InProcessDeliveryBroker({
       now: seams.now,
-      relay: { ...seams, retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } },
+      relay: { ...seams, retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } },
     });
     brokers.set(app, broker);
     network.attach(app, (envelope) => broker.acceptRelayed(envelope));
@@ -316,6 +316,7 @@ const relayBrokers = (network: RelayTestNetwork) => {
       reply: (r) => b.reply(r),
       waitOf: (id) => b.waitOf(id),
       relayHops: (id) => b.relayHops(id),
+      deadLetters: async () => b.deadLetters(),
       pass: async () => void (await b.deliverDue()),
     };
   };

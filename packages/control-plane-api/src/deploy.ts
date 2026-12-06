@@ -3,6 +3,8 @@ import {
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
+  RELAY_IMPORTS_BINDING,
+  relayImportsText,
   SERVED_OUTBOUND_BINDING,
   servedOutboundText,
   STORE_DRIVERS,
@@ -314,6 +316,21 @@ export function servedOutboundBindings(
   if (enabled !== true) return [];
   const text = servedOutboundText(manifest);
   return text === undefined ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text }];
+}
+
+/**
+ * The platform binding that tells a deployed version's delivery broker which events it imports and
+ * the receiver policy it declares for each (K-74, the receiver's half; contracts'
+ * `RELAY_IMPORTS_BINDING`), from that version's VALIDATED manifest, so it is fixed per version.
+ * `plain_text`, like `SUBSTRAT_VERSION_ID`, and so not in an in-place upload's `keep_bindings`: every
+ * serve replaces it with the served version's, or drops it. None for a version that imports nothing,
+ * whose imports cannot be read, or whose list does not fit a var (`relayImportsText`): its broker then
+ * takes every relayed event under the platform's policy. Nothing reads it until a broker is given a
+ * relay, which no deployment is yet.
+ */
+export function relayImportsBindings(manifest: object | null | undefined): { type: 'plain_text'; name: string; text: string }[] {
+  const text = relayImportsText(manifest === null || manifest === undefined ? null : JSON.stringify(manifest));
+  return text === undefined ? [] : [{ type: 'plain_text', name: RELAY_IMPORTS_BINDING, text }];
 }
 
 /**
