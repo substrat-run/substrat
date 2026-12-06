@@ -1323,6 +1323,8 @@ export const INDEX_VALUE_EXPORTS = [
   'storeDriverRolloutWalkedIn',
   'storeDriverStateIn',
   'storeDumpPages',
+  // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
+  'storeOnBehalfUnverifiable',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'subjectErasureClaimParams',

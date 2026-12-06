@@ -1075,6 +1075,7 @@ import {
   callScopeStore,
   observeStoreCall,
   proofCheckedStoreInvoke,
+  storeOnBehalfUnverifiable,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -5769,6 +5770,8 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    // K-67: no router stands in front of an in-process runner to verify a person's token.
+    if (options?.onBehalf) throw storeOnBehalfUnverifiable('the SQLite host');
     if (this.scopeStoreRunners.size === 0) {
       throw substratError('unavailable', `no scope-store runner is configured for binding '${binding}'`);
     }

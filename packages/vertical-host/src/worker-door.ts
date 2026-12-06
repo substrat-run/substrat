@@ -527,6 +527,15 @@ export interface DoorStoreCall {
   operation: string;
   /** The store operation's input. */
   input?: unknown;
+  /**
+   * K-67: make the call for the signed-in person rather than as the app, by presenting the access
+   * token the issuer gave this app for the person's session. The router verifies it against the
+   * issuer the platform records for this app, signs the pseudonymous person for the store and strips
+   * the token; a token it cannot verify refuses the call (`substrat.person_refused`), and so does an
+   * app with no recorded issuer, which is every app until the platform records one. Absent, the call
+   * is the app's, as before.
+   */
+  onBehalf?: { token: string };
 }
 
 export interface WorkerDoor<E extends object> {
@@ -896,7 +905,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // spends the proof once, or refuses. The proof is handed to it and to nothing else.
     const host = deps.hostFor(c.env);
     if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
-    const store = await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding);
+    // K-67: options only for a person's call, so a call without a token reaches the door exactly as before.
+    const store = call.onBehalf
+      ? await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding, { onBehalf: call.onBehalf })
+      : await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding);
     return store.invoke(call.operation, call.input, minted.proof);
   };
   /** The caller's files, once they have arrived as `scope` has them arrive (#3139). */

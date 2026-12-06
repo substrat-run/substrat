@@ -140,6 +140,7 @@ export {
   writeStoreDump,
   writeStoreDumpPages,
   proofCheckedStoreInvoke,
+  storeOnBehalfUnverifiable,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
   type ReservedStoreCall,

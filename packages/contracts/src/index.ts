@@ -60,6 +60,16 @@ export {
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
 export * from './scope-store-transport.js';
+export {
+  STORE_ACTOR_KEY_MIN_BYTES,
+  STORE_SESSION_OTHER_ACTOR_CODE,
+  STORE_SESSION_OTHER_ACTOR_STATUS,
+  StoreActorKeyError,
+  storeActorKeyId,
+  storePersonActor,
+  storeSessionActorVerdict,
+  type StoreSessionVerdict,
+} from './store-actor.js';
 export * from './scope-store-proof.js';
 export * from './routing.js';
 export * from './invocation-record.js';
