@@ -48,7 +48,7 @@ async function tableWith(set: Partial<Table> & { attrs?: string[]; source?: Tabl
   for (const a of attrs) table.setAttribute(a, '');
   Object.assign(table, { columns: [{ key: 'id', label: 'Id' }], source, ...props });
   const events: { type: string; detail: Record<string, unknown> }[] = [];
-  for (const type of ['sub-row-click', 'sub-row-open', 'sub-selection-change', 'sub-row-contextmenu', 'sub-row-dragstart', 'sub-row-drop', 'sub-row-toggle']) {
+  for (const type of ['sub-row-click', 'sub-row-open', 'sub-selection-change', 'sub-row-contextmenu', 'sub-row-dragstart', 'sub-row-drop', 'sub-row-toggle', 'sub-cursor-move']) {
     table.addEventListener(type, (e) => events.push({ type, detail: (e as CustomEvent).detail }));
   }
   document.body.append(table);
@@ -245,6 +245,48 @@ describe('<sub-entity-table> keyboard', () => {
     expect((table.shadowRoot!.activeElement as HTMLElement | null)?.dataset['entry']).toBe('row:c');
   });
 
+  it('reports each move onto a row; with select-follows-cursor it selects, unless Ctrl moves it', async () => {
+    const { table, of } = await tableWith({ attrs: ['row-select', 'select-follows-cursor'] });
+    key(row(table, 'a'), 'ArrowDown');
+    expect(of('sub-cursor-move').map((e) => e.detail)).toEqual([{ key: 'b', row: { id: 'b' } }]);
+    expect(table.selection).toEqual(['b']);
+    key(row(table, 'b'), 'End', { ctrlKey: true });
+    expect(of('sub-cursor-move').at(-1)!.detail['key']).toBe('c');
+    expect(table.selection).toEqual(['b']);
+    key(row(table, 'c'), 'ArrowDown');
+    expect(of('sub-cursor-move')).toHaveLength(2);
+    // Standing still is no move, but selection still follows: the last row can be picked by keyboard.
+    key(row(table, 'c'), 'End');
+    expect(of('sub-cursor-move')).toHaveLength(2);
+    expect(table.selection).toEqual(['c']);
+  });
+
+  it('Tab lands on the selected row the first time in', async () => {
+    const { table } = await tableWith({ attrs: ['row-select'], selection: ['b'] });
+    expect(tabStop(table)).toBe('row:b');
+  });
+
+  it('numbers rows across pages, and counts them all when the server did', async () => {
+    const source = { read: async () => ({ ...page(['a', 'b'], 'p2'), total: 3 }), follow: async () => ({ ...page(['c']), total: 3 }) };
+    const { table } = await tableWith({ attrs: ['row-select'], source });
+    const grid = table.shadowRoot!.querySelector('table')!;
+    expect(grid.getAttribute('aria-rowcount')).toBe('4');
+    click([...table.shadowRoot!.querySelectorAll('footer wa-button')].at(-1)!);
+    await settle(table);
+    expect(row(table, 'c').getAttribute('aria-rowindex')).toBe('4');
+    expect(grid.getAttribute('aria-rowcount')).toBe('4');
+  });
+
+  it('takes the total a later page counted, and calls a total below the loaded rows unknown', async () => {
+    const source = { read: async () => ({ ...page(['a', 'b'], 'p2'), total: 1 }), follow: async () => ({ ...page(['c'], 'p3'), total: 5 }) };
+    const { table } = await tableWith({ attrs: ['row-select'], source });
+    const grid = table.shadowRoot!.querySelector('table')!;
+    expect(grid.getAttribute('aria-rowcount')).toBe('-1');
+    click([...table.shadowRoot!.querySelectorAll('footer wa-button')].at(-1)!);
+    await settle(table);
+    expect(grid.getAttribute('aria-rowcount')).toBe('6');
+  });
+
   it('leaves a key pressed on a control inside the row alone', async () => {
     const { table } = await tableWith({ attrs: ['row-select'], actions: [{ id: 'x', label: 'X', run: async () => undefined }] });
     expect(key(row(table, 'a').querySelector('wa-button')!, 'ArrowDown').defaultPrevented).toBe(false);
@@ -293,16 +335,37 @@ describe('<sub-entity-table> paging="scroll"', () => {
     expect(table.shadowRoot!.querySelector('wa-callout')!.textContent).toContain('down');
   });
 
-  it('Down on the last row loads the next page, and aria-rowcount follows the loaded rows', async () => {
+  it('Shift+Down on the last row loads and extends the selection over the row it brought', async () => {
     const { source } = growing();
-    const { table } = await tableWith({ source, paging: 'scroll', attrs: ['row-select'] });
-    const grid = table.shadowRoot!.querySelector('table')!;
-    expect(grid.getAttribute('aria-rowcount')).toBe('3');
+    const { table } = await tableWith({ source, paging: 'scroll', attrs: ['row-select'], selection: ['b'] });
+    key(row(table, 'b'), 'ArrowDown', { shiftKey: true });
+    await settle(table);
+    expect(table.selection).toEqual(['b', 'c']);
+  });
+
+  it('a load whose rows sort first leaves the cursor where it stood, and reports no move', async () => {
+    const { source } = growing();
+    const { table, of } = await tableWith({ source, paging: 'scroll', attrs: ['row-select'], rowRank: (r: Row) => (r.id === 'c' ? 0 : 1) });
+    key(row(table, 'a'), 'ArrowDown');
     key(row(table, 'b'), 'ArrowDown');
     await settle(table);
     expect(row(table, 'c')).toBeTruthy();
-    expect(grid.getAttribute('aria-rowcount')).toBe('4');
+    expect(of('sub-cursor-move').map((e) => e.detail['key'])).toEqual(['b']);
+  });
+
+  it('Down on the last row loads the next page; aria-rowcount is unknown until the last one', async () => {
+    const { source } = growing();
+    const { table, of } = await tableWith({ source, paging: 'scroll', attrs: ['row-select'] });
+    const grid = table.shadowRoot!.querySelector('table')!;
+    expect(grid.getAttribute('aria-rowcount')).toBe('-1');
+    key(row(table, 'b'), 'ArrowDown');
+    await settle(table);
+    expect(row(table, 'c').getAttribute('aria-rowindex')).toBe('4');
     expect(table.shadowRoot!.querySelector('tr[tabindex="0"]')?.getAttribute('data-entry')).toBe('row:c');
+    expect(of('sub-cursor-move').at(-1)!.detail['key']).toBe('c');
+    key(row(table, 'c'), 'ArrowDown');
+    await settle(table);
+    expect(grid.getAttribute('aria-rowcount')).toBe('5');
   });
 });
 
@@ -456,6 +519,12 @@ describe('<sub-entity-table> nested rows', () => {
     click(table.shadowRoot!.querySelector('tr.level-line wa-button')!);
     await settle(table);
     expect(row(table, 'b1')).toBeTruthy();
+  });
+
+  it('counts the rows as unknown while an open level has more to load', async () => {
+    const { table } = await tableWith({ ...tree({ a: async () => page(['a1'], 'n') }), open: ['a'] });
+    expect(row(table, 'a1')).toBeTruthy();
+    expect(table.shadowRoot!.querySelector('table')!.getAttribute('aria-rowcount')).toBe('-1');
   });
 
   it('mounts a nested row’s cell, indented like any other', async () => {

@@ -1,5 +1,18 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.243.0
+
+### Minor Changes
+
+- b9b96c4: `PEER_READ_MODEL=on` logs where each peer answer came from (memory, KV or the directory, with the reason the directory was asked), and `peerOnReadEvidence` judges a window of those lines.
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+
 ## 0.242.0
 
 ### Minor Changes

@@ -1,5 +1,14 @@
 # @substrat-run/adapter-sqlite
 
+## 0.243.0
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+
 ## 0.242.0
 
 ### Minor Changes

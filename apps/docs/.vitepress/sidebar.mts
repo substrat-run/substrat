@@ -273,6 +273,7 @@ export function guideSidebar() {
         { text: 'Console', link: '/platform/console' },
         { text: 'Router', link: '/platform/router' },
         { text: 'Dashboard', link: '/platform/dashboard' },
+        { text: 'Setting up an environment', link: '/platform/new-environment' },
       ],
     },
     {

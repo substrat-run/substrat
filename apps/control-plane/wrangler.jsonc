@@ -123,7 +123,15 @@
 		// Production only: the environments share one Cloudflare account, so the account-wide
 		// Workers AI figure would be filed twice, and only one directory should own it. The staff read
 		// (GET /model-usage/reconciliation) works in both, and sets other directories' tenants aside.
-		"MODEL_RECONCILIATION": "on"
+		"MODEL_RECONCILIATION": "on",
+		// #3540 (K-69): the uploader binds SUBSTRAT_PURGE_DUE=event on every pushed script, so a
+		// scope whose vertical has a sweeper runs its purge schedules and its `due: 'event'` schedules
+		// from its own alarm, and its declared jobs too once a pass has reached one of its `due: 'event'`
+		// schedules. A scope with none keeps its jobs on the sweeper's pass (`runJobs`). The pass only
+		// re-arms the alarm for the work it left there; it still runs cadence schedules, executor
+		// retries and, with `runJobs`, job runs (`defineScopeSweeperDO`). Applies to a script at its
+		// next upload or serve, never to one already running. Roll back: remove it, deploy, re-push.
+		"VERTICAL_PURGE_DUE": "event"
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -431,7 +439,9 @@
 				// #1691: TEST's own connector-call dataset — see the prod entry.
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
 				// #3420: see the prod entry.
-				"DEV_MODEL_ACCESS": "on"
+				"DEV_MODEL_ACCESS": "on",
+				// #3540: see the prod entry.
+				"VERTICAL_PURGE_DUE": "event"
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

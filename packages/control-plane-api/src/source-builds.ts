@@ -1,5 +1,22 @@
-import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
+import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+
+/**
+ * The largest submitted snapshot a build is accepted for, counted as `SOURCE_BYTES_MAX` counts it
+ * (its files' base64). The builder keeps an accepted build's snapshot in its agent's storage before
+ * it answers, inside one storage transaction, and a 32.6 MB snapshot reset the agent before it
+ * answered, twice, while the same tree built while its caller waited. Until the snapshot is kept
+ * outside that transaction, a larger one is not accepted: the deploy route builds it while its
+ * caller waits (a `Prefer: respond-async` is the server's to ignore), and the staff route, which
+ * has no waiting caller, refuses it. A quarter of the size that failed, and several times a
+ * project `npm create substrat` hands out.
+ */
+export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
+
+/** What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's base64, 0 for a pinned revision. */
+export function submittedSourceBytes(request: SourceBuildRequest): number {
+  return request.snapshot?.files.reduce((bytes, file) => bytes + file.base64.length, 0) ?? 0;
+}
 
 /**
  * A build that stopped before the builder could answer for it (#2931). The message is the

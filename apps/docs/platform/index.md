@@ -19,7 +19,9 @@ word "portal", which the docs reserve for a *vertical's* own end-user surface.
 
 These are **private deployments**, not published packages. They are documented here because they
 are how the platform actually runs — the same architecture the [concepts](/concepts/platform) and
-[reference](/reference/adapter-cloudflare) sections describe, made concrete.
+[reference](/reference/adapter-cloudflare) sections describe, made concrete. Bringing a whole
+environment of them up on a Cloudflare account, and what it costs to run, is
+[Setting up a new Substrat environment](/platform/new-environment).
 
 ::: tip Where deploy fits
 A vertical reaches these surfaces via [`substrat push`](/guide/deploying): a **listed** vertical's
