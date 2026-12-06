@@ -19,6 +19,7 @@ import {
   WIRE_SIGNATURE_HEADER,
   WIRE_REPLAY_FREE_CALLS,
   WIRE_STATE_VAR,
+  WIRE_STREAM_CALLS,
   wireEndpoint,
   wireRequestBinding,
   wireVerifiedCallerOf,
@@ -1346,5 +1347,48 @@ describe('both envelope versions (K-66)', () => {
     await g.fetch(invoke(forged, true), envOf('dual'));
     expect(g.seen).toHaveLength(2);
     for (const seen of g.seen) expect(wireVerifiedCallerOf(seen)).toBeNull();
+  });
+});
+
+describe('a streamed call: its marker is verified and its body never read (RFC §3.6, Q5)', () => {
+  const STREAM = WIRE_STREAM_CALLS[0]!;
+  const URL_STREAM = `https://vertical${STREAM.path}`;
+  const META = encodeURIComponent(JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, size: 5 }));
+  /** A nonce store that spends each nonce once, so the call is judged in full. */
+  const nonces = (): Partial<WireGateOptions<Env>> => {
+    const spent = new Set<string>();
+    return { nonceCache: () => ({ claim: (nonce) => !spent.has(nonce) && !!spent.add(nonce) }) };
+  };
+  /** The streamed call, its body a stream that records whether anything pulled it. */
+  async function streamedCall(over: Record<string, string> = {}, stream = { length: 5, header: META }) {
+    const asked = { pulled: false };
+    const body = new ReadableStream<Uint8Array>({ pull: () => ((asked.pulled = true), new Promise<void>(() => {})) }, { highWaterMark: 0 });
+    const envelope = await sign(platform, { iss: 'platform', kind: 'call', aud: AUD, method: 'POST', url: URL_STREAM, tenantId: TENANT, scopeId: SCOPE, stream });
+    const headers = { 'content-length': '5', [STREAM.header]: META, ...envelope, ...over };
+    return { asked, request: new Request(URL_STREAM, { method: 'POST', headers, body, duplex: 'half' } as RequestInit) };
+  }
+
+  it('signed-only serves it on the envelope alone, unread, with the bound header and the platform credential handed on', async () => {
+    const g = gated(nonces(), unreading());
+    const call = await streamedCall();
+    // The body's pull never settles, so a gate that read it would never answer. Node's `new Request(request,
+    // { headers })` proxies the body through a stream that pulls one chunk, so `pulled` is not asserted here:
+    // what the vertical is handed is the body unconsumed.
+    expect((await g.fetch(call.request, envOf('signed-only'))).status).toBe(202);
+    expect(g.seen[0]!.bodyUsed).toBe(false);
+    expect(g.seen[0]!.headers.get(STREAM.header)).toBe(META);
+    expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
+    expect(g.wire()[0]).toMatchObject({ state: 'signed-only', outcome: 'signed-accepted', legacy: 'absent', scopeId: SCOPE });
+  });
+
+  it('a length or header other than the marker binds is refused as the body, unread', async () => {
+    for (const over of [{ 'content-length': '6' }, { [STREAM.header]: `${META}x` }]) {
+      const g = gated(nonces(), unreading());
+      const call = await streamedCall(over);
+      expect((await g.fetch(call.request, envOf('signed-only'))).status, JSON.stringify(over)).toBe(401);
+      expect(call.asked.pulled).toBe(false);
+      expect(g.seen).toEqual([]);
+      expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason: 'body' });
+    }
   });
 });

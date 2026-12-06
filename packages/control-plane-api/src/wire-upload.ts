@@ -20,7 +20,15 @@
  * ids, or why nothing was given. The vertical never declares any of it.
  */
 import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
-import { wireEnvelopeMinOf, wireEnvelopeTag, wireUploadSettings, wireVerificationKeys, WIRE_ENVELOPE_VERSION, WIRE_UPLOAD_STATE } from '@substrat-run/contracts/wire-signing';
+import {
+  wireEnvelopeMinOf,
+  wireEnvelopeTag,
+  wireUploadSettings,
+  wireVerificationKeys,
+  WIRE_ENVELOPE_VERSION,
+  WIRE_STREAM_MARKER_TAG,
+  WIRE_UPLOAD_STATE,
+} from '@substrat-run/contracts/wire-signing';
 import { platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
@@ -98,9 +106,10 @@ export async function wireUploadFor(
 }
 
 /** Whether a bundle carries the platform's entry, which holds the verifier, as a record states it. */
-export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped'> {
+export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped' | 'streamMarker'> {
   const skipped = platformEntrySkipReason(bundle) ?? null;
-  return { envelope: skipped === null ? WIRE_ENVELOPE_VERSION : null, entrySkipped: skipped };
+  // The entry an upload gives verifies the stream marker (RFC §3.6, Q5) as well as both versions.
+  return skipped === null ? { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1 } : { envelope: null, entrySkipped: skipped };
 }
 
 const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
@@ -139,10 +148,20 @@ export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
 }
 
 /**
- * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
- * off, and the up-calls it can make when they were read.
+ * Whether an already-uploaded entry module verifies a streamed call's stream marker (RFC wire-signing
+ * §3.6, Q5), read from its own text as {@link wireEntryEnvelopeOf} reads its version: an entry that
+ * parses the marker carries its tag (`WIRE_STREAM_MARKER_TAG`), since the marker begins with it, and
+ * one built before it never does. `undefined` is the record's absent field: it does not.
  */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'perDeployment'>;
+export function wireEntryStreamMarkerOf(content: Uint8Array): 1 | undefined {
+  return new TextDecoder().decode(content).includes(WIRE_STREAM_MARKER_TAG) ? 1 : undefined;
+}
+
+/**
+ * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
+ * off, whether it verifies the stream marker, and the up-calls it can make when they were read.
+ */
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'perDeployment'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
@@ -157,6 +176,7 @@ export async function wireUploadGiven(
   const entry: WireEntry = {
     envelope: upload.entry.envelope,
     entrySkipped: upload.entry.entrySkipped,
+    ...(upload.entry.streamMarker !== undefined ? { streamMarker: upload.entry.streamMarker } : {}),
     ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
   };
   // Q10: per-deployment values ride only beside lists given. A script that would be given none keeps

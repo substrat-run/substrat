@@ -14,7 +14,6 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
-import { WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { createWfpUploader, deploymentRefFor, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
@@ -279,14 +278,10 @@ describe('the readiness report', () => {
     expect([r.signedOnly, r.withdrawal, r.version2]).toEqual([[], [], []]);
     // Version 2 has no standing blocker: every entry here verifies both versions.
     expect(r.fleetWide((p) => p.blockers.version2)).toEqual([]);
-    // The standing blockers of signed-only: every unsigned route by method, path and reason, the
-    // counters, and the nonce store no record can show yet (RFC §4).
-    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toEqual([
-      ...WIRE_UNSIGNED_ROUTES.map((u) => `${u.method} ${u.path}: ${u.reason}`),
-      R.counters,
-      R.nonceStore,
-    ]);
-    expect(r.fleetWide((p) => p.blockers.signedOnly)[0]!.reason).toMatch(/^POST \/internal\/connector-attachment-stream: /);
+    // The standing blockers of signed-only: the counters, and the nonce store no record can show yet
+    // (RFC §4). The streamed upload is not one any more: it is signed with a stream marker, which each
+    // script's own record says it verifies (RFC §3.6, Q5).
+    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toEqual([R.counters, R.nonceStore]);
     expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
@@ -441,7 +436,7 @@ describe('the readiness report', () => {
     const r = await report(app);
     for (const s of v.scripts) expect(reasonsFor(r.signedOnly, s), s).toEqual([R.noRouterStandby, R.noPlatformStandby]);
     const [serving] = v.scripts as [string];
-    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line' });
+    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined });
     const unwrapped = await report(app);
     expect(unwrapped.scripts.find((s) => s.deploymentRef === serving)).toMatchObject({ status: 'not-verifying' });
     expect(reasonsFor(unwrapped.signedOnly, serving)).toEqual([R.noEntry]);
@@ -455,6 +450,11 @@ describe('the readiness report', () => {
     expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
     expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
     expect(reasonsFor(older.signedOnly, served)).toEqual([R.noRouterStandby, R.noPlatformStandby]);
+    // An entry built before the stream marker refuses the signed streamed upload, so it blocks signed-only by name.
+    await rewrite(await recordOf(v.slug, served), { streamMarker: undefined });
+    const unmarked = await report(app);
+    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
   it('a rollout that is not fleet-wide, or refused settings, block at the settings', async () => {
@@ -561,7 +561,7 @@ describe('the readiness report', () => {
     expect(one.scripts.map((s) => s.deploymentRef).sort()).toEqual([...a.scripts, ...b.scripts].sort());
     expect(one.pages.at(-1)!.next).toBeNull();
     // The standing blockers ride every page.
-    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'standing').length).toBe(WIRE_UNSIGNED_ROUTES.length + 2);
+    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'standing').length).toBe(2);
   });
 
   it('a key drop’s since is refused missing, unreadable or in the future, with its fixed sentence; staff only, never a service token', async () => {

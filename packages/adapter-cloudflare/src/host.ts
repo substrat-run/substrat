@@ -322,6 +322,7 @@ import {
   type AppEnvironment,
   type EnvironmentServing,
   type EnvironmentServeAcknowledgement,
+  type EnvironmentServeChange,
   environmentServeAcknowledgement,
   type EnvironmentEffects,
   type ConnectionReach,
@@ -1137,6 +1138,7 @@ export interface ControlPlaneStub {
     audit: AdminEntry,
     claim?: string,
     acknowledge?: EnvironmentServeAcknowledgement,
+    change?: EnvironmentServeChange,
   ): Promise<boolean>;
   /** #3530 step 4: an environment's serve lease; called through `reply`. */
   claimEnvironmentServe(input: { tenantId: string; vertical: string; name: string }, claim: string, leaseMs: number): Promise<boolean>;
@@ -10071,12 +10073,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.cp.releaseEnvironmentServe({ ...input, vertical: verticalSlug.parse(input.vertical) }, claim);
       },
       setEnvironmentServing: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
-        next: EnvironmentServing, expected: EnvironmentServing | null, claim?: string, acknowledge?: EnvironmentServeAcknowledgement) => {
+        next: EnvironmentServing, expected: EnvironmentServing | null, claim?: string, acknowledge?: EnvironmentServeAcknowledgement,
+        change?: EnvironmentServeChange) => {
         const vertical = verticalSlug.parse(input.vertical);
         // #3638: parsed here, judged in the directory's write that moves what the environment serves.
         const ack = acknowledge === undefined ? undefined : environmentServeAcknowledgement.parse(acknowledge);
         const moved = await this.directory('setEnvironmentServingAndAudit', { ...input, vertical }, next, expected,
-          this.adminEntry(actor, 'setEnvironmentServing', { tenantId: input.tenantId, vertical }, null, null), claim, ack);
+          this.adminEntry(actor, 'setEnvironmentServing', { tenantId: input.tenantId, vertical }, null, null), claim, ack, change);
         if (!moved) {
           throw substratError('precondition_failed',
             `the environment '${input.name}' of '${vertical}' serves another record than the one this serve was diffed from: read it again`);
@@ -15206,6 +15209,25 @@ export class CloudflareScopeHost implements ScopeHost {
     eventId?: string,
   ): Promise<OpenedAttachmentStream | null> {
     return (await this.connectorReadSurface(connectionId, tenantId, scopeId, eventId)).openStream(attachmentId);
+  }
+
+  /**
+   * Take an attachment a connection landed back out, as that CONNECTION: the platform's answer to a
+   * streamed upload whose stored bytes do not hash to the bytes it sent (RFC wire-signing §3.6, Q5).
+   * The removal's own gate (the target's write key, or its `removePermission`), checked in the scope's
+   * DO against the connection's delivered tuple, behind the lifecycle gate the upload took. The
+   * removed record, or null for an id this scope does not know.
+   */
+  async connectorAttachmentRemoveLocal(
+    connectionId: ConnectionId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    attachmentId: string,
+  ): Promise<AttachmentRecord | null> {
+    await this.assertLive(tenantId, scopeId, 'connectorAttachmentRemoveLocal');
+    await this.migrateAndRecord(scopeId);
+    const store = await this.resolveAttachmentStore(tenantId);
+    return this.buildAttachmentSurface({ connectionId }, tenantId, scopeId, store).remove(attachmentId);
   }
 
   /** The attachment surface the platform's reads as a connection go through, behind their gates. */

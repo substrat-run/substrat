@@ -251,9 +251,11 @@ most a setting or a vertical, never a key, a key id or a tenant.
   [The router signing version 2](#the-router-signing-version-2). No signer sends version 2 until a
   person sets it.
 - **Standing blockers of `signed-only`.** Listed on every page until a later step answers them: each
-  route a signer leaves unsigned by design, by method, path and reason (today the streamed attachment
-  upload, `POST /internal/connector-attachment-stream`, RFC §3.6, Q5), and the cutover counters (§8),
-  which this report does not read yet. A streamed attachment read (`GET
+  route a signer leaves unsigned by design, by method, path and reason (none now: the streamed
+  attachment upload, `POST /internal/connector-attachment-stream`, is signed with a stream marker,
+  RFC §3.6, Q5), and the cutover counters (§8), which this report does not read yet. A script whose
+  entry cannot verify a stream marker is named on its own, and blocks `signed-only` until it is
+  re-uploaded. A streamed attachment read (`GET
   /internal/connector-attachment/:id`) is not among them: its request has no body and is signed like
   any call, and only its response streams.
 - **Standing blockers of the credential withdrawal.** No environment is `signed-only`, and no version
@@ -349,8 +351,9 @@ No committed config and no env file carries it, and `secrets.mjs` does not push 
 - **It never falls back**, as the router's does. A call it cannot sign as version 2 is refused, not
   sent, with a `wire-sign-refused` line naming the reason: `unsigned` (its `WIRE_SIGN` is not `on`),
   `unset`, a key form's refusal, `claims`, or `stream-unlisted` (a streamed call to a route
-  `WIRE_UNSIGNED_ROUTES` does not list). A streamed call to a listed route still goes unsigned, as on
-  version 1. Set `WIRE_SIGN` to `on` first, because version 2 with the flag off refuses every call the
+  `WIRE_UNSIGNED_ROUTES` does not list), or `stream-meta` (a streamed upload whose metadata header
+  does not name its size, tenant and scope). A streamed upload is signed with a stream marker, as on
+  version 1 (RFC §3.6). Set `WIRE_SIGN` to `on` first, because version 2 with the flag off refuses every call the
   control plane makes to a deployment.
 - **When.** On the same preflight as the router's, read right after a confirming pass.
 - **Revert.** Set the value to `1`, or delete it, and deploy the control plane.

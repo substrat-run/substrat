@@ -51,7 +51,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
-import { wireEntryEnvelopeOf, wireEntryOf, wireUpCallsOf, wireUploadGiven, type WireEntry, type WireUploadSettings } from './wire-upload.js';
+import { wireEntryEnvelopeOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
 export const WIRE_WALK_LIMIT_DEFAULT = 25;
@@ -306,10 +306,13 @@ export async function runWireWalk(
     const modules = await deps.fetchModules(script.deploymentRef);
     const module = modules.find((m) => m.name === PLATFORM_ENTRY_MODULE);
     if (!module) return 'no-entry';
-    const entry = wireEntryOf({ entry: manifest.entry, modules });
-    // The entry this script carries, which may predate the one an upload gives now: its version is read
-    // from its own text, never assumed (K-66). Its up-calls are read from the modules it runs.
-    return entry.envelope === null ? 'no-entry' : { ...entry, envelope: wireEntryEnvelopeOf(module.content), upCalls: wireUpCallsOf(modules) };
+    const { streamMarker: _assumed, ...entry } = wireEntryOf({ entry: manifest.entry, modules });
+    if (entry.envelope === null) return 'no-entry';
+    // The entry this script carries, which may predate the one an upload gives now: its version, and
+    // whether it verifies the stream marker, are read from its own text, never assumed (K-66, RFC §3.6).
+    // Its up-calls are read from the modules it runs.
+    const streamMarker = wireEntryStreamMarkerOf(module.content);
+    return { ...entry, envelope: wireEntryEnvelopeOf(module.content), ...(streamMarker ? { streamMarker } : {}), upCalls: wireUpCallsOf(modules) };
   };
 
   const walkOne = async (script: InventoryScript): Promise<WireWalkScript> => {
@@ -368,6 +371,7 @@ export async function runWireWalk(
         ? {
             envelope: stored.record.envelope,
             entrySkipped: stored.record.entrySkipped,
+            ...(stored.record.streamMarker ? { streamMarker: stored.record.streamMarker } : {}),
             ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}),
             ...(stored.record.perDeployment ? { perDeployment: stored.record.perDeployment } : {}),
           }
