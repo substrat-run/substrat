@@ -119,7 +119,7 @@ describe('the fleet walk', () => {
         moduleFetches.push(ref);
         const kind = 'application/javascript+module';
         const own = { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind };
-        const entry = bothVersions.has(ref) ? 'const tags = ["substrat-wire/1", "substrat-wire/2"];' : 'export default {}';
+        const entry = bothVersions.has(ref) ? 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";' : 'export default {}';
         return unwrapped.has(ref) ? [own] : [{ name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode(entry), contentType: kind }, own];
       },
       wireSettings: settingsApi,
@@ -276,7 +276,7 @@ describe('the fleet walk', () => {
     for (const s of v.scripts) {
       expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual' });
       // The up-calls the upload read are carried: a walk changes no code.
-      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
+      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
       // Every other binding as the upload sent it, the secret kept.
       expect((scripts.get(s) ?? []).filter((b) => !WIRE.test(b.name)).map((b) => b.name).sort(), s).toEqual(
         expect.arrayContaining(['PLATFORM_HELD', 'SCOPE', 'SUBSTRAT_VERSION_ID']),
@@ -405,13 +405,15 @@ describe('the fleet walk', () => {
     // Its entry's text names no version 2 tag, so it is recorded as verifying version 1 only (K-66):
     // an entry uploaded before version 2 is never counted as knowing it.
     expect((await recordsOf(verticalSlug))[script]?.record).toMatchObject({ envelope: 1, entrySkipped: null, state: 'dual', audience: script });
+    // Nor as verifying the stream marker (RFC §3.6, Q5), whose tag its text does not carry either.
+    expect((await recordsOf(verticalSlug))[script]?.record.streamMarker).toBeUndefined();
     // Its twin, whose entry was built to verify version 2, is recorded as such.
     vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
     const newer = await push(appWith(off()), tenant);
     const newerScript = deploymentRefFor(newer.verticalSlug, newer.id);
     bothVersions.add(newerScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
-    expect((await recordsOf(newer.verticalSlug))[newerScript]?.record).toMatchObject({ envelope: 2, state: 'dual', audience: newerScript });
+    expect((await recordsOf(newer.verticalSlug))[newerScript]?.record).toMatchObject({ envelope: 2, streamMarker: 1, state: 'dual', audience: newerScript });
   });
 
   it('a script with no record that runs without the platform’s entry is skipped by name: no lists, no record saying it verifies', async () => {

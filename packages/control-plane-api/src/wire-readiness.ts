@@ -145,6 +145,8 @@ export const WIRE_READINESS_REASONS = {
   stillTrusted: 'it still trusts the key',
   lacksKeyInUse: 'it does not carry every key its issuer lists now',
   versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, since a fleet walk changes no code and records the same entry',
+  noStreamMarker:
+    'its record does not say its entry verifies the stream marker, so it refuses the signed streamed attachment upload as malformed, which in signed-only fails every streamed connector upload into it: push it again, since a fleet walk changes no code and records the same entry',
 } as const;
 
 const R = WIRE_READINESS_REASONS;
@@ -303,6 +305,9 @@ export async function wireReadinessReport(
     } else if (record.withheld !== null) {
       signedOnly.push(named(`${R.noLists} (${record.withheld})`));
     }
+    // RFC §3.6, Q5: the streamed upload is signed with a stream marker, which only an entry that knows
+    // it verifies. Per script, from its record: the standing blocker the unsigned route used to be.
+    if (record.envelope !== null && record.streamMarker === undefined) signedOnly.push(named(R.noStreamMarker));
     const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry: { envelope: record.envelope, entrySkipped: record.entrySkipped } });
     if (verifies) {
       if (!carriesAlready(record, given.record)) signedOnly.push(named(R.stale));

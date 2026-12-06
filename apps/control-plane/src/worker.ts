@@ -296,6 +296,7 @@ import {
   unreachablePlatformScopeStores,
   type PlatformScopeStores,
   type PreviewAuthDeps,
+  StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
   ControlPlaneError,
@@ -2372,13 +2373,36 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
         operation: a.operation,
         input: a.input,
       }),
-    uploadAttachment: async (a) =>
-      (await clientFor(a.tenantId, a.scopeId)).connectorUploadAttachment({
-        connectionId: a.connectionId,
-        tenantId: a.tenantId,
-        scopeId: a.scopeId,
-        ...a.upload,
-      }),
+    uploadAttachment: async (a) => {
+      try {
+        return await (await clientFor(a.tenantId, a.scopeId)).connectorUploadAttachment({
+          connectionId: a.connectionId,
+          tenantId: a.tenantId,
+          scopeId: a.scopeId,
+          ...a.upload,
+        });
+      } catch (err) {
+        // RFC wire-signing §3.6, Q5: a streamed upload stored under a sha256 other than the bytes sent.
+        // The delivery fails as it always did; staff also see it, since the guard is what stands in for
+        // the body binding the stream's envelope does not carry.
+        if (err instanceof StreamedUploadMismatch) {
+          const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+          await directory.admin
+            .recordOpsFailure({
+              actor: SWEEP_ACTOR,
+              operation: 'connector.attachment-stream',
+              stage: 'integrity',
+              tenantId: a.tenantId,
+              scopeId: a.scopeId,
+              status: err.status,
+              code: 'internal',
+              message: err.message,
+            })
+            .catch((recordErr: unknown) => console.error('stream upload mismatch record failed', { attachmentId: err.attachmentId, err: recordErr }));
+        }
+        throw err;
+      }
+    },
     // #711: the outbound leg. The vertical rendered the contract; this deployment holds
     // the provider credential but neither the metadata row nor the object, so the bytes
     // come back over the same seam the sealed copy goes out on.

@@ -67,7 +67,8 @@ omit the tenant ID; handle `undefined` if the hook must support them.
   [`HostAdmin.recordDelegatedRead`](/reference/kernel)). `migrations` is delegated the
   same way but is schema metadata, and leaves no access row.
 - **Connector write-back routes** — `connector-invoke`, `connector-attachment`,
-  `connector-attachment-stream`, `connector-attachment/:attachmentId`, `connector-grant` —
+  `connector-attachment-stream`, `connector-attachment-discard`, `connector-attachment/:attachmentId`,
+  `connector-grant` —
   the far end of the shared control plane running this vertical's connectors (#574, #711):
   the connection directory and its sealed secrets live platform-side, so what comes *back*
   over these verbs carries no credential — an operation invoked as the connection, provider
@@ -89,7 +90,11 @@ omit the tenant ID; handle `undefined` if the hook must support them.
   body without one, by cutting the read off at that size plus a 16 KiB multipart envelope (#2538);
   the multipart route's answer tells the caller to use a streamed upload. A
   streamed upload asks the connection's write gate before the first byte is read, so a
-  connection that may not write stores no object (#2516). The multipart route cannot: it buffers
+  connection that may not write stores no object (#2516). Its envelope binds the declared size and
+  the metadata header, never the bytes, so the platform hashes the body as it sends it and, when
+  the record the route answers names another sha256, removes the attachment through
+  `connector-attachment-discard` (a host without `connectorAttachmentRemoveLocal` answers `501`,
+  and the upload fails saying the attachment is still stored). The multipart route cannot: it buffers
   the body first, because the gate needs the parsed `meta`, so its bound is the only thing held
   before the bytes are read.
   Each is authorized in the scope's own DO like any other caller, and the grant has no

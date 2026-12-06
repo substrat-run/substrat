@@ -2893,6 +2893,14 @@ export const wireAuthRecord = z
      * that, so the report reads it from the counts.
      */
     envelope: z.union([z.literal(1), z.literal(2)]).nullable(),
+    /**
+     * `1` when the uploaded entry verifies a streamed call's stream marker (RFC wire-signing §3.6, Q5:
+     * `WIRE_STREAM_MARKER_TAG`, `substrat-wire-stream/1`), which an upload of the current entry does and
+     * the fleet walk reads from the entry's own text. Absent on an entry built before it, which refuses
+     * the signed streamed upload as malformed, and on a record written before it was read: the readiness
+     * report names each such script as blocking `signed-only`. Only beside an envelope version.
+     */
+    streamMarker: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -2955,6 +2963,9 @@ export const wireAuthRecord = z
     const none = r.audience === null && r.routerKids.length === 0 && r.platformKids.length === 0 && r.state === 'legacy-only';
     if (r.withheld === null ? !given : !none) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: 'lists given (an audience, both lists, a state) or withheld with a reason: exactly one' });
+    }
+    if (r.streamMarker !== undefined && r.envelope === null) {
+      ctx.addIssue({ code: 'custom', path: ['streamMarker'], message: 'the stream marker is verified only by an entry that verifies an envelope' });
     }
     if (r.envelopeMin !== undefined && r.withheld !== null) {
       ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });

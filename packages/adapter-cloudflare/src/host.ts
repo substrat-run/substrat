@@ -15203,6 +15203,25 @@ export class CloudflareScopeHost implements ScopeHost {
     return (await this.connectorReadSurface(connectionId, tenantId, scopeId, eventId)).openStream(attachmentId);
   }
 
+  /**
+   * Take an attachment a connection landed back out, as that CONNECTION: the platform's answer to a
+   * streamed upload whose stored bytes do not hash to the bytes it sent (RFC wire-signing §3.6, Q5).
+   * The removal's own gate (the target's write key, or its `removePermission`), checked in the scope's
+   * DO against the connection's delivered tuple, behind the lifecycle gate the upload took. The
+   * removed record, or null for an id this scope does not know.
+   */
+  async connectorAttachmentRemoveLocal(
+    connectionId: ConnectionId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    attachmentId: string,
+  ): Promise<AttachmentRecord | null> {
+    await this.assertLive(tenantId, scopeId, 'connectorAttachmentRemoveLocal');
+    await this.migrateAndRecord(scopeId);
+    const store = await this.resolveAttachmentStore(tenantId);
+    return this.buildAttachmentSurface({ connectionId }, tenantId, scopeId, store).remove(attachmentId);
+  }
+
   /** The attachment surface the platform's reads as a connection go through, behind their gates. */
   private async connectorReadSurface(
     connectionId: ConnectionId,
