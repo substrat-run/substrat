@@ -1204,12 +1204,18 @@ function taxonomyCodeOf(code: unknown): ErrorCode | null {
 }
 
 /**
- * Did the target's door refuse the call itself? A final 4xx (`isTerminalDispatchFailure`), less a
- * 401: that one answers the platform's own credential at the door, which a later pass may present
- * correctly, and the caller's call had no part in it.
+ * Did the target's door refuse the call itself? A final 4xx (`isTerminalDispatchFailure`), less
+ * the answers about the platform's own credential at the door, which a later pass may present
+ * correctly and the caller's call had no part in: a 401, and a 403 that names no taxonomy code.
+ * The `/internal/*` gate answers a missing or stale platform credential with exactly that bare 403
+ * (`mountPlatformSurface` in vertical-host), while the refusals the door decides about the call
+ * (peer admission, a signed caller refused) carry `forbidden` or `permission_denied`.
  */
 function isDoorRefusal(e: unknown): boolean {
-  return isTerminalDispatchFailure(e) && providerErrorStatus(e) !== 401;
+  if (!isTerminalDispatchFailure(e)) return false;
+  const status = providerErrorStatus(e);
+  if (status === 401) return false;
+  return status !== 403 || taxonomyCodeOf((e as { problemCode?: unknown }).problemCode) !== null;
 }
 
 /** The door's refusal, attributed as `attributeFailure` does, with the code its problem document declared. */
@@ -1237,7 +1243,8 @@ function doorRefusalAttribution(e: unknown): PlatformRequestFailure {
  * 2. **The target resolves** to one primary, active instance in the CALLER's tenant, by the
  *    kernel's one rule. Never another tenant's, never a preview, never a guess.
  * 3. **The target's deployment answers.** Its door then decides what the peer may do. A door
- *    that refuses the call (a final 4xx other than 401) settles it `failed` at once.
+ *    that refuses the call settles it `failed` at once (`isDoorRefusal`); an answer about the
+ *    platform's own credential at the door stays transient.
  *
  * Every refusal journals a taxonomy code beside its sentence (`peerRefused`), so the caller reads
  * its call as one of three answers (`peerInvokeAnswerOf`, one-model §5.11): accepted while it is
@@ -1390,8 +1397,8 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
       const call = `the call to '${payload.vertical}' (operation '${payload.operation}')`;
       // The door refused the call itself (one-model §5.11's `refused`): the same call is refused the
       // same way on every pass, so it settles now, as the environment leg's refusal does, rather
-      // than reading as accepted for a hundred passes. A 401 is the platform's own credential at the
-      // door, not the caller's call, so it stays transient with everything else.
+      // than reading as accepted for a hundred passes. A 401, or a 403 naming no code, answers the
+      // platform's own credential at the door, not the caller's call, so it stays transient.
       if (isDoorRefusal(e)) {
         return { status: 'failed', error: e instanceof Error ? e.message : String(e), failure: doorRefusalAttribution(e), withheld: `${call} was refused at its deployment` };
       }

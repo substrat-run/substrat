@@ -251,7 +251,7 @@ describe('peerInvokeHandler (#1706)', () => {
   });
 
   // one-model §5.11: a door's refusal is the call's answer, not a fault to wait out for a hundred passes.
-  it("a refusal at the target's door settles at once with its code; its own credential's 401 and a 5xx stay pending", async () => {
+  it("a refusal at the target's door settles at once with its code; the platform credential's 401 or codeless 403, and a 5xx, stay pending", async () => {
     const secret = 'the target said something private';
     const answering = (status: number, code?: string) =>
       ({
@@ -266,7 +266,8 @@ describe('peerInvokeHandler (#1706)', () => {
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
       withheld: "the call to 'acme/crm' (operation 'customer/list') was refused at its deployment",
     });
-    for (const status of [401, 503]) {
+    // A codeless 403 is the `/internal/*` gate refusing the platform's credential (vertical-host), not the call.
+    for (const status of [401, 403, 503]) {
       expect(await handler({ client: answering(status) })(ctx, request())).toMatchObject({ status: 'pending' });
     }
   });
