@@ -539,27 +539,109 @@ export async function runStudioDataPreview(
 	project: StudioProject,
 	tenantId: string,
 	versionLabel: string,
+	opts: { async?: boolean } = {},
 ): Promise<Response> {
 	if (!project.revision) return refuse(409, 'save source before running a preview');
 	// Asked before the build, which takes minutes: a person the plane would refuse learns it now,
 	// and leaves no released version behind. The create below still judges them.
 	const fork = await forkAvailability(asPerson, project);
 	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
-	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel);
+	const run = await versionToRun(cp, { ...project, revision: project.revision }, tenantId, versionLabel, opts);
 	if (run instanceof Response) return run;
-	const created = await asPerson(`/verticals/${encodeURIComponent(project.slug)}/previews`, {
+	// Accepted (STUDIO_ASYNC_BUILD): nothing is copied yet; `followStudioDataPreview` does it as
+	// the person once a pinned read finds the build published.
+	if ('accepted' in run) return json(202, { state: 'building', ...run.accepted } satisfies StudioPreviewBuilding);
+	return await createDataPreview(asPerson, project.slug, run.versionId, run.built);
+}
+
+/**
+ * Fork the installed app's data into the studio's production-data slot at `versionId`, as the
+ * person. With `copy` (the follow only), the create takes a copy too large for one request in the
+ * background (#2450): the plane answers 202 with how far it got, and the same call repeated, with
+ * `poll` once a 202 named this version, continues that copy and never starts another. Without it
+ * the create is answered as before, once the copy is done.
+ */
+async function createDataPreview(
+	asPerson: ControlPlaneCall,
+	slug: string,
+	versionId: string,
+	built: boolean,
+	copy?: { poll: boolean },
+): Promise<Response> {
+	const created = await asPerson(`/verticals/${encodeURIComponent(slug)}/previews`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId: run.versionId }),
+		body: JSON.stringify({ tag: STUDIO_DATA_PREVIEW_TAG, versionId, ...(copy ? { async: true, ...(copy.poll ? { poll: true } : {}) } : {}) }),
 	});
 	if (!created.ok) return created;
+	if (copy && created.status === 202) {
+		const copying = copyingPreview.parse(await created.json());
+		return json(202, copying);
+	}
 	const ready = createdPreview.parse(await created.json());
 	return json(200, {
 		state: 'ready',
 		url: ready.url,
 		versionId: ready.versionId,
 		reused: ready.reused,
-		built: run.built,
+		built,
 		...(ready.auth ? { authNote: ready.auth.note } : {}),
 	} satisfies StudioPreview);
+}
+
+/** The plane's 202 while a job copies a preview's data (#2450): how far it got, and when to call again. */
+const copyingPreview = z.object({
+	copying: z.literal(true),
+	versionId: z.string().min(1),
+	progress: z.object({ pages: z.number(), rows: z.number(), attempt: z.number() }),
+	retryAfter: z.number(),
+});
+
+/**
+ * Where a production-data Run's accepted build has got to, and once it is published, the slot its
+ * version was forked into. The version is the one the team-pinned read found published, of the
+ * project's own vertical (`publishedVersion`), never one the page names. Whether the person may copy
+ * the installed app's data is asked again before the copy, since the build took minutes and they
+ * may have stopped being its owner meanwhile; and the copy is made as them, so the plane judges them
+ * once more. A person refused is answered 403 and nothing is copied.
+ *
+ * A `POST` (`/api/preview/data/follow/:buildId`), answered only while the switch is on. The copy
+ * may outlast one request: the plane's 202 is answered as `copying`, naming the version it copies,
+ * and the page's next follow echoes it; only when it is this build's version does the create say
+ * `poll`, continuing that copy and never starting another. Another version's copy is waited out. Every call names the one
+ * `studio-data` tag, which the plane's create converges on, so a repeat or two at once make no
+ * second slot.
+ */
+export async function followStudioDataPreview(
+	cp: ControlPlaneCall,
+	asPerson: ControlPlaneCall,
+	project: StudioProject,
+	team: { id: string; slug: string },
+	slug: string | null,
+	buildId: string,
+	opts: { async?: boolean; copying?: string | null } = {},
+): Promise<Response> {
+	if (!opts.async) return refuse(404, FOLLOW_OFF);
+	const published = await publishedVersion(cp, project, team, slug, buildId);
+	if (published instanceof Response) return published;
+	const fork = await forkAvailability(asPerson, project);
+	if (!fork.ok) return refuse(403, `production data: ${fork.reason}`);
+	// A poll only continues the copy of THIS build's version, the one the pinned read found: what the
+	// page says the last 202 named decides nothing else. A 202 that named another version (another
+	// push's copy, being finished in the same slot) leaves this call free to start this one's own,
+	// as the CLI's create does (#2450).
+	const poll = opts.copying === published.versionId;
+	const created = await createDataPreview(asPerson, project.slug, published.versionId, true, { poll });
+	if (!created.ok) return created;
+	if (created.status === 202) {
+		const { versionId, progress, retryAfter } = copyingPreview.parse(await created.json());
+		return json(200, { state: 'copying', buildId, versionId, progress, retryAfter });
+	}
+	const slot = (await created.json()) as StudioPreview & { versionId?: string };
+	// The create named this build's version, so the slot it answers serves it; one serving any other
+	// is never shown as this build's.
+	if (slot.versionId !== published.versionId) {
+		return refuse(409, `the production-data slot answered version ${slot.versionId ?? 'none'}, not build ${buildId}'s ${published.versionId}, so it is not shown`);
+	}
+	return json(200, { state: 'published', buildId, release: slot });
 }

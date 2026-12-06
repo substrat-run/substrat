@@ -4,11 +4,14 @@ import { ulid } from '@substrat-run/kernel';
 import type { PeerCaller } from '@substrat-run/contracts';
 import {
   createPeerCallResolver,
+  peerOnReadEvidence,
   peerReadEvidence,
+  renderPeerOnReadEvidence,
   renderPeerReadEvidence,
   type PeerCallDecision,
   type PeerCallTargetRowLike,
   type PeerReadModelComparison,
+  type PeerReadModelOnRead,
 } from '../src/route-resolver.js';
 import { peerCallKvKey, readModelPeerCallReader, RouteMemoryCache, type PeerCallKey } from '../src/route-read-model.js';
 import { RouteReadModelPublisher, type RouteKvWriter } from '../src/route-read-model-publisher.js';
@@ -21,7 +24,7 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 interface Directory {
-  peerCallTarget(t: string, s: string, cv: string, v: string, opts?: { publish?: boolean }): PeerCallTargetRowLike;
+  peerCallTarget(t: string, s: string, cv: string, v: string, opts?: { publish?: boolean; explain?: boolean }): PeerCallTargetRowLike;
   settleRouteReadModel(): Promise<void>;
 }
 
@@ -362,6 +365,72 @@ describe('K-72 peer parity: PEER_READ_MODEL=compare against the directory', () =
         ['revocation', 0, true],
         ['revocation', 0, true],
       ]);
+    });
+  });
+});
+
+/**
+ * #3707: `PEER_READ_MODEL=on` through the router's own resolver against the real directory and KV.
+ * Each read names where its answer came from and, when the directory answered, why; the judge the
+ * owner runs over an `on` window reads the whole run. To read its report, as above with `-t 'on'`.
+ */
+describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () => {
+  it('a first ask, KV, memory, a pinned call and a refusal, each named, and the window established', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const pinned = seed(sql, { jurisdiction: 'eu' });
+      // Asked as `off` asks, and as `compare` asks (to publish), the answer is the row it always was;
+      // only `on`'s ask (`explain`) is told a pinned call is pinned.
+      const ask = (x: World, opts?: { publish?: boolean; explain?: boolean }) => dir.peerCallTarget(x.tenant, x.caller, x.from, x.to, opts);
+      expect(ask(pinned)).toEqual(ask(pinned, { publish: true }));
+      expect(ask(pinned, { publish: true })).not.toHaveProperty('pinned');
+      expect(ask(pinned, { publish: true, explain: true })).toEqual({ ...ask(pinned), pinned: true });
+      expect(ask(w, { publish: true, explain: true })).not.toHaveProperty('pinned');
+      await dir.settleRouteReadModel();
+      // A fresh key: the asks above published `w`'s answer, so a second world is the first ask.
+      const v = seed(sql);
+      const directory = {
+        idFromName: () => 'id',
+        get: () => ({ peerCallTarget: async (...a: Parameters<Directory['peerCallTarget']>) => dir.peerCallTarget(...a) }),
+      } as unknown as DurableObjectNamespace;
+      const reads: PeerReadModelOnRead[] = [];
+      const start = Date.parse(AT);
+      let t = start;
+      const resolve = (cache: RouteMemoryCache) =>
+        createPeerCallResolver(directory, { kv: env.TEST_ROUTES, cache, mode: 'on', observe: (r) => reads.push(r), now: () => t });
+      const warm = new RouteMemoryCache();
+
+      const steps: Array<{ at: number; world: World; cache: RouteMemoryCache; expect: [string, string, string | undefined] }> = [
+        { at: 0, world: v, cache: new RouteMemoryCache(), expect: ['directory', 'dispatch', 'unpublished'] },
+        { at: 1, world: v, cache: warm, expect: ['kv', 'dispatch', undefined] }, // published by the first ask
+        { at: 2, world: v, cache: warm, expect: ['memory', 'dispatch', undefined] },
+        { at: 3, world: pinned, cache: new RouteMemoryCache(), expect: ['directory', 'dispatch', 'pinned'] },
+      ];
+      for (const step of steps) {
+        t = start + step.at * 1000;
+        const before = reads.length;
+        await resolve(step.cache)(step.world.peer, step.world.to);
+        expect(reads.length, `${step.at} s`).toBe(before + 1);
+        const r = reads[before]!;
+        expect([r.source, r.outcome, r.reason], `${step.at} s`).toEqual(step.expect);
+        expect([r.mode, r.key, r.at]).toEqual(['on', step.world.key, new Date(t).toISOString()]);
+        await dir.settleRouteReadModel();
+      }
+      // Revoked: the caller suspended. Its entry goes, and a cold isolate meets the directory's refusal.
+      sql.exec(`UPDATE scopes SET status = 'suspended' WHERE scope_id = ?`, v.caller);
+      await dir.settleRouteReadModel();
+      t = start + 10_000;
+      expect(await resolve(new RouteMemoryCache())(v.peer, v.to)).toMatchObject({ outcome: 'refused' });
+      expect(reads.at(-1)).toMatchObject({ source: 'directory', outcome: 'refused', reason: 'refusal' });
+
+      const evidence = peerOnReadEvidence({ onReads: reads });
+      const report = renderPeerOnReadEvidence(evidence);
+      console.log(report);
+      expect(evidence.established, report).toBe(true);
+      expect(evidence.bySource).toEqual({ memory: 1, kv: 1, directory: 3 });
+      expect(evidence.fallbacks.map((f) => [f.reason, f.count])).toEqual([['unpublished', 1], ['pinned', 1], ['refusal', 1]]);
     });
   });
 });

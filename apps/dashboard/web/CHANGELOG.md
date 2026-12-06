@@ -1,5 +1,26 @@
 # @substrat-run/dashboard-web
 
+## 0.23.5
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.23.4
+
+### Patch Changes
+
+- Updated dependencies [311de1a]
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/model-view@0.9.0
+  - @substrat-run/contracts@0.235.0
+
 ## 0.23.3
 
 ### Patch Changes

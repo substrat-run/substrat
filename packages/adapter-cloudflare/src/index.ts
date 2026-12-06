@@ -76,9 +76,15 @@ export {
   type BrokerScopeRead,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
-// #3466: the signed identity a supervisor checks before it takes a relayed message, off by default.
+// #3466: the signed identity a supervisor checks before it takes a relayed message or a peer call,
+// each off by default.
 export {
+  admitSignedPeer,
   admitSignedRelay,
+  SIGNED_PEER_PATH,
+  type PeerCallAsked,
+  type SignedPeerCall,
+  type SupervisorPeerVerdict,
   supervisorRouterKeys,
   SupervisorIdentityFault,
   type SupervisorRelayRefusal,

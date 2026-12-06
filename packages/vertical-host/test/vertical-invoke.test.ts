@@ -9,7 +9,9 @@
  *   secret (the call still acts as the peer) and useless without it (still 403);
  * - the body names the caller and nothing that could act as a person — a `principal` beside it
  *   is refused (strict), so no future field can turn a peer call into an impersonation;
- * - the call acts as `{ vertical, scope }` on the spine, and an undeclared peer is refused.
+ * - the call acts as `{ vertical, scope }` on the spine, and an undeclared peer is refused;
+ * - with `SUBSTRAT_SUPERVISOR_SIGNED_PEER` on, the door hands the router's wire headers and the exact
+ *   body on for a supervised scope's supervisor to verify (#3466), and with it off, nothing.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,8 +29,10 @@ import {
   REQUEST_ID_HEADER,
   SCOPE_GATE_REASONS,
   substratError,
+  SUPERVISOR_SIGNED_PEER_VAR,
   type PrincipalId,
 } from '@substrat-run/contracts';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PEER_CALLER, peerMod } from '@substrat-run/contract-tests';
@@ -131,6 +135,27 @@ describe('/internal/vertical-invoke — the peer door over HTTP (#1706)', () => 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ result: { id: 'with-secret' } });
     expect(await actorOf('with-secret')).toEqual({ vertical: PEER_CALLER, scope: callerScope });
+  });
+
+  it('with the signed-peer switch on, hands the wire headers and the exact body on for a supervisor, and off, nothing (#3466)', async () => {
+    const wire = { [WIRE_ENVELOPE_HEADER]: 'the-envelope', [WIRE_SIGNATURE_HEADER]: 'the-signature' };
+    const sent = (id: string, env: Record<string, string>) => {
+      const body = JSON.stringify(note(id));
+      return {
+        body,
+        res: app.request(
+          '/internal/vertical-invoke',
+          { method: 'POST', headers: { 'content-type': 'application/json', ...platform, ...wire }, body },
+          env,
+        ),
+      };
+    };
+    const on = sent('signed-on', { ...ENV, [SUPERVISOR_SIGNED_PEER_VAR]: 'on' });
+    expect((await on.res).status).toBe(200);
+    expect(calls.at(-1)?.[6]).toEqual({ envelope: 'the-envelope', signature: 'the-signature', body: on.body });
+    const off = sent('signed-off', ENV);
+    expect((await off.res).status).toBe(200);
+    expect(calls.at(-1)?.[6]).toBeUndefined();
   });
 
   it('a bearer beside the secret changes nothing: the call still acts as the peer, never as the token’s user', async () => {

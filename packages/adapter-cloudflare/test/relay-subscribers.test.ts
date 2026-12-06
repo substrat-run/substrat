@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -47,8 +47,15 @@ beforeAll(async () => {
   await warmControlPlane(env.CONTROL_PLANE);
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   for (const id of [tenant, otherTenant]) await host.admin.createTenant(staff, { id, slug: `sub-${id.toLowerCase()}`, name: 'Subscribers' });
-  await host.provisionScope(staff, { tenantId: tenant, scopeId: caller, vertical: PRODUCER });
-  await host.admin.activateScope(staff, tenant, caller);
+  // The read is the directory's alone: its scope, tenant and version rows. So each scope is written
+  // there, through the directory's own provision, and its object is never created: provisioning six
+  // was nearly all of this hook's time (#3954 timed out on it).
+  const plant = async (scope: string, vertical: string) => {
+    const record = resolveScopeRecord({ tenantId: tenant, scopeId: scopeId.parse(scope), vertical });
+    await dir().provisionScope(tenant, scope, record, new Date().toISOString());
+    await host.admin.activateScope(staff, tenant, scopeId.parse(scope));
+  };
+  await plant(caller, PRODUCER);
   for (const [slug, extra] of APPS) {
     const version = ulid();
     await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: tenant });
@@ -63,8 +70,7 @@ beforeAll(async () => {
       manifestJson: manifest(extra),
     });
     const install = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: tenant, scopeId: install, vertical: slug });
-    await host.admin.activateScope(staff, tenant, install);
+    await plant(install, slug);
     await host.admin.bindScopeVersion(staff, tenant, install, version);
   }
 });

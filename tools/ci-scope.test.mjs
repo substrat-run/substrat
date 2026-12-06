@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { assertPartition, assignShards, buildNames, CHANGED_NAMES, enclosingNames, classify, splitNames, decide, lockfileScope, parseLockfile, parseUnit, PARTS, PINNED, READS, readersOf, unitsOf } from './ci-scope.mjs';
+import { assertPartition, assignShards, buildNames, CHANGED_NAMES, enclosingNames, classify, splitNames, decide, lockfileScope, mayReusePasses, parseLockfile, parseUnit, PARTS, PINNED, READS, readersOf, readPassed, unitKeys, unitsOf } from './ci-scope.mjs';
 
 // A lockfile in pnpm v9's shape: two workspace packages sharing one third-party
 // dependency, plus the root importer.
@@ -489,4 +489,52 @@ test('decide: the changesets release PR runs everything, however small its diff'
   };
   assert.ok('everything' in decide({ ...args, head: 'changeset-release/main' }));
   assert.deepEqual(decide({ ...args, head: 'feature/x' }).selected, [{ name: 'kernel', dir: 'packages/kernel' }]);
+});
+
+test('unitKeys: a key moves with its own inputs and with nothing else', () => {
+  const members = [
+    { name: 'app', dir: 'demos/todo', deps: ['engine'] },
+    { name: 'engine', dir: 'engines/workorder', deps: ['@substrat-run/kernel'] },
+    { name: '@substrat-run/kernel', dir: 'packages/kernel', deps: [] },
+    { name: 'other', dir: 'packages/other', deps: [] },
+    { name: '@substrat-run/contracts', dir: 'packages/contracts', deps: [] },
+  ];
+  const trees = new Map(members.map((m) => [m.dir, `t-${m.dir}`]));
+  const files = new Map([
+    ['tools/vitest/sql-limits.cjs', 'b1'],
+    ['docs/guide.md', 'b2'],
+    ['engines/workorder/src/index.ts', 'b3'],
+  ]);
+  const inputs = { members, trees, files, runtime: 'linux-x64-node22' };
+  const units = ['app', 'other', '@substrat-run/contracts'];
+  const key = (change) => unitKeys(units, change(structuredClone(inputs)));
+  const before = key((i) => i);
+  const moved = (after) => units.filter((u) => after.get(u) !== before.get(u));
+
+  // A transitive dependency's tree moves the dependent and leaves the rest alone.
+  assert.deepEqual(moved(key((i) => (i.trees.set('packages/kernel', 'changed'), i))), ['app']);
+  // A file another package reads off disk (READS) moves its reader too.
+  assert.deepEqual(moved(key((i) => (i.files.set('engines/workorder/src/index.ts', 'changed'), i))), ['@substrat-run/contracts']);
+  // Outside every package: tools/ moves every key, an inert path none.
+  assert.deepEqual(moved(key((i) => (i.files.set('tools/vitest/sql-limits.cjs', 'changed'), i))), units);
+  assert.deepEqual(moved(key((i) => (i.files.set('docs/guide.md', 'changed'), i))), []);
+  // So does the runtime that runs them.
+  assert.deepEqual(moved(key((i) => ({ ...i, runtime: 'linux-x64-node24' }))), units);
+});
+
+test('mayReusePasses: a push and a PR may skip what passed, the release PR and a scheduled run may not', () => {
+  assert.equal(mayReusePasses('push', undefined), true);
+  assert.equal(mayReusePasses('pull_request', 'feature/x'), true);
+  assert.equal(mayReusePasses('pull_request', 'changeset-release/main'), false);
+  assert.equal(mayReusePasses('schedule', undefined), false);
+});
+
+test('readPassed: a pass older than PASS_DAYS, or without a date, is not reused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-scope-passed-'));
+  const [fresh, edge, old, undated] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(64));
+  const file = join(dir, 'passed.txt');
+  writeFileSync(file, `${fresh} 2026-12-05\n${edge} 2026-11-21\n${old} 2026-11-20\n${undated}\n`);
+  assert.deepEqual([...readPassed(file, new Date('2026-12-05T12:00:00Z'))].sort(), [fresh, edge]);
+  assert.equal(readPassed(join(dir, 'missing.txt')).size, 0);
+  rmSync(dir, { recursive: true, force: true });
 });

@@ -1,5 +1,23 @@
 # create-substrat
 
+## 0.20.21
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.243.0`
+  - `@substrat-run/contracts`: `^0.236.0`
+  - `@substrat-run/dev-issuer`: `^0.11.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.104`
+  - `@substrat-run/model-emit`: `^0.18.5`
+  - `@substrat-run/cli`: `^0.79.0`
+
+## 0.20.20
+
+### Patch Changes
+
+- 2f55e01: Share the persisted platform identity-pool key across relying parties and describe the current OIDC configuration in the starter playbook.
+
 ## 0.20.19
 
 ### Patch Changes

@@ -507,20 +507,21 @@ export type DirectoryPeerCallRead = (key: PeerCallKey) => Promise<PeerCallTarget
  */
 export function readModelPeerCallRead(
   opts: ReadModelRouteReaderOptions & { directory: DirectoryPeerCallRead },
-): (key: PeerCallKey) => Promise<{ row: PeerCallTargetRowLike; source: RouteReadSource }> {
+): (key: PeerCallKey) => Promise<{ row: PeerCallTargetRowLike; source: RouteReadSource; kvError?: true }> {
   const now = opts.now ?? Date.now;
-  const fromModel = readModelPeerCallReader(opts);
+  const fromModel = readModelPeerCallLookup(opts);
   return async (key) => {
     const answerKey = `answer:${peerCallKvKey(key)}`;
     const remembered = opts.cache.get(answerKey, now());
     if (remembered) return { row: remembered.value as PeerCallTargetRowLike, source: 'memory' };
-    let modelled: PeerCallTargetRowLike | 'miss';
+    let modelled: { row: PeerCallTargetRowLike | 'miss'; fromKv: boolean } | undefined;
     try {
       modelled = await fromModel(key);
     } catch {
-      modelled = 'miss'; // KV unavailable is a slower call, never a refused one.
+      // KV unavailable is a slower call, never a refused one. Said, so `on`'s line names it (#3707).
     }
-    if (modelled !== 'miss') return { row: modelled, source: 'kv' };
+    // An entry this isolate already read from KV is answered from memory, as `readModelRouteRead` says.
+    if (modelled && modelled.row !== 'miss') return { row: modelled.row, source: modelled.fromKv ? 'kv' : 'memory' };
     const row = await opts.directory(key);
     const at = now();
     opts.cache.set(
@@ -528,6 +529,6 @@ export function readModelPeerCallRead(
       row,
       at + (peerRowDispatches(row) ? (opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS) : (opts.negativeTtlMs ?? ROUTE_NEGATIVE_TTL_MS)),
     );
-    return { row, source: 'directory' };
+    return modelled ? { row, source: 'directory' } : { row, source: 'directory', kvError: true };
   };
 }
