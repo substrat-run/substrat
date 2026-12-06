@@ -281,7 +281,7 @@ export function sweeperOffence(schedules: readonly ScheduleRef[], wiring: Sweepe
       `durable_objects.bindings and package.json's substrat.runtimeNeeds.stores, and neither ` +
       `names ${conflict.own.join(' or ')}. The class exists in the bundle but ` +
       `Cloudflare never instantiates it, so its alarm never runs. Bind it, or delete it: the ` +
-      `platform supplies a sweeper to a vertical that exports none.`
+      `platform supplies a sweeper to an app that exports none.`
     );
   }
   if (conflict) {

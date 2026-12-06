@@ -1,6 +1,6 @@
 # @substrat-run/model-view
 
-Render an emitted [model](/concepts/model) — the `model.json` your vertical checks in — as
+Render an emitted [model](/concepts/model) — the `model.json` your app checks in — as
 **one self-contained HTML page**: the ER diagram, a card per entity with its keys and its
 erasable and outside-text fields marked, and the declared [lifecycles](/concepts/lifecycle). Inline CSS,
 inline SVG, no script, no CDN, nothing fetched from anywhere.

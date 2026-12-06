@@ -36,7 +36,7 @@ it('draws stored data as one team series whatever vertical is picked', () => {
 
 it('labels a series by the name of its vertical, else its bare slug, keyed by registry id either way', () => {
   const chart = usageChart([day('2026-10-01', 9, [['acme-x1/crm', 5], ['acme-x1/gone', 3], [null, 1]])], 'requests', ALL_VERTICALS, new Map([['acme-x1/crm', 'Acme CRM']]));
-  expect(chart.series).toEqual([{ key: 'acme-x1/crm', label: 'Acme CRM' }, { key: 'acme-x1/gone', label: 'gone' }, { key: 'unresolved', label: 'Unresolved vertical' }]);
+  expect(chart.series).toEqual([{ key: 'acme-x1/crm', label: 'Acme CRM' }, { key: 'acme-x1/gone', label: 'gone' }, { key: 'unresolved', label: 'Unresolved app' }]);
   expect(verticalLabel(none, 'bare')).toBe('bare');
 });
 

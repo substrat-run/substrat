@@ -1,6 +1,6 @@
 # @substrat-run/cli
 
-The `substrat` CLI — authenticated deploy tooling. You **push** a vertical to the platform,
+The `substrat` CLI — authenticated deploy tooling. You **push** an app to the platform,
 then manage its versions and channels. It is the client half of the
 [self-serve deploy](/guide/deploying) flow: it submits source and the platform builds an immutable release;
 the [control plane](/platform/control-plane) holds the Cloudflare credential and does the
@@ -8,7 +8,7 @@ upload, so **you never hold a platform token** (decision D-34).
 
 Published to npm as [`@substrat-run/cli`](https://www.npmjs.com/package/@substrat-run/cli),
 Apache-2.0. For the narrative walkthrough — including *why* push is not deploy — see
-[Deploying a vertical](/guide/deploying).
+[Deploying an app](/guide/deploying).
 
 ## Install
 
@@ -19,7 +19,7 @@ substrat --help
 
 The package has no runtime dependencies and ships web-standard + `node:*` only. It needs Node
 ≥ 20, and Node ≥ 22 for `push`, since wrangler 4 does. It runs on macOS, Linux and Windows.
-For `push`, the vertical must have **wrangler installed as a devDependency** (`pnpm add -D wrangler`; a project from
+For `push`, the app must have **wrangler installed as a devDependency** (`pnpm add -D wrangler`; a project from
 `npm create substrat` has it). The push builds with that pinned wrangler
 (`wrangler deploy --dry-run`), run directly by Node rather than through `npx`. It never
 downloads a wrangler for you, so a project without one is refused with that instruction.
@@ -48,17 +48,17 @@ whatever the setting says.
 | `substrat dev [dir]` | Run the project's dev script with local request traces, your declared outbound hosts and recorded calls for a local connector run, and — for a project that uses models — real Workers AI through your login's workspace, with no Cloudflare token. |
 | `substrat serve [dir]` | Run the project's generated worker entry locally in workerd, as the platform runs it: one scope provisioned with its sample world, sign-in at your dev issuer, mail written to `.data/outbox`. |
 | `substrat recording scrub <in> <out>` | Write a copy of a recorded local connector run that is fit to commit: credentials, e-mail addresses and files removed. |
-| `substrat push [dir]` | Build the vertical and push a version — **admitted** for a private vertical, **pending** for a listed one. No flags needed from inside the project. |
+| `substrat push [dir]` | Build the app and push a version — **admitted** for a private app, **pending** for a listed one. No flags needed from inside the project. |
 | `substrat promote <slug> --version <id>` | Point **`prod`** (the only channel) at a version. `--channel` defaults to `prod`. |
-| `substrat versions <slug>` | List a vertical's versions + whether `prod` points at each. |
+| `substrat versions <slug>` | List an app's versions + whether `prod` points at each. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
-| `substrat scope bind <scopeId> --version <id>` | Pin **one** scope to a version of the same vertical — the per-scope rollout primitive (canary, test env). |
-| `substrat scope rebind <scopeId> --to <vertical>` | Move **one** scope onto another vertical's serving version, data carried. |
+| `substrat scope bind <scopeId> --version <id>` | Pin **one** scope to a version of the same app — the per-scope rollout primitive (canary, test env). |
+| `substrat scope rebind <scopeId> --to <vertical>` | Move **one** scope onto another app's serving version, data carried. |
 | `substrat scope domain <scopeId> --domain <d>` | Bind a custom domain to **any** owned scope (a prod app, a preview, a test env). |
 | `substrat publish <slug>` | Request a listing on the public marketplace (a staff operator reviews). |
 | `substrat store-driver publish --driver <d> …` | Staff: upload a scope-store driver release, wait for its separate approval, and roll it out — [one command](#store-driver-publish), safe to run again. |
-| `substrat unpublish <slug>` | Remove a vertical from the public marketplace (staff). |
+| `substrat unpublish <slug>` | Remove an app from the public marketplace (staff). |
 | `substrat scope pull <scopeId>` | Pull a scope's data to a local SQLite file — pseudonymized by default (recognised PII columns get plausible fake values, stable across the whole pull; free text stays `[masked]`), `--full` is break-glass. |
 
 Options on any command: `--cp <url>` (control-plane API base), `--token <tok>` (a service
@@ -103,7 +103,7 @@ regenerating the file:
 | `SUBSTRAT_PER_BUILD_PREVIEW` | Set to `1` and each PR push also mints a frozen [per-build URL](/guide/environments-and-previews#sticky-per-pr-and-per-build-urls) alongside the sticky one. |
 
 The command is **offline** — it never authenticates and never calls the control plane — so it
-works in a fresh repo before the vertical exists. The slug comes from `package.json`, the
+works in a fresh repo before the app exists. The slug comes from `package.json`, the
 branch from `.git/HEAD`; `--slug` / `--branch` override, `--out` relocates the file, and an
 existing file is never replaced without `--force`. You still add the
 [push token](/guide/deploying#deploy-from-ci) as the `SUBSTRAT_SERVICE_TOKEN` Actions secret
@@ -117,7 +117,7 @@ substrat concept sync ./apps/helpdesk     # a directory, or its model.json
 substrat concept sync --check             # write nothing; exit 1 if it is stale
 ```
 
-A vertical's `spec/concept.md` is the readable description of it for the people who own it,
+An app's `spec/concept.md` is the readable description of it for the people who own it,
 and three of its sections are generated, between `<!-- substrat:roles -->`,
 `<!-- substrat:entities -->` and `<!-- substrat:processes -->` markers (each closed by
 `<!-- /substrat:… -->`): the roles and permissions table, a Mermaid `erDiagram` of the
@@ -182,7 +182,7 @@ substrat surface                 # write model.json, openapi.json and PERMISSION
 substrat surface --check         # write nothing; exit 1 if a file differs from what the source emits, or is missing
 ```
 
-Three files describe a vertical's surface for review: `model.json` (the entities, emitted from
+Three files describe an app's surface for review: `model.json` (the entities, emitted from
 `spec/model.ts`, `src/model.ts` or `src/entities.ts`), `openapi.json` (the `API_DOCUMENT` of
 `src/api.ts`) and `PERMISSIONS.md` (the permission surface `substrat.permissions` names). Nothing
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
@@ -288,7 +288,7 @@ substrat changeset --check                # refuse a changeset that declares les
 substrat changeset --json                 # the classification, for a script or a status line
 ```
 
-For a vertical released with [changesets](https://github.com/changesets/changesets): the bump
+For an app released with [changesets](https://github.com/changesets/changesets): the bump
 is read off the diff of the checked-in artifacts — `model.json`, `openapi.json`,
 `PERMISSIONS.md` and `asyncapi.json` — against the merge-base with your base branch (the changesets `baseBranch`,
 on `origin` when it is fetched; `--base <ref>` overrides). A breaking change marked `patch`
@@ -388,7 +388,7 @@ a request asking for more than 8192 output tokens is refused.
 **Where the usage goes.** Each call is a line on **that workspace's** model usage ledger (the
 dashboard's Billing page), at list price, as any model call the platform serves is. The line
 carries the workspace and a scope of its own (`01JZ0000000000000000DEV001`), with version
-`substrat-dev`. The vertical and operation come from what your app's model host sent, such as
+`substrat-dev`. The app and operation come from what your app's model host sent, such as
 `@acme/shop` and `shop/ask`. So local usage is always told apart from what a deployed version
 spends. The control plane sets the workspace and scope itself: a workspace or scope the app sends
 in its attribution is replaced.
@@ -524,7 +524,7 @@ you're unsure which workspace a project will act as.
 cd my-vertical && substrat push      # no flags — everything defaults from the project
 ```
 
-Run from the vertical's directory (the one with `wrangler.jsonc` + `package.json`) and every
+Run from the app's directory (the one with `wrangler.jsonc` + `package.json`) and every
 input defaults from the project; flags override each:
 
 | Input | Default | Override |
@@ -540,7 +540,7 @@ input defaults from the project; flags override each:
 
 **Push refuses a UI that nothing would serve.** A front end ships as native assets: the push
 runs your declared `build`, hashes the output and uploads it to the runtime's asset store.
-Undeclared, `app/` is never built and never uploaded, and the deployed vertical answers the
+Undeclared, `app/` is never built and never uploaded, and the deployed app answers the
 API on `/api/*` and 404s on `/` — a deploy that looks entirely successful. So when
 `app/index.html` exists (Vite's own entry marker, and what the scaffold writes) but there is
 no `assets` block in either vocabulary — `runtimeNeeds.assets` or a hand-authored
@@ -570,7 +570,7 @@ fixture, or built and deployed elsewhere — `--allow-unserved-ui` says so and t
 **Push runs the layer rules.** Before anything is built, `push` runs
 [`boundary-lint`](/concepts/modules) over your source and refuses on a violation — data access
 is `ctx.sql`, capabilities come from `ctx`, another module's tables are private, time is
-`ctx.now()`, and an engine error is caught only inside `ctx.atomic`. These are the rules the
+`ctx.now()`, and an error from a published module is caught only inside `ctx.atomic`. These are the rules the
 platform states as mechanical, so they run where your code actually reaches production rather
 than only in a CI job you may not have wired. It reads the same `boundary-lint.config.json`
 the standalone linter does.
@@ -581,16 +581,16 @@ one:
 
 - **No module code found.** Nothing was checked; point the linter at your sources with
   `boundary-lint.config.json` (`{ "packages": [{ "src": "src" }] }`).
-- **Engines declared but not resolvable** under `node_modules/@substrat-run`. Everything else
+- **Published modules declared but not resolvable** under `node_modules/@substrat-run`. Everything else
   was checked, but R5 (another module's tables are private) has no ownership map to check
   against, so it passed over your SQL without looking.
 
 `--skip-lint` skips the local preflight. Platform builds still run the authoritative layer checks.
 
-**The platform runs your schedules.** On a hosted deploy, a vertical's declared `schedules`
+**The platform runs your schedules.** On a hosted deploy, an app's declared `schedules`
 need a timer inside its own deployment: a
 [`defineScopeSweeperDO`](/reference/adapter-cloudflare) class, bound as a Durable Object.
-You no longer write one. When any module declares a schedule, including an engine you compose
+You no longer write one. When any module declares a schedule, including a published module you compose
 whose schedules your own source never names, and your worker entry exports no sweeper, the
 platform adds one at upload: the class `SweeperDO`, bound as `SWEEPER`.
 `mountPlatformSurface` gives it your worker's scope host, and adds each scope it provisions or
@@ -608,8 +608,8 @@ the platform adds nothing. Keep the class bound as a store
 before.
 
 To move from your own sweeper to the platform's, delete the export, its store and the two
-hooks, once the control plane you push to supplies one (the push checks). The platform's sweeper has the same class name, so a deployed vertical keeps its
-sweeper's state, its scope list and its scheduled alarm. A vertical that wired its own under
+hooks, once the control plane you push to supplies one (the push checks). The platform's sweeper has the same class name, so a deployed app keeps its
+sweeper's state, its scope list and its scheduled alarm. An app that wired its own under
 another class name should keep it: switching would be a class rename, which no upload performs.
 
 The push refuses only where the schedules would still never run: an exported sweeper no store
@@ -668,7 +668,7 @@ digest: 3a1e93e81599723a94ebaaa4d1b356b4  (digests.permission — the promotion 
 
 Three things break a push and all three are otherwise silent until the moment you deploy: the
 pointer is missing or names a file that has moved, the entry stops exporting `permissions`, or
-the entry cannot be imported outside your vertical's runtime (a worker-only import, an
+the entry cannot be imported outside your app's runtime (a worker-only import, an
 import-time side effect wanting a live host). Each one exits non-zero here with a message
 naming the pointer — which is the whole point of having the command: gate the surface with the
 CLI, not with a second implementation of the derivation and not by importing the CLI's build
@@ -720,8 +720,8 @@ substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c
 
 Points **`prod`** at an **admitted** version — a rebind of the live scope(s) to new code, same
 data. `prod` is the *only* channel, so `--channel` defaults to it; a promote to anything else is
-refused with a pointer at [`preview`](#preview). For a vertical you own privately this is
-self-serve, prod included; a **listed** vertical's prod promotion is a staff decision (the
+refused with a pointer at [`preview`](#preview). For an app you own privately this is
+self-serve, prod included; a **listed** app's prod promotion is a staff decision (the
 marketplace gate). A promote whose permission or migration digest differs from what is live is
 refused until you acknowledge the diff (`--ack-permissions` / `--ack-migrations`). The refusal
 prints the permission diff and each migration the version adds on top of the live one, with its
@@ -737,7 +737,7 @@ permission or migration digest without a token is refused; CLI 0.45.0 or later s
 [An acknowledgement answers one review](/guide/deploying#acknowledgement-answers-one-review).
 
 A release that changes which entitlement key its installs grant (a key dropped and another added,
-as when a declaration moves to the vertical's own slug) is refused while a workspace it would move
+as when a declaration moves to the app's own slug) is refused while a workspace it would move
 holds only the old key. After such a promote every operation of that workspace's installs would
 answer `not_found`. The refusal prints the `substrat entitlements grant <key> --tenant <id>` that
 clears each of your workspaces, and counts the others. Grant the key, promote again, then run
@@ -758,7 +758,7 @@ substrat versions helpdesk
 # 0.1.0    admitted                 01J…
 ```
 
-Lists a vertical's versions (newest first), each one's admission state, and whether `prod` points
+Lists an app's versions (newest first), each one's admission state, and whether `prod` points
 at it. The same view is in the dashboard's **Deployments** tab.
 
 ### `dashboard`
@@ -790,7 +790,7 @@ substrat preview delete --tag pr-42            # reap it (idempotent)
 ```
 
 Creates a **preview** — a scope with data bound to a version, at its own `--<tag>` hostname. This is
-the non-production environment primitive: `create` pushes the working tree, forks the vertical's prod
+the non-production environment primitive: `create` pushes the working tree, forks the app's prod
 scope (or provisions an `--empty` clean-room scope), binds the pushed version, and mints the URL.
 Re-running the same `--tag` **rebinds** onto the same fork and **renews** its TTL. On a host with a
 per-version resolver, routing between distinct version deployments copies the data before binding;
@@ -843,7 +843,7 @@ a long-lived test environment, the release candidate — in
 substrat scope bind <scopeId> --version <versionId> [--snapshot]
 ```
 
-Pins **one** scope to a version of the same vertical — the per-scope rollout primitive. A prod
+Pins **one** scope to a version of the same app — the per-scope rollout primitive. A prod
 promote cascades every tenant scope; `scope bind` moves a single one, which is how you canary
 *tenant A first* or advance a long-lived [test environment](/guide/environments-and-previews#a-long-lived-test-environment)
 on each merge. `--snapshot` forks the scope's data before a migration-crossing bind (the rollback
@@ -861,18 +861,18 @@ permissions or migrations is refused: push it with `preview create --tag <name>`
 substrat scope rebind <scopeId> --to <vertical> --ack-migrations --review 01J…:5f3c…
 ```
 
-Moves **one** scope onto a different vertical's serving version: the data is exported from the
+Moves **one** scope onto a different app's serving version: the data is exported from the
 script the scope runs on, restored onto the target's serving script, and then the route and the
 version pointer move together. The old copy is deleted once the move is confirmed, so take a
 snapshot first if you want a way back. Staff may rebind any scope; a workspace's own credential may rebind
-one of its own scopes, between verticals it can see (its own, or listed). A CI push token cannot.
+one of its own scopes, between apps it can see (its own, or listed). A CI push token cannot.
 
-The two verticals' migration histories are independent. When their migration digests differ, the
+The two apps' migration histories are independent. When their migration digests differ, the
 rebind is refused and prints what it would apply: each migration the target's serving version
 carries over the version the scope is bound to, with its SQL and what it declares it moves or
-discards (the SQL only when you own both verticals; otherwise it says the digests differ). It also
+discards (the SQL only when you own both apps; otherwise it says the digests differ). It also
 prints a `--review <token>`. Re-run with `--ack-migrations` and that token. If
-either vertical has been promoted since, the rebind is refused as stale and prints the current
+either app has been promoted since, the rebind is refused as stale and prints the current
 migrations with a new token. `--ack-migrations` without a token is refused; see
 [A rebind answers one review](/guide/deploying#a-rebind-answers-one-review).
 
@@ -900,7 +900,7 @@ substrat hostnames unbind crm-test.ahero.se    # remove a binding
 ```
 
 The install-addressed view of the hostname map. `hostnames bind` attaches a hostname to a named
-install (by vertical slug, `--scope` to disambiguate); `verify` and `unbind` are hostname-addressed
+install (by app slug, `--scope` to disambiguate); `verify` and `unbind` are hostname-addressed
 and work for a hostname on **any** scope, including one attached with [`scope domain`](#scope-domain).
 A platform hostname (`--surface` with no `--domain`) is live immediately on the wildcard cert; a
 `--domain` custom hostname walks DNS validation. To attach a custom domain to a bare scope id (a
@@ -918,7 +918,7 @@ substrat entitlements revoke reports                                 # withdraw 
 `--tenant <id-or-slug>` picks the workspace (the default from `substrat login` otherwise). `grant`
 and `revoke` print the workspace's resulting keys, with plan, quota and expiry. The rules are the
 control plane's, and a refusal is printed as it words it: a workspace credential can grant only keys
-a vertical it can install declares and no plan fields (`--plan`, `--quota`, `--expires` are staff),
+an app it can install declares and no plan fields (`--plan`, `--quota`, `--expires` are staff),
 and `revoke` is staff-only. A key containing a slash (a legacy `t-…/name` grant) is passed as written.
 
 A grant or revoke changes the workspace's list at once, but a running install reads the keys
@@ -934,7 +934,7 @@ substrat unpublish helpdesk    # remove the listing (staff)
 ```
 
 `publish` is a **request**: any owner may ask, and a Substrat operator reviews before the
-vertical is listed — once listed, every tenant can install it from the catalog. Flipping the
+app is listed — once listed, every tenant can install it from the catalog. Flipping the
 listing itself is staff-only, so `unpublish` works for staff and is refused for builders.
 
 ### `store-driver publish`
@@ -984,7 +984,7 @@ the scope's dump from the control plane and, for a scope without
 [scope stores](/concepts/scope-stores), writes a **real SQLite file** —
 `.substrat/<tenant>__<scope>.sqlite`, the exact file shape
 [`adapter-sqlite`](/reference/adapter-sqlite) stores scopes in, so a local harness runs the
-identical vertical against it. On node < 22.13 (no `node:sqlite`) the dump lands as JSON with
+identical app against it. On node < 22.13 (no `node:sqlite`) the dump lands as JSON with
 a notice instead.
 
 A full pull of a scope **with** scope stores writes no `.sqlite`: a SQLite file holds only the

@@ -6,9 +6,16 @@
 // Every string it renders lives in ./ScopeTopology.content.mts, because llms.mts
 // flattens that module into the page's markdown twin. A fact typed into this
 // template renders here and vanishes from llms.txt. Put it in the content module.
-import {
+//
+// A book page passes `words="edition"`, and the figure draws in the words that edition
+// printed (./words.mts); every other page gets D-75's words.
+import * as content from './ScopeTopology.content.mjs';
+import { inWords, wordsOf } from './words.mjs';
+
+const props = defineProps<{ words?: string }>();
+const {
   aria, caption, host, scopes, spine, toHost, toScopes, toSpine, vertical,
-} from './ScopeTopology.content.mjs';
+} = inWords(content, wordsOf(props), content.EDITION);
 </script>
 
 <template>

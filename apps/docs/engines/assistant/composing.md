@@ -1,5 +1,5 @@
 ---
-description: "Register the assistant engine, drive its single-writer run loop, and resume turns after approval decisions while handling tool execution recovery."
+description: "Register the assistant module, drive its single-writer run loop, and resume turns after approval decisions while handling tool execution recovery."
 ---
 
 # Composing & extending
@@ -7,7 +7,7 @@ description: "Register the assistant engine, drive its single-writer run loop, a
 
 <CommunicationFlow kind="assistant" />
 
-The engine never calls a model. A host runs the loop and writes the result through the engine:
+The module never calls a model. A host runs the loop and writes the result through the module:
 
 1. A person says something: `sendMessage` appends their message and begins a turn.
 2. The host takes the lease with `acquireRun`, then calls the model and its tools.
@@ -25,9 +25,9 @@ The engine never calls a model. A host runs the loop and writes the result throu
    run the operation) is refused with `conflict`/`entity_held` when the operation writes that entity.
 
 
-## Registering the engine
+## Registering the module
 
-The package is public on npm; add it to the vertical like any other engine dependency.
+The package is public on npm; add it to the app like any other module dependency.
 
 ```ts
 import { APPROVED_CALL_JOB, assistantManifest, assistantModule } from '@substrat-run/engine-assistant';

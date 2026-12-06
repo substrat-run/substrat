@@ -38,8 +38,8 @@ export const guards: readonly Guard[] = [
     title: 'The shortcut is told apart from the sanctioned path',
     body:
       'Most guardrails fail loud. The layer rules are the ones that fail <em>silently</em> — a ' +
-      "raw <code>SELECT</code> against an engine's private table returns the right rows, the test " +
-      'passes, and nothing tells you that engine can now never ship a migration. ' +
+      "raw <code>SELECT</code> against a published module's private table returns the right rows, the test " +
+      'passes, and nothing tells you that published module can now never ship a migration. ' +
       '<code>boundary-lint</code> is the only thing that can see it.',
     stops: 'Raw DB access, cross-module reads, forged audit rows, ambient secrets.',
   },

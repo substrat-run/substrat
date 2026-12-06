@@ -9,7 +9,7 @@ connection at a time.
 ::: tip Decision
 This rests on [D-64](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md),
 ratified on 2026-11-23. Listing your connector for other apps is not built yet. The design is
-[vertical-connectors.md](https://github.com/substrat-run/substrat/blob/main/docs/architecture/vertical-connectors.md).
+[app-connectors.md](https://github.com/substrat-run/substrat/blob/main/docs/architecture/vertical-connectors.md).
 :::
 
 ## At a glance
@@ -282,7 +282,7 @@ which reach no connector in a local run, so a profile for one is refused when th
 `substrat push` refuses a connector that:
 
 - has no dot in its name, or is defined twice;
-- holds a standing grant your app does not declare, or one an engine reserves to the system;
+- holds a standing grant your app does not declare, or one a published module reserves to the system;
 - routes an event no module of your app emits.
 
 A tenant can connect a provider only once the version your app **serves** declares it, and the

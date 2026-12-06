@@ -1,5 +1,5 @@
 ---
-description: "Registering the booking engine, wrapping `hold` and `confirm` with your own rules, and the timezone boundary: the engine compares instants and never does calendar arithmetic."
+description: "Registering the booking module, wrapping `hold` and `confirm` with your own rules, and the timezone boundary: the module compares instants and never does calendar arithmetic."
 ---
 
 # Composing & extending
@@ -13,14 +13,14 @@ import { bookingModule } from '@substrat-run/engine-booking';
 host.registerModule(bookingModule);
 ```
 
-That gets you resources, holds, confirms and availability under the engine's own permission
-keys. Most verticals wrap `hold` and `confirm` instead, because that is where their own rules
+That gets you resources, holds, confirms and availability under the module's own permission
+keys. Most apps wrap `hold` and `confirm` instead, because that is where their own rules
 live.
 
 ## The timezone boundary
 
-**The engine is timezone-free.** It stores and compares absolute instants and never does
-calendar arithmetic. All local wall-clock reasoning belongs to the vertical:
+**The module is timezone-free.** It stores and compares absolute instants and never does
+calendar arithmetic. All local wall-clock reasoning belongs to the app:
 
 - the venue's **IANA zone** (never a fixed offset — offsets move with DST);
 - recurrence defined in local wall time and materialised to instants, so a weekly 19:00 slot
@@ -31,11 +31,11 @@ calendar arithmetic. All local wall-clock reasoning belongs to the vertical:
 
 The split is not fussiness. "Do these two bookings overlap?" is a question about physical
 time; "19:00 on Tuesdays" is a question about human intent. Keeping them apart makes the
-invariant trivially correct and the engine reusable in any locale.
+invariant trivially correct and the module reusable in any locale.
 
-## Wrapping it with vertical logic
+## Wrapping it with app logic
 
-The pattern: validate your own rules, resolve your own price, then hand the engine an
+The pattern: validate your own rules, resolve your own price, then hand the module an
 absolute interval and let it arbitrate.
 
 ```ts
@@ -64,15 +64,15 @@ const bookCourt: OperationHandler<BookInput, Booked> = async (ctx, raw) => {
 };
 ```
 
-Note what is absent: **no clash check**. If the court is taken the engine throws
-`SlotUnavailable`. A vertical that checks first is doing it wrong — it cannot do so correctly,
-and the engine already does.
+Note what is absent: **no clash check**. If the court is taken the module throws
+`SlotUnavailable`. An app that checks first is doing it wrong — it cannot do so correctly,
+and the module already does.
 
 ## Configuration
 
 ### Adding data to a reservation
 
-Add your **own side table keyed by the engine's id** — never a column on the engine's tables,
+Add your **own side table keyed by the module's id** — never a column on the module's tables,
 which are private to it. Price, rule label, level band, whatever the domain needs.
 
 ### Holds are your policy
@@ -82,14 +82,14 @@ awaiting players. One mechanism, two products.
 
 ### Open matches ride the same mechanism
 
-`fillTarget` plus a deadline *is* the open-match feature. Participants join; the engine
+`fillTarget` plus a deadline *is* the open-match feature. Participants join; the module
 auto-confirms on reaching the target and expires the hold if the deadline passes unfilled. The
-level bands, approval rules and cancellation windows around it are all vertical — the engine
+level bands, approval rules and cancellation windows around it are all app — the module
 knows only the number and the deadline.
 
-## Composing with another engine
+## Composing with another module
 
-Star topology: `booking` never imports another engine, and none imports it. A vertical
+Star topology: `booking` never imports another module, and none imports it. An app
 composes both in one transaction — a workshop's drop-off is a `booking` while the repair is a
 `workorder`; a club's confirmed booking raises an invoice through `invoicing`.
 
@@ -100,12 +100,12 @@ free. Debiting a prepaid balance and confirming a court either both happen or ne
 ## Portal reads
 
 For "show me my bookings", declare an entity relation from `reservation` to whatever your
-vertical calls a customer, link it when you create the reservation, and grant that customer
+app calls a customer, link it when you create the reservation, and grant that customer
 `booking:read` narrowed to their own record. Then iterate and `ctx.check(perm, entityRef)` per
 reservation — a proof walk, not a `WHERE` clause on the caller.
 
 ## Reaching the outside world
 
-The engine emits; it never calls out. Payment rails, notifications and calendar sync are
-connectors draining the outbox. Module code has no network, and a booking engine that could
-call a payment provider would be a booking engine you could not trust to be atomic.
+The module emits; it never calls out. Payment rails, notifications and calendar sync are
+connectors draining the outbox. Module code has no network, and a booking module that could
+call a payment provider would be a booking module you could not trust to be atomic.

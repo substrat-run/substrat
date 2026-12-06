@@ -199,7 +199,7 @@ export function Permissions({ api, tenants }: PermissionsProps) {
           </div>
           <Card
             padding={0}
-            footer="Every role here is declared in code — an engine's manifest or a vertical's constants. There is no source meaning 'an operator created this against a live deployment': nothing can create one yet, so the value would have no producer. It lands with whatever writes it."
+            footer="Every role here is declared in code — a published module's manifest or an app's constants. There is no source meaning 'an operator created this against a live deployment': nothing can create one yet, so the value would have no producer. It lands with whatever writes it."
           >
             <Table
               columns={roleColumns}

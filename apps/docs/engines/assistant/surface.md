@@ -18,7 +18,7 @@
 | `assistant/claim-execution` | `assistant:run` | Claim the one execution of an approved tool call (host only) |
 | `assistant/claim-approved` | `assistant:run` | Claim an approved tool call with what its request stored (host only); the approved call's process makes this call |
 
-Engines declare no HTTP paths. A composing vertical binds operations with
+Modules declare no HTTP paths. A composing app binds operations with
 `defineEngineRoutes`. Registered handlers check the permissions above.
 
 ## In-scope functions

@@ -1,7 +1,7 @@
 # Todo (shared lists)
 
-`demos/todo` — the smallest vertical that is still a real one: lists, the items on them, and
-sharing a list with one person by email, or inviting an address that has not joined yet. No engine, no money, two roles, two tenants.
+`demos/todo` — the smallest app that is still a real one: lists, the items on them, and
+sharing a list with one person by email, or inviting an address that has not joined yet. No published module, no money, two roles, two tenants.
 
 ## Overview
 
@@ -43,11 +43,11 @@ on the domain, so the platform is the only thing on the page. It proves:
   [Notes](/verticals/notes) is the plugin. It keeps notes on items, shown on the list screen, and
   asks `todo/vouch-access` whether a person may see the list first; Todo answers from the list's
   owner and its shares.
-- **No engine is a fact, not an omission.** An item is open or done and can go back; there are
-  no stages to skip, so there is nothing for an engine to own. What Björn may do is decided by
+- **No published module is a fact, not an omission.** An item is open or done and can go back; there are
+  no stages to skip, so there is nothing for a published module to own. What Björn may do is decided by
   the share on *that list*, not by anything about Björn.
 - **The whole process, as whole files.** [Walkthrough: the todo app](/guide/walkthrough-todo)
-  shows this vertical end to end — brief, interview, approved concept, declared model, what is
+  shows this app end to end — brief, interview, approved concept, declared model, what is
   derived, and the one file of business logic — pulled from `demos/todo/` at build time.
 
 ## At a glance
@@ -55,7 +55,7 @@ on the domain, so the platform is the only thing on the page. It proves:
 | | |
 |---|---|
 | **Package** | `@substrat-run/demo-todo` |
-| **Engines composed** | *none* — kernel only |
+| **Published modules composed** | *none* — kernel only |
 | **Own tables** | `todo_owners` · `todo_lists` · `todo_items` · `todo_shares` · `todo_invites` · `todo_plugin_access` |
 | **Roles** | `member` (create lists) and `admin` (a member who also decides plugin access) — everything else is an entity-narrowed grant: `list:contribute` on a list shared with you; `list:contribute` + `list:manage` on your own |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/todo/PERMISSIONS.md) — 7 keys, 1 module, 2 roles |

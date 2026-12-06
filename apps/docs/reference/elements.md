@@ -1,9 +1,9 @@
 # @substrat-run/elements
 
-Web components for a vertical's screens: a table of one paged read, an account menu, an avatar,
+Web components for an app's screens: a table of one paged read, an account menu, an avatar,
 a conversation with an assistant, and a kanban board. They are [Lit](https://lit.dev) elements on [Web Awesome](https://webawesome.com)'s
 free core, styled only through its `--wa-*` tokens, so they follow whatever theme the page sets.
-Web components work in React, Vue, Svelte or a plain HTML page, so a vertical's app does not
+Web components work in React, Vue, Svelte or a plain HTML page, so an app's screens do not
 have to be written in any one framework to use them.
 
 ```sh
@@ -25,7 +25,7 @@ This page is the reference. [Building screens](/elements/) is where to start, wi
 
 <ElementDemo name="user-menu" />
 
-The account menu in a vertical's header. It shows who is signed in, opens a menu with your own
+The account menu in an app's header. It shows who is signed in, opens a menu with your own
 items, then "Switch user" and "Sign out".
 
 ```html
@@ -345,10 +345,10 @@ for the same model. If your source receives events over the wire, read them with
 `readAssistantStreamEvent` so that a newer server cannot break an older page. Add `cancel()` to
 offer a Stop button; without it, none is drawn.
 
-**Where the answer comes from.** `api.ask` above is a route on your vertical's worker, and the
+**Where the answer comes from.** `api.ask` above is a route on your app's worker, and the
 worker calls the model with the platform's model host,
 [`createModelHost`](/reference/vertical-host),
-which runs on platform-held credentials. Do not add a provider key to the vertical. Declare
+which runs on platform-held credentials. Do not add a provider key to the app. Declare
 `"usesModels": true` under `substrat` in its `package.json` so a push binds `env.AI`, and call
 `models.run({ spec, attribution, system, messages })` from the route, outside any operation.
 The route returns `run.text`, and the source yields it as the `text-delta` above.

@@ -381,7 +381,7 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
           the fleet actually varies over. All client-side against the walked set. */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <Input
-          placeholder="Search name, slug, tenant, vertical, or id…"
+          placeholder="Search name, slug, tenant, app, or id…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ width: 320 }}

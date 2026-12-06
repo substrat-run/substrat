@@ -6,7 +6,7 @@ description: "What makes the platform legible to a coding agent: bring your own 
 
 Substrat treats coding agents as primary users of the platform, and that shapes the API
 more than any other single requirement. If you're pointing Claude Code (or any agent) at a
-Substrat vertical, this page explains what the platform does to make itself **legible** to
+Substrat app, this page explains what the platform does to make itself **legible** to
 one — the surface, the docs, and the rules a project announces about itself.
 
 ## The one-paragraph version
@@ -63,9 +63,9 @@ HTML.
 
 ## The project announces itself
 
-You should not have to remember any of the above. A scaffolded vertical carries
+You should not have to remember any of the above. A scaffolded app carries
 `.substrat/hooks/session-start.mjs`, which runs when an agent session opens and hands it
-three things it would otherwise have to discover: that this is a Substrat vertical, where
+three things it would otherwise have to discover: that this is a Substrat app, where
 the rules and the build flow live, and the URL of the docs slice describing **the kernel
 this project actually has installed** — read from `node_modules`, not from the range in
 `package.json`, because a caret on `0.x` pins the minor and the resolved version is what
@@ -96,7 +96,7 @@ The [module manifest](/concepts/modules) is what makes a Substrat system legible
 agent without reading its implementation: every module declares its permissions (with
 descriptions), the events it emits and consumes (with schema versions), its entity
 relations, its migrations and compatibility window, and its UI contributions. An agent
-scaffolding a new vertical can discover the whole surface of the installed engines from
+scaffolding a new app can discover the whole surface of the installed published modules from
 their manifests.
 
 ## Local loop
