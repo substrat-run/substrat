@@ -87,7 +87,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 4 | A shared issuer prunes what expires and partitions by person | `proposed` K-71 | `partly` |
 | 5 | A broker per (tenant, app) owns every message after commit | `ratified` K-74 | `switched`, and `partly` |
 | 5 | The lake's payloads are sealed per subject | `ratified` K-74 | `switched` |
-| 6 | An operation waits outside the scope's queue; a waiting write is a process | `rfc` | `not built` |
+| 6 | An operation waits outside the scope's queue; a waiting write is a process | `rfc` | `partly` |
 | 7 | Scope code runs as a facet per (release, tenant, app), with no network | `rfc` | `partly` |
 | 8 | One connector contract; where a connector runs is a registration fact | `ratified` D-64, D-73 | `partly` |
 | 8 | A credential is bound to the host its connector declares | `proposed` D-81 | `partly` |
@@ -298,12 +298,15 @@ it finishes in time and 202 with a status URL otherwise.
 | Part | Decision | Build | On `main`, and what is missing |
 |---|---|---|---|
 | The kernel serialises per segment, not per operation; a read waits outside the queue | `rfc` (broker RFC §5, Track C) | `not built` | Today K-6 holds: strictly one operation at a time per scope, on both adapters. |
-| A write that waits is a kernel process with a step journal in the scope's own SQLite | `rfc` (Track C); the journal is the job run's, `proposed` [D-85](decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md) | `not built` | Today's pattern is K-62's: commit an attempt, call from host code, record the answer in a second operation. It is written by hand each time. The step journal is #1577's `_substrat_job_runs` and `_substrat_job_steps`, on `main`; a process adds the person who started it, a hold and an answer to that record, never a second journal ([container-passes.md](rfc/container-passes.md) §3.12). |
-| Entity holds: a waiting write refuses conflicting writes on the entity it addresses | `rfc` (Track C) | `not built` | |
-| A step runs as the person who started the process, re-checked at every step | `rfc` (Track C) | `not built` | |
+| A write that waits is a kernel process with a step journal in the scope's own SQLite | `rfc` (Track C); the journal is the job run's, `proposed` [D-85](decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md) | `partly` | Process v0 is on `main`, on #1577's journal and nothing beside it ([container-passes.md](rfc/container-passes.md) §3.12): a declared job with `process: { holdMs }` (`JobDeclaration.process`, `packages/kernel/src/job-start.ts`) is a process, and `ctx.jobs.start` records the person who started it on its run (`started_by` in `JOB_RUN_DDL`, `packages/kernel/src/job-run.ts`). Each step is a step of the run, committed on its own. Missing: the **answer** (the starting operation answers as before, never 200 or 202 with a status address), compensations and "needs action" (§5.6), the version check on resume, and the generated skeleton (§5.8). Elsewhere K-62's hand-written attempt pattern is still how a write waits. |
+| Entity holds: a waiting write refuses conflicting writes on the entity it addresses | `rfc` (Track C) | `partly` | A process started with `holdFor: { operation, input }` holds the entity that operation addresses, derived from its declared `permission: { entity, idFrom }` and taken only by a caller who passes that key on it (`takeHold`, `packages/kernel/src/job-start.ts`); an operation that addresses no entity by id holds nothing. The marker is three columns of the run (`hold_entity_type`, `hold_entity_id`, `hold_until`). While the run is `running` and the hold unexpired, an event about the entity from anything but the run's own step is refused `conflict`/`entity_held` and rolled back, at the event write on both adapters (`refuseHeldEntity`, `packages/kernel/src/process.ts`). A read emits nothing, so it is never refused. Missing: writes the lifecycle admits in the waiting state (every other write is refused), `holds: [...]` for entities beyond the one addressed, and a write that changes rows without emitting is not seen. |
+| A step runs as the person who started the process, re-checked at every step | `rfc` (Track C) | `partly` | A process run's `pass.scope()` is the starter's own door, not `system:<module>`, so every operation a step invokes runs its own `ctx.check` as that person; the module's own bookkeeping about the process goes through `pass.systemScope()`, as the app on the person's behalf, and is held by the hold like any other writer. Before every step the job's start key is checked again for them in the scope, and a lapsed hold read. A refusal fails the run at once, with no retry, and ends its hold (`processStepRefusal`, `packages/kernel/src/process.ts`; `runJobPass`'s `stepRefusal`, `packages/kernel/src/job-run.ts`; `processContractSuite` holds both adapters to it). Erasing the starter clears the name and stops a live run. Missing: compensations running as the app on the person's behalf (§5.7), and an approval step run by an approver other than the starter. |
 
-Track C is waiting (#3475). It is built at the first flow that waits on a person or a time
-across two apps, and no such flow exists today.
+Track C's first flow, named by the owner on 2026-12-06, is the assistant's approved tool call:
+the assistant proposes a call, a person approves it, and the call runs as that person,
+re-checked, holding what it writes. Process v0 above is the kernel slice it needs; the flow
+itself (`engines/assistant`) is the next change. The rest of Track C (segments, the answer,
+compensations) waits on a flow that needs it (#3475).
 
 **Two sources disagree, and this is which holds.**
 

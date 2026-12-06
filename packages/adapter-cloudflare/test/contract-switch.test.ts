@@ -49,6 +49,7 @@ import {
   scheduleMod,
   jobRunContractSuite,
   jobStartContractSuite,
+  processContractSuite,
   systemSwitchContractSuite,
   heldVersion,
 } from '@substrat-run/contract-tests';
@@ -4172,6 +4173,17 @@ describe('#1823 — an OFF that throws after the scope moved keeps its record', 
 // D-85 (#3752): `ctx.jobs.start` in the operation's transaction, and a declared job with no handler
 // failed on its record. The default checker: the start key is the caller's own check.
 jobStartContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// Track C process v0: a process job's run records its starter, holds the entity its operation
+// addresses, and runs each step as the starter, re-checked by the scope before the step.
+processContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

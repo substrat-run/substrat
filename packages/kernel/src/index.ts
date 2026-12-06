@@ -1329,6 +1329,18 @@ export type {
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
 export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
 export type { DeclaredJob, JobDeclaration, JobDeclarations, JobRunScope, JobStartInput, JobStarted, JobVerbs } from './job-start.js';
+export {
+  ENTITY_HELD,
+  PROCESS_HOLD_EXPIRED_NOTE,
+  PROCESS_HOLD_MAX_MS,
+  PROCESS_NO_STARTER_NOTE,
+  PROCESS_STARTER_REFUSED_NOTE,
+  holdingRunOf,
+  processPassHolds,
+  processStepRefusal,
+  refuseHeldEntity,
+} from './process.js';
+export type { ProcessDeclaration, ProcessPass } from './process.js';
 // D-85 (#3752): a declared job's pass, detached from the drive and run in a container. Only what
 // the adapters and the contract suites reach is a value here; the placement vocabulary is contracts'.
 export type { DetachedPassTicket, DetachedStepBegun } from './job-run.js';
