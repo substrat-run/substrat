@@ -1,5 +1,20 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.244.0
+
+### Minor Changes
+
+- 9e97cf9: With a lifecycle retry owner, a live scope's lifecycle delivery that never ran is the tenant alarm's: the heal hands it over instead of delivering it. A hold not acknowledged yet is still delivered by the heal.
+- dbb7b4f: A supervised scope's supervisor can check a peer call's router-signed envelope itself before its facet runs it (`admitSignedPeer`), behind `SUBSTRAT_SUPERVISOR_SIGNED_PEER`, off by default: the peer door hands the envelope on beside the call (`verticalInvokeLocal`'s `signedPeer`), and the facet runs the signed operation and input.
+
+### Patch Changes
+
+- 83cae6e: `defineScopeSweeperDO`'s documentation says what `intervalMs` and `runJobs` still decide with `SUBSTRAT_PURGE_DUE=event` off and on, and that a new scope waits for the loop's next pass (#4010).
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/kernel@0.244.0
+
 ## 0.243.0
 
 ### Minor Changes
