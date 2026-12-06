@@ -1,5 +1,15 @@
 # @substrat-run/control-plane
 
+## 0.19.48
+
+### Patch Changes
+
+- b1b81e4: A store driver's first rollout, and one after a deploy changed its registration, now waits for a person's attestation (`store-driver rebuild --deploy-finished`) on every control plane: the `deployAttestation` option and the hosted `STORE_ROLLOUT_ATTESTATION` setting are gone, and the status read always reports the gate `enforced`. A rollback is still never held.
+- Updated dependencies [43d3b44]
+- Updated dependencies [ee54a04]
+  - @substrat-run/connector-scrive@0.21.0
+  - @substrat-run/contracts@0.238.0
+
 ## 0.19.47
 
 ### Patch Changes

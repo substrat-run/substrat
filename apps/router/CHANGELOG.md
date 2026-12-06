@@ -1,5 +1,13 @@
 # @substrat-run/router
 
+## 0.9.15
+
+### Patch Changes
+
+- e4c37aa: A POST the app answers without reading its body no longer leaves an uncaught "Can't read from request stream after response has been sent" on the router's trace: the router pumps the body to the app itself and lets an unread one go once the response is sent.
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.9.14
 
 ### Patch Changes

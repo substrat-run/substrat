@@ -1,5 +1,15 @@
 # @substrat-run/control-plane-api
 
+## 0.244.1
+
+### Patch Changes
+
+- b1b81e4: A store driver's first rollout, and one after a deploy changed its registration, now waits for a person's attestation (`store-driver rebuild --deploy-finished`) on every control plane: the `deployAttestation` option and the hosted `STORE_ROLLOUT_ATTESTATION` setting are gone, and the status read always reports the gate `enforced`. A rollback is still never held.
+- 679a1a1: A vertical-defined connector's failed answer carries its HTTP status and who refused; behind `VERTICAL_CONNECTOR_FAILURE_FACTS` (off by default) the control plane settles a routed event by that status, and never takes the vertical's word that the platform refused.
+- ee54a04: The router's client geo headers (`x-substrat-geo-country`, `-region`, `-continent`) are listed in `WIRE_UNSIGNED_HEADERS` as carrying no authority, so the platform entry hands each one on, in the form the router writes it, when a signed envelope alone admits a route: a vertical keeps its geo in `signed-only`. Contracts gains the `./routed-geo` subpath, which imports nothing, for bundles that must stay small.
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.244.0
 
 ### Patch Changes

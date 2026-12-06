@@ -1,5 +1,12 @@
 # @substrat-run/demo-todo
 
+## 1.0.58
+
+### Patch Changes
+
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 1.0.57
 
 ### Patch Changes

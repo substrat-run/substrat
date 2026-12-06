@@ -1,5 +1,14 @@
 # @substrat-run/demo-hr
 
+## 0.8.24
+
+### Patch Changes
+
+- Updated dependencies [43d3b44]
+- Updated dependencies [ee54a04]
+  - @substrat-run/connector-scrive@0.21.0
+  - @substrat-run/contracts@0.238.0
+
 ## 0.8.23
 
 ### Patch Changes

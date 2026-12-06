@@ -1,5 +1,12 @@
 # @substrat-run/template-check
 
+## 0.0.160
+
+### Patch Changes
+
+- Updated dependencies [ee54a04]
+  - @substrat-run/contracts@0.238.0
+
 ## 0.0.159
 
 ### Patch Changes

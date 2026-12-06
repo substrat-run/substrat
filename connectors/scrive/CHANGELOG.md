@@ -1,5 +1,11 @@
 # @substrat-run/connector-scrive
 
+## 0.21.0
+
+### Minor Changes
+
+- 43d3b44: connector-scrive: a failed call's answer is read by contracts' `connectorCallFailureOf`, so a platform refusal's answer also carries the permission key it names; the contracts peer floor is now 0.234.0 (#3377).
+
 ## 0.20.1
 
 ### Patch Changes
