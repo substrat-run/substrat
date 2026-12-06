@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { connectionId } from '@substrat-run/contracts';
 import { ConnectorRefusal, ulid } from '@substrat-run/kernel';
 import { attributeFailure, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
-import { runStripeCall, stripeFailureOf } from '../src/index.js';
+import { runStripeCall } from '../src/index.js';
 import { StripeApiError } from '../src/api.js';
 import { StripeMock } from '../src/mock.js';
 import { world, type World } from './world.js';
@@ -20,17 +20,6 @@ afterEach(() => {
 
 /** What a rejected promise rejected with. */
 const caught = async (run: () => Promise<unknown>): Promise<unknown> => run().then(() => expect.unreachable('it did not fail'), (e: unknown) => e);
-
-describe('stripeFailureOf (#3377)', () => {
-  it.each([
-    ['a status Stripe answered', new StripeApiError('Stripe account failed (409)', 409), { status: 409, origin: 'provider' }],
-    ['a taxonomy code', Object.assign(new Error('permission denied'), { code: 'permission_denied', status: 403 }), { status: 403, origin: 'platform', code: 'permission_denied' }],
-    ['a ControlPlaneError', Object.assign(new Error('permission denied: payment:record'), { name: 'ControlPlaneError', status: 403 }), { status: 403, origin: 'platform' }],
-    ['nothing to read', new ConnectorRefusal('a Stripe binding takes no options'), { origin: 'unknown' }],
-  ])('reads %s', (_, error, facts) => {
-    expect(stripeFailureOf(error)).toEqual(facts);
-  });
-});
 
 describe('stripe connector — a failed call answers its facts (#3377)', () => {
   it('answers a refused bind rather than throwing it, whatever rethrow says', async () => {

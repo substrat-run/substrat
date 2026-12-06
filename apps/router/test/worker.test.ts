@@ -818,6 +818,39 @@ describe('router', () => {
 });
 
 /**
+ * A routed request's body. workerd neuters an incoming body once the response to it is sent, so a
+ * body the vertical answered without reading (a scanner's POST to a path the app does not serve) can
+ * no longer be read by anyone. Handed on as it came, the runtime's pump into the dispatch read it
+ * anyway, and production charged the router's trace an uncaught `TypeError: Can't read from request
+ * stream after response has been sent.` on requests that ended ok. The router pumps the body itself
+ * and holds that pump, so the end is its to let go of. `request-body/` holds the same in workerd.
+ */
+describe('a routed request body', () => {
+  it('is pumped by the router, which lets a body the vertical never read end quietly', async () => {
+    // node has neither of workerd's native streams; a plain TransformStream stands in for both.
+    vi.stubGlobal('IdentityTransformStream', TransformStream);
+    vi.stubGlobal('FixedLengthStream', TransformStream);
+    try {
+      let incoming!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (controller) => void (incoming = controller) });
+      const tasks: Promise<unknown>[] = [];
+      const ctx = { waitUntil: (p: Promise<unknown>) => void tasks.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+      const unread = { fetch: async () => new Response('not here', { status: 404 }) } as unknown as Fetcher;
+      const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: unread } as unknown as Env;
+      const post = new Request('https://acme.example.com/wp-json/batch/v1', { method: 'POST', body, duplex: 'half' } as RequestInit);
+
+      expect((await worker.fetch(post, env, ctx)).status).toBe(404);
+      expect(tasks).toHaveLength(1);
+      // The response is sent: workerd fails the next read of the incoming body.
+      incoming.error(new TypeError("Can't read from request stream after response has been sent."));
+      await expect(Promise.all(tasks)).resolves.toEqual([undefined]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/**
  * The router kick (platform-intents.md §"router kick"). A vertical that just enqueued a
  * platform intent flags its response with `x-substrat-platform-request`; the router — the
  * one hop that already knows the resolved (tenant, scope) — pings the control plane to

@@ -81,7 +81,7 @@ import {
 } from '@substrat-run/contracts';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
-import { responseSizeOf, type ResponseSize } from './response-size.js';
+import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
 import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
 
@@ -814,6 +814,35 @@ async function dispatch(
   }
 }
 
+/**
+ * The request as the vertical is handed it: the same request, with a body the router pumps itself.
+ *
+ * workerd neuters an incoming request's body once the response to it is sent. Handed on as it came,
+ * the body is pumped into the dispatch by the runtime, and a vertical that answers without reading it
+ * (a 404 for a path it does not serve, which is what a scanner's POST gets) leaves that pump still
+ * reading after the router's response has gone. The read fails, and the failure is reported on the
+ * router's own trace as an uncaught `TypeError: Can't read from request stream after response has
+ * been sent.`, on a request that went fine. Piped through a stream of the router's, the same end is
+ * a `pipeTo` the router holds in `waitUntil` and lets go of: once the response is sent the body can
+ * no longer be read by anyone, so a body the vertical did not read has nowhere left to go. A real
+ * failure while the vertical IS reading (a client gone mid-upload) still reaches it, as an error on
+ * the body it reads, since `pipeTo` aborts the stream it writes.
+ *
+ * `FixedLengthStream` keeps a declared `Content-Length` on the dispatch, as a body passed on whole
+ * kept it; a body without one goes through an `IdentityTransformStream`, unsized as it came. Both are
+ * native streams, so the pump moves no byte through JavaScript.
+ *
+ * Only with an execution context, since one is what holds the pump: the runtime always passes one.
+ */
+function withRouterBody(request: Request, ctx: Pick<ExecutionContext, 'waitUntil'> | undefined): Request {
+  if (!ctx || request.body === null) return request;
+  const length = lengthOf(request.headers.get('content-length'));
+  const { readable, writable } = length === null ? new IdentityTransformStream() : new FixedLengthStream(length);
+  ctx.waitUntil(request.body.pipeTo(writable).catch(() => undefined));
+  // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
+  return new Request(request, { body: readable, duplex: 'half' } as RequestInit);
+}
+
 export default {
   // `ctx` is optional only so tests can drive `fetch` without a mock context; the runtime
   // always provides one. Without it the kick simply doesn't fire — best-effort, and the
@@ -871,7 +900,7 @@ export default {
         size = responseSizeOf(request, limit.refused);
         return limit.refused;
       }
-      let response = await dispatch(env, request, target, hostname, fieldCoverageId, signing, trace);
+      let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace);
       status = response.status;
       threw = false;
       // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
