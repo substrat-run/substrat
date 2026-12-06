@@ -15,6 +15,8 @@
  * the page and vanishes from llms.txt. Put it here.
  */
 
+import { type Edition, inEdition, wordsOf } from './words.mjs';
+
 export const aria =
   'One operation commits its rows, its events and any platform intents in a single ' +
   'transaction. Two paths then reach the control plane: a flag on the response, which the ' +
@@ -82,9 +84,9 @@ export const caption =
   'the control plane always reads the scope itself. This figure follows intents and lake ' +
   'shipping; chapter 7 shows the separate kicked pull for exported events.';
 
-export function alt(): string {
+export function alt(props: Record<string, string> = {}): string {
   const line = (b: Box) => `**${b.title}** (${b.tag}) — ${b.sub.join('; ')}.`;
-  return [
+  const text = [
     '**Diagram — how committed work leaves a scope.**',
     '',
     `1. ${line(commit)}`,
@@ -97,4 +99,10 @@ export function alt(): string {
     '',
     caption,
   ].join('\n');
+  return wordsOf(props) === 'edition' ? inEdition(text, EDITION) : text;
 }
+
+/** The words chapter 5 of the book printed this figure in (`words="edition"`). */
+export const EDITION: Edition = [
+  ["through the app's /internal routes", "through the vertical's /internal routes"],
+];

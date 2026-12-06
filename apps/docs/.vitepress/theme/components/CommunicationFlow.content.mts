@@ -1,4 +1,6 @@
 /** Shared facts for the docs' SVG figures and their plain-text editions. */
+import { type Edition, inEdition, wordsOf } from './words.mjs';
+
 interface Step {
   owner: string;
   title: string;
@@ -96,7 +98,7 @@ export function flowFor(kind: string): Flow {
 
 export function alt(props: Record<string, string>): string {
   const flow = flowFor(props.kind ?? 'peer');
-  return [
+  const text = [
     `**Diagram — ${flow.title}.**`, '',
     ...flow.steps.flatMap((step, i) => [
       `${i + 1}. **${step.title}** (${step.owner}). ${step.lines.join(' ')}`,
@@ -104,4 +106,16 @@ export function alt(props: Record<string, string>): string {
     ]),
     '', flow.caption,
   ].join('\n');
+  return wordsOf(props) === 'edition' ? inEdition(text, EDITION) : text;
 }
+
+/** The words chapters 7 and 8 of the book printed these figures in (`words="edition"`). */
+export const EDITION: Edition = [
+  ['The app names the occasion and recipients. The notifications module applies',
+    'The vertical names the occasion and recipients. The notifications engine applies'],
+  ['APP · BUSINESS MEANING', 'VERTICAL · BUSINESS MEANING'],
+  ['MODULE · IN THE SAME TRANSACTION', 'ENGINE · IN THE SAME TRANSACTION'],
+  ['The published module opens a turn on their thread.', 'The engine opens a turn on their thread.'],
+  ['short published module calls record progress', 'short engine calls record progress'],
+  ['The published module records and gates the turn.', 'The engine records and gates the turn.'],
+];

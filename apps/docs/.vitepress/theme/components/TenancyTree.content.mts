@@ -14,6 +14,8 @@
  * renders on the page and vanishes from llms.txt. Put it here.
  */
 
+import { type Edition, inEdition, wordsOf } from './words.mjs';
+
 export const aria =
   'A tenant is a billing and identity boundary containing one or more scopes. Each scope is ' +
   'its own database and its own consistency domain, with its own kind, jurisdiction and bound ' +
@@ -50,8 +52,8 @@ export const caption =
   'consistency is decided — which is why isolation is a property of the substrate here, not a ' +
   'WHERE clause somebody has to remember.';
 
-export function alt(): string {
-  return [
+export function alt(props: Record<string, string> = {}): string {
+  const text = [
     '**Diagram — a tenant and its scopes.**',
     '',
     `- **${tenant.title}** (${tenant.tag}) — ${tenant.sub}. ${tenant.note}`,
@@ -62,4 +64,10 @@ export function alt(): string {
     '',
     caption,
   ].join('\n');
+  return wordsOf(props) === 'edition' ? inEdition(text, EDITION) : text;
 }
+
+/** The words chapter 2 of the book printed this figure in (`words="edition"`). */
+export const EDITION: Edition = [
+  ['app version. Nothing joins', 'vertical version. Nothing joins'],
+];

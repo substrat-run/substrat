@@ -12,6 +12,8 @@
  * from the twin, with nothing failing.
  */
 
+import { type Edition, inEdition, wordsOf } from './words.mjs';
+
 /** A chip: a named thing with a one-line gloss. */
 export type Chip = readonly [name: string, sub: string];
 
@@ -127,8 +129,8 @@ const band = (layer: Layer) =>
  * Add an engine to `engines.chips` and it appears here; there is no second list
  * to update and no way for the two to drift.
  */
-export function alt(): string {
-  return [
+export function alt(props: Record<string, string> = {}): string {
+  const text = [
     '**Diagram — the three-layer stack.** Six bands, top to bottom: apps, ' +
       'the line, published modules, the kernel, the adapters under it, and connectors at the edge.',
     '',
@@ -149,4 +151,24 @@ export function alt(): string {
     '',
     laws.map(([head, body], i) => `${i + 1}. **${head}** ${body}`).join('\n'),
   ].join('\n');
+  return wordsOf(props) === 'edition' ? inEdition(text, EDITION) : text;
 }
+
+/**
+ * The book's edition prints this figure in the words it was written in (`./words.mts`):
+ * what this module renders now, and what the edition printed.
+ */
+export const EDITION: Edition = [
+  ['Apps', 'Verticals'],
+  ['Published modules', 'Engines'],
+  ['**Apps** —', '**Verticals** —'],
+  ['**Published modules** —', '**Engines** —'],
+  ['top to bottom: apps, the line, published modules,', 'top to bottom: verticals, the line, engines,'],
+  ['Apps meet published modules by', 'Verticals meet engines by'],
+  ['Published modules meet the kernel by', 'Engines meet the kernel by'],
+  ['composes published modules in-scope', 'composes engines in-scope'],
+  ['apps define what the entities mean', 'verticals define what the entities mean'],
+  ['Published modules cooperate through', 'Engines cooperate through'],
+  ['If an app ever needs to fork a published module, the published module drew its line wrong.', 'If a vertical ever needs to fork an engine, the engine drew its line wrong.'],
+  ['refs the app defines', 'refs the vertical defines'],
+];

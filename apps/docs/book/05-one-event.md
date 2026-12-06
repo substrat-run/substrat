@@ -384,7 +384,7 @@ status is only ever the platform's answer.
 Nothing leaves the scope inside the transaction. The intent is a row; something outside has
 to notice it. Two things do, and they are not alternatives.
 
-<ScopeDrain />
+<ScopeDrain words="edition" />
 
 The **kick** is the fast path. The vertical flags its response, and the router — the one hop
 that already knows which tenant and scope it just served — returns the response and then asks
