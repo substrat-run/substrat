@@ -37,7 +37,7 @@ const operations = defineOperations(entities, [WRITE] as const)({
     summary: 'Rename a note',
     permission: { key: WRITE, entity: 'note', idFrom: 'noteId' },
     input: z.object({ noteId: z.string(), title: z.string() }),
-    output: z.object({ by: z.string() }),
+    output: z.object({ noteId: z.string(), by: z.string() }),
     emits: { entity: 'note', entityIdFrom: 'noteId', type: 'note.renamed', schemaVersion: 1, piiClass: 'none' },
   },
 });
@@ -58,7 +58,7 @@ const notes: ModuleRegistration = {
         assertAllowed(await ctx.check(WRITE, { entityType: 'note', entityId: i.noteId }));
         ctx.sql.exec('UPDATE notes SET title = ?, by = ? WHERE id = ?', [i.title, String(ctx.principal), i.noteId]);
         ctx.emit({ type: 'note.renamed', schemaVersion: 1, entity: { entityType: 'note', entityId: i.noteId }, piiClass: 'none', payload: { noteId: i.noteId } });
-        return { by: String(ctx.principal) };
+        return { noteId: i.noteId, by: String(ctx.principal) };
       }) as OperationHandler<never, unknown>,
     },
     { inputs: operationInputsOf(operations) },
