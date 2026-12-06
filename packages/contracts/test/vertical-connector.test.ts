@@ -21,6 +21,7 @@ import {
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
+  callConnectionFor,
   credentialBindingAdmits,
   injectionSchemeOf,
   pushedConnectorProblems,
@@ -28,6 +29,7 @@ import {
   verticalConnectorDeclaration,
   verticalConnectorDeclarations,
   verticalConnectorStateKey,
+  type ConnectorCallConnection,
   type PermissionKey,
 } from '../src/index.js';
 
@@ -202,6 +204,17 @@ describe('vertical-defined connectors', () => {
       expect(injectionSchemeOf({ secret: true, injectAs: bearer })).toBeNull();
       expect(injectionSchemeOf({ secret: false, sentTo: { hosts: ['api.docbox.example'] }, injectAs: bearer })).toBeNull();
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [{ ...password({ hosts: ['a.example'] }), injectAs: { as: 'header', name: 'cookie' } }] }).success).toBe(false);
+    });
+
+    it('a connector that holds no credential injects every secret field, and its calls carry no secret', () => {
+      const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
+      expect(verticalConnectorDeclaration.parse({ ...DECL, credential: 'injected', fields: [user, injected] }).credential).toBe('injected');
+      const refused = verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', fields: [user, password({ hosts: ['api.docbox.example'] })] });
+      expect(refused.success).toBe(false);
+      expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
+      const opened = { id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } } as ConnectorCallConnection;
+      expect(callConnectionFor({ credential: 'injected' }, opened)).toEqual({ ...opened, secret: {} });
+      expect(callConnectionFor({}, opened)).toBe(opened);
     });
 
     it.each([

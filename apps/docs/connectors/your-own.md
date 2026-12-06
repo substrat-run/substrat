@@ -105,6 +105,12 @@ declaration for now: injecting a credential into a request is not switched on in
 a field without `injectAs` is never injected. A push refuses `injectAs` on a field that is not secret,
 and an injected value goes only where the field's `sentTo` admits.
 
+A connector whose code should never hold the credential at all is defined with
+`injectedConnector({ … })` from `@substrat-run/vertical-host/connectors`: its hooks are handed a
+context with no `secret`, the platform sends its calls none, and every secret field must declare
+`injectAs`. Its `probeCandidate` is still handed what the tenant typed. Until injection is switched on,
+such a connector has no way to authenticate, so keep the default for now.
+
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before
 it is sent: the call throws a refusal and the attempt shows on the connection's health. Redirects

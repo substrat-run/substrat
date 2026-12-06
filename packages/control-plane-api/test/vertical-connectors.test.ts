@@ -375,6 +375,20 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(uses.mock.calls.at(-1)![1]).toEqual({ ok: true });
   });
 
+  it('sends a connector whose running version holds no credential (credential: injected) a call with no secret (#3476)', async () => {
+    const inspector = verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null });
+    answer = async () => ok({ result: { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null } });
+    const secretSent = () => (calls.at(-1)!.request as { connection: { secret: Record<string, string> } }).connection.secret;
+    await inspector.probe(host, row);
+    expect(Object.keys(secretSent())).toEqual(['token']);
+    declaration = declare({
+      credential: 'injected',
+      fields: [{ key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } }],
+    });
+    await inspector.probe(host, row);
+    expect(secretSent()).toEqual({});
+  });
+
   it('refuses to send a credential when the live connection is not the row the call is for', async () => {
     const other = { ...row, id: connectionId.parse(ulid()) };
     const inspector = verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null });
