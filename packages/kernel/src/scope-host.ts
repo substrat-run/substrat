@@ -117,6 +117,7 @@ import type {
   AppEnvironment,
   EnvironmentServing,
   EnvironmentServeAcknowledgement,
+  EnvironmentServeChange,
   EnvironmentEffects,
   ConnectionReach,
   PeerInstanceResolution,
@@ -3362,6 +3363,12 @@ export interface HostAdmin {
     claim?: string,
     /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
     acknowledge?: EnvironmentServeAcknowledgement,
+    /**
+     * D-83 with K-65: `supersede` moves a listed app's environment onto a fresh script for a newer
+     * major, keeping the script it leaves as an earlier major; `forget` drops earlier majors whose
+     * scripts were deleted. Both recorded in the audit row.
+     */
+    change?: EnvironmentServeChange,
   ): Promise<void>;
   /**
    * Take an environment's serve lease for `leaseMs` (#3530 step 4), so its serves run one at a time:

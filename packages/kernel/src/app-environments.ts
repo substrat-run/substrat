@@ -62,8 +62,10 @@ import {
   substratError,
   type AppEnvironment,
   type ConnectionReach,
+  type EnvironmentEarlierMajor,
   type EnvironmentEffects,
   type EnvironmentServeAcknowledgement,
+  type EnvironmentServeChange,
   type EnvironmentServing,
   type PeerInstanceResolution,
   type Scope,
@@ -111,6 +113,17 @@ export const APP_ENVIRONMENT_SERVING_COLUMNS = [
  * which reads as `none`: the inert default every preview has.
  */
 export const APP_ENVIRONMENT_EFFECTS_COLUMNS = ['effects TEXT'] as const;
+
+/**
+ * D-83 with K-65 (owner decision 2026-12-06): the scripts a LISTED app's named environment left for a
+ * newer major, a JSON array of `EnvironmentEarlierMajor`, ALTERed onto `app_environments` by both
+ * adapters (and copied into the K-68 objects' column list). NULL on every row from before it, and on
+ * every private app's, which reads as none.
+ */
+export const APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS = ['earlier_majors TEXT'] as const;
+
+const earlierMajorsOfColumn = (v: string | null | undefined): EnvironmentEarlierMajor[] =>
+  v ? (JSON.parse(v) as EnvironmentEarlierMajor[]) : [];
 
 const effectsOfColumn = (v: string | null | undefined): EnvironmentEffects => (v === 'own-connections' ? 'own-connections' : 'none');
 
@@ -186,10 +199,10 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
     createdAt: null, createdBy: null,
   };
   const rows = sql.all(
-    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects
+    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
-  ) as unknown as ({ name: string; created_at: string; created_by: string; effects: string | null } & ServingRow)[];
+  ) as unknown as ({ name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null } & ServingRow)[];
   return [
     production,
     ...rows.map((r): AppEnvironment => {
@@ -200,6 +213,7 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
         createdAt: r.created_at, createdBy: r.created_by,
         serving: servingOfRow(r),
         effects: effectsOfColumn(r.effects),
+        earlierMajors: earlierMajorsOfColumn(r.earlier_majors),
       };
     }),
   ];
@@ -419,6 +433,14 @@ export function environmentBindRefusalIn(
  * surface or the migrations against the version the environment serves (`environmentServedVersionIn`)
  * and `acknowledge` does not acknowledge it. The caller judges the same before it uploads anything;
  * this is the record's own judgement, in the transaction that moves what the environment serves.
+ *
+ * D-83 with K-65 (owner decision 2026-12-06), `change`:
+ * - `supersede` is the one way the script changes: a listed app's environment serving a newer major
+ *   from a fresh script. The script it leaves joins `earlier_majors` under `earlierMajor`, with the
+ *   version it last ran. Refused (`validation_failed`) with no record to supersede, onto the same
+ *   script, or onto one the environment already left; the class set is not compared, since a fresh
+ *   script starts with its own.
+ * - `forget` drops earlier majors by script, once the caller has deleted those scripts.
  */
 export function setEnvironmentServingIn(
   sql: SwitchSql,
@@ -429,35 +451,75 @@ export function setEnvironmentServingIn(
   claim?: string,
   /** #3638: what this serve acknowledges, in this environment. */
   acknowledge?: EnvironmentServeAcknowledgement,
-): { moved: boolean; before: EnvironmentServing | null; scopeId: ScopeId | null } {
+  /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
+  change: EnvironmentServeChange = {},
+): {
+  moved: boolean;
+  before: EnvironmentServing | null;
+  scopeId: ScopeId | null;
+  earlierMajors: EnvironmentEarlierMajor[];
+} {
   const { tenantId, vertical, name } = input;
   assertEnvironment(sql, input);
   const before = rowServing(sql, input);
+  const earlier = rowEarlierMajors(sql, input);
   const preview = previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name);
   const scopeId = (preview?.scope_id as ScopeId | undefined) ?? null;
-  if (!sameServing(before, expected)) return { moved: false, before, scopeId };
-  if (claim !== undefined && claimOf(sql, input)?.claim !== claim) return { moved: false, before, scopeId };
+  if (!sameServing(before, expected)) return { moved: false, before, scopeId, earlierMajors: earlier };
+  if (claim !== undefined && claimOf(sql, input)?.claim !== claim) return { moved: false, before, scopeId, earlierMajors: earlier };
   const served = environmentServedVersionIn(sql, input);
   const incoming = checkpointSideIn(sql, next.versionId);
   if (served !== null && incoming !== null) {
     const refusal = environmentCheckpointRefusal(name, checkpointSideIn(sql, served), incoming, acknowledge);
     if (refusal) throw refusal;
   }
-  if (before && before.ref !== next.ref) {
-    throw substratError('conflict',
-      `the environment '${name}' serves from the script '${before.ref}', where its data lives: it cannot move to '${next.ref}'`);
+  const { supersede, forget = [] } = change;
+  if (supersede) {
+    if (!before || before.ref === next.ref || earlier.some((e) => e.ref === next.ref)) {
+      throw substratError('validation_failed',
+        `a newer major of the environment '${name}' is served from a fresh script: '${next.ref}' is ` +
+          `${!before ? 'its first script, which supersedes nothing' : 'a script it has already served from'}`);
+    }
+  } else {
+    if (before && before.ref !== next.ref) {
+      throw substratError('conflict',
+        `the environment '${name}' serves from the script '${before.ref}', where its data lives: it cannot move to '${next.ref}'`);
+    }
+    const dropped = before?.doClasses.filter((c) => !next.doClasses.includes(c)) ?? [];
+    if (dropped.length) {
+      throw substratError('validation_failed', `a serving script's Durable Object classes only grow: ${dropped.join(', ')} would be dropped`);
+    }
   }
-  const dropped = before?.doClasses.filter((c) => !next.doClasses.includes(c)) ?? [];
-  if (dropped.length) {
-    throw substratError('validation_failed', `a serving script's Durable Object classes only grow: ${dropped.join(', ')} would be dropped`);
-  }
+  const earlierMajors = [
+    ...earlier.filter((e) => !forget.includes(e.ref)),
+    ...(supersede && before
+      ? [{ major: supersede.earlierMajor, ref: before.ref, versionId: before.versionId, supersededAt: supersede.at }]
+      : []),
+  ];
   sql.run(
-    `UPDATE app_environments SET serving_ref = ?, serving_version_id = ?, serving_do_classes = ?, serving_migration_tag = ?
+    `UPDATE app_environments SET serving_ref = ?, serving_version_id = ?, serving_do_classes = ?, serving_migration_tag = ?,
+            earlier_majors = ?
       WHERE tenant_id = ? AND vertical = ? AND name = ?`,
-    next.ref, next.versionId, JSON.stringify(next.doClasses), next.migrationTag, tenantId, vertical, name,
+    next.ref, next.versionId, JSON.stringify(next.doClasses), next.migrationTag,
+    earlierMajors.length ? JSON.stringify(earlierMajors) : null, tenantId, vertical, name,
   );
-  return { moved: true, before, scopeId };
+  return { moved: true, before, scopeId, earlierMajors };
 }
+
+/**
+ * What an admin row records of a serve's `change` (D-83 with K-65): the earlier major a newer one
+ * superseded, and the scripts forgotten once deleted. Nothing when it changed nothing beside the record.
+ */
+export const environmentServeChangeAudit = (change: EnvironmentServeChange | undefined): Record<string, unknown> => ({
+  ...(change?.supersede ? { supersededMajor: change.supersede.earlierMajor } : {}),
+  ...(change?.forget?.length ? { forgotten: [...change.forget] } : {}),
+});
+
+const rowEarlierMajors = (sql: SwitchSql, input: DefineEnvironmentInput): EnvironmentEarlierMajor[] =>
+  earlierMajorsOfColumn(
+    (sql.all('SELECT earlier_majors FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
+      input.tenantId, input.vertical, input.name)[0] as { earlier_majors: string | null } | undefined)?.earlier_majors,
+  );
 
 const assertEnvironment = (sql: SwitchSql, input: DefineEnvironmentInput): void => {
   if (input.name === PRODUCTION_ENVIRONMENT || !isEnvironmentTag(sql, input.tenantId, input.vertical, input.name)) {

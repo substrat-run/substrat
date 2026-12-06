@@ -477,6 +477,8 @@ export interface RemovedEnvironment {
   storageStranded?: boolean;
   scriptDeleted?: string;
   scriptKept?: string;
+  /** D-83 with K-65: the scripts a listed app's environment left for a newer major. */
+  earlierScripts?: { deleted: string[]; kept: string[] };
 }
 
 /**

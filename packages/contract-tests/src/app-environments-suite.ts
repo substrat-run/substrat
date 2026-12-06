@@ -199,6 +199,27 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug);
       expect(rows.map((r) => [r.scopeId, r.after])).toEqual([[stage, { vertical: slug, scopeId: stage, ref, versionId: v2 }]]);
 
+      // D-83 with K-65: a listed app's newer major moves the environment onto a fresh script; the one it
+      // left is kept as an earlier major until its caller has deleted it and the record forgets it.
+      const ref2 = `${slug}_e${ulid().toLowerCase()}`;
+      const at = new Date().toISOString();
+      const staged = async () => (await host.admin.listEnvironments(staff, t, slug)).find((e) => e.name === 'staging');
+      const supersede = { supersede: { earlierMajor: 1, at } };
+      await expect(host.admin.setEnvironmentServing(staff, input, record, record, undefined, undefined, supersede))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await host.admin.setEnvironmentServing(staff, input, { ...record, ref: ref2 }, record, undefined, undefined, supersede);
+      expect(await staged()).toMatchObject({ serving: { ref: ref2 }, earlierMajors: [{ major: 1, ref, versionId: v2, supersededAt: at }] });
+      // Never back onto a script it left.
+      await expect(host.admin.setEnvironmentServing(staff, input, record, { ...record, ref: ref2 }, undefined, undefined, supersede))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await host.admin.setEnvironmentServing(staff, input, { ...record, ref: ref2 }, { ...record, ref: ref2 }, undefined, undefined, { forget: [ref] });
+      expect((await staged())?.earlierMajors).toEqual([]);
+      const changed = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug).map((r) => r.after);
+      expect(changed).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ref: ref2, supersededMajor: 1 }),
+        expect.objectContaining({ ref: ref2, forgotten: [ref] }),
+      ]));
+
       // The name stays while the data is on the script, and goes once the preview is reaped.
       await expect(host.admin.removeEnvironment(staff, input)).rejects.toMatchObject({ code: 'conflict' });
       // An archived preview keeps its data, and an unarchive would bring it back: the name still stays.

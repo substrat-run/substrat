@@ -211,7 +211,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -12855,7 +12855,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     firstRef: string,
     /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
     acknowledge?: EnvironmentServeAcknowledgement,
-  ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
+  ): Promise<{ ref: string; firstServe: boolean; tables?: number; major?: number; snapshot?: ScopeId }> => {
     const { deployVertical, fetchVerticalModules, resolveVerticalRef } = options;
     if (!deployVertical || !fetchVerticalModules || !resolveVerticalRef) {
       throw new ControlPlaneError(501, 'this control plane deploys no scripts, so an environment cannot serve from one of its own');
@@ -12895,7 +12895,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     firstRef: string,
     claim: string,
     acknowledge?: EnvironmentServeAcknowledgement,
-  ): Promise<{ ref: string; firstServe: boolean; tables?: number }> => {
+  ): Promise<{ ref: string; firstServe: boolean; tables?: number; major?: number; snapshot?: ScopeId }> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
     // Read under the lease: a serve that finished while this one waited has moved both.
@@ -12904,7 +12904,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const env = (await admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
     if (!env) throw new ControlPlaneError(404, `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
     const prior = env.serving ?? null;
-    if (scope.servingRef && scope.servingRef !== prior?.ref) {
+    const earlierMajors = env.earlierMajors ?? [];
+    // D-83 with K-65: a serve whose newer-major move was cut short finds the scope still on the script
+    // the environment left last. Its record already names the fresh script, so this serve finishes the move.
+    const leftBehind = !!scope.servingRef && scope.servingRef !== prior?.ref && earlierMajors.at(-1)?.ref === scope.servingRef;
+    if (scope.servingRef && scope.servingRef !== prior?.ref && !leftBehind) {
       throw new ControlPlaneError(409,
         `the preview of the environment '${name}' is pinned to the script '${scope.servingRef}', which is not the environment's: ` +
         'push it once as a preview (substrat preview create) to move it back onto its version, then serve the environment');
@@ -12924,10 +12928,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again to serve in place`);
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
-    const ref = prior?.ref ?? firstRef;
+    // D-83 with K-65 (owner decision 2026-12-06): a listed app's environment serves a newer major from a
+    // fresh script of its own, as production does; a private app's serves every version in place.
+    const newMajor = prior ? await environmentNewMajorOf(admin, actor, slug, prior.versionId, version) : null;
+    const ref = newMajor ? environmentServingRefFor(slug, ulid()) : (prior?.ref ?? firstRef);
+    // What the upload diffs its migrations from: nothing on a fresh script.
+    const base = newMajor ? null : prior;
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
+    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
+    // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
+    // old script can leave this serve's upload without its record (the review on #4036); and before the
+    // record forgets it, so a delete whose record failed is found again, deleted again (a 404) and
+    // forgotten by the next serve.
+    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
@@ -12985,17 +13000,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             }
           : {}),
       },
-      prior ? { priorDoClasses: prior.doClasses, priorMigrationTag: prior.migrationTag } : undefined,
+      base ? { priorDoClasses: base.doClasses, priorMigrationTag: base.migrationTag } : undefined,
     );
     await recordWireUpload(admin, actor, versionId, wire);
-    const addedClasses = prior ? doClasses.some((cls) => !prior.doClasses.includes(cls)) : false;
-    const migrated = !prior || addedClasses;
+    const addedClasses = base ? doClasses.some((cls) => !base.doClasses.includes(cls)) : false;
+    const migrated = !base || addedClasses;
     await admin.setEnvironmentServing(actor, { tenantId, vertical: slug, name }, {
       ref,
       versionId,
-      doClasses: prior ? [...new Set([...prior.doClasses, ...doClasses])] : doClasses,
-      migrationTag: prior ? (addedClasses ? nextMigrationTag(prior.migrationTag) : prior.migrationTag) : 'v1',
-    }, prior, claim, acknowledge).catch((e: unknown) => {
+      doClasses: base ? [...new Set([...base.doClasses, ...doClasses])] : doClasses,
+      migrationTag: base ? (addedClasses ? nextMigrationTag(base.migrationTag) : base.migrationTag) : 'v1',
+    }, prior, claim, acknowledge, {
+      ...(newMajor ? { supersede: { earlierMajor: newMajor.earlier, at: new Date().toISOString() } } : {}),
+      ...(forget.length ? { forget } : {}),
+    }).catch((e: unknown) => {
       throw migrated && prior && errorCodeOf(e) === 'precondition_failed' ? new EnvironmentServeBehindScript(slug, name) : e;
     });
     if (scope.servingRef === ref) {
@@ -13008,17 +13026,92 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return { ref, firstServe: false };
     }
     // The first serve: the preview's data moves from its version script onto the environment's, once.
+    // D-83 with K-65: or a newer major's, from the script the environment leaves onto its fresh one.
     const source = await verticalForScope(c, scope);
     const dest = await deps.resolveVerticalRef(ref);
     if (!source || !dest) {
       throw new ControlPlaneError(502, `cannot move the environment '${name}' onto its script '${ref}': ` +
         `${!source ? 'the script holding its data' : 'its script'} could not be reached. Its script is uploaded; serve it again to move the data`);
     }
-    const restored = await moveOntoServing(c, scope, source, dest, ref, {
-      bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
-    });
+    // Leaving a script of the environment's own, the scope keeps a rollback point there, as an install's
+    // move between majors does (`adoptScopeOntoMajor`): a snapshot taken once the copy has landed, kept
+    // as long as a pre-promote snapshot. A first serve leaves its copy on a version script and takes none.
+    const leavingOwn = !!newMajor || leftBehind;
+    let snapId: ScopeId | undefined;
+    let restored: Awaited<ReturnType<typeof moveOntoServing>>;
+    try {
+      restored = await moveOntoServing(c, scope, source, dest, ref, {
+        bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
+        ...(leavingOwn
+          ? { beforeFlip: async () => {
+              snapId = (await orchestratedSnapshot(c, tenantId, scope, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) })).snapId;
+            } }
+          : {}),
+      });
+    } catch (e) {
+      // The flip never ran, so the scope is still where it was and the snapshot copies what is there.
+      if (snapId) await discardSnapshot(c, tenantId, snapId).catch(() => undefined);
+      throw e;
+    }
     await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id }, { appliedInUnit: restored.switchedOff });
-    return { ref, firstServe: true, tables: restored.tables };
+    return { ref, firstServe: !leavingOwn, tables: restored.tables, ...(newMajor ? { major: newMajor.major } : {}), ...(snapId ? { snapshot: snapId } : {}) };
+  };
+
+  /**
+   * D-83 with K-65 (owner decision 2026-12-06): whether serving `incoming` onto a named environment of
+   * `slug` releases a newer semver major than the version its own script runs (`servedVersionId`), and
+   * which two. Null for a private app (one script serves every version), for the same major or an
+   * earlier one, and wherever a label is not semver. Production's rule (`newMajorOf`), per environment.
+   */
+  const environmentNewMajorOf = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    servedVersionId: string,
+    incoming: Pick<VerticalVersion, 'id' | 'version'>,
+  ): Promise<{ major: number; earlier: number } | null> => {
+    if (servedVersionId === incoming.id || !(await verticalOf(admin, actor, slug))?.listed) return null;
+    const served = await admin.getVersion(actor, servedVersionId, slug);
+    const major = majorOf(incoming.version);
+    const earlier = served ? majorOf(served.version) : null;
+    return major !== null && earlier !== null && major > earlier ? { major, earlier } : null;
+  };
+
+  /**
+   * D-83 with K-65: delete each script in `left` (scripts a named environment left for a newer major)
+   * that `environmentScriptDeleteRefusal` lets go, and answer the ones deleted, for the record to forget.
+   * One the guard keeps (its rollback point not yet expired, a copy not yet swept) is kept, and asked
+   * again at the next serve. Nothing is deleted without a deleter. A delete that fails (a 5xx, a 429) is
+   * logged and kept too: an old script must never fail the serve it rides on (the review on #4036).
+   */
+  const deleteLeftEnvironmentScripts = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    slug: string,
+    name: string,
+    left: readonly EnvironmentEarlierMajor[],
+  ): Promise<string[]> => {
+    if (!left.length || !options.deleteVerticalScript) return [];
+    const actor = c.get('actor');
+    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug);
+    const gone: string[] = [];
+    for (const e of left) {
+      const kept = environmentScriptDeleteRefusal({ slug, name, ref: e.ref, storageStranded: false, ...inputs });
+      let failed: string | undefined;
+      if (kept === null) {
+        try {
+          await options.deleteVerticalScript(e.ref);
+          gone.push(e.ref);
+        } catch (err) {
+          failed = err instanceof Error ? err.message : String(err);
+        }
+      }
+      console.log(JSON.stringify({
+        substrat: 'environment-script-delete', vertical: slug, ref: e.ref,
+        outcome: kept === null && failed === undefined ? 'deleted' : 'kept', ...(failed ? { failed } : {}),
+      }));
+    }
+    return gone;
   };
 
   /**
@@ -15676,7 +15769,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const environmentRef = opts.serveInPlace || environment?.serving
       ? (environment?.serving?.ref ?? environmentServingRefFor(slug, ulid()))
       : null;
-    const target = environmentRef !== null
+    // `let`: a listed app's environment serving a newer major moves onto a fresh script (D-83 with K-65),
+    // and what the serve delivers after (settings, login) goes to that one, read again below.
+    let target = environmentRef !== null
       ? await options.resolveVerticalRef?.(environmentRef)
       : (await options.resolveVerticalVersion?.(slug, opts.versionId, actor)) ??
       options.verticals?.[slug] ??
@@ -15735,11 +15830,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!sourceClient || !target) {
         throw new ControlPlaneError(501, 'the parent or preview deployment cannot deliver declared preview settings');
       }
+      const deliverTo = target;
       const requested = new Set(keys);
       const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
-        await retryTransient(() => target.configureInstance({ tenantId, scopeId: previewId, entries }));
+        await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
       }
     };
 
@@ -15760,8 +15856,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           previewHostname: hostname,
           appName: parent?.name ?? slug.split('/').at(-1)!,
           deliver: async (entries) => {
-            if (!target) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await retryTransient(() => target.configureInstance({ tenantId, scopeId: previewId, entries }));
+            const deliverTo = target;
+            if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
+            await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
           },
         });
       } catch (e) {
@@ -15792,10 +15889,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const callbackUrl = oidcCallbackUrl(hostname);
       const issuer = options.personaIssuer;
       if (!issuer) throw new ControlPlaneError(501, 'this control plane runs no persona issuer, so a seeded preview has nobody to sign in with');
-      if (!target) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
+      const seedInto = target;
+      if (!seedInto) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
       let personas: SeededPersona[];
       try {
-        personas = await retryTransient(() => target.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
+        personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
       } catch (e) {
         if (!(e instanceof ControlPlaneError) || e.status !== 501) throw e;
         return {
@@ -15809,7 +15907,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       await retryTransient(() =>
-        target.configureInstance({
+        seedInto.configureInstance({
           tenantId,
           scopeId: previewId,
           entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }],
@@ -15959,7 +16057,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           let parent: Scope | null;
           try {
             const lease = await c.var.admin.renewScopeScriptCopy(actor, tenantId, preview.id, spec.moveId, { leaseMs: copyLeaseMs });
-            if (!lease || !target || !done || !preview.forkedFrom) {
+            const loadInto = target;
+            if (!lease || !loadInto || !done || !preview.forkedFrom) {
               throw new ControlPlaneError(409, `the copy into preview '${opts.tag}' was settled before it could be loaded; nothing was moved`);
             }
             const forkedFrom = preview.forkedFrom;
@@ -15967,7 +16066,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             parent = (await c.var.admin.getScopeRecord(actor, tenantId, forkedFrom)) ?? null;
             const lineage = copyLineageOf({ kind: preview.kind ?? '', forkedFrom });
             const fence = copyRestoreFence(spec.moveId, lease.renewedAt, copyLeaseMs, spec.erasureEpoch);
-            load = () => target.restoreScope(tenantId, preview.id, done.dump, {
+            load = () => loadInto.restoreScope(tenantId, preview.id, done.dump, {
               sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
               loadStamp: spec.restoredStamp, fence,
             });
@@ -16023,6 +16122,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ControlPlaneError(409, `a push to the environment '${opts.tag}' is still copying its data onto a version script: retry once it finishes`);
       }
       const served = await serveEnvironmentInPlace(c, tenantId, slug, opts.tag, existing, opts.versionId, environmentRef, opts.acknowledge);
+      if (served.ref !== environmentRef) target = await options.resolveVerticalRef?.(served.ref);
       await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, null);
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, existing.id, opts.tag, surface);
       // A fresh script has an empty config store, and a served one keeps it: the login and the
@@ -16038,7 +16138,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         reused: true,
         auth,
         notes: [
-          served.firstServe
+          served.major !== undefined
+            ? `Data: major ${served.major} is served from a fresh script of the environment's own (${served.ref}); its data ` +
+              `moved there once (${served.tables ?? 0} tables), and the script it left keeps a rollback snapshot` +
+              `${served.snapshot ? ` (${served.snapshot})` : ''} until it expires, after which a later serve deletes that script.`
+            : served.firstServe
             ? `Data: the environment now serves from a script of its own (${served.ref}); its data moved there once ` +
               `(${served.tables ?? 0} tables), and later serves update it in place.`
             : `Data: served in place on the environment's own script (${served.ref}); nothing was copied.`,
@@ -16796,18 +16900,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const env = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).find((e) => !e.production && e.name === name);
       if (!env) return c.json({ removed: false, deleted: null });
       const ref = env.serving?.ref ?? null;
+      // D-83 with K-65: the scripts a listed app's environment left for a newer major go with it too.
+      const earlierRefs = (env.earlierMajors ?? []).map((e) => e.ref);
       // Every preview of the tag that is not reaped, an archived one included: it keeps its data.
       const preview = (await c.var.admin.listScopes(actor, { tenantId: gate.tenantId, vertical: gate.slug })).find(
         (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
       );
-      if (ref) {
+      if (ref || earlierRefs.length) {
         const before = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
-        const held = environmentScriptDeleteRefusal({
-          slug: gate.slug, name, ref, storageStranded: false,
+        const others = {
           scopes: before.scopes.filter((s) => s.id !== preview?.id),
           copies: before.copies.filter((cp) => cp.scopeId !== preview?.id),
-        });
-        if (held) return refuse(c, 'conflict', `${held}, so the environment is not deleted: nothing was reaped`);
+        };
+        for (const r of [...(ref ? [ref] : []), ...earlierRefs]) {
+          const held = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded: false, ...others });
+          // An earlier major's script is held by the rollback point its scope left there (owner decision
+          // 2026-12-06: it goes once that has expired), so it is said, with what to do about it.
+          if (held) {
+            return refuse(c, 'conflict', `${held}, so the environment is not deleted: nothing was reaped` +
+              (r === ref ? '' : '. It is a script the environment left for a newer major: once the rollback point on it has expired, or has been deleted, delete the environment again'));
+          }
+        }
       }
       let storageStranded = false;
       try {
@@ -16820,16 +16933,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw e;
       }
       let script: { scriptDeleted: string } | { scriptKept: string } | undefined;
-      if (ref) {
+      const earlierScripts: { deleted: string[]; kept: string[] } = { deleted: [], kept: [] };
+      if (ref || earlierRefs.length) {
         const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
-        const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref, storageStranded, ...after })
-          ?? (options.deleteVerticalScript ? null : `the script '${ref}' of the environment '${name}' is kept: this control plane deletes no scripts`);
-        if (kept === null) await options.deleteVerticalScript!(ref);
-        script = kept === null ? { scriptDeleted: ref } : { scriptKept: kept };
-        console.log(JSON.stringify({ substrat: 'environment-script-delete', vertical: gate.slug, ref, outcome: kept === null ? 'deleted' : 'kept' }));
+        const deleteOne = async (r: string): Promise<string | null> => {
+          const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded, ...after })
+            ?? (options.deleteVerticalScript ? null : `the script '${r}' of the environment '${name}' is kept: this control plane deletes no scripts`);
+          if (kept === null) await options.deleteVerticalScript!(r);
+          console.log(JSON.stringify({ substrat: 'environment-script-delete', vertical: gate.slug, ref: r, outcome: kept === null ? 'deleted' : 'kept' }));
+          return kept;
+        };
+        if (ref) {
+          const kept = await deleteOne(ref);
+          script = kept === null ? { scriptDeleted: ref } : { scriptKept: kept };
+        }
+        for (const r of earlierRefs) ((await deleteOne(r)) === null ? earlierScripts.deleted : earlierScripts.kept).push(r);
       }
       const out = await c.var.admin.removeEnvironment(actor, input);
-      return c.json({ ...out, deleted: preview?.id ?? null, ...script, ...(storageStranded ? { storageStranded: true } : {}) });
+      return c.json({
+        ...out, deleted: preview?.id ?? null, ...script,
+        ...(earlierRefs.length ? { earlierScripts } : {}),
+        ...(storageStranded ? { storageStranded: true } : {}),
+      });
     } finally {
       await c.var.admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
     }

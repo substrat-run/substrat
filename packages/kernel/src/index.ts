@@ -1157,6 +1157,7 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
@@ -1182,6 +1183,7 @@ export {
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
   setEnvironmentServingIn,
+  environmentServeChangeAudit,
   type CheckpointSide,
   type DefineEnvironmentInput,
 } from './app-environments.js';
