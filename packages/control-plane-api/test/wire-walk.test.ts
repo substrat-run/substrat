@@ -321,6 +321,25 @@ describe('the fleet walk', () => {
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10 })).map((s) => s.action)).toEqual(['current', 'updated', 'current']);
   });
 
+  it('carries a script’s per-deployment values, and never withdraws the lists of a script holding them (#3374 (c), Q10)', async () => {
+    const v = await vertical(appWith(fleet()), await tenantOf('walk-per-deployment'));
+    const held = v.scripts[1]!;
+    const values = { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) };
+    const before = (await recordsOf(v.slug))[held]!;
+    // A record one key behind the lists, so the walk has something to write.
+    await host.admin.recordWireAuth!(person, {
+      deploymentRef: held, verticalSlug: v.slug, versionId: before.versionId,
+      record: { ...before.record, routerKids: before.record.routerKids.slice(0, 1), perDeployment: values }, recordedAt: new Date().toISOString(),
+    });
+    expect((await walkAll(appWith(fleet()), { apply: true, limit: 10 })).find((s) => s.deploymentRef === held)?.action).toBe('updated');
+    expect((await recordsOf(v.slug))[held]?.record).toMatchObject({ routerKids: kids.router, perDeployment: values });
+
+    const back = await walkAll(appWith(off()), { apply: true, limit: 10 });
+    expect(back.map((s) => [s.action, s.reason])).toEqual([['updated', undefined], ['failed', 'per-deployment'], ['updated', undefined]]);
+    expect(wireOf(held)[WIRE_STATE_VAR]).toBe('dual');
+    expect((await recordsOf(v.slug))[held]?.record).toMatchObject({ withheld: null, perDeployment: values });
+  });
+
   it('a read after the update that differs holds the script, by binding name, until a person releases it', async () => {
     const tenant = await tenantOf('walk-verify');
     const v = await vertical(appWith(off()), tenant);

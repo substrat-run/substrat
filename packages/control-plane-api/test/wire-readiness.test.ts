@@ -357,6 +357,9 @@ describe('the readiness report', () => {
     // Not a down-channel matter: signed-only is untouched.
     expect(r.signedOnly).toEqual([]);
     expectNothingSecret(r.pages);
+    // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
+    await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
+    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {

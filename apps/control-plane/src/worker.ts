@@ -26,7 +26,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallRefusal, relayCallerOf, scopeNamedBy, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, platformCallRefusalFor, relayCallerOf, scopeNamedBy, type DeploymentValueLookup, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
@@ -68,7 +68,6 @@ import {
   type ErrorCode,
 } from '@substrat-run/contracts';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
-import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
@@ -2891,6 +2890,27 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
   return (tenantId, scopeId) => hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
 }
 
+/**
+ * Q10 (#3374 decision (c)): the per-deployment value's digest on the capability record of the script
+ * serving the named scope — its `servingRef`, else its bound version's script. An unknown, inactive
+ * or vertical-less scope, and a record of another vertical, hold none.
+ */
+function deploymentValueLookup(env: Env): DeploymentValueLookup {
+  return async (named) => {
+    const t = tenantId.safeParse(named.tenantId);
+    const s = scopeId.safeParse(named.scopeId);
+    if (!t.success || !s.success) return undefined;
+    const admin = hostFor(env).admin;
+    const scope = await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
+    if (!scope || scope.status !== 'active' || !scope.vertical) return undefined;
+    const ref = scope.servingRef
+      ?? (scope.verticalVersionId ? (await admin.getVersion(SWEEP_ACTOR, scope.verticalVersionId, scope.vertical))?.deploymentRef : undefined);
+    if (!ref || !admin.listWireAuth) return undefined;
+    const [row] = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, verticalSlug: scope.vertical, deploymentRef: ref, limit: 1 });
+    return row?.deploymentRef === ref ? row.record.perDeployment?.platformDigest : undefined;
+  };
+}
+
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
 function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
@@ -5449,13 +5469,10 @@ export default {
     // from this directory's own record and the intents run are the scope's own, so a caller with
     // the global secret can at most accelerate a scope's own pending work — never act across it.
     app.post('/internal/drain-scope', async (c) => {
-      try {
-        assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-      } catch (e) {
-        if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-        throw e;
-      }
-      const body = (await c.req.json().catch(() => ({}))) as {
+      const raw: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(raw), deploymentValueLookup(c.env));
+      if (unauthorized) return unauthorized;
+      const body = raw as {
         tenantId?: unknown;
         scopeId?: unknown;
         platformRequests?: unknown;
@@ -5590,9 +5607,9 @@ export default {
     // call with no proven caller still needs the shared credential, which an install built before
     // presents; that half goes with step 7 of K-58's rollout.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
-      const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: true });
-      if (unauthorized) return unauthorized;
       const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: true }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
@@ -5627,13 +5644,9 @@ export default {
     // caller picked. With a `from`, the tenant's own mail connection that covers that address
     // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
     app.post('/internal/email/send', async (c) => {
-      try {
-        assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-      } catch (e) {
-        if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-        throw e;
-      }
       const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = emailRelayRequest.safeParse(body);
@@ -5735,13 +5748,9 @@ export default {
     // reason this is a relay and not a platform-request intent (an intent payload lives
     // in the scope's spine, and with it in every export, backup, and PITR window).
     app.post('/internal/connections/upsert', async (c) => {
-      try {
-        assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-      } catch (e) {
-        if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-        throw e;
-      }
       const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
@@ -5809,9 +5818,9 @@ export default {
     const bindingRelay =
       (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
-        const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: read });
-        if (unauthorized) return unauthorized;
         const body: unknown = await c.req.json().catch(() => ({}));
+        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValueLookup(c.env));
+        if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
@@ -5914,13 +5923,9 @@ export default {
     // directory's record — then derived a second time at the callback from the scope in the
     // signed state, so neither hop takes the other's word for it.
     app.post('/internal/connections/connect-url', async (c) => {
-      try {
-        assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-      } catch (e) {
-        if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-        throw e;
-      }
       const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValueLookup(c.env));
+      if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
@@ -5989,9 +5994,9 @@ export default {
     const connectLinkRelay =
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
-        const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: read });
-        if (unauthorized) return unauthorized;
         const body: unknown = await c.req.json().catch(() => ({}));
+        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValueLookup(c.env));
+        if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
@@ -6035,7 +6040,7 @@ export default {
     app.post('/internal/mail-in/address', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = platformCallRefusal(c.req.raw, c.env, { proofSuffices: read });
+      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValueLookup(c.env));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);

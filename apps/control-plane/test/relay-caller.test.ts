@@ -1,7 +1,8 @@
 import { createExecutionContext, env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { migrationDigestOf, platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-api';
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
@@ -412,6 +413,47 @@ describe('the relay holds a proven caller to its own scope', () => {
         callerHeader(tA, sA),
       );
       expect(res.status).toBe(403);
+    });
+  });
+
+  describe("a version's own platform value (#3374 (c), Q10)", () => {
+    // A re-wrapped never-rebuilt version holds a value minted for its script alone, and its record
+    // keeps the digest. The value is accepted for the scopes that script serves, and nowhere else.
+    const value = mintDeploymentCredential();
+    let rewrapped: ScopeId;
+
+    beforeAll(async () => {
+      const host = hostFor();
+      rewrapped = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: tA, scopeId: rewrapped, vertical });
+      await host.admin.activateScope(staff, tA, rewrapped);
+      const id = ulid();
+      const deploymentRef = `${vertical}-${id.toLowerCase()}`;
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p',
+        migrationDigest: await migrationDigestOf({ doClasses: [], migrations: [] }), deploymentRef,
+        manifestJson: JSON.stringify({ migrations: [], registry: { permissions: [], roles: [], entityGrants: [] } }),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined); // a private one self-admits
+      await host.admin.bindScopeVersion(staff, tA, rewrapped, id);
+      await host.admin.recordWireAuth!(staff, {
+        deploymentRef, verticalSlug: vertical, versionId: id, recordedAt: new Date().toISOString(),
+        record: {
+          envelope: 2, entrySkipped: null, state: 'dual', audience: deploymentRef, routerKids: ['r1', 'r2'], platformKids: ['p1', 'p2'], withheld: null,
+          upCalls: ['email-relay'], perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: await deploymentCredentialDigest(value) },
+        },
+      });
+    });
+
+    it('is accepted for a scope its script serves, and refused for its tenant’s other scope and another tenant’s', async () => {
+      const own = { 'x-substrat-platform': value };
+      const before = sent.length;
+      expect((await direct('/internal/email/send', mail(tA, rewrapped), own)).status).toBe(200);
+      expect(sent).toHaveLength(before + 1);
+      for (const [t, s] of [[tA, sA], [tB, sB], [tB, rewrapped]] as const) {
+        expect((await direct('/internal/email/send', mail(t, s), own)).status, `${t}/${s}`).toBe(403);
+      }
+      expect(sent).toHaveLength(before + 1);
     });
   });
 });

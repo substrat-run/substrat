@@ -1,0 +1,8 @@
+---
+'@substrat-run/contracts': minor
+'@substrat-run/kernel': minor
+'@substrat-run/control-plane-api': minor
+'@substrat-run/control-plane': patch
+---
+
+A version's capability record can hold the SHA-256 digests of per-deployment values for its legacy checks (`perDeployment`, Q10, #3374 decision (c)), minted with `mintDeploymentCredential` and digested with `deploymentCredentialDigest` from `@substrat-run/contracts/wire-auth`. The control plane accepts such a value on its up-call routes only for a scope the holding script serves. The fleet walk carries the digests and refuses to withdraw the lists of a script that holds them, and the readiness report stops naming that script's up-calls. A capability-record read takes `deploymentRef`. Nothing mints the values yet.

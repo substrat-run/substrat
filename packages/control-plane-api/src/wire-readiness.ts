@@ -294,8 +294,12 @@ export async function wireReadinessReport(
     const confirmed = confirmation.status === 'confirmed' ? Date.parse(stored.recordedAt) >= Date.parse(confirmation.startedAt) : null;
     const verifies = record.envelope !== null && record.withheld === null;
     // RFC §7's first test for the withdrawal: step 6 is complete for it. Unknown is never read as none.
-    if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
-    else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
+    // A script holding Q10's per-deployment values makes its up-calls with those, so they no longer
+    // need the shared credential (#3374 decision (c)); its record says it, so nothing is inferred.
+    if (!record.perDeployment) {
+      if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
+      else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
+    }
     if (record.envelope === 1) version2.push(named(R.versionOneOnly));
     if (record.envelope === null) {
       signedOnly.push(named(R.noEntry));

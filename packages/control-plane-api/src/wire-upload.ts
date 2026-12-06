@@ -135,7 +135,7 @@ export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
  * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
  * off, and the up-calls it can make when they were read.
  */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls'>;
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'perDeployment'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
@@ -152,6 +152,9 @@ export async function wireUploadGiven(
     entrySkipped: upload.entry.entrySkipped,
     ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
   };
+  // Q10: per-deployment values ride only beside lists given. A script that would be given none keeps
+  // no claim to them here; the walk refuses to withdraw the lists of a script that holds them.
+  const perDeployment = upload.entry.perDeployment ? { perDeployment: { ...upload.entry.perDeployment } } : {};
   const nothing = (withheld: NonNullable<WireAuthRecord['withheld']>, refusal: string | null = null): WireUpload => ({
     vertical,
     deploymentRef,
@@ -173,7 +176,7 @@ export async function wireUploadGiven(
       vertical,
       deploymentRef,
       bindings: given.settings.map((setting) => ({ type: 'plain_text', ...setting })),
-      record: { ...entry, state: WIRE_UPLOAD_STATE, audience: deploymentRef, routerKids: given.routerKids, platformKids: given.platformKids, withheld: null },
+      record: { ...entry, ...perDeployment, state: WIRE_UPLOAD_STATE, audience: deploymentRef, routerKids: given.routerKids, platformKids: given.platformKids, withheld: null },
       refusal: null,
     };
   } catch (error) {

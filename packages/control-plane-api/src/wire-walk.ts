@@ -116,7 +116,7 @@ export interface WireWalkScript {
   readonly changes?: readonly string[];
   /**
    * Why it failed (`concurrent-change`, `serve-in-flight`, `verify`, `entry-unknown`, `settings`,
-   * `settings-refused` or `record`), or was skipped (`no-entry`).
+   * `settings-refused`, `per-deployment` or `record`), or was skipped (`no-entry`).
    */
   readonly reason?: string;
   /** For `verify`: the binding names that differed. Never a value. */
@@ -361,9 +361,15 @@ export async function runWireWalk(
     const holdNote = (held: boolean) => (held ? 'held until a person looks' : 'and the hold itself could not be written: look at it now');
 
     try {
-      // A walk changes no code, so what the record says about the bundle, its up-calls included, is carried.
+      // A walk changes no code and no secret, so what the record says about the bundle, its up-calls
+      // included, is carried, and so are Q10's per-deployment values the script holds.
       let entry: WireEntry | null = stored
-        ? { envelope: stored.record.envelope, entrySkipped: stored.record.entrySkipped, ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}) }
+        ? {
+            envelope: stored.record.envelope,
+            entrySkipped: stored.record.entrySkipped,
+            ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}),
+            ...(stored.record.perDeployment ? { perDeployment: stored.record.perDeployment } : {}),
+          }
         : null;
       if (!entry) {
         // No record: an upload from before records existed, or one whose record was not written. The
@@ -383,6 +389,11 @@ export async function runWireWalk(
       // The route refuses a pass under refused settings before it starts, so what is refused here is
       // this script alone (its name is not one the lists can be given as an audience).
       if (given.refusal !== null) return failed('settings-refused', `the lists are refused for this script (${given.refusal}): nothing was written`);
+      // Q10: a script holding per-deployment values refuses every request no envelope proves, so its
+      // lists are never withdrawn by a walk. An upload with the shared credentials comes first.
+      if (entry.perDeployment && given.record.withheld !== null) {
+        return failed('per-deployment', 'it holds per-deployment values, and withdrawing its lists would refuse every request it serves: upload it again with the shared credentials first');
+      }
       if (!input.confirm && stored && !stored.record.walkHold && carriesAlready(stored.record, given.record)) return { ...base, action: 'current' };
 
       let outcome: WireSettingsOutcome;
