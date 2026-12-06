@@ -1371,8 +1371,11 @@ describe('a streamed call: its marker is verified and its body never read (RFC Â
   it('signed-only serves it on the envelope alone, unread, with the bound header and the platform credential handed on', async () => {
     const g = gated(nonces(), unreading());
     const call = await streamedCall();
+    // The body's pull never settles, so a gate that read it would never answer. Node's `new Request(request,
+    // { headers })` proxies the body through a stream that pulls one chunk, so `pulled` is not asserted here:
+    // what the vertical is handed is the body unconsumed.
     expect((await g.fetch(call.request, envOf('signed-only'))).status).toBe(202);
-    expect(call.asked.pulled).toBe(false);
+    expect(g.seen[0]!.bodyUsed).toBe(false);
     expect(g.seen[0]!.headers.get(STREAM.header)).toBe(META);
     expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
     expect(g.wire()[0]).toMatchObject({ state: 'signed-only', outcome: 'signed-accepted', legacy: 'absent', scopeId: SCOPE });
