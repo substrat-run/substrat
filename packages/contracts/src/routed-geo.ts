@@ -3,11 +3,10 @@
  *
  * A dispatched worker runs untrusted and cannot read `request.cf`, so the edge's own idea of
  * where a request comes from never reaches a hosted vertical. The router can read it, and it
- * already strips every inbound `x-substrat-*` header before it sets its own: a header under that
- * prefix is the router's word, in the same way `x-substrat-tenant` is. So the router asserts a
- * small geo set under the prefix, and a vertical reads it beside the node it already trusts
- * (`readRoutedGeo` in `@substrat-run/vertical-host`, which applies the router-secret check
- * `readRoutedNode` applies).
+ * already strips every inbound `x-substrat-*` header before it sets its own. So the router asserts
+ * a small geo set under the prefix, and a vertical reads it beside the node (`readRoutedGeo` in
+ * `@substrat-run/vertical-host`, which applies the router-secret check `readRoutedNode` applies).
+ * Unlike `x-substrat-tenant`, no envelope signs it (below), so it is never more than a hint.
  *
  * Coarse on purpose: a country, a region code and a continent. No city, no coordinates, no postal
  * code, no network: nothing that narrows a person below a region. A vertical that needs more

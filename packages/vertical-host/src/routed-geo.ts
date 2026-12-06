@@ -8,10 +8,12 @@ import type { HeaderReader, ReadRoutedNodeOptions } from './routed-node.js';
  *
  * A dispatched worker cannot read `request.cf`, so this is how a hosted vertical learns where a
  * request comes from: for a tax rate per country, a localisation default, an ad per region or a
- * gate per continent. It is the edge's estimate of a network address, so a VPN moves it: it is the
- * platform's word on where the network address appears to be, never on where a person lives, and
- * it carries no authority (listed so in RFC wire-signing §5, and handed on by the platform's entry
- * when a signed envelope alone admits the request). Decide nothing on it that a client could not
+ * gate per continent. The router writes the edge's estimate of a network address, which a VPN
+ * moves, so it never says where a person lives. The headers are unsigned and carry no authority
+ * (RFC wire-signing §5): when a signed envelope alone admits the request, the platform's entry hands
+ * on any well-formed code under these names, the envelope binds none of them, and the secret check
+ * below then passes because the entry set it, not because the geo came from the router. So a value
+ * read here may be other than the edge's estimate. Decide nothing on it that a client could not
  * have chosen.
  *
  * Trusted on the same terms as {@link readRoutedNode}, and with the same options: with a secret
