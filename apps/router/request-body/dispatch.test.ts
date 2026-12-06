@@ -2,10 +2,16 @@
  * A routed request's body, handed to the vertical (vitest.request-body.config.ts).
  *
  * A scanner POSTs to paths an app does not serve, and the app answers 404 without reading the body.
- * The router passed that body on as it came, so the runtime's pump into the dispatch was still reading
- * it after the router's response had gone, by which time workerd has neutered it: every such request
- * ended `ok` and left `TypeError: Can't read from request stream after response has been sent.` on
- * the router's trace. Seen in production on WordPress probe paths (`wp-json/batch`).
+ * Passed on as it came, the body was pumped into the dispatch by the runtime, still reading after the
+ * router's response had gone, by which time workerd has neutered it: production saw such requests end
+ * `ok` with `TypeError: Can't read from request stream after response has been sent.` on the router's
+ * trace (WordPress probe paths, `wp-json/batch`). The router now pumps the body itself.
+ *
+ * What this suite can hold is the router's half. The workerd this suite runs no longer reports the
+ * runtime's own pump failing (the 2026-07-30 release did, through a service binding as here), but the
+ * router's pump meets the same neutered body and the same TypeError, so the first test fails if the
+ * router lets that end go uncaught. The second holds that the pump still delivers a body whole, with
+ * the length it declared. `test/worker.test.ts` holds that the router owns the pump at all.
  */
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';

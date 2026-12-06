@@ -839,7 +839,8 @@ function withRouterBody(request: Request, ctx: Pick<ExecutionContext, 'waitUntil
   const length = lengthOf(request.headers.get('content-length'));
   const { readable, writable } = length === null ? new IdentityTransformStream() : new FixedLengthStream(length);
   ctx.waitUntil(request.body.pipeTo(writable).catch(() => undefined));
-  return new Request(request, { body: readable });
+  // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
+  return new Request(request, { body: readable, duplex: 'half' } as RequestInit);
 }
 
 export default {
