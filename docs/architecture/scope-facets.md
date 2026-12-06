@@ -458,8 +458,10 @@ one batch, and a ship resolves once the supervisor's stream has the rows, so a c
 is marked shipped only then, as one sent straight to a stream is. The supervisor writes nothing the
 broker it serves would not: every point and delivery event must name its tenant, app and environment,
 and each count row must be the one its pins build for that count (key and row both), or the whole batch
-is refused and stays in the facet for the next ship. A binding the script lacks is off, as in a script
-that binds none, and the facet records no delivery events for it. Held in local workerd
+is refused. A refused batch of counts or delivery events stays in the facet for the next ship; a refused
+or failed telemetry batch is dropped, as a failed `writeDataPoint` is, since the facet has let go of its
+points when it hands them on. A binding the script lacks is off, as in a script that binds none, and the
+facet records no delivery events for it. Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/`).
 
 Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds none, so the broker
