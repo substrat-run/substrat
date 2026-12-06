@@ -127,6 +127,9 @@ jobs:
       - run: pnpm test:secrets-token-probes
       # env-provision's --only-lake-read mints the lake's read token and nothing else (#3464).
       - run: pnpm test:env-provision-lake-read
+      # A working deploy token in the env file is adopted, never minted over; a prod mint needs
+      # --mint-deploy-token; --only-token mints exactly one token.
+      - run: pnpm test:env-provision-tokens
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from

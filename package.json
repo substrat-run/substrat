@@ -122,6 +122,7 @@
     "test:ci-parallel": "node --test tools/ci-parallel.test.mjs",
     "test:secrets-token-probes": "node --test tools/secrets-token-probes.test.mjs",
     "test:env-provision-lake-read": "node --test tools/env-provision-lake-read.test.mjs",
+    "test:env-provision-tokens": "node --test tools/env-provision-tokens.test.mjs",
     "test:preview-scope": "node --test tools/preview-scope.test.mjs",
     "test:builder-toolchain-wait": "node --test tools/builder-toolchain-wait.test.mjs",
     "test:test-affected": "node --test tools/test-affected.test.mjs",
