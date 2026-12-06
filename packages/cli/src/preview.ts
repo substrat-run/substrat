@@ -468,6 +468,18 @@ export async function defineEnvironment(opts: {
 }
 
 /**
+ * What `environment rm` answers. With `deleteData`, D-83 (#3530): the environment's own script, once
+ * its data is gone, is deleted (`scriptDeleted`) or kept with the reason (`scriptKept`).
+ */
+export interface RemovedEnvironment {
+  removed: boolean;
+  deleted?: string | null;
+  storageStranded?: boolean;
+  scriptDeleted?: string;
+  scriptKept?: string;
+}
+
+/**
  * Take the name off. The preview stays; `substrat preview delete` reaps it after. #3530 step 4:
  * `deleteData` reaps the preview first, wherever its data is, and then takes the name off: the only
  * way to remove an environment that serves from a script of its own.
@@ -478,8 +490,8 @@ export async function removeEnvironment(opts: {
   slug: string;
   name: string;
   deleteData?: boolean;
-}): Promise<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }> {
-  return request<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }>(
+}): Promise<RemovedEnvironment> {
+  return request<RemovedEnvironment>(
     'environment rm failed',
     previewPlane(opts),
     `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}${opts.deleteData ? '?deleteData=true' : ''}`,

@@ -1,13 +1,11 @@
 import {
   CONNECTOR_CALL_MAX_USES,
   CONNECTOR_PROBE_PATH,
+  connectorCallFailureOf,
   connectorScriptCallRequest,
-  errorCodeOf,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
-  type ErrorCode,
-  type PlatformRequestFailureOrigin,
 } from '@substrat-run/contracts';
 import {
   ConnectorRefusal,
@@ -41,8 +39,8 @@ import { dispatchBolagsverketLookup } from './dispatch.js';
  * nothing, so the platform answers both itself.
  *
  * A call that ran and failed answers `ok: false` with what the drain decides from (the status, who
- * refused, the taxonomy code: {@link bolagsverketFailureOf}), so the control plane calls it in
- * process the way a hop would and never needs the throw itself (#3377).
+ * refused, the taxonomy code and permission key: contracts' `connectorCallFailureOf`), so the control
+ * plane calls it in process the way a hop would and never needs the throw itself (#3377).
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -106,32 +104,6 @@ export interface BolagsverketCallDeps {
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
 
 /**
- * What a failed call says beside its message (#3377): the status, who refused (#841), and the
- * taxonomy code of a refusal that was the platform's. The drain decides a dispatch's terminality
- * and attribution from exactly these, so a call answers them rather than throwing, in process and
- * over a hop alike.
- *
- * Read by the rules the drain reads a throw by (control-plane-api's `attributeFailure`), so the
- * answer settles as the throw would have: a `ControlPlaneError` or a taxonomy code is the
- * platform's (a landing the scope refused), a bare status is the provider's (`BolagsverketError`),
- * anything else is `unknown`. Only an HTTP status is carried: a `BolagsverketError` that sent
- * nothing has status 0, which the drain never read as terminal either.
- *
- * Declared here rather than read off the contract's type, because the oldest contracts this
- * connector compiles against (`lint:peer-floor`) predates the fields.
- */
-export function bolagsverketFailureOf(e: unknown): { status?: number; origin: PlatformRequestFailureOrigin; code?: ErrorCode } {
-  const raw = (e as { status?: unknown } | null)?.status;
-  const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
-  const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
-  const code = errorCodeOf(e);
-  if (code !== undefined) return { ...http, origin: 'platform', code };
-  if ((e as { name?: unknown } | null)?.name === 'ControlPlaneError') return { ...http, origin: 'platform' };
-  if (status !== undefined) return { ...http, origin: 'provider' };
-  return { origin: 'unknown' };
-}
-
-/**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve here, an unknown configuration) is a 400 the platform reports as its own
  * failure, never as the tenant's credential being refused. A call that ran answers 200, whatever it
@@ -187,7 +159,7 @@ async function runCall(body: unknown, deps: BolagsverketCallDeps, observe: boole
   } catch (e) {
     // The facts are spread rather than written out so this compiles against the floor's contracts,
     // whose answer type has no field for them; the contract at HEAD parses them.
-    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...bolagsverketFailureOf(e) } };
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e) } };
   }
 }
 

@@ -421,7 +421,8 @@ Usage:
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
                     [--delete-data]           with --delete-data, reap the preview first: the
-                                              way to remove one serving from its own script
+                                              way to remove one serving from its own script,
+                                              which is then deleted too
   substrat environment serve <name> --version <id> [--slug <s>]
                     [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
@@ -1712,6 +1713,8 @@ async function cmdEnvironment(): Promise<void> {
       ? `✓ '${name}' is no longer an environment, and its preview${r.deleted ? ` (${r.deleted})` : ''} was deleted with its data` +
         (r.storageStranded ? '; some of its storage could not be reached and was recorded for staff' : '')
       : `'${name}' was not an environment of ${slug}`);
+    if (r.scriptDeleted) console.log(`  its own script (${r.scriptDeleted}) was deleted`);
+    if (r.scriptKept) console.log(`  ${r.scriptKept}`);
     return;
   }
   console.log(r.removed ? `✓ '${name}' is no longer an environment; its preview stays (substrat preview delete --tag ${name} reaps it)` : `'${name}' was not an environment of ${slug}`);

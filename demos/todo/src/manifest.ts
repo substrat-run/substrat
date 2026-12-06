@@ -125,8 +125,8 @@ export const todoManifest = moduleManifest.parse({
   // so the operation, the key the system principal is seated with and the horizon are one fact.
   schedules: purgeSchedulesOf(todoOperations, todoEntities),
   // The plugins that take their people from this workspace (`identity.person@1`). Notes may ask
-  // who a login is, and whether a person may see a list or item, and nothing else: the keys are
-  // read off those two operations.
-  ...peersDeclaredBy(todoOperations, { notes: ['todo/resolve-person', 'todo/vouch-access'] }),
+  // who a login is and what they are called, and whether a person may see a list or item, and
+  // nothing else: the keys are read off those three operations.
+  ...peersDeclaredBy(todoOperations, { notes: ['todo/resolve-person', 'todo/person-profile', 'todo/vouch-access'] }),
   entitlementKey: 'todo',
 });

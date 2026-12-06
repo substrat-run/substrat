@@ -62,7 +62,8 @@
       "document": "src/api.ts",
       "routes": "src/entry-routes.ts",
       "people": {
-        "resolve": "todo/resolve-person"
+        "resolve": "todo/resolve-person",
+        "profile": "todo/person-profile"
       }
     },
     "runtimeNeeds": {

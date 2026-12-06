@@ -267,8 +267,16 @@ script is not on it). The scope is still a preview, so it still causes no outbou
 no end of an edge. Its route runs the version it is bound to, which is what its script was last
 served. A `--refresh` is refused, since it would fork afresh beside the script; the name comes off
 only with the data (an archived preview keeps its data, so it counts) (`environment rm test --delete-data`, which reaps the preview through every
-script that holds it). The script stays in the namespace, empty, as every per-version script does:
-nothing deletes a script today.
+script that holds it). The environment's own script is then deleted from the namespace (D-83, owner
+decision 2026-12-06), with its Durable Object classes and their storage, and only when
+`environmentScriptDeleteRefusal` finds nothing on it still wanted: the name has the shape only an
+environment's script has (`<stem>_e<ulid>`, never production's stable script, a major's or a version's
+archive script), no scope of the app in the tenant other than `reaped` is served from it, no copy-ledger
+entry other than `done` names it, and the reap stranded nothing. A scope or a copy that would keep it
+refuses the whole call before anything is reaped; stranded storage keeps the script and is reported
+(`scriptKept`). It all runs under the environment's serve lease, and the script goes before the name, so
+a delete that fails is finished by the same call retried. Per-version archive scripts are never deleted:
+they are the bundle store every later serve reads from.
 
 A serve onto an environment's own script is judged by the two checkpoints against what **that
 environment** serves (#3638, D-83): its own script's version, or, on its first serve, the version

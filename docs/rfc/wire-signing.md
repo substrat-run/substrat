@@ -415,7 +415,7 @@ step 6, withdraws the credential.
 
   Whenever the envelope alone admits a request, the vertical sees exactly one identity, the
   envelope's, and no other header under the router's `x-substrat-` prefix that the envelope did
-  not sign, in any case and however often it was sent, save the two below.
+  not sign, in any case and however often it was sent, save the five below.
 
   **The informational headers are listed as carrying no authority, decided by name in step 2.**
   The router adds two headers no envelope signs: the field-coverage sample
@@ -433,6 +433,18 @@ step 6, withdraws the credential.
   option for later, should either header ever come to carry authority. With them listed, field
   coverage keeps arming and a peer-call line keeps its `parentInvocationId` from the flip on, which
   is what §7's gate on `signed-only` asks of this step.
+
+  **The router's client geo is listed the same way (#3708).** The router asserts the client's
+  coarse geo on a route as `x-substrat-geo-country`, `x-substrat-geo-region` and
+  `x-substrat-geo-continent`, codes it reads off the edge (`routed-geo.ts` in contracts). No
+  envelope signs them, so contracts' `WIRE_UNSIGNED_HEADERS` lists them too, on a route only, and
+  the entry hands each on only when its value is a code exactly as the router writes it (the
+  normaliser `routedGeo` gives it back unchanged; a region only as its own country's), and drops
+  it otherwise. The reason, by name: the geo is the edge's estimate of a network address, which a
+  client moves with a VPN, so it never says more than a client could have chosen, and its reader
+  (`readRoutedGeo` in vertical-host) documents it as carrying no authority. Signing it instead would
+  take a third envelope version, since every deployed verifier already reads version 2's lines.
+  With it listed, a vertical keeps its geo from the flip on.
 
   A version built against an older vertical-host still reads the router's legacy headers for that
   identity at steps 5 and 6, which is safe only because the router still sends both and
