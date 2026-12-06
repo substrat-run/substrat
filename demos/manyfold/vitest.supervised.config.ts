@@ -1,0 +1,118 @@
+/**
+ * Track B (#3466): Manyfold's generated entry with `substrat.entry.scopes: "supervised"`, run in
+ * local workerd — `test/workerd-supervised/`, and nothing else.
+ *
+ * Todo's supervised suite (`demos/todo/vitest.supervised.config.ts`) holds the control plane's calls
+ * against a supervised scope, but Todo declares no member roles, so the member verbs are never
+ * mounted there. Manyfold's door does declare them (`members: { roles }`, src/door.ts), so this
+ * config runs its entry supervised to hold `/internal/members` and its writes.
+ *
+ * As Todo's does: the entry under test is rendered here by model-emit's `renderEntry` from
+ * Manyfold's own `substrat.entry` declaration with that one field added, after a guard that the
+ * declaration as it stands renders the checked-in `src/worker.generated.ts` byte for byte. The
+ * facet is the CLI's `bundleScopeFacet` over Manyfold, the module a supervised upload would carry
+ * as `SCOPE_FACET`. Nothing is checked in: Manyfold's own entry stays the scope class as one object.
+ *
+ * Written to `.workerd-uploaded/supervised/` (gitignored). Built output (model-emit, the CLI and
+ * every package Manyfold imports): run their build first.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
+import { bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
+import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
+import { defineConfig } from 'vitest/config';
+import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const out = join(here, '.workerd-uploaded', 'supervised');
+mkdirSync(out, { recursive: true });
+
+interface Declaration {
+  out: string;
+  model: string;
+  operations: string;
+  ownerRole: string;
+  world?: string;
+  document?: string;
+  routes?: string;
+  door?: string;
+}
+const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
+  substrat: { slug: string; name: string; permissions: string; entitlements?: string[]; entry: Declaration & Record<string, unknown> };
+};
+const { slug, name, permissions, entry: decl } = pkg.substrat;
+// A field this config does not map would be dropped silently, and the guard below would say why
+// only by a diff: name it instead.
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'world', 'document', 'routes', 'door']);
+const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
+if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
+
+/** `file` (relative to Manyfold) as the emitted module at `dir` imports it, as `tools/entry-emit.mts` spells it. */
+const specifier = (dir: string, file: string) => {
+  const rel = relative(dir, join(here, file)).split('\\').join('/').replace(/\.ts$/, '.js');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+};
+const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
+  name,
+  sources: ['package.json', decl.model, permissions],
+  provision: specifier(dir, permissions),
+  envSpec,
+  operations: [{ from: specifier(dir, decl.model), names: [decl.operations] }],
+  ownerRole: decl.ownerRole,
+  ...(decl.world !== undefined ? { world: specifier(dir, decl.world) } : {}),
+  ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
+  ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
+  ...(decl.door !== undefined ? { door: specifier(dir, decl.door) } : {}),
+});
+
+// The guard: this mapping renders Manyfold's checked-in entry exactly (whether the provision module
+// exports `envSpec` is the one fact the tool reads from the module rather than the declaration).
+const checkedIn = readFileSync(join(here, decl.out), 'utf8');
+const src = join(here, dirname(decl.out));
+const envSpec = [false, true].find((e) => renderEntry(configAt(src, e)) === checkedIn);
+if (envSpec === undefined) {
+  throw new Error(`vitest.supervised.config.ts: Manyfold's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
+}
+
+writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug } }));
+
+const { build: _build, assets: _assets, ...derived } = resolveWranglerConfig(here).cfg;
+const config = join(here, 'node_modules/.cache/workerd-test/supervised.json');
+mkdirSync(dirname(config), { recursive: true });
+writeFileSync(
+  config,
+  JSON.stringify({
+    ...derived,
+    main: join(out, 'worker.generated.ts'),
+    // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
+    compatibility_date: '2026-07-01',
+    compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],
+    // The one binding a supervised upload adds to Manyfold's derived config, and the text it would carry.
+    worker_loaders: [{ binding: 'SCOPE_LOADER' }],
+    vars: {
+      PLATFORM_SECRET: 'test-platform-secret',
+      ROUTER_SECRET: 'test-router-secret',
+      OIDC_ISSUER: 'https://binding-issuer.test',
+      SUBSTRAT_VERSION_ID: '01JTESTSVPRV1SED0000000000',
+      SCOPE_FACET: await bundleScopeFacet(here),
+      // Read by the suite only — the worker never looks at it.
+      TEST_INSTALL_ENTITLEMENTS: JSON.stringify(pkg.substrat.entitlements?.length ? pkg.substrat.entitlements : [slug]),
+    },
+  }),
+);
+
+export default defineConfig({
+  plugins: [cloudflareTest({ wrangler: { configPath: config } })],
+  test: {
+    ...workerdTestTimeout,
+    // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
+    fsModuleCache: false,
+    include: ['test/workerd-supervised/**/*.test.ts'],
+    fileParallelism: false,
+    // A rejection nobody handles fails its test; one an RPC caller awaited does not (#2131).
+    setupFiles: ['../../tools/vitest/workerd-rejections.mjs'],
+  },
+});
