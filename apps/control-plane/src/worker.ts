@@ -3342,9 +3342,9 @@ function storageGaugeReadersFor(env: Env, admin: HostAdmin) {
 
 /**
  * K-69 (#3540): the scopes the storage-gauge phase selects, made due now on their tenant's alarm.
- * Grouped by tenant; a tenant whose object cannot be reached throws after the rest are handed over,
- * and the phase counts nothing handed over: the scope records no attempt, so it is due again on the
- * next pass that reaches it.
+ * Grouped by tenant; a tenant whose object cannot be reached is logged and answered as failed after
+ * the rest are handed over. Its scopes record no attempt, so they are due again on the next pass that
+ * reaches them, and the phase fills their slots with other tenants' scopes meanwhile.
  */
 function storageGaugeOwnerFor(env: Env): StorageGaugeOwner {
   return {
@@ -3356,9 +3356,12 @@ function storageGaugeOwnerFor(env: Env): StorageGaugeOwner {
         due.push({ kind: 'gauge', unit: scope.id, dueAt });
         byTenant.set(scope.tenantId, due);
       }
-      const failures = await handOverTenantDueWork(env, 'gauge', byTenant, (tenant, err) =>
-        console.error('storage gauge alarm check failed', { tenantId: tenant, err }));
-      if (failures) throw new Error(`could not arm storage gauge alarms for ${failures} tenants`);
+      const failedTenants: string[] = [];
+      await handOverTenantDueWork(env, 'gauge', byTenant, (tenant, err) => {
+        failedTenants.push(tenant);
+        console.error('storage gauge alarm check failed', { tenantId: tenant, err });
+      });
+      return { failedTenants };
     },
   };
 }

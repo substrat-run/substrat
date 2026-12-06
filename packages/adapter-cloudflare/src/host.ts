@@ -2957,14 +2957,16 @@ function owedHoldRedelivery(t: LifecycleTargetRow): boolean {
 }
 
 /**
- * K-69 (#3540): whether a scope is held in the directory (`acknowledgedHold`'s reading) and its
- * deployment has not acknowledged exactly that lifecycle: no receipt, another lifecycle, or one from
- * another history. No failure has been counted since (that is a retry). The sweep delivered these
- * itself until the owner took them; a hold that did not land is never left to wait on a cadence,
- * because the owner's row is due now.
+ * K-69 (#3540): whether a scope that is not live in the directory (held, as `acknowledgedHold` reads
+ * it, or archived) has a deployment that has not acknowledged exactly that lifecycle: no receipt,
+ * another lifecycle, or one from another history. No failure has been counted since (that is a
+ * retry). The sweep delivered these itself until the owner took them; a hold or an archive that did
+ * not land is never left to wait on a cadence, because the owner's row is due now. An archive whose
+ * lifecycle is acknowledged is owed nothing, and the drift does not list it.
  */
 function owedHoldDelivery(t: LifecycleTargetRow): boolean {
-  return t.retry_at === null && heldInDirectory(t) && t.delivered !== targetReceipt(t);
+  const live = t.scope_status === 'active' && t.tenant_status === 'active';
+  return t.retry_at === null && !live && t.delivered !== targetReceipt(t);
 }
 
 /**

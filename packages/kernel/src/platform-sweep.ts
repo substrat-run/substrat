@@ -957,11 +957,21 @@ export interface StorageGaugeSweepOptions {
 /** K-69 (#3540): who reads the scopes the storage-gauge phase selects, when the pass does not. */
 export interface StorageGaugeOwner {
   /**
-   * Make each scope's reading due on its owner, now. A throw is the owner's to log: the phase counts
-   * nothing handed over, records no error, and the next pass hands the same scopes over again.
+   * Make each scope's reading due on its owner, now, and answer the tenants whose owner could not be
+   * reached (logged by the owner). Their scopes count as not handed over, record nothing, and are due
+   * again on the next pass; for the rest of this pass the phase skips those tenants and fills their
+   * slots with other tenants' scopes, so one tenant whose owner keeps failing cannot hold the batch.
+   * A throw reads as every tenant in `scopes` failing.
    */
-  handOver(scopes: readonly Scope[]): Promise<void>;
+  handOver(scopes: readonly Scope[]): Promise<{ failedTenants: readonly string[] }>;
 }
+
+/**
+ * K-69 (#3540): how many times one pass hands the gauge's scopes over, each round skipping the tenants
+ * whose owner failed in an earlier one and refilling their slots. Bounds the calls a fleet of failing
+ * owners costs a pass.
+ */
+export const STORAGE_GAUGE_HANDOFF_ROUNDS = 4;
 
 /**
  * What a storage reader throws when the scope's deployment cannot read a size at all (#1524):
@@ -3612,16 +3622,28 @@ async function sweepStorageGauge(
       out.due = due.length;
       out.deferred = due.length - take.length;
       if (gauge.owner) {
-        // K-69 (#3540): the tenant's alarm reads them; no attempt is recorded here (see `owner`).
-        out.handedOver = 0;
-        if (take.length > 0) {
+        // K-69 (#3540): the tenant's alarm reads them; no attempt is recorded here (see `owner`). A
+        // tenant whose owner fails is skipped for the rest of the pass and its slots refilled from the
+        // scopes due after the batch, stalest first, so it cannot keep every other tenant out.
+        let handed = 0;
+        const failing = new Set<string>();
+        let rest: readonly Scope[] = due;
+        for (let round = 0; round < STORAGE_GAUGE_HANDOFF_ROUNDS && handed < batch; round += 1) {
+          const chunk = rest.filter((s) => !failing.has(s.tenantId)).slice(0, batch - handed);
+          if (chunk.length === 0) break;
+          const inChunk = new Set(chunk.map((s) => s.id as string));
+          rest = rest.filter((s) => !inChunk.has(s.id));
+          let failed: ReadonlySet<string>;
           try {
-            await gauge.owner.handOver(take);
-            out.handedOver = take.length;
+            failed = new Set((await gauge.owner.handOver(chunk)).failedTenants);
           } catch {
             // The owner logged it; nothing was recorded, so the next pass hands them over again.
+            failed = new Set(chunk.map((s) => s.tenantId as string));
           }
+          for (const t of failed) failing.add(t);
+          handed += chunk.filter((s) => !failed.has(s.tenantId)).length;
         }
+        out.handedOver = handed;
       } else {
         const attempts: ScopeStorageReadingInput[] = [];
         await mapBounded(take, options.concurrency ?? 8, async (s) => {
