@@ -131,6 +131,7 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  environmentServeChangeAudit,
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
@@ -398,6 +399,7 @@ import type {
   AppEnvironment,
   EnvironmentServing,
   EnvironmentServeAcknowledgement,
+  EnvironmentServeChange,
   EnvironmentEffects,
   ConnectionReach,
   TenantStatus,
@@ -2911,6 +2913,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('app_environments', 'serve_claimed_until TEXT');
     // #3530 step 6: the environment's choice of outside effects (`APP_ENVIRONMENT_EFFECTS_COLUMNS`); NULL reads as `none`.
     this.addColumn('app_environments', 'effects TEXT');
+    // D-83 with K-65: the scripts a listed app's environment left for a newer major (`APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS`).
+    this.addColumn('app_environments', 'earlier_majors TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5033,16 +5037,19 @@ export class ControlPlaneDO extends DurableObject {
     claim?: string,
     /** #3638: what this serve acknowledges in this environment, judged and recorded here. */
     acknowledge?: EnvironmentServeAcknowledgement,
+    /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
+    change?: EnvironmentServeChange,
   ): boolean {
     let out: { moved: boolean; before: EnvironmentServing | null; scopeId: string | null } | undefined;
     this.writeAndAudit(() => {
-      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim, acknowledge);
+      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim, acknowledge, change);
       return out.moved;
     }, () => ({
       ...audit,
       scopeId: out!.scopeId,
       before: out!.before ? { ref: out!.before.ref, versionId: out!.before.versionId } : null,
-      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId, ...(acknowledge ? { acknowledged: acknowledge } : {}) },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId, ...(acknowledge ? { acknowledged: acknowledge } : {}),
+        ...environmentServeChangeAudit(change) },
     }));
     return out!.moved;
   }

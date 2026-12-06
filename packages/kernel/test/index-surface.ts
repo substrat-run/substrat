@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // D-83 with K-65: the scripts a listed app's environment left for a newer major, a column both adapters carry.
+  'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
   'APP_ENVIRONMENT_EFFECTS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
@@ -697,6 +699,7 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  'environmentServeChangeAudit',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',

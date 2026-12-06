@@ -655,6 +655,7 @@ import {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentServingIn,
+  environmentServeChangeAudit,
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   connectionReachIn,
@@ -11714,11 +11715,11 @@ export class SqliteScopeHost implements ScopeHost {
       releaseEnvironmentServe: async (_actor, input, claim) => {
         releaseEnvironmentServeIn(switchSqlOf(this.directory), input, claim);
       },
-      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge) =>
+      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge, change) =>
         this.directory.transaction(() => {
           // #3638: judged against what this environment serves, in the write that moves it.
           const ack = acknowledge === undefined ? undefined : environmentServeAcknowledgement.parse(acknowledge);
-          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim, ack);
+          const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim, ack, change);
           if (!out.moved) {
             throw substratError('precondition_failed',
               `the environment '${input.name}' of '${input.vertical}' serves another record than the one this serve was diffed from: read it again`);
@@ -11726,7 +11727,8 @@ export class SqliteScopeHost implements ScopeHost {
           this.recordAdmin(actor, 'setEnvironmentServing', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
             out.before ? { ref: out.before.ref, versionId: out.before.versionId } : null,
             // #3638: the acknowledgement is recorded with this environment's serve, as a promote's is with prod's.
-            { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId, ...(ack ? { acknowledged: ack } : {}) });
+            { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId, ...(ack ? { acknowledged: ack } : {}),
+              ...environmentServeChangeAudit(change) });
         })(),
       // #3530 step 6: an environment given connections of its own, and the rule every connection door asks.
       setEnvironmentEffects: async (actor, input, effects) =>
@@ -16393,6 +16395,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'serve_claimed_until', 'serve_claimed_until TEXT');
     // #3530 step 6: the environment's choice of outside effects; NULL reads as `none`.
     this.ensureColumn(this.directory, 'app_environments', 'effects', 'effects TEXT');
+    // D-83 with K-65: the scripts a listed app's environment left for a newer major; NULL reads as none.
+    this.ensureColumn(this.directory, 'app_environments', 'earlier_majors', 'earlier_majors TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
