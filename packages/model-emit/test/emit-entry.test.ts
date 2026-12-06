@@ -141,6 +141,22 @@ describe('renderEntry', () => {
     expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
   });
 
+  it('asks the profile question where declared, and hands the scope class the read of its copy (K-63)', () => {
+    const people = { master: 'todo', resolve: 'todo/resolve-person' };
+    expect(renderEntry({ ...BASE, people })).toContain('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    const out = renderEntry({ ...BASE, people: { ...people, profile: 'todo/person-profile' } });
+    expect(out).toContain("    profileOperation: 'todo/person-profile',\n");
+    expect(out).toContain(
+      [
+        'export const ScopeDO = defineScopeDO(MODULES, {}, {',
+        '  permissions,',
+        "  // `ctx.personProfile` reads the platform's profile copy from the tenant's identity directory (K-63).",
+        '  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),',
+        '});',
+      ].join('\n'),
+    );
+  });
+
   it("keeps a master's sessions' refresh tokens, so a route can call another app as the person (#3161)", () => {
     const out = renderEntry({ ...BASE, refreshTokens: true });
     expect(out).toContain('  refreshTokens: true,\n});');
@@ -193,6 +209,11 @@ describe('renderEntry', () => {
     ['a blank services record', { services: ' ' }, /services: name the key/],
     ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
     ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not a vertical slug/],
+    [
+      'a profile question in a supervised scope',
+      { supervisor: { app: 'notes' }, people: { master: 'todo', resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+      /a supervised scope cannot read the profile copy/,
+    ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
     ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {

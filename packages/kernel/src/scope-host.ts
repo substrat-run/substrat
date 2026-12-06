@@ -242,7 +242,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -380,6 +380,21 @@ export interface OperationContext {
    * person proving this address.
    */
   readonly verifiedEmail: string | null;
+  /**
+   * The platform's profile copy of a person in this scope (K-63): the name the app that owns the
+   * people gave for them, and the address when it gave one. Null when none is kept for them here.
+   *
+   * For an app that takes its people from another (a dependent): its door asks that app about each
+   * person it lets in and keeps the answer in the tenant's identity directory, which a scope does
+   * not reach with `ctx.sql`. This is the read of that copy. There is no write: the copy is the
+   * platform's, so an erasure at the master removes it, and a name or address module code copied
+   * into its own tables is one no erasure reaches. Read it when it is shown, never store it.
+   *
+   * Scope-bound: it reads the copy kept for this scope and no other. It checks no permission of its
+   * own; the operation's check is what guards what it answers. Null on a host given no reader (an
+   * app that owns its people keeps their names itself).
+   */
+  personProfile(principal: PrincipalId): Promise<PersonProfile | null>;
   /** Seal positions for one filtered list under this scope, caller and operation. */
   pageContinuation(list: string, query: unknown): {
     /** Read-only and copy walks cannot persist a hidden budget-stop position. */

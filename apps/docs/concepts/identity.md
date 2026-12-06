@@ -439,6 +439,17 @@ names each plugin and what it removed. A plugin that does not answer is named `o
 erased, and the platform asks it again until it answers. The `people` declaration is what the
 platform reads to find a plugin, so a hosted plugin must declare it.
 
+**Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
+may answer a second question, what a person is called (`personProfileInput` →
+`personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about
+each person it lets in and keeps the answer outside the plugin's tables, in the tenant's identity
+directory, and the erasure above removes it with the rest. The plugin's operations read it with
+`ctx.personProfile(principal)`, which answers the copy kept for that person in the operation's own
+scope, or `null`. There is no way to write it. Show it when you show the person; do not copy it into
+your own tables, because that copy is one no erasure reaches. The generated entry wires the read
+when the plugin declares `substrat.entry.people.profile`; a dev server on the node host hands its
+people store's read to `new SqliteScopeHost({ personProfiles })`.
+
 | The other app answers | The plugin |
 |---|---|
 | a person, `active` | serves them, with the mapped roles |
