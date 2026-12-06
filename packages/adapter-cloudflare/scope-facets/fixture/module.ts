@@ -1,6 +1,7 @@
 /**
  * The fixture app the scope supervisor suite runs as a facet (Track B, #3466): one entity a
- * subscriber may watch, one write that commits and emits, one that emits and then throws, one read.
+ * subscriber may watch, one write that commits and emits, one that emits and then throws, one read,
+ * and one write that enqueues a platform intent for the drain.
  * Its own module rather than contract-tests' `liveMod`, because this file is bundled into the inert
  * facet code, and contract-tests loads vitest.
  */
@@ -36,6 +37,12 @@ const fail = (async (ctx, input: { noteId: string }) => {
   throw new Error('fixture: this write rolls back');
 }) as OperationHandler<never, unknown>;
 
+/** Enqueues one platform intent (platform-intents.md) and answers its id: work for the drain. */
+const request = (async (ctx, input: { slug: string }) => {
+  assertAllowed(await ctx.check(WRITE));
+  return ctx.requestPlatform({ kind: 'provision-sibling', payload: { slug: input.slug } });
+}) as OperationHandler<never, unknown>;
+
 const count = (async (ctx) => {
   assertAllowed(await ctx.check(READ));
   return ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM fixture_notes')[0]!.n;
@@ -61,6 +68,7 @@ export const facetsModule: ModuleRegistration = {
     'facets/touch': touch,
     'facets/fail': fail,
     'facets/count': count,
+    'facets/request': request,
   }),
 };
 
