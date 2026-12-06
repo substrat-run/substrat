@@ -170,7 +170,8 @@ export interface EntryPeople {
   readonly resolve: string;
   /**
    * The master's profile operation, e.g. `todo/person-profile` (K-63): named, the door keeps each
-   * admitted person's name as the platform's profile copy. Absent, it keeps none.
+   * admitted person's name and address as the platform's profile copy, and the scope class reads it
+   * for `ctx.personProfile`. Absent, it keeps none.
    */
   readonly profile?: string;
   /** How long an answer is kept, `substrat.people.ttlSeconds`; absent is the door's ceiling. */
@@ -244,6 +245,11 @@ export function renderEntry(config: EntryConfig): string {
   }
   const supervisor = config.supervisor;
   if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not a vertical slug`);
+  // K-63: a facet's env is empty, so module code there could not read the profile copy and would see
+  // null for everyone. Refused rather than emitted quietly wrong.
+  if (supervisor !== undefined && people?.profile !== undefined) {
+    fail('people: a supervised scope cannot read the profile copy yet (its facet reaches no store); declare no profile with supervisor');
+  }
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -344,7 +350,15 @@ export function renderEntry(config: EntryConfig): string {
     }
   } else {
     line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
-    line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    if (people?.profile !== undefined) {
+      line('export const ScopeDO = defineScopeDO(MODULES, {}, {');
+      line('  permissions,');
+      line('  // `ctx.personProfile` reads the platform\'s profile copy from the tenant\'s identity directory (K-63).');
+      line('  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),');
+      line('});');
+    } else {
+      line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    }
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
@@ -476,7 +490,7 @@ export function renderEntry(config: EntryConfig): string {
     line(`    master: ${lit(people.master)},`);
     line(`    resolveOperation: ${lit(people.resolve)},`);
     if (people.profile !== undefined) {
-      line('    // Each person\'s name, kept by the platform beside their login and erased with it (K-63).');
+      line('    // Each person\'s name and address, kept by the platform beside their login and erased with it (K-63).');
       line(`    profileOperation: ${lit(people.profile)},`);
     }
     line('    roles: rolesFromMaster,');
