@@ -288,6 +288,14 @@ export interface PlatformSweepOptions {
   clock?: () => number;
   /** The platform actor the enumeration reads run as (`listScopes`/`listConnections`). */
   actor: PlatformActorId;
+  /**
+   * #1343 phase 2: verticals whose scopes no script this pass reaches serves — the platform
+   * dashboard's, whose scope objects live in the dashboard's own namespace. Every fleet-wide
+   * phase reads the directory through one reader, and that reader steps over a scope of these
+   * verticals, so no phase wakes, drains, migrates or meters an object under that id in the
+   * wrong namespace. A backstop: the shared directory is to hold no such row at all. Default none.
+   */
+  servedElsewhere?: readonly string[];
   /** Sanctioned egress handed to each connector sweeper. */
   fetch: FetchLike;
   /** provider slug → its reconcile sweeper. A connection whose provider is absent is skipped. */
@@ -1790,6 +1798,13 @@ function scopeReaderFor(admin: HostAdmin, actor: PlatformActorId, report: Pick<P
   };
 }
 
+/** `read`, minus every scope of a vertical in `servedElsewhere` (#1343 phase 2). */
+function servedHereOnly(read: ScopeReader, servedElsewhere: readonly string[] | undefined): ScopeReader {
+  if (!servedElsewhere?.length) return read;
+  const elsewhere = new Set(servedElsewhere);
+  return async (filter) => (await read(filter)).filter((s) => s.vertical == null || !elsewhere.has(s.vertical));
+}
+
 export async function runPlatformSweep(
   host: ScopeHost,
   options: PlatformSweepOptions,
@@ -1845,8 +1860,9 @@ async function runPlatformSweepPass(
     errors: [],
   };
   // Every fleet-wide read of the directory below goes through this, so one unreadable row is
-  // stepped over by each phase and named once. The tenant reap does not: see there.
-  const listScopes = scopeReaderFor(host.admin, options.actor, report);
+  // stepped over by each phase and named once, and a scope served elsewhere (#1343) is never
+  // met. The tenant reap does not: see there.
+  const listScopes = servedHereOnly(scopeReaderFor(host.admin, options.actor, report), options.servedElsewhere);
 
   // -- migration reconciliation (kernel-design §5.3, #49) ---------------------
   // FIRST, deliberately: `drainDue` wakes scopes (and wake migrates lazily), so

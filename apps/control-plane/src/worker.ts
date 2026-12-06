@@ -4751,6 +4751,9 @@ export default {
       const connectorSweep = connectorSweepOptionsFor(env, host, writes, connectorOwner, 'pass');
       const report = await runPlatformSweep(host, {
         actor: SWEEP_ACTOR,
+        // #1343 phase 2: a dashboard scope's object lives in the dashboard's own namespace, which
+        // no script this pass reaches serves. A backstop: the directory is to hold no such row.
+        servedElsewhere: ['dashboard'],
         fetch: globalFetch,
         sweepers: {},
         // #3324: run at the end of `scheduled`, by `runConnectorSweep`.
