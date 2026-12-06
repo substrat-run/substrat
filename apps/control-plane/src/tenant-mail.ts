@@ -79,7 +79,7 @@ export interface TenantMailInput {
   /**
    * #3530 step 6: send through a mail connection this scope OWNS, and none of the tenant's. Set only
    * for the scope of a named environment given connections of its own, whose mail the drain lets
-   * through when the control plane asks for it (`ENVIRONMENT_OWN_MAIL`). Absent, the tenant's
+   * through. Absent, the tenant's
    * connections alone, as always: a scope's own connection is never a sender for the tenant's mail.
    */
   ownerScopeId?: ScopeId;

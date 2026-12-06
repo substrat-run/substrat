@@ -213,11 +213,8 @@ describe('connector registry', () => {
       'connector:bolagsverket',
       'connector:microsoft365',
     ]);
-    // An environment's mail (`send-email`) joins them only while `ENVIRONMENT_OWN_MAIL` is `on`.
-    for (const [setting, mail] of [[undefined, false], ['off', false], ['on', true]] as const) {
-      const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_MAIL: setting });
-      expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(kind)).toEqual(mail ? ['connector:scrive', 'send-email'] : ['connector:scrive']);
-    }
+    // An environment's mail (`send-email`) joins them in the drain, with no switch (D-83, 2026-12-06).
+    expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(drainOwnConnectionKind)).toEqual(['connector:scrive', 'send-email']);
     // An environment's queued peer call (#3530 step 5) is a kind of its own, not an own connection's.
     expect(['peer-invoke'].filter(ownConnectionKind)).toEqual([]);
     // Scrive's, Bolagsverket's and Microsoft 365's connections are an environment's own alone: no
