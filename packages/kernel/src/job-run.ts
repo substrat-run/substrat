@@ -6,6 +6,7 @@ import {
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
+  PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_ABANDONED_NOTE,
   PROCESS_STEP_STARTED,
@@ -1470,6 +1471,13 @@ export async function runJobPass(options: {
    */
   const compensate = async (reason: string): Promise<JobPassOutcome | null> => {
     if (!proc || compensations.length === 0) return null;
+    // A lapsed hold: others were free to change the entity since, and a compensation writes from
+    // what the process last saw. Nothing is undone; the run fails naming what was left, for a person.
+    const holdUntil = run.hold_until ?? null;
+    if (holdUntil !== null && holdUntil <= now()) {
+      const left = compensations.map((c) => `'${c.step}'`).join(', ');
+      return failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (steps ${left})`, PROCESS_REFUSAL_POLICY, undefined, now);
+    }
     try {
       // Marked before anything is undone: every later pass then only finishes this, and fails with
       // `reason`, even when what stopped the process has cleared in between.

@@ -8,6 +8,7 @@
  *   waiting on anything but its own declaration.
  * - `proc-signed` — drafts the rename as the starter, waits for the `sign` approval (`pdoc:sign`), and
  *   publishes it as the approver. Its job holds `pdoc:write`, so the draft is undone as the app.
+ * - `proc-lapsing` — `proc-signed` with a one-second hold, so a test can let it lapse after the draft.
  * - `proc-once` — drafts, then takes a step that is not safe to repeat; the suite decides whether
  *   that step's outcome is known.
  *
@@ -136,6 +137,13 @@ export const processMod: ModuleRegistration = {
       start: { permission: P(PROCESS_START_KEY) },
       payload,
       process: { ...process, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
+      permissions: [P(PROCESS_WRITE_KEY)],
+    },
+    'proc-lapsing': {
+      version: 1,
+      start: { permission: P(PROCESS_START_KEY) },
+      payload,
+      process: { holdMs: 1_000, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
       permissions: [P(PROCESS_WRITE_KEY)],
     },
     'proc-once': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process, permissions: [P(PROCESS_WRITE_KEY)] },

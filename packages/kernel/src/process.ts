@@ -50,7 +50,11 @@
  *    the approval is written there with its approver. A compensation that fails keeps the run
  *    `running` and is tried again on the backoff, and the run is marked compensating first
  *    (`PROCESS_COMPENSATING_STEP`), so every later pass only finishes the undoing and fails with
- *    the original reason: cleanup is never dropped, and a process half undone never goes on. Erasing the approver or
+ *    the original reason: cleanup is never dropped, and a process half undone never goes on. A
+ *    process whose hold has lapsed undoes NOTHING (`PROCESS_NOT_COMPENSATED_NOTE`, naming the
+ *    steps): a compensation writes from what the process last saw, and others were free to change
+ *    the entity since, so undoing could replace their change — the rule a lapsed hold follows for
+ *    every step. Erasing the approver or
  *    the starter tombstones those rows and stops a live run there (`redactSubjectJobRuns`), as
  *    erasure stops any run holding the person's data: it compensates nothing.
  * 6. **Needs action** (§5.6). A step declared `repeatSafe: false` is marked started before it runs.
@@ -154,6 +158,13 @@ export const PROCESS_STEP_ABANDONED_NOTE = 'a step whose outcome was not known w
 
 /** The run's `last_error` when a process pass returned without finishing: a process does not commit part-way. */
 export const PROCESS_UNFINISHED_NOTE = 'a process pass ended without finishing or waiting; a process does not commit part-way';
+
+/**
+ * Added to the run's `last_error` when it failed with its hold already lapsed, followed by the steps
+ * left as they are. A compensation writes from what the process last saw; once the hold lapsed,
+ * others were free to change the entity, and undoing would replace their change. A person judges.
+ */
+export const PROCESS_NOT_COMPENSATED_NOTE = 'nothing was undone, because the hold had lapsed and others were free to change the entity since';
 
 /** The run's `last_error` while a compensation could not run; followed by its error. Retried on the backoff. */
 export const PROCESS_COMPENSATION_FAILED_NOTE = 'a compensation failed and will be tried again';

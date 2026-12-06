@@ -17,6 +17,7 @@ import {
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_NEEDS_ACTION_NOTE,
+  PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
   ulid,
@@ -118,13 +119,15 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
         await finish(pass, docId, next);
         return { done: true };
       };
+      const signedOff = drafted(async (pass, docId, next) => {
+        const signed = await pass.approval('sign');
+        await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+      });
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
       host.registerJob(
         PROCESS_MODULE_ID as never,
         'proc-signed',
-        drafted(async (pass, docId, next) => {
-          const signed = await pass.approval('sign');
-          await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
-        }),
+        signedOff,
         // A failed compensation is due again at once, so a test need not wait out a backoff.
         { baseDelayMs: 0 },
       );
@@ -286,6 +289,20 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
       expect(await title(s)).toBe('A');
       expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+    });
+
+    it('undoes nothing once its hold has lapsed, so a later change by another writer stands', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-lapsing' });
+      await host.runDueJobs(t, s);
+      expect(await title(s)).toBe('B (draft)');
+      // Only the rest of the fixture's declared one-second hold is waited out, measured from the run.
+      const until = Date.parse((await lastRun(s))!.hold!.until);
+      await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 20));
+      await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_NOT_COMPENSATED_NOTE) });
+      expect(await title(s)).toBe('C');
     });
 
     it('parks a step not safe to repeat when its outcome is unknown, until the starter says to run it again', async () => {
