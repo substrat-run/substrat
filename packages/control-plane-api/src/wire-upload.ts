@@ -170,18 +170,28 @@ export async function wireUploadGiven(
   if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
+  const envelopeMin = wireEnvelopeMinOf(settings?.envelopeMin);
   try {
     const given = await wireUploadSettings({
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
-      envelopeMin: wireEnvelopeMinOf(settings?.envelopeMin),
+      envelopeMin,
     });
     return {
       vertical,
       deploymentRef,
       bindings: given.settings.map((setting) => ({ type: 'plain_text', ...setting })),
-      record: { ...entry, state: WIRE_UPLOAD_STATE, audience: deploymentRef, routerKids: given.routerKids, platformKids: given.platformKids, withheld: null },
+      record: {
+        ...entry,
+        state: WIRE_UPLOAD_STATE,
+        audience: deploymentRef,
+        routerKids: given.routerKids,
+        platformKids: given.platformKids,
+        withheld: null,
+        // Recorded, so the walk's shortcut and the readiness report see a change of the setting (K-66).
+        ...(envelopeMin === 2 ? { envelopeMin } : {}),
+      },
       refusal: null,
     };
   } catch (error) {

@@ -344,6 +344,9 @@ serves the request, as every refusal there does; in `signed-only` it is the one 
 - **The switch** is the control plane's `WIRE_ENVELOPE_MIN`. Exactly `2` has every upload, and the
   fleet walk, give that setting to the deployments `WIRE_KEYS_ROLLOUT` gives lists to. Anything else,
   unset included, gives nothing more, and the walk takes the setting back from a script that has it.
+  Each script's capability record says what it was given (`envelopeMin`), so after the setting moves
+  every record reads stale: an ordinary applied pass reaches every script, and the readiness report
+  names a script not yet given the new value as `stale`.
   No committed config and no env file carries it, and `secrets.mjs` does not push it.
 - **When.** Both signers on version 2 for a week, which the wire lines show: no `envelope: 1` and no
   `reason: version` (with the setting on) across the fleet. Then set it, deploy the control plane and

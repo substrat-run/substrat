@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
-import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import {
   createWfpUploader,
@@ -301,6 +301,25 @@ describe('the fleet walk', () => {
 
     // No output carries the secret's value: not a pass, not a record, not the admin log.
     expect(JSON.stringify([dry, applied, back, await walkRows(), records])).not.toContain(SECRET_VALUE);
+  });
+
+  it('`WIRE_ENVELOPE_MIN` reaches every recorded script on an ordinary pass, is recorded, and its revert is taken back the same way', async () => {
+    const tenant = await tenantOf('walk-envelope-min');
+    const v = await vertical(appWith(fleet()), tenant);
+    const refusing = (): WireUploadSettings => ({ ...fleet(), envelopeMin: '2' });
+    // Not a confirming pass: every record was current before the setting moved, and is stale after.
+    const on = await walkAll(appWith(refusing()), { apply: true, limit: 10 });
+    expect(on.map((s) => [s.action, s.changes])).toEqual(v.scripts.map(() => ['updated', [WIRE_ENVELOPE_MIN_VAR]]));
+    const records = await recordsOf(v.slug);
+    for (const s of v.scripts) {
+      expect(wireOf(s)[WIRE_ENVELOPE_MIN_VAR], s).toBe('2');
+      expect(records[s]?.record.envelopeMin, s).toBe(2);
+    }
+    expect((await walkAll(appWith(refusing()), { apply: true, limit: 10 })).map((s) => s.action)).toEqual(['current', 'current', 'current']);
+    const back = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect(back.map((s) => [s.action, s.changes])).toEqual(v.scripts.map(() => ['updated', [WIRE_ENVELOPE_MIN_VAR]]));
+    for (const s of v.scripts) expect(wireOf(s), s).not.toHaveProperty(WIRE_ENVELOPE_MIN_VAR);
+    expect(Object.values(await recordsOf(v.slug)).map((r) => r.record.envelopeMin)).toEqual([undefined, undefined, undefined]);
   });
 
   it('one script’s failure is that script’s: recorded, and the pass goes on to the rest', async () => {
