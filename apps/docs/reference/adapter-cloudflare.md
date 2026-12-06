@@ -160,8 +160,11 @@ Three options change the topology:
   `reconcileTenantProjection` back-fill.
 - **`projectsVerticals`** names the verticals whose scopes this host's scope namespace serves. With
   it set, the permission fan-out and the projection on provision and unarchive skip a scope of any
-  other vertical, which keeps reading the directory; a scope it does include still takes a revoke.
-  Unset, every scope is projected, as before.
+  other vertical; a scope it does include still takes a revoke. Skipping is safe only for a scope
+  never projected, which keeps reading the directory. A scope of another vertical that is already on
+  its local projection (`scopeLocalPermissions`) has no path back to the directory, so it would stop
+  receiving revocations: before a host sets this, keep that scope's projection current from the host
+  that serves it, or reconcile it. Unset, every scope is projected, as before.
 - **omitting `controlPlane`** makes a **CP-less** vertical: it binds no control-plane DO, holds
   its role definitions locally, receives only scope-level assignments, provisions via
   `provisionScopeLocal`, and trusts the router-asserted node for tenancy/lifecycle. This is what
