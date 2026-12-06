@@ -184,6 +184,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptDeleter,
   loaderMigrationExtractor,
   createWfpWireSettingsApi,
   createCfObservabilityReader,
@@ -1842,6 +1843,16 @@ function doNamespacesFor(env: Env): DoNamespaceReader | undefined {
 function fetchVerticalModulesFor(env: Env) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return createWfpModulesFetcher({
+    accountId: env.CF_ACCOUNT_ID,
+    namespace: dispatchNamespaceOf(env),
+    apiToken: env.CF_API_TOKEN,
+  });
+}
+
+/** Deletes a named environment's own script from the namespace (D-83, #3530), past the API's guard. */
+function deleteVerticalScriptFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptDeleter({
     accountId: env.CF_ACCOUNT_ID,
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
@@ -6344,6 +6355,7 @@ export default {
         storeReleases: storeReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
+        deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
