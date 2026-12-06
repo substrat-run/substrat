@@ -2,4 +2,4 @@
 '@substrat-run/elements': minor
 ---
 
-`<sub-entity-table>`: a "Load more" that succeeds after a failed one clears its problem; rows are numbered across pages, with `aria-rowcount` -1 while more rows wait; `sub-cursor-move` and `select-follows-cursor`; Tab lands on the selected row. `controls` adds `wa-details`, `wa-tree` and `wa-tree-item`.
+`<sub-entity-table>`: a "Load more" that succeeds after a failed one clears its problem; rows are numbered across pages, and while more rows wait `aria-rowcount` is the server's total + 1 when it gave one and no tree level is open, otherwise -1; `sub-cursor-move` and `select-follows-cursor`; Tab lands on the row the cursor last stood on, or on the first selected row if the cursor has not been in the table. `controls` adds `wa-details`, `wa-tree` and `wa-tree-item`.
