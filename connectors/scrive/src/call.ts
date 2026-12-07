@@ -12,6 +12,7 @@ import {
   probeScriveConnection,
   probeScriveSecret,
   reconcileScriveRecord,
+  scriveCallState,
   scriveConnectionActivity,
   scriveConnector,
   type ScriveConnectorOptions,
@@ -25,13 +26,18 @@ import {
  * and Scrive serves: `probe-candidate`, `probe`, `activity`, `dispatch` and `reconcile`. Everything a probe needs
  * arrives in the call: the credential and the deployment's configuration (`config.baseUrl`). An
  * `activity` read (the console asking Scrive's own archive, or its current state joined onto the
- * ledger) is a probe's call plus the ledger, which the in-process caller hands beside it, live: a
- * row carries its callback's capability token, which no call carries. A dispatch needs three things
- * no hop carries yet, so the in-process caller hands them beside the request, and a call without
- * them is refused rather than run half-equipped:
+ * ledger) is a probe's call plus the ledger.
  *
- * - **the connection's state, live** (`state`): the dispatch ledger is read again after it is
- *   written, so a withdrawal delivered mid-send is still seen; a snapshot would lose it;
+ * **The ledger travels either way** (D-73's state half, #3377). Handed it live (`deps.state`), the
+ * connector reads and writes it as the call runs and answers no writes, as it always has. Handed none,
+ * the ledger is the call's own `state`, the rows {@link scriveCallState} names, and every write is
+ * answered in the response for the platform to apply: what a call over a hop does. The platform takes
+ * a lease on the signing instance for a call that writes, so the re-read after a write that the live
+ * ledger relies on (a withdrawal delivered mid-send) has nothing to find.
+ *
+ * A dispatch needs two more things no hop carries yet, so the in-process caller hands them beside the
+ * request, and a call without them is refused rather than run half-equipped:
+ *
  * - **the sealed-cell opener** (`delivery.unseal`): a party's address is sealed to this connection,
  *   and its private key does not leave the platform;
  * - **the delivered entity's attachment stream** (`delivery.openAttachmentStream`): the bytes the
@@ -46,9 +52,9 @@ import {
  * its credential, the row's instance (`record`), its scope and `config.baseUrl` in the call. The row
  * lands where it says rather than through a binding, through an operation and the attachment store,
  * reading each landing's refusal, so the in-process caller hands beside the call what no hop carries:
- * the ledger, live (a row holds its callback's capability token), and doors into the call's one scope
- * (`landing`). A reconcile without them is refused. What decides WHICH rows to reconcile (the sweep's
- * walk, the callback's token check) reads the ledger alone and opens nothing (`ScriveReturnDoor`).
+ * doors into the call's one scope (`landing`). A reconcile without them is refused. Its ledger row
+ * travels as a dispatch's does. What decides WHICH rows to reconcile (the sweep's walk, the
+ * callback's token check) reads the ledger alone and opens nothing (`ScriveReturnDoor`).
  *
  * A call that failed answers `ok: false` with what the drain decides from (#3377): the HTTP status,
  * who refused (#841) and the taxonomy code and permission key of a refusal that was the platform's
@@ -92,13 +98,13 @@ export interface ScriveCallDeps {
    */
   options?: ScriveConnectorOptions;
   /**
-   * In process only: this connection's state, read and written as the call runs. An `activity` read
-   * is served only with it, and a dispatch only with it and `delivery`.
+   * In process only: this connection's state, read and written as the call runs, and no write
+   * answered. Absent, the call's own `state` is the ledger and its writes are answered.
    */
   state?: ConnectionContext['state'];
-  /** In process only: the delivery's own doors. */
+  /** In process only: the delivery's own doors. A dispatch is served only with them. */
   delivery?: ScriveCallDelivery;
-  /** In process only: a reconcile's doors into the one scope the call names. Served only with `state`. */
+  /** In process only: a reconcile's doors into the one scope the call names. A reconcile is served only with them. */
   landing?: ScriveCallLanding;
   /**
    * In process only: a reconcile keeps a sealed file held as too large held while the document is
@@ -131,13 +137,7 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   }
   const req = parsed.data;
   if (req.provider !== 'scrive') return { status: 400, body: { error: `this connector serves scrive, not ${req.provider}` } };
-  const served = [
-    'probe',
-    'probe-candidate',
-    ...(deps.state ? ['activity'] : []),
-    ...(deps.state && deps.delivery ? ['dispatch'] : []),
-    ...(deps.state && deps.landing ? ['reconcile'] : []),
-  ];
+  const served = ['probe', 'probe-candidate', 'activity', ...(deps.delivery ? ['dispatch'] : []), ...(deps.landing ? ['reconcile'] : [])];
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by the scrive connector here; it serves ${served.join(', ')}` } };
   }
@@ -160,14 +160,42 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
       throw error;
     }
   };
+  // The ledger: the live one handed beside the call, or the call's own, whose writes are answered.
+  const carried = !deps.state && 'state' in req ? carriedLedger(req.state) : undefined;
+  const ledger = deps.state ?? carried?.state;
   try {
-    const result = await runRole(req, baseUrl, fetch, deps);
-    // A probe and an activity read write no state; a dispatch and a reconcile write the ledger through the live door they were handed.
-    return { status: 200, body: { ok: true, result, state: [], uses } };
+    const result = await runRole(req, baseUrl, fetch, { ...deps, ...(ledger ? { state: ledger } : {}) });
+    // A probe and an activity read write no state; a dispatch and a reconcile write the ledger, live or answered.
+    return { status: 200, body: { ok: true, result, state: carried?.writes() ?? [], uses } };
   } catch (e) {
     if (deps.rethrow && req.role === 'reconcile') throw e;
     return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e) } };
   }
+}
+
+/**
+ * The ledger as a call carries it (`state`), read and written as a live one is, with every write kept
+ * to be answered: the last value per key, `null` for a deleted one.
+ */
+function carriedLedger(rows: readonly { key: string; value: unknown }[]): { state: ConnectionContext['state']; writes(): { key: string; value: unknown }[] } {
+  const carried = new Map(rows.map((r) => [r.key, r.value]));
+  const written = new Map<string, unknown>();
+  const current = (key: string): unknown => (written.has(key) ? (written.get(key) ?? undefined) : carried.get(key));
+  return {
+    state: {
+      get: async (key) => current(key),
+      put: async (key, value) => void written.set(key, value ?? null),
+      list: async (prefix = '') =>
+        [...new Set([...carried.keys(), ...written.keys()])]
+          .filter((key) => key.startsWith(prefix))
+          .sort()
+          .flatMap((key) => {
+            const value = current(key);
+            return value === undefined ? [] : [{ key, value }];
+          }),
+    },
+    writes: () => [...written].map(([key, value]) => ({ key, value })),
+  };
 }
 
 async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: FetchLike, deps: ScriveCallDeps): Promise<unknown> {
@@ -208,22 +236,31 @@ async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: 
  * What the platform's return door (`firstPartyReturnDoor` in `@substrat-run/control-plane-api`) makes a
  * `reconcile` call through, in process (#3377): the configuration the call carries, read per call so a
  * missing provider base fails that call alone, and the call served by {@link runScriveCall} with the
- * ledger and the call's one scope's doors handed beside it. A call the connector does not admit throws.
+ * call's one scope's doors handed beside it, and the ledger too unless the call carries its row. A call
+ * the connector does not admit throws.
  */
-export function scriveReturnCalls(options: { baseUrl: string | (() => string); honourHeld?: boolean }): {
+export function scriveReturnCalls(options: {
+  baseUrl: string | (() => string);
+  honourHeld?: boolean;
+  /** Each call carries its ledger row, and the platform applies the writes answered ({@link scriveCallState}). */
+  carried?: true;
+}): {
   config(): Record<string, string>;
+  carriedState?: typeof scriveCallState;
   serve(
     request: unknown,
-    io: { fetch: FetchLike; state: ConnectionContext['state']; scope(): Promise<ScriveScopeDoor>; attachments(): Promise<ScriveAttachmentDoor>; rethrow?: boolean },
+    io: { fetch: FetchLike; state?: ConnectionContext['state']; scope(): Promise<ScriveScopeDoor>; attachments(): Promise<ScriveAttachmentDoor>; rethrow?: boolean },
   ): Promise<ConnectorCallResponse>;
 } {
   const baseUrl = () => (typeof options.baseUrl === 'string' ? options.baseUrl : options.baseUrl());
   return {
     config: () => scriveCallConfig({ baseUrl: baseUrl() }),
+    ...(options.carried ? { carriedState: scriveCallState } : {}),
     serve: async (request, io) => {
       const answer = await runScriveCall(request, {
         fetch: io.fetch,
-        state: io.state,
+        // Handed none, the platform carried the row in the call and applies the writes answered.
+        ...(io.state ? { state: io.state } : {}),
         landing: { scope: io.scope, attachments: io.attachments },
         ...(io.rethrow ? { rethrow: true } : {}),
         ...(options.honourHeld ? { honourHeld: true } : {}),

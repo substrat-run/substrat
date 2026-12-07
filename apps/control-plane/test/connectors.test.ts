@@ -814,10 +814,12 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     });
 
   /** A drain context whose state lives in a map, holding a Scrive connection or not. */
-  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string> } = {}) {
+  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string>; env?: Record<string, string> } = {}) {
     const mock = new ScriveMock(opts.failWith === undefined ? {} : { failWith: opts.failWith });
     const state = new Map<string, unknown>();
     const unsealed: string[] = [];
+    // Compared as the host compares: the stored JSON, `undefined` for no row.
+    const holds = (key: string, expected: unknown) => (state.has(key) ? JSON.stringify(state.get(key)) === JSON.stringify(expected) : expected === undefined);
     const ctx = {
       tenantId: T,
       scopeId: S,
@@ -827,6 +829,12 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
         getConnectorState: async (id: string, key: string) => (id === C ? state.get(key) : undefined),
         putConnectorState: async (id: string, key: string, value: unknown) => void (id === C && state.set(key, value)),
         listConnectorState: async () => [...state].map(([key, value]) => ({ key, value })),
+        swapConnectorState: async (id: string, key: string, expected: unknown, value: unknown) => id === C && holds(key, expected) && (state.set(key, value), true),
+        putConnectorStateFenced: async (id: string, fence: { key: string; expected: unknown }, writes: { key: string; value: unknown }[]) => {
+          if (id !== C || !holds(fence.key, fence.expected)) return false;
+          for (const w of writes) state.set(w.key, w.value);
+          return true;
+        },
       },
       connection: async (provider: string) => {
         if (!connected) throw new Error(`no live '${provider}' connection`);
@@ -847,7 +855,7 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
         };
       },
     };
-    const run = (e: ReturnType<typeof event>) => CONNECTORS.find((c) => c.provider === 'scrive')!.dispatch!(ENV, null as never)(ctx as never, e as never);
+    const run = (e: ReturnType<typeof event>) => CONNECTORS.find((c) => c.provider === 'scrive')!.dispatch!({ ...ENV, ...opts.env }, null as never)(ctx as never, e as never);
     return { mock, state, unsealed, run };
   }
 
@@ -889,6 +897,26 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     expect(attributeFailure(platform)).toEqual({ origin: 'platform', code: null, permission: 'protocol:read' });
     expect(isConnectorRefusal(platform)).toBe(false);
     expect(w.mock.documents.size).toBe(0);
+  });
+
+  // D-73's state half: with Scrive in CONNECTOR_STATE_IN_CALL the ledger rides in the call and this process applies the
+  // answered writes, fenced on the signing instance's lease; a withdrawal while the request holds it waits for it.
+  it('carries the ledger in the call and applies its writes when the switch names Scrive, a withdrawal waiting on the request', async () => {
+    const w = world(true, { env: { CONNECTOR_STATE_IN_CALL: 'scrive' } });
+    const LEASE = `substrat:call-lease:scrive:dispatch:${INSTANCE}`;
+    await w.run(requested());
+    expect(w.mock.documents.size).toBe(1);
+    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, instanceId: INSTANCE });
+    expect(w.state.get(LEASE)).toBeNull();
+    await w.run(requested());
+    expect(w.mock.documents.size).toBe(1);
+
+    w.state.set(LEASE, { holder: 'the request', until: new Date(Date.now() + 60_000).toISOString() });
+    await expect(w.run(event('protocol.voided', { instanceId: INSTANCE }))).rejects.toMatchObject({ name: 'CarriedStateBusy' });
+    expect([...w.mock.documents.values()][0]!.status).toBe('pending');
+    w.state.set(LEASE, null);
+    await w.run(event('protocol.voided', { instanceId: INSTANCE }));
+    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ withdrawn: { by: 'protocol.voided', providerStatus: 'canceled' } });
   });
 
   it('passes over a withdrawal for a tenant with no Scrive connection, and fails a request without one', async () => {

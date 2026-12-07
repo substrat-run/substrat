@@ -682,12 +682,21 @@ export {
   type FirstPartyConnectorRegistration,
   type FirstPartyScopeBinding,
   type FirstPartyScopeSweep,
+  type FirstPartyCarriedReturnIo,
   type FirstPartyReturnIo,
   type FirstPartyReturnTarget,
   type FirstPartyScopeSweepIo,
   type FirstPartyScopeSweepDoor,
   type FirstPartyScopeSweeper,
 } from './first-party-connections.js';
+// #3377 (D-73): a first-party connector's state carried in the call and its writes applied, the state half of a hop.
+export {
+  CARRIED_STATE_LEASE_MS,
+  CARRIED_STATE_LEASE_PREFIX,
+  CarriedStateBusy,
+  withCarriedState,
+  type CarriedStateSelection,
+} from './carried-connector-state.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,
