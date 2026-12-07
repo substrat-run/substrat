@@ -578,7 +578,7 @@ ${workflowPathFilters(path).map((p) => `      - '${p}'`).join('\n')}`
   const releaseNote = release === 'changesets'
     ? `    # Release train: the version lives in package.json and only a version PR moves it, so a
     # merge releases ONLY when that version changed. Every merge still updates the test env.`
-    : `    # Trunk-based: every merge to ${branch} releases. A private vertical's push lands admitted
+    : `    # Trunk-based: every merge to ${branch} releases. A private app's push lands admitted
     # and prod is self-serve, so the same run points prod at the new version.`;
 
   return `name: Deploy to Substrat
@@ -587,7 +587,7 @@ ${workflowPathFilters(path).map((p) => `      - '${p}'`).join('\n')}`
 # channel, previews as the only non-prod environment — is documented at
 # https://substrat.net/guide/environments-and-previews${
     path
-      ? `\n#\n# Monorepo: this deploys the '${slug}' vertical from ${path}/. Dependencies still install\n# at the repo root (the workspace lockfile lives there), and the workspace packages this\n# vertical imports are built before every push — a sibling resolves through its dist/.`
+      ? `\n#\n# Monorepo: this deploys the '${slug}' app from ${path}/. Dependencies still install\n# at the repo root (the workspace lockfile lives there), and the workspace packages this\n# app imports are built before every push — a sibling resolves through its dist/.`
       : ''
   }
 #

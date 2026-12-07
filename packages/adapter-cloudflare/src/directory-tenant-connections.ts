@@ -158,7 +158,7 @@ export function readLiveConnectionIn(
   // arbitrary one of the tenant's provider accounts (scope-host.ts).
   if (rows.length > 1) {
     throw new Error(
-      `tenant ${tenantId} has multiple live '${provider}' connections for vertical ` +
+      `tenant ${tenantId} has multiple live '${provider}' connections for app ` +
         `'${vertical}' — pass externalAccountRef to select one`,
     );
   }
@@ -209,7 +209,7 @@ export function insertConnectionIn(store: ConnectionStore, row: ConnectionInsert
     return {
       refused:
         `tenant ${row.tenantId} already has a live '${row.provider}' connection ` +
-        `for vertical '${row.vertical}'${account}${owner} — revoke it before connecting another`,
+        `for app '${row.vertical}'${account}${owner} — revoke it before connecting another`,
     };
   }
   store.sql.exec(
@@ -364,7 +364,7 @@ export function judgeGrantConnection(row: { connectionId: string; tenantId: stri
 /** A scope node's grant: the scope runs the connection's vertical, or why not. */
 export function scopeVerticalRefusal(connectionId: string, conn: ConnectionDoRow, scopeId: string, scopeVertical: string | null): string | null {
   if (scopeVertical === conn.vertical) return null;
-  return `connection ${connectionId} is for vertical '${conn.vertical}' and scope ${scopeId} runs '${scopeVertical ?? 'none'}'`;
+  return `connection ${connectionId} is for app '${conn.vertical}' and scope ${scopeId} runs '${scopeVertical ?? 'none'}'`;
 }
 
 /**

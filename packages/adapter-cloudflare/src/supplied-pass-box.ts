@@ -50,6 +50,8 @@ const DOOR_ENTRYPOINT = 'SubstratPassDoor';
 const EGRESS_ENTRYPOINT = 'SubstratPassEgress';
 /** Where the platform's base domains reach the box: a plain-text binding the uploader writes. */
 const PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
+/** D-85, K-70: the scope's pass-record switch (`PASS_RECORDS_BINDING`); `on` counts each read on the pass's record. */
+const PASS_RECORDS_VAR = 'SUBSTRAT_PASS_RECORDS';
 /** The certificate the HTTPS intercept signs with, which the container's Node must trust. */
 const INTERCEPT_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 const DOOR_HOST = 'run.substrat.internal';
@@ -116,6 +118,7 @@ interface PassHost {
     request: Request,
     options?: { bundle?: () => Promise<string>; ended?: () => Promise<void> },
   ): Promise<Response>;
+  recordContainerPassEgress?(tenantId: string, scopeId: string, ticket: Ticket, egress: { host: string; bytes: number; requests?: number }): Promise<boolean>;
 }
 /** The part of `ctx.container` the box uses; the spike measured each call. */
 interface PassContainer {
@@ -344,12 +347,25 @@ interface EgressProps {
  * D-86: every request the container makes that is not its door. A job with no `publicRead` is told so;
  * one with it reads public addresses under the rule. Redirects are handed back to the container, so
  * each hop comes through here and is judged on its own. Every verdict is one `egress` line, the
- * request record Workers Logs keeps for the tenant.
+ * request record Workers Logs keeps for the tenant. While pass records are on, each request that went
+ * out is also counted on the pass's record, with its bytes (K-70: carried by `job.pass-ended`).
  */
 export class SubstratPassEgress extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
     const props = this.ctx.props as EgressProps;
     const url = new URL(request.url);
+    const env = this.env as unknown as Record<string, unknown>;
+    let sent = false;
+    // Awaited where the answer allows, so a read is on the record before the container can commit.
+    // `requests` 1 counts the request itself; 0 adds bytes its body delivered.
+    const count = async (bytes: number, requests = 1) => {
+      if (!sent || env[PASS_RECORDS_VAR] !== 'on') return;
+      try {
+        await hostOf(env).recordContainerPassEgress?.(props.tenantId, props.scopeId, props.ticket, { host: url.hostname, bytes, requests });
+      } catch (err) {
+        console.error(JSON.stringify({ substrat: 'egress', run: props.ticket.runId, uncounted: messageOf(err) }));
+      }
+    };
     const line = (verdict: string, extra: Record<string, unknown> = {}) =>
       console.log(
         JSON.stringify({
@@ -364,8 +380,9 @@ export class SubstratPassEgress extends WorkerEntrypoint {
           ...extra,
         }),
       );
-    const refuse = (status: number, detail: string) => {
+    const refuse = async (status: number, detail: string) => {
       line('refused', { detail });
+      await count(0);
       return Response.json({ type: 'about:blank', title: 'public read refused', status, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
     };
     if (props.maxBytes === null) {
@@ -377,10 +394,12 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     const headers = new Headers(request.headers);
     for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
     let upstream: Response;
+    sent = true;
     try {
       upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS) });
     } catch (err) {
       line('failed', { detail: String(err) });
+      await count(0);
       return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502, headers: { 'content-type': 'application/problem+json' } });
     }
     const out = new Headers(upstream.headers);
@@ -392,26 +411,39 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     }
     if (!upstream.body) {
       line('public-read', { status: upstream.status, bytes: 0 });
+      await count(0);
       return new Response(null, { status: upstream.status, headers: out });
     }
     let bytes = 0;
     const max = props.maxBytes;
-    const capped = upstream.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          bytes += chunk.byteLength;
-          if (bytes > max) {
-            line('capped', { status: upstream.status, bytes });
-            controller.error(new Error(`the public read passed its ${max}-byte maximum`));
-            return;
-          }
-          controller.enqueue(chunk);
-        },
-        flush() {
+    const reader = upstream.body.getReader();
+    // The request is on the record before the container has the answer, so a pass that reads only the
+    // status and commits still carries it; each chunk's bytes are, before the chunk reaches the
+    // container (`requests` 0), so whatever a pass has read is counted by the time it can commit.
+    const capped = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const next = await reader.read();
+        if (next.done) {
           line('public-read', { status: upstream.status, bytes });
-        },
-      }),
-    );
+          controller.close();
+          return;
+        }
+        // A chunk past the cap is never handed over, so it is never counted.
+        const total = bytes + next.value.byteLength;
+        if (total > max) {
+          line('capped', { status: upstream.status, bytes: total });
+          await reader.cancel().catch(() => {});
+          controller.error(new Error(`the public read passed its ${max}-byte maximum`));
+          return;
+        }
+        bytes = total;
+        await count(next.value.byteLength, 0);
+        controller.enqueue(next.value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+      // No speculative pull: a chunk is read, and counted, only when the container asks for one.
+    }, { highWaterMark: 0 });
+    await count(0);
     return new Response(capped, { status: upstream.status, headers: out });
   }
 }

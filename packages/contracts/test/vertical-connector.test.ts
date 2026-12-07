@@ -7,6 +7,7 @@ import { substratError } from '../src/index.js';
 import {
   CONNECTOR_CALL_STATE_MAX_BYTES,
   CONNECTOR_CALL_STATE_MAX_KEYS,
+  CONNECTOR_CALL_MAX_LANDINGS,
   CONNECTOR_CONNECTION_SWEEP_MAX_LANDS,
   connectionProvider,
   connectorConnectionSweepResult,
@@ -323,6 +324,19 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
+  it('takes a checkout (#3377) for a connection of the provider it names, as every other role', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: {} };
+    const ask = { reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' };
+    const checkout = { role: 'checkout', provider: 'stripe', connection, scopeId: '01HZ0000000000000000000001', checkout: ask, state: [] };
+    expect(connectorScriptCallRequest.parse(checkout)).toMatchObject({ role: 'checkout', checkout: { reference: 'order-1' } });
+    const scrive = { ...connection, provider: 'scrive' };
+    for (const call of [checkout, { role: 'probe', provider: 'stripe', connection, state: [] }]) {
+      const parsed = connectorScriptCallRequest.safeParse({ ...call, connection: scrive });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues[0]).toMatchObject({ path: ['connection', 'provider'], message: 'the connection is for scrive, not stripe' });
+    }
+  });
+
   it('carries a per-call config on a whole-connection sweep (#3377), only on a first-party call', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'planima', externalAccountRef: null, expiresAt: null, secret: {} };
     const binding = { scopeId: '01HZ0000000000000000000001', operation: 'maintenance/record-plan', permission: 'plan:record', options: {}, declared: {}, boundAt: '2026-06-01T00:00:00.000Z' };
@@ -411,6 +425,24 @@ describe('a failed call answer (#3377)', () => {
     expect(connectorCallResponse.safeParse({ ...failed, status: 403, origin: 'platform', code: 'permission_denied', permission: 'protocol:read' }).success).toBe(true);
     expect(connectorCallResponse.safeParse({ ...failed, origin: 'provider', permission: 'protocol:read' }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...failed, origin: 'platform', permission: 'not a key' }).success).toBe(false);
+  });
+});
+
+describe('an answer that lands (#3377)', () => {
+  const ok = { ok: true, result: null, state: [], uses: [] };
+  const landing = { operation: 'shop/record-payment', input: { status: 'paid' } };
+
+  it('carries landings and the rows they hold, bounded in count, size and repeats', () => {
+    expect(connectorCallResponse.safeParse({ ...ok, land: [landing], holds: [{ key: 'stripe:binding:s1', expected: null }] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...ok, land: Array.from({ length: CONNECTOR_CALL_MAX_LANDINGS + 1 }, () => landing) }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ ...landing, input: 'x'.repeat(CONNECTOR_CALL_STATE_MAX_BYTES) }] }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: '', input: null }] }).success).toBe(false);
+    // Named as a binding names it: any `module/operation` a binding admits, however long.
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: `shop/${'a'.repeat(300)}`, input: null }] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...ok, holds: [{ key: 'k', expected: 1 }, { key: 'k', expected: 2 }] }).success).toBe(false);
+    // A failed answer lands nothing.
+    expect(connectorCallResponse.safeParse({ ok: false, refused: false, error: 'failed', uses: [], land: [landing] }).success).toBe(false);
   });
 });
 

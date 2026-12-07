@@ -1,7 +1,7 @@
 ---
 status: built
 layer: plan
-description: The shared platform layer N per-vertical deployments sit on.
+description: The shared platform layer N per-app deployments sit on.
 ---
 
 # Control plane design
@@ -64,7 +64,7 @@ DBs"); and **four-eyes approval**, which §6 says the action list should settle 
 list is now real (kernel open question 14). §2's "the tenant does not exist" finding is
 **historical** — it is what this document caused to be fixed; it is kept because the argument
 for the shared layer still reads from it.
-**What this is:** the **shared platform layer that N per-vertical deployments sit on** —
+**What this is:** the **shared platform layer that N per-app deployments sit on** —
 the tenant registry, scope lifecycle, entitlements, custom hostnames, the audited admin
 surface, and the console over them. Plus what is deliberately *not* built: billing.
 
@@ -76,12 +76,12 @@ lifecycle), §5.4 (operating the scope fleet), §5.5 (deployment topology), and
 
 ## 1. The frame: one platform, N deployments
 
-§5.5 pins **one kernel-runtime deployment per vertical** — separate DO namespaces,
-separate code, per-vertical blast radius and versioning. It is tempting to read that as
-"every vertical replicates the platform." It does not, and the distinction is the whole
+§5.5 pins **one kernel-runtime deployment per app** — separate DO namespaces,
+separate code, per-app blast radius and versioning. It is tempting to read that as
+"every app replicates the platform." It does not, and the distinction is the whole
 design:
 
-| Layer | Shared (kernel-owned) | Per-vertical |
+| Layer | Shared (kernel-owned) | Per-app |
 |---|---|---|
 | Routing | Router worker resolves `hostname → (tenant, scope, vertical)` (§5.5) | — |
 | Custom domains | Cloudflare for SaaS: custom-hostnames API, DNS validation, cert lifecycle — part of **scope provisioning** | — |
@@ -90,15 +90,15 @@ design:
 | Entitlements | The store; the module-load gate (D-20) | The `entitlementKey` each manifest declares |
 | Analytics / history | Outbox → Pipelines → Iceberg; Tier 2 (§5.3) | — |
 | Admin | This document: console, audit log, admin-query RPC | — |
-| **Execution** | — | **The scope-DO class**: kernel + engines + that vertical's modules, and their migrations |
+| **Execution** | — | **The scope-DO class**: kernel + published modules + that app's modules, and their migrations |
 
-Everything a vertical would hate to rebuild is already shared. The *only* per-vertical
+Everything an app would hate to rebuild is already shared. The *only* per-app
 thing is the code that executes inside a scope. **The DO class is the app binary; the
 platform beneath it is one platform.** The router already returns a `vertical` — multi-
-vertical is designed in, not bolted on.
+app is designed in, not bolted on.
 
 **The control plane is that shared layer.** Not an admin screen with a database behind it —
-the layer that makes N independently-versioned, independently-owned vertical deployments
+the layer that makes N independently-versioned, independently-owned app deployments
 behave like one product. Orchestrating those N deployments (open question 9) is therefore
 not a footnote to this design; it is the thing the design is *for*.
 
@@ -107,37 +107,37 @@ not a footnote to this design; it is the thing the design is *for*.
 Collapsing the N scope-DO classes into one shared deployment buys a single deploy to
 operate. Rejected, on the layer it would damage:
 
-- **Migrations become globally ordered across unrelated verticals.** Every scope would
-  carry every vertical's modules, and module registration order is already a migration-
-  ordering contract. A change to vertical B's migration list would touch vertical A's
+- **Migrations become globally ordered across unrelated apps.** Every scope would
+  carry every app's modules, and module registration order is already a migration-
+  ordering contract. A change to app B's migration list would touch app A's
   scopes.
 - **Blast radius merges.** A bad deploy of B's module code takes down A's scopes — the
   exact property §5.5 splits deployments to keep.
 - **Versioning goes lockstep**, and this is the disqualifying one. A shared binary means
-  every vertical upgrades together — but per §9's ownership map, verticals are owned by
-  *different companies*. Forcing one company's vertical to upgrade because another shipped
+  every app upgrades together — but per §9's ownership map, apps are owned by
+  *different companies*. Forcing one company's app to upgrade because another shipped
   is push-upgrade-across-a-fleet-you-don't-control: §7.8 and open question 12 name it as
   *the most documented failure mode across every platform ecosystem studied*. Adopting the
   Odoo/SAP treadmill to save operating a deployment is a bad trade.
 
 The coherent counter-design is a shared bundle where the entitlement store registers only
-the relevant vertical's modules per scope. It is not stupid — it is how ordinary
+the relevant app's modules per scope. It is not stupid — it is how ordinary
 multi-tenant SaaS works — but it converts a **structural** guarantee into a **config**
 guarantee, the move this codebase refuses everywhere else (K-8 bans the raw DO namespace
-binding rather than trusting vertical code not to use it; K-3 fails closed rather than
-trusting the caller). It also puts every vertical's code in every isolate, against a real
-Workers bundle ceiling as engines accumulate.
+binding rather than trusting app code not to use it; K-3 fails closed rather than
+trusting the caller). It also puts every app's code in every isolate, against a real
+Workers bundle ceiling as published modules accumulate.
 
 **A third shape exists, and this section predates it.** Durable Object facets (Dynamic
-Workers, open beta) would allow *one supervisor loading N independently-versioned vertical
+Workers, open beta) would allow *one supervisor loading N independently-versioned app
 bundles per scope* — which is not the shared bundle rejected above, and dodges all three
 objections: migrations stay per-facet, code blast radius stays split across worker versions,
-and each bundle pinning its own engine versions makes per-vertical upgrade cadence
+and each bundle pinning its own published module versions makes per-app upgrade cadence
 structural rather than incidental. It is not adopted, and the argument above stands for now
 — but the reasoning is "one bundle with everything compiled in is wrong," not "N deployments
 is the only answer." See [generated-verticals](../strategy/generated-verticals.md) §6.3, which is where
 the pressure to revisit will come from, and §3.2 there for why facets do *not* buy
-untrusted-vertical safety.
+untrusted-app safety.
 
 ## 2. The finding this starts from
 
@@ -158,12 +158,12 @@ The hole runs through the whole shared layer:
 | Entitlements gate module loading (D-20); `manifest.entitlementKey` on every module | The field is declared and **read by nothing** |
 | Audited admin-query RPC in an ops console (§5.4, plan §6) | `HostAdmin` — five methods, no caller identity, no record |
 | Active-scope billing meter (§9; §3.3 "keeps the meter honest") | No meter, and nothing ever leaves `active` |
-| Hostname → (tenant, scope, vertical) map as directory data (§5.5) | — |
+| Hostname → (tenant, scope, app) map as directory data (§5.5) | — |
 
 The console is not a feature on a finished kernel. It is what forces the shared layer that
 a year of decisions already specified to actually get built. The UI is the cheap half.
 
-## 3. What can be a vertical, and what cannot
+## 3. What can be an app, and what cannot
 
 The admin's two halves have different answers, and conflating them was an error worth
 naming.
@@ -171,13 +171,13 @@ naming.
 **The effecting half cannot be module code.** Provisioning, suspend, archive, entitlement
 flips, hostname issuance, the admin-query RPC — these mutate the directory and reach into
 *other deployments'* DO namespaces. Module code cannot do this and should never be able
-to: a vertical's app worker holds exactly one privileged binding, a service binding to its
-own kernel entrypoint, and **never a raw DO namespace binding** (K-8). An admin vertical
+to: an app's app worker holds exactly one privileged binding, a service binding to its
+own kernel entrypoint, and **never a raw DO namespace binding** (K-8). An admin app
 would run in its own deployment, in its own DO namespace, and would have no addressable
-path to another vertical's scopes. It is not *dangerous* — it is **impotent**. Granting it
+path to another app's scopes. It is not *dangerous* — it is **impotent**. Granting it
 the path means building the out-of-band control plane anyway, with extra steps.
 
-**The record-keeping half can be a vertical**, and probably should be, eventually. The
+**The record-keeping half can be an app**, and probably should be, eventually. The
 tenant registry, plan and contacts, staff roles, and the admin action trail are ordinary
 scope-shaped data. A "platform tenant" scope would get the outbox (audit for free),
 the tuple engine (staff permissions, and the permission-diff checkpoint on real
@@ -187,7 +187,7 @@ platform-side with actor/action/target, which the caller cannot forge. *That is
 `_substrat_outbox`.* Rebuilding the kernel's audit mechanism next to the kernel is a smell.
 
 The bridge between the halves is a pattern the plan already owns — **D-18's triage rule:
-effects on the outside world are connectors.** The control-plane vertical emits
+effects on the outside world are connectors.** The control-plane app emits
 `tenant.provision_requested`; a privileged executor outside module code consumes it, acts
 through the host admin surface, and emits the result back. Module code still never obtains
 a cross-tenant stub, so K-3 and K-8 are untouched.
@@ -201,22 +201,22 @@ same mechanism, which is what "not a one-off" meant.
 **Sequencing, honestly.** The split is more elegant, it dogfoods, and the dogfooding is a
 sales asset. It is also more moving parts: provisioning becomes async (compatible — §3.3
 already requires idempotent and journaled — but *suspend-for-incident* being async is worse
-than a synchronous call); the audit trail splits across the vertical's outbox and the
+than a synchronous call); the audit trail splits across the app's outbox and the
 executor's log and needs correlation; and there is a bootstrap chicken-and-egg (who
 provisions the platform tenant's scope? an out-of-band seed — trivial, but real). Against
 that, the hand-rolled audit log the split would save is perhaps fifty lines.
 
 So: **build the effecting half out-of-band now** — there is no alternative — and treat
-record-keeping-as-a-vertical as a sequenced option, taken when the platform tenant holds
-enough data to earn a deployment. Decide it at the second vertical, which is also when
+record-keeping-as-an-app as a sequenced option, taken when the platform tenant holds
+enough data to earn a deployment. Decide it at the second app, which is also when
 open question 9 stops being theoretical. What must *not* happen is writing "the admin is
-never a vertical" into the log: it is false, and it forecloses the dogfooding.
+never an app" into the log: it is false, and it forecloses the dogfooding.
 
 **Taken (D-31, [membership.md](membership.md)).** The trigger fired earlier than this
 section predicted, and for a different reason: self-service, not accumulated data. The
 effecting/record-keeping line above is unchanged; what moved is that membership, invites
-and plan-shaped entitlements turn out to be engines with two consumers (the admin and
-every hosted vertical), and that membership is not reachable from module code at all —
+and plan-shaped entitlements turn out to be published modules with two consumers (the admin and
+every hosted app), and that membership is not reachable from module code at all —
 see membership.md §4 for the kernel seam that blocks it.
 
 ## 4. What gets built
@@ -255,7 +255,7 @@ vertical)` map is directory data the router reads.
 
 A suspended or archived scope, or any scope under a suspended or deleting tenant, runs none
 of its work. On a host with a directory, `getScope`, `drainDue` and the sweep read that
-directory. A hosted vertical has none, and the router's gate (#1730) only ever meets a
+directory. A hosted app has none, and the router's gate (#1730) only ever meets a
 request. The deployment's own timer, its retries and its background work never pass through it.
 
 So the platform **delivers** the lifecycle. After every scope transition, and after a
@@ -275,7 +275,7 @@ scope already holds; such a scope refuses the delivery and answers what it holds
 directory then raises its epoch past that (monotonically), re-reads its own store and
 delivers what it says. The raise is bounded: only a directory that has been restored raises
 at all, and never past an epoch more than a day ahead of the clock, because the deployment
-answering is the vertical's own code and an epoch is a mint time. Anything else is an
+answering is the app's own code and an epoch is a mint time. Anything else is an
 ops-failure row (`scope.lifecycle` / `foreign-epoch`) and no raise.
 
 This rests on **one authority per environment**: the directory is the singleton
@@ -303,7 +303,7 @@ in lifecycle alone would guarantee nothing.
   has been restored, and again to every scope held now. That second rule puts a hold back on a store that a carry or a restore landed
   without one.
 - **The platform's own drain waits too.** A held scope's platform intents (a connector
-  delivery the control plane runs on the vertical's behalf, a sibling to provision) are
+  delivery the control plane runs on the app's behalf, a sibling to provision) are
   listed, so the backlog still counts them, but never run or settled, so no attempt counts
   toward the give-up ceiling. `PlatformDrainContext.lifecycle` carries the scope's and the
   tenant's status from the directory, and the drain is the one place that judges it.
@@ -330,7 +330,7 @@ Three decisions worth not re-litigating:
 
 - **A dump, not a snapshot fork.** The cheap move — fork the scope before reaping — fails
   the case the flow exists for. `orchestratedSnapshot` provisions the fork *inside the
-  vertical's own deployment* and activates it, so its bytes live in the very deployment a
+  app's own deployment* and activates it, so its bytes live in the very deployment a
   retirement is about to delete, and it counts as a live scope in `countScopesForVertical`
   — re-blocking the `deleteVertical` the reap was clearing. A dump leaves the deployment,
   and `POST …/backups/:capturedAt/restore` loads it back, so export → store → restore is the
@@ -393,8 +393,8 @@ point of the console.
 
 One exception, and only one: a module's **own declared schedule**, fired through the system
 door, is not gated on the module's key ([#1654](https://github.com/substrat-run/substrat/issues/1654)).
-A composed engine's schedule (meridian's `absence/expire-stale`) would otherwise fail on every
-install that holds the vertical's keys but not the engine's. Its authority is the schedule's
+A composed published module's schedule (meridian's `absence/expire-stale`) would otherwise fail on every
+install that holds the app's keys but not the module's. Its authority is the schedule's
 `system:<moduleId>` grant, which provisioning seats and the kill switch pulls; every
 request-reachable door still demands the key. The full rule and its cost are in
 kernel-design.md §7.1, beside the loading rule.
@@ -415,8 +415,8 @@ re-grant on an idempotent provisioning path must not quietly turn a trial perpet
 explicit null clears it, and any effective change is a renewal audited with before/after.
 
 **Read at request time, without the CP binding ([#304](https://github.com/substrat-run/substrat/issues/304)).**
-Gating module loading is not the same as letting a running vertical *read* its plan: a hosted
-vertical needs `quota`/`plan`/`tier` at request time to gate a feature or enforce its own quota,
+Gating module loading is not the same as letting a running app *read* its plan: a hosted
+app needs `quota`/`plan`/`tier` at request time to gate a feature or enforce its own quota,
 and it may not hold the forbidden `CONTROL_PLANE` binding. Entitlements are therefore **projected
 into each scope** alongside roles/tuples (scope-local-permissions.md): `ctx.entitlement(key)` /
 `ctx.entitlements()` read the projection locally (a console-managed scope reads it over the same
@@ -440,15 +440,15 @@ The one thing that must not be retrofitted. Every control-plane mutation:
 - writes an **append-only audit row**, stamped platform-side with actor, action, target
   `(tenantId, scopeId?, vertical?)`, before/after, timestamp — never supplied by the caller.
 
-The tenant and vertical registry writes (create, status, name and reap of a tenant; register,
-publish, the staff flags, delete, admission, promote and serving state of a vertical) commit that
+The tenant and app registry writes (create, status, name and reap of a tenant; register,
+publish, the staff flags, delete, admission, promote and serving state of an app) commit that
 row in the same directory transaction as the change, on both adapters, so a refused audit insert
 leaves the prior state for a retry and a refused change leaves no row. A write records its row
 whenever its statement writes a row, a same-value write included (blocking installs twice records
 two rows); only a write that matches no row, a re-create of an existing tenant or a rename to the
 current name records nothing. A promote's own row commits with the channel move, so it precedes the
 rows of the scope rebinds a private promote makes after it. The same transaction reads what the
-row's `before` records and what the write's guards judge (an unknown vertical or version, a rejected
+row's `before` records and what the write's guards judge (an unknown app or version, a rejected
 or already admitted version, the bound scopes that block a delete, an auto-admitted prod version
 that blocks listing, whether a publish self-admits), so the row and the guard see the state the
 write saw. A serving write is a compare-and-set on the serving state its #2178 gate judged: the
@@ -561,7 +561,7 @@ DO first avoids that temporary refusal.
 
 Same argument as K-4, and the reason the kernel is trusted at all: a surface that can act
 without a durable record of who acted is worse than no surface. (If §3's record-keeping
-vertical lands, this log *becomes* that scope's outbox rather than a second mechanism.)
+app lands, this log *becomes* that scope's outbox rather than a second mechanism.)
 
 `HostAdmin`'s five existing methods (defineRole / assignRole / grant / grantToOrg /
 addMember) move behind this actor-taking, audited surface. Their current signature — no
@@ -575,26 +575,26 @@ no roster entry may be an automation identity, a shared mailbox, or anything els
 finish the login without a person. Such an entry would publish releases as if it were one.
 
 **A store driver release reaches a fleet of any size, a request at a time** (#2300, #2312). A rollout
-or rollback walks every vertical any version ever declared the driver in. One request walks at most
-300 verticals and uploads at most 100 scripts; then it ends `paused` and answers 202 with
-`remaining`, the verticals not walked yet. Posting the same rollout (or rollback) again continues
+or rollback walks every app any version ever declared the driver in. One request walks at most
+300 apps and uploads at most 100 scripts; then it ends `paused` and answers 202 with
+`remaining`, the apps not walked yet. Posting the same rollout (or rollback) again continues
 it from the attempt's **walk ledger**: what each earlier request walked, kept by the directory per
-declaration (vertical, binding, and the version that first declared it), written in the same
+declaration (app, binding, and the version that first declared it), written in the same
 transaction as the request's `paused` end. A continued request walks only declarations the ledger
-does not hold, in (vertical, binding) order:
+does not hold, in (app, binding) order:
 
-- A vertical declared between two posts is walked by the next, wherever its slug sorts, and one
+- An app declared between two posts is walked by the next, wherever its slug sorts, and one
   deleted is not walked. A slug deleted and registered again is a new declaration, walked again.
 - A request ends `good` only when the pending list it read under its exclusive hold was complete
   and it walked all of it. No push can create a script while that hold is held.
 - Only a `paused` request is continued. A request that stopped without its end (the invocation
-  died, its lease lapsed) reads `diverged`, and the next post walks every vertical again. That
+  died, its lease lapsed) reads `diverged`, and the next post walks every app again. That
   re-walk is cheap: a script already on the release uploads nothing. Anything else between two
   posts, such as another release, a rollback, a `failed` or `diverged` end, also starts afresh.
-- A failure part way returns every vertical **the attempt** reached, its earlier requests
-  included, to the release it started from. **When that is more than 300 verticals, nothing is
+- A failure part way returns every app **the attempt** reached, its earlier requests
+  included, to the release it started from. **When that is more than 300 apps, nothing is
   returned**: the request ends `diverged` and its refusal says so. The operator sees a 409 or 502
-  naming the vertical it stopped at and the count it reached. `GET /store-drivers/:driver` then shows
+  naming the app it stopped at and the count it reached. `GET /store-drivers/:driver` then shows
   the rollout `diverged` and `rollbackTarget` = the current good release. The recovery is
   `POST /store-drivers/:driver/rollback`, repeated while it answers 202, until it ends `good` with
   every script back on that release.
@@ -606,7 +606,7 @@ and `POST /store-drivers/:driver/rollback` always goes there:
   the same rollout, or the same rollback, again.
 - A `failed` request never decides where a rollback goes. It moved nothing, or returned what its
   attempt moved. The exception is a canary that fails on a later page: that request moves and
-  returns nothing, so the verticals earlier pages moved stay on the new release. Their `paused`
+  returns nothing, so the apps earlier pages moved stay on the new release. Their `paused`
   rows still count, so `rollbackTarget` is the current release and a rollback converges them.
 - A rollout of the **current** release (a re-post, paged past one request) never moves the
   rollback target, whatever it ends: every script it touches stays on the current release, so a
@@ -649,7 +649,7 @@ the directory, still record it as a separate step ([#1292](https://github.com/su
 group of verbs at a time, onto one helper per adapter (`writeAndAudit` in the `ControlPlaneDO`,
 `directoryWriteAndAudit` in adapter-sqlite), which writes a directory mutation and its
 `_substrat_admin_log` row in one transaction. Already on it: the scope directory writes
-(preview-and-snapshots.md), the tenant and vertical registry writes, the role, grant and org
+(preview-and-snapshots.md), the tenant and app registry writes, the role, grant and org
 writes at a tenant node, and the hostname and entitlement writes, all listed in §4.4 above.
 `reapTenant` clears the tenant's entitlements, among its other directory rows, in the same unit as
 its status flip and its row. A new directory verb uses the helper.
@@ -708,7 +708,7 @@ rows are **kept** — the witness of what was done to that tenant must outlive t
 
 **The admin-log read pattern is now the platform-wide list convention** (contracts
 `pagination.ts`): every GET list route on the control-plane surface — tenants, scopes,
-verticals, versions, channels, channel history, hostnames, roles, the admin log — accepts
+apps, versions, channels, channel history, hostnames, roles, the admin log — accepts
 `limit` (default 20, max 200) + `cursor` (+ `order` where the walk direction is meaningful)
 and returns `{ entries, nextCursor }`, keyset over the list's own sort key. `nextCursor` is
 the last entry's key when the page came back full, `null` when short (the walk is done).
@@ -722,12 +722,12 @@ defaults a page. Dashboard list routes (`/api/teams/:teamId/apps`, `/api/teams/:
 
 Thin, over the above. In build order:
 
-1. Tenant list; tenant detail (scopes, entitlements, status, **which vertical** each scope runs).
+1. Tenant list; tenant detail (scopes, entitlements, status, **which app** each scope runs).
 2. Create tenant; provision scope; suspend / archive.
 3. Entitlement grants.
 4. **Roles and grants — the permission diff** (the *runtime* half; see below).
 5. Read-only history: the admin audit log; per-scope events via §5.4's admin-query RPC.
-6. Fleet view: per-vertical deployment versions, migration status, scopes-behind counts —
+6. Fleet view: per-app deployment versions, migration status, scopes-behind counts —
    the §5.4 "fleet questions never fan out" surface, answered from the directory index.
 
 **The Data view and the SQL console refuse a scope the deployment does not hold
@@ -740,13 +740,13 @@ tombstone, so that copy answers by design. The two forms are separate by name at
 (`readScopeTable` guarded, `readTombstoneTable` not), and only the carry's `isCarriedAway` and the
 copy cleanup's `hasCarriedAwayTombstone` call the second (a test holds the list).
 
-On the wire, the guard is opt-in for now. Verticals deploy independently of the control plane, so
+On the wire, the guard is opt-in for now. Apps deploy independently of the control plane, so
 flipping the default in one step would break an older control plane's carry reads against a newer
-vertical. `GET /internal/tables/:table` guards when the query carries `held=1` (strictly that
+app. `GET /internal/tables/:table` guards when the query carries `held=1` (strictly that
 value) and reads as before without it; the control plane's Data view sends it, its tombstone read
 does not. The SQL console has no tombstone reader, so `POST /internal/query` is guarded outright,
-with no flag: an older control plane's console against a newer vertical gets the `409` for a gone
-scope, which is the intended behaviour. A vertical that predates the flag ignores it and answers as it did. The default flips to guarded in
+with no flag: an older control plane's console against a newer app gets the `409` for a gone
+scope, which is the intended behaviour. An app that predates the flag ignores it and answers as it did. The default flips to guarded in
 a later release, once no control plane that omits `held=1` for a screen can call.
 
 **Links into the substrate, not just identifiers.** The console has always rendered the refs
@@ -768,7 +768,7 @@ the handle a human can carry.
 **The permission diff is the sleeper feature** — and it split in two once built.
 
 The **build-time half shipped first, without the console and without a kernel change**:
-`tools/permission-diff.mts` renders `demos/*/PERMISSIONS.md` from each vertical's exported
+`tools/permission-diff.mts` renders `demos/*/PERMISSIONS.md` from each app's exported
 `MODULES` + `ROLES`, checked in and CI-diffed with `--check`. It turns out roles are
 tenant-agnostic constants and manifests are exported consts, so the whole artifact is a pure
 function of code — nothing to boot, and therefore no ULID to launder out of the output. It is
@@ -784,7 +784,7 @@ lets admission render a mechanical version-to-version permission diff and lets a
 tenant-facing surface (the dashboard's permissions view) display the declared surface
 without a hardcoded copy. Deliberately *not* a mutable "current permissions" table (a
 second source of truth for a code-declared fact) and *not* a self-describe endpoint on
-running verticals (a build-time fact should not be a runtime question). On an
+running apps (a build-time fact should not be a runtime question). On an
 opaque-bundle push the registry is pusher-claimed exactly as the digest is
 (self-serve-deploy.md §3) — verified only under the controlled build.
 
@@ -967,7 +967,7 @@ env var. This is what #31 step 4 builds.
 
 **One router for the whole environment.** A kernel-owned worker resolves
 `hostname → (tenant, scope, vertical, surface, region)` from directory data and
-dispatches to the vertical's worker.
+dispatches to the app's worker.
 
 The map half is built: `bindHostname` / `setHostnameStatus` / `setHostnameIssuance` /
 `listHostnames` on `HostAdmin`, and `resolveHostname` — which takes **no actor and is not
@@ -1000,13 +1000,13 @@ Suffix List (`@substrat-run/psl`): a custom domain that is a bare public suffix 
 `pages.dev`) is refused, because a cookie on it would span tenants (D-35). Absent a SaaS
 zone (dev / self-host), a custom bind records `pending` and issuance simply does not run.
 
-Not one router per vertical: cert and DNS lifecycle in one place means a new
-vertical gets custom domains for free instead of repeating the Cloudflare for SaaS
+Not one router per app: cert and DNS lifecycle in one place means a new
+app gets custom domains for free instead of repeating the Cloudflare for SaaS
 dance. And **not one per jurisdiction** — see residency below.
 
 This does not erode D-30, and it is worth saying why, because a shared component in
-front of every vertical resembles the shortcut D-30 rejects. That shortcut is one
-DO class per customer's code, which forces lockstep engine upgrades across verticals
+front of every app resembles the shortcut D-30 rejects. That shortcut is one
+DO class per customer's code, which forces lockstep published module upgrades across apps
 owned by different companies. A router forwards; deployments stay separate.
 
 #### `surface` — a scope can front two apps
@@ -1021,14 +1021,14 @@ records exist is the retrofit `OrgId` and the identity key already paid for.
 
 #### The trust boundary
 
-Vertical workers get **no public route** — only a service binding from the router.
+App workers get **no public route** — only a service binding from the router.
 
 Otherwise the router's assertion of `(tenant, scope)` is a header, and anyone who can
 reach the worker directly can forge it. There was precedent: the Callout demo's worker (since removed)
 reached the control plane by service binding rather than public URL.
 
 Built, with one addition the design did not originally call for: the router also
-presents a **shared secret** (`x-substrat-router`), which the vertical verifies through
+presents a **shared secret** (`x-substrat-router`), which the app verifies through
 `readRoutedNode` in `@substrat-run/vertical-host`.
 
 The no-public-route rule is the real boundary, but it is a *deployment fact*, and
@@ -1040,7 +1040,7 @@ configuration slips. Belt and braces, where the failure is silent and unbounded.
 The router **strips every inbound `x-substrat-*` header** before setting its own —
 by prefix, not by name, so a header added later is covered by default.
 
-A vertical with no router in front (a single-tenant box, or `wrangler dev`) sets
+An app with no router in front (a single-tenant box, or `wrangler dev`) sets
 `STANDALONE=true` and serves its own node. That is deliberately a *separate* flag from
 `ALLOW_DEV_HEADER`: that one lets any caller be any principal, and wanting a standalone
 deploy should not mean switching on impersonation.
@@ -1079,7 +1079,7 @@ does, which removes the window rather than sequencing around it.
 The cost is that a two-level hostname is beyond Universal SSL, so this **requires
 Advanced Certificate Manager**.
 
-**Verticals deploy per jurisdiction; the router does not.** Bindings are per-deployment,
+**Apps deploy per jurisdiction; the router does not.** Bindings are per-deployment,
 so `substrat-fsm-eu` holds an EU D1 and opens EU-jurisdiction DOs — a worker that
 *cannot* reach US storage beats one that chooses not to, the same reasoning as the
 router having no `SCOPE` binding. The router stays single because it is stateless and
@@ -1139,7 +1139,7 @@ The contract currently allows `jurisdiction: 'eu' | null`. Cloudflare offers `us
 accepting it as an independent input, so the two cannot disagree; the router refuses a
 region that contradicts the jurisdiction (#958 — see above; it needs the jurisdiction
 carried on the resolved route target first); `verticalFor` keys on
-`(slug, region)`; and a vertical's single identity database becomes per-jurisdiction —
+`(slug, region)`; and an app's single identity database becomes per-jurisdiction —
 the Callout demo (since removed) held Better Auth identities for every tenant in one
 `AUTH_DB` regardless of their scope's jurisdiction.
 
@@ -1158,7 +1158,7 @@ settled once, for both.
 
 **Proposed answer: the routing read model** ([#3395](https://github.com/substrat-run/substrat/issues/3395),
 [K-72](../decisions/K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md),
-proposed). The directory publishes every route and every vertical's serving policy to Workers KV.
+proposed). The directory publishes every route and every app's serving policy to Workers KV.
 Triggers on the five tables the route read joins capture each change into an outbox in the same
 transaction, the directory drains it after every call, and the scheduled pass reconciles drift.
 The router reads memory → KV → the directory, which answers every miss. The router stops routing
@@ -1324,7 +1324,7 @@ tenant reads like a missing one at the gate but is still visible as a tombstone 
    `SCOPE_RETENTION_DAYS`). **Opt-in and unset by default** — the reap is irreversible, so a
    deployment must name a window before the sweep ever destroys a tenant; a null `deletingAt`
    (marked before the column shipped) is never auto-reaped. The default reaper composes the
-   scope-reap seam (archive-if-needed → wipe each scope's DO in its vertical deployment →
+   scope-reap seam (archive-if-needed → wipe each scope's DO in its app deployment →
    `reapScope`), so the control plane's orchestrated per-scope wipe applies here for free.
 
 **Finding what nothing will clean up ([#3313](https://github.com/substrat-run/substrat/issues/3313)).**
@@ -1336,7 +1336,7 @@ directory transaction (kernel `stale-scopes.ts`, run by both adapters):
 | Finding | Decided from |
 |---|---|
 | `tenant-not-active` | a live scope whose tenant is suspended, deleting, reaped or gone |
-| `vertical-gone` | a live scope naming a vertical the registry no longer holds |
+| `vertical-gone` | a live scope naming an app the registry no longer holds |
 | `unreachable` | an active primary scope with no hostname and no peer binding |
 | `stuck-provisioning` | a scope still `provisioning` a day after it was created |
 | `no-expiry` | a fork or preview, not archived, with no `expiresAt`: the GC never reaps it |
@@ -1394,7 +1394,7 @@ Four rules the format follows, each of them a way of not lying about what the fi
   part of the tenant's history, so it appears in `scopes`; a reaped scope has no storage left
   to read, so nothing in `data` claims to be its data.
 - **Stores are inventoried, not contained.** Per-tenant D1/R2 stores appear as a ledger
-  (kind, vertical, binding, ref). Their bytes are not in the file, and saying so is the point:
+  (kind, app, binding, ref). Their bytes are not in the file, and saying so is the point:
   an export that silently omitted them would read as "this is everything".
 - **The admin log is `full`-only.** It records what *staff* did — not data the customer
   provided, and it carries staff actor ids and internal action vocabulary. Not Art. 20
@@ -1438,7 +1438,7 @@ leaves nothing to point PITR at, and no scope knows its own tenancy, hostname or
 well enough to rebuild the map from below.
 
 **The mechanism.** `exportDirectory` is a logical row-dump of the whole directory — tenants,
-scopes, hostnames, verticals, entitlements, identities, *and the audit spine* (a directory
+scopes, hostnames, apps, entitlements, identities, *and the audit spine* (a directory
 restored without its history cannot say what the platform did before the restore). The
 platform-sweep cron calls `backupDirectoryIfDue` last in each pass, after the phases that
 mutate the directory, so a copy is of a settled directory rather than one mid-sweep.
@@ -1579,7 +1579,7 @@ restore → keep serving), which is what turns this from a claim into a procedur
      `_substrat_connection_secrets` shape) restores as ciphertext, readable only with the same
      key that sealed it — so key rotation and directory restore have to be reasoned about
      together, or you recover rows you cannot open.
-   - **Scope data is untouched by all of this.** It lives in the verticals' own Durable Objects,
+   - **Scope data is untouched by all of this.** It lives in the apps' own Durable Objects,
      which is exactly why restoring *the map* is a different and much smaller act than restoring
      the world.
 
@@ -1587,7 +1587,7 @@ restore → keep serving), which is what turns this from a claim into a procedur
 
 §4.4 records who changed the directory, §4.6 who read it and who was refused inside a
 scope. None of them let a staff member **see what a named person sees** — so supporting a
-customer's live vertical meant asking them to screenshot things, and the only
+customer's live app meant asking them to screenshot things, and the only
 impersonation in the tree was `ALLOW_DEV_HEADER`, correctly labelled *"never a production
 path."*
 
@@ -1603,7 +1603,7 @@ platform-intent journal each gain an `impersonation` (`{ session, by }`), stampe
 kernel-side on K-34's pattern. `actor` stays the impersonated principal, because that is
 who the permission model answered about and whose domain fact it is; this says who was
 holding the keyboard. Module code can neither supply it (it is not on `DomainEventInput`)
-nor suppress it — and it cannot **read** it either, which K-34 did not need: a vertical
+nor suppress it — and it cannot **read** it either, which K-34 did not need: an app
 that could see the session could hide rows from it.
 
 | | what bounds it |
@@ -1635,7 +1635,7 @@ are honestly computable *honest*, and display them.
 
 - **Meter 1 (base fee: per tenant + per active scope)** is a `COUNT` over the directory once
   `status` actually transitions — which §4.2 delivers. Free. Ship it as a number.
-- **Meter 2 (per-engine licensing)** becomes computable the moment §4.3's entitlement store
+- **Meter 2 (per-module licensing)** becomes computable the moment §4.3's entitlement store
   exists: entitlement flags *are* the SKUs (§9). Also free.
 - **Meter 3 (usage: Tier-2 events retained, storage GB, API calls)** is computable for
   everything but exact API counts (amending D-30's "uncomputable",
@@ -1645,15 +1645,15 @@ are honestly computable *honest*, and display them.
     Attachment bytes are kept beside it, as the scope's attachment rows record them, and never
     in it. Per-tenant D1 databases and lake history are not in it either.
   - **Model usage** (D-59): the `_substrat_model_usage` ledger, drained from `model-usage`
-    platform intents and kept 400 days, read at `/model-usage`. The vertical reports its own
-    lines, so the ledger is as complete as what verticals report.
+    platform intents and kept 400 days, read at `/model-usage`. The app reports its own
+    lines, so the ledger is as complete as what apps report.
   - **Events retained**: every row shipped to the lake carries a `bytes` column, so lake bytes
     can be summed per tenant (after removing rows shipped twice; the query is in
-    `pipelines-sink.ts`). No route reads them yet, and a lake row names no vertical.
+    `pipelines-sink.ts`). No route reads them yet, and a lake row names no app.
   - **API calls are not computable exactly.** Reads emit nothing on the spine, and the router's
     request datapoints in Analytics Engine are sampled and kept three months, so any count
     taken from them is an estimate. That estimate is now kept: the platform sweep rolls each
-    closed day up into the directory, one row per (tenant, vertical, scope), before the
+    closed day up into the directory, one row per (tenant, app, scope), before the
     datapoints age out (§5.3). An exact counter at the router comes only when pricing uses
     requests as a unit.
   - **Still pending** ([#2501](https://github.com/substrat-run/substrat/issues/2501)): the
@@ -1699,7 +1699,7 @@ whichever surface renders them:
 
 Meter 2 groups by `(entitlementKey, plan)`: the flags *are* the SKUs (§9) and `plan` is
 what makes a tier data instead of operator convention, so "how many tenants are on `pro`
-of this engine" is a read rather than a re-derivation.
+of this module" is a read rather than a re-derivation.
 
 **Meter 4 has no route, no field, and no placeholder**, and the console says so where an
 operator would go looking for the number. Its absence is a property of the architecture (no
@@ -1718,9 +1718,9 @@ from `expires_at` and leaves no trace of its own. So the scheduled pass keeps th
 
 - **One row per (UTC day, tenant)** in the directory's `_substrat_meter_days`: the tenant's
   status and whether it is billable, its scopes by effective status (`meterScopeCounts`), the
-  same counts split by the vertical each scope runs, and every grant it holds (key, plan,
+  same counts split by the app each scope runs, and every grant it holds (key, plan,
   expiry) with whether it was live at the snapshot's instant. The fold is `foldMeterReading`,
-  so a kept day follows the same two rules as `/meters`, and the per-vertical split counts each
+  so a kept day follows the same two rules as `/meters`, and the per-app split counts each
   scope with the fold's own `countScope`, so it sums to the tenant's counts. Counts and keys only.
 - **A reaped tenant has no row.** It is a tombstone that holds no scope and bills nothing; one
   row per day for every tombstone would grow the table with nothing in it. A tenant being
@@ -1732,8 +1732,8 @@ from `expires_at` and leaves no trace of its own. So the scheduled pass keeps th
   the day, not an account of the whole day: a scope created and archived between two
   snapshots is in neither.
 - **Placed after the scheduled work, just before the request rollup.** Its reading is the
-  directory as the pass leaves it, reaps included. Ahead of the rollup, a slow Analytics
-  Engine answer cannot push the reading later, and both run before the access-log drain, which
+  directory as the pass leaves it, reaps included. Ahead of the rollup, a slow Analytics Engine
+  answer cannot push the reading later, and both run before the access-log drain, which
   ships their reads in the same pass. The snapshot has a deadline (30 seconds), past which the
   attempt counts as failed; a snapshot that commits after it still stands.
 - **A failed attempt writes nothing, and the next pass tries again.** `_substrat_meter_day_takes`
@@ -1757,19 +1757,19 @@ from `expires_at` and leaves no trace of its own. So the scheduled pass keeps th
 - **Opt-in per deployment.** The hosted control plane turns the phase on; a host without the
   directory methods skips it.
 
-#### Who owned a vertical, and when ([#2501](https://github.com/substrat-run/substrat/issues/2501))
+#### Who owned an app, and when ([#2501](https://github.com/substrat-run/substrat/issues/2501))
 
-Usage is attributed per tenant and per vertical, and a past period bills the builder who owned
-the vertical then. `verticals.owner_tenant` says only who owns a slug now, and a slug deleted and
+Usage is attributed per tenant and per app, and a past period bills the builder who owned
+the app then. `verticals.owner_tenant` says only who owns a slug now, and a slug deleted and
 registered again, perhaps by another tenant, left no trace of its first owner outside the admin
 log. So the directory keeps each registration as a period.
 
 - **`_substrat_vertical_owners (slug, owner, since, until)`**, `owner` null for a
-  platform-owned vertical. A period opens in the transaction that inserts the `verticals` row and
+  platform-owned app. A period opens in the transaction that inserts the `verticals` row and
   closes in the one that deletes it. A slug never changes owner in place (a conflicting
   re-registration is refused), so those are the only two transitions, and a partial unique index
   holds at most one open period per slug.
-- **Backfilled, at start and after a restore.** Every vertical with no open period gets one from
+- **Backfilled, at start and after a restore.** Every app with no open period gets one from
   its own `created_at`: on each start of either directory, and inside a directory restore once the
   dump's rows are in, so a dump taken before the history comes back with one. A registration
   before that, of a slug deleted and registered again, is in the admin log only. A restore also
@@ -1799,7 +1799,7 @@ daily sample the platform sweep keeps in the directory, which `/meters` reads wi
 waking anything. Each scope
 answers `SqlStorage.databaseSize` on Cloudflare and `page_count × page_size` on SQLite,
 through `HostAdmin.scopeDatabaseSize` when the scope is co-located and through the
-vertical's `/internal/database-size` when a vertical's deployment holds its DO.
+app's `/internal/database-size` when an app's deployment holds its DO.
 
 **The on-demand reading came first, by decision.** A stored gauge would have bundled a
 migration, a cadence and a billing-truth decision before anyone had seen a number, and the
@@ -1817,7 +1817,7 @@ without a wake of its own. The on-demand reading stays the live one:
   page, read from one directory listing, covered every non-reaped scope and none failed. A
   walk over several pages is never a total. The directory has no revision to compare between
   pages, so a scope reaped and another provisioned mid-walk can swap places with every count
-  still agreeing, and the card says the directory may have changed. A scope naming a vertical that
+  still agreeing, and the card says the directory may have changed. A scope naming an app that
   no deployment resolves fails. It is never read from the control plane's own namespace,
   where it would wake an empty placeholder and report that size.
 - **Reaped scopes are counted, not read.** Their storage is gone.
@@ -1854,7 +1854,7 @@ as `storage` on each `perTenant` row and summed on the reading. Serving it is a 
   read is one extra request to a DO that is already awake. A NON-SERVING scope (suspended,
   archiving, archived) is reached by no drain, so the phase reads it anyway: that is the one
   wake the gauge adds, at most once a day per such scope, inside the same batch. On the hosted plane
-  the read goes through the vertical's `/internal/database-size`, the same route as the live
+  the read goes through the app's `/internal/database-size`, the same route as the live
   reading, with the same rule: no deployment resolves, the read fails; it never falls back to
   the control plane's placeholder namespace.
 - **Bounded.** A scope is due when the phase last tried it a day ago or never has. At most 100
@@ -1872,9 +1872,9 @@ as `storage` on each `perTenant` row and summed on the reading. Serving it is a 
 - **A failed read keeps the last value, and is named.** It is a `storage` error in the pass
   report and the scope's attempt row, and the figure on `/meters` counts it (`failing`, with
   `lastFailedAt`), so the console says "the last read of N scopes failed" rather than letting
-  them go silently missing. The next successful read clears it. A scope bound to no vertical
-  is skipped, not failed. A vertical deployed before `/internal/database-size` (it answers 501,
-  or 404 with no route at all) is a **standing condition**, like a paused cross-vertical edge:
+  them go silently missing. The next successful read clears it. A scope bound to no app
+  is skipped, not failed. An app deployed before `/internal/database-size` (it answers 501,
+  or 404 with no route at all) is a **standing condition**, like a paused cross-app edge:
   it is recorded as the scope's failing attempt, with "redeploy it" as the reason, but kept out
   of the pass's `errors`, so the failure digest does not mail it every day.
 - **Labelled by coverage and age.** The figure carries `sampled` of `total` non-reaped scopes
@@ -1897,7 +1897,7 @@ as `storage` on each `perTenant` row and summed on the reading. Serving it is a 
     carries its parent's rows, which name the parent's blobs, so the same bytes count once per
     copy and the sum can exceed what the store holds. A price per stored byte has to settle
     both before it reads this figure as blob-store bytes.
-  - On the hosted plane it is read through the vertical's `/internal/attachment-size`, behind
+  - On the hosted plane it is read through the app's `/internal/attachment-size`, behind
     the same gate as every `/internal` route; a co-located scope through
     `HostAdmin.scopeAttachmentBytes`. Each read is bounded like the store read beside it.
   - A deployment built before the route (501, or a route miss) cannot read it. That is
@@ -1914,29 +1914,29 @@ as `storage` on each `perTenant` row and summed on the reading. Serving it is a 
 ### 5.3 Requests, rolled up daily ([#2501](https://github.com/substrat-run/substrat/issues/2501))
 
 The router writes one Analytics Engine datapoint per request it dispatches, keyed by tenant
-with the vertical and scope beside it (`ROUTER_REQUEST_POINT` in contracts names each
+with the app and scope beside it (`ROUTER_REQUEST_POINT` in contracts names each
 ordinal, and the router's own test holds what it writes to that layout). Analytics Engine
 keeps those datapoints three months and samples them under load. Billing history needs longer
 than that, so the scheduled pass keeps a compact copy.
 
-- **One row per (UTC day, tenant, vertical, scope)** in the directory's
-  `_substrat_request_days`, holding that day's count. A request that resolved to no vertical
+- **One row per (UTC day, tenant, app, scope)** in the directory's
+  `_substrat_request_days`, holding that day's count. A request that resolved to no app
   is kept under none. Counts only: no path, no principal, no content.
 - **The total, and its split by status.** `requests` is every request the router routed,
   whatever it was answered. Beside it each row keeps `class2xx` to `class5xx` from the status
   class the router writes, and `rateLimited`, the requests answered 429: the router's own
-  rate-limit refusals, and a vertical's. The router's 502 when no deployment answers is in
+  rate-limit refusals, and an app's. The router's 502 when no deployment answers is in
   `class5xx`. Which of these a price counts is a later billing decision. The split is kept
   now because it cannot be recovered once Analytics Engine ages the datapoints out.
 - **Every count is an estimate.** It is `sum(_sample_interval)` over the day's datapoints,
-  never `count()`, and every row says `estimated: true`. `sampled` says whether Analytics
-  Engine actually reweighted any of them.
+  never `count()`, and every row says `estimated: true`. `sampled` says whether Analytics Engine
+  actually reweighted any of them.
 - **Sampled at read time too, which is still to be checked against live data.** The rollup
   asks one fleet-wide question per day. Analytics Engine may answer a large query from a
   sample of its own, and a group with very few requests could then be missing from the answer
   rather than reweighted. How far that happens for this query at the fleet's size has not yet
   been checked against live data. Until it has, no count here is claimed exact, and a missing
-  (tenant, vertical, scope) on a read day is not proof that it served nothing.
+  (tenant, app, scope) on a read day is not proof that it served nothing.
 - **A closed day, read once.** A day is read an hour after it ends, so the datapoints of its
   last instant have landed, with one query for the whole fleet. The oldest unread day goes
   first, since it is the next one Analytics Engine ages out. A pass reads at most seven days,
@@ -1962,7 +1962,7 @@ than that, so the scheduled pass keeps a compact copy.
   newest attempt on record, add no attempt to it and mail nothing.
   A malformed count refuses the whole day.
 - **A saturated day is visible, and blocks nothing.** One query answers at most 50,000
-  (tenant, vertical, scope) groups. A day with more would be a part of the day passing for the
+  (tenant, app, scope) groups. A day with more would be a part of the day passing for the
   whole, so it is refused and recorded with `saturated: true` on its record. It is reported
   once and not read again, since its group count will not shrink, and the days after it are
   still rolled up. Reading such a day needs a paged read, which this is not yet.
@@ -2010,11 +2010,11 @@ specify the gate. (Kernel-design open question 14.)
 ## 7. Consequences and risks
 
 - **Open question 9 is now the center, not a footnote.** The control plane orchestrates N
-  per-vertical deployments: engine-version upgrades across verticals owned by different
+  per-app deployments: module-version upgrades across apps owned by different
   companies (§7.8, open question 12), migration sweeps, reconciliation, and the fleet view.
   This document builds the *directory-side* control plane. The *deployment-side* one — who
-  runs an engine upgrade across verticals, and what revalidates vertical-declared substates
-  and custom fields against a new engine version — is the next hard problem and is **not**
+  runs a published module upgrade across apps, and what revalidates app-declared substates
+  and custom fields against a new published module version — is the next hard problem and is **not**
   answered here.
 - **The directory becomes a real database**, with its own migrations and backup story. Today
   it is an incidental index; after this it holds the tenant registry, the entitlement store,

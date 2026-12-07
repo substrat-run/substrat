@@ -120,6 +120,7 @@ import {
   type DirectoryLakeSweepReport,
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
+  PROCESS_RESUME_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -311,6 +312,7 @@ import {
   unreachablePlatformScopeStores,
   type PlatformScopeStores,
   type PreviewAuthDeps,
+  type OutsideConnectorReleaseBytes,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -855,6 +857,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * wrangler.jsonc. Absent ⇒ the release routes answer 501 and a push finds no release to upload.
    */
   STORE_RELEASES?: R2Bucket;
+  /**
+   * #2614 (target §8 row 40): `on` keeps an outside connector's release bytes in `STORE_RELEASES`, under
+   * their own keys (`outside-connectors/<provider>/<digest>`), so a person may upload and approve one.
+   * Unset, or the bucket absent, the outside-connector routes answer 501 as before. Nothing runs a
+   * release either way: no connection selects one.
+   */
+  OUTSIDE_CONNECTOR_RELEASES?: string;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
   /**
@@ -1421,6 +1430,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_ANALYTICS_DATASET?: string;
   /**
+   * D-86: the dataset the egress worker meters into (`substrat_egress`), for a team's read of its
+   * public reads (`GET /tenants/:id/public-reads`). Per environment and never defaulted, for
+   * ROUTER_ANALYTICS_DATASET's reason. Unset or empty ⇒ the route 501s and the dashboard shows no
+   * public reads: the switch for that view, empty in production.
+   */
+  EGRESS_ANALYTICS_DATASET?: string;
+  /**
    * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474). One name
    * for both halves: the uploader binds it on every pushed script as `SUBSTRAT_BROKER_TELEMETRY`,
    * and a trace read takes each delivery from it. Per environment and never defaulted, for
@@ -1483,6 +1499,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   UNBOUND_CREDENTIAL_SERVE?: string;
   /**
+   * K-64: `on` makes a child scope follow its parent onto another script: born on its parent's
+   * script and version, moved after it by `adopt-major` and an environment's serve, and never moved
+   * between majors alone (`childScopesFollow` in control-plane-api, `childFollowsParent` on the
+   * provision-child drain). Unset, a move takes only the scope it names, as before.
+   */
+  CHILD_SCOPES_FOLLOW?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -1525,6 +1548,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * is recorded. Takes effect for a script at its next upload or serve.
    */
   VERTICAL_PASS_RECORDS?: string;
+  /**
+   * Process v1: `on` makes every pushed vertical's scopes check a process's entity on resume and bound
+   * a process that holds nothing by a deadline (`SUBSTRAT_PROCESS_RESUME`, bound at upload). Unset ⇒
+   * processes behave as v0. Takes effect for a script at its next upload or serve.
+   */
+  VERTICAL_PROCESS_RESUME?: string;
   /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
@@ -1779,6 +1808,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
+    // Process v1: off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -1921,6 +1952,27 @@ function storeReleasesFor(env: Env) {
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
 }
+/**
+ * #2614: where an outside connector's release bytes are kept, behind `OUTSIDE_CONNECTOR_RELEASES=on`:
+ * the store-release bucket, whose keys a release's never meet (`outsideConnectorReleaseKey`). Off, or
+ * no bucket, none, and the routes answer 501.
+ */
+function outsideConnectorReleasesFor(env: Env): { bytes: OutsideConnectorReleaseBytes } | undefined {
+  const bucket = env.STORE_RELEASES;
+  if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
+  return {
+    bytes: {
+      get: async (key: string) => {
+        const object = await bucket.get(key);
+        return object ? new Uint8Array(await object.arrayBuffer()) : undefined;
+      },
+      put: async (key: string, bytes: Uint8Array) => {
+        await bucket.put(key, bytes);
+      },
+    },
+  };
+}
+
 /** `STORE_REBUILD_SETTLE_MINUTES` as the rebuild's settle window, or nothing for the default. */
 function settleOf(env: Env): { settleMs?: number } {
   const minutes = parseNonNegativeInteger(env.STORE_REBUILD_SETTLE_MINUTES);
@@ -2095,6 +2147,8 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
     ...(env.REQUESTS_FROM_ROUTER_SINCE ? { requestsFromRouterSince: env.REQUESTS_FROM_ROUTER_SINCE } : {}),
     // #1691: the same never-defaulted rule for the connector-call dataset.
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
+    // D-86: the egress worker's dataset, for a team's public reads. Same never-defaulted rule.
+    ...(env.EGRESS_ANALYTICS_DATASET?.trim() ? { egressDataset: env.EGRESS_ANALYTICS_DATASET.trim() } : {}),
     // K-69 (#3540): the scope-work dataset the uploader binds on each app's script, read for what a
     // fixed cadence costs each tenant (`GET /meters/scope-work`). Same never-defaulted rule.
     ...(env.SCOPE_WORK_DATASET?.trim() ? { scopeWorkDataset: env.SCOPE_WORK_DATASET.trim() } : {}),
@@ -4695,6 +4749,7 @@ async function drainOneScope(
         actor: SWEEP_ACTOR,
         resolveVerticalForScope,
         patchScriptBindings: patchScriptBindingsFor(env),
+        ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childFollowsParent: true } : {}),
       }),
       [ARCHIVE_SCOPE_KIND]: archiveScopeHandler({ host, actor: SWEEP_ACTOR }),
       // #1706: the asynchronous leg of a peer call. Module code runs inside the scope DO,
@@ -6735,11 +6790,13 @@ export default {
         ...(wireSettings ? { wireSettings } : {}),
         ensureScopeStores: ensureScopeStoresFor(env),
         storeReleases: storeReleasesFor(env),
+        outsideConnectorReleases: outsideConnectorReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
+        ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

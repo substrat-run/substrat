@@ -12,14 +12,20 @@
  *
  * Every string and template literal holding a space, in the shipped source (not tests, not
  * fixtures, not generated files) of the packages listed in `ROOTS`: the control plane, the
- * router, the app host and the kernel with its adapters. A template literal is read whole,
+ * router, the app host, the kernel with its adapters, the published modules, the connectors, and the build-time tools
+ * whose words reach a builder (`model-emit`, `model-view`, `boundary-lint`, the studio's
+ * workspace gates). The studio's model prompt (`builder-generator`) is not read: it steers a
+ * model, not a person. A template literal is read whole,
  * with each `${…}` as a gap. It applies the manual's own rules (`KEEP`): a code span,
  * a URL, a quoted mention and the senses D-75 does not retire pass. On top of those, the
  * shapes only code has:
  *
- * - **SQL.** A literal holding an upper-case SQL keyword, a `?` placeholder or nothing but a
- *   column list is a statement or a piece of one, and its `vertical` is a column
- *   (`SELECT vertical FROM scopes`). Column names keep the code's words, as the code does.
+ * - **SQL.** A literal holding a SQL clause with its structure (`SELECT`, `FROM scopes`,
+ *   `x AS vertical`, `vertical TEXT`, `AND vertical = ?`), a placeholder where SQL puts one or
+ *   nothing but a column list is a statement or a piece of one, and its `vertical` is a column
+ *   (`SELECT vertical FROM scopes`). Column names keep the code's words, as the code does. A
+ *   keyword alone is not SQL (`choose a vertical OR an engine`), and neither is a question mark
+ *   (`which vertical?`).
  * - **A name, not a word.** `substrat.vertical`, `/verticals/:slug`, `--vertical`,
  *   `?vertical=`, `x-substrat-vertical`, `{ vertical, scope }`: a field, a path, a flag, a
  *   parameter, a header, a shape. A joiner counts only when a name follows it, so a sentence
@@ -27,8 +33,8 @@
  * - **Not text at all.** An import source, an object key, a type, a tagged template, and a
  *   literal with no whitespace (an identifier, an event type, a slug).
  *
- * A literal that must keep the word says why, on its line or the line above:
- * `// outward-words-allow: <reason>`.
+ * A literal that must keep the word says why, in a comment on its line or the line above:
+ * `// outward-words-allow: <reason>`. The marker inside a literal's own text allows nothing.
  *
  * ## The ledger
  *
@@ -48,17 +54,24 @@ import { parse as parseTypeScript } from '@babel/parser';
 import { KEEP, RETIRED, segments } from './docs-outward-words.mjs';
 import { isMainModule, repoRoot } from './repo-path.mjs';
 
-/** The servers whose words are read. */
+/** The packages whose words are read. */
 export const ROOTS = [
   'apps/control-plane',
   'apps/router',
   'apps/vertical-egress',
+  'connectors',
+  'engines',
   'packages/adapter-cloudflare',
   'packages/adapter-sqlite',
+  'packages/boundary-lint',
+  'packages/builder-workspace',
+  'packages/console-data',
   'packages/contracts',
   'packages/control-plane-api',
   'packages/control-plane-client',
   'packages/kernel',
+  'packages/model-emit',
+  'packages/model-view',
   'packages/vertical-auth',
   'packages/vertical-host',
 ];
@@ -72,11 +85,30 @@ export function inScope(path) {
   return !/(?:^|\/)(?:vitest|vite|wrangler)\.[^/]*\.[mc]?[jt]s$/.test(path);
 }
 
-/** An upper-case SQL keyword: the literal is a statement, or a piece of one. */
-const SQL = /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|PRAGMA|FROM|WHERE|JOIN|VALUES|SET|AND|OR|ON CONFLICT|ORDER BY|GROUP BY|IS NULL|NOT NULL|COALESCE|RETURNING|AS|TEXT|INTEGER|REAL|BLOB|PRIMARY KEY|REFERENCES)\b/;
+/**
+ * SQL: a statement, or a piece of one. Upper-case keywords alone are not enough, since a
+ * sentence may shout `OR`; each form here needs the structure around its keyword: a clause
+ * with what follows it, an alias, a column's type, a condition joined to a column.
+ */
+const SQL = new RegExp(
+  [
+    String.raw`\b(?:SELECT|INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|ALTER\s+TABLE|PRAGMA|RETURNING|ON\s+CONFLICT|ORDER\s+BY|GROUP\s+BY|PRIMARY\s+KEY)\b`,
+    String.raw`\bUPDATE\s+\w+\s+SET\b`,
+    String.raw`\b(?:AFTER|BEFORE|INSTEAD\s+OF)\s+(?:INSERT|UPDATE|DELETE)\b`,
+    String.raw`\b(?:CREATE|DROP)\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\b`,
+    String.raw`\b(?:FROM|JOIN|INTO|REFERENCES)\s+[a-z_][\w.]*`,
+    String.raw`\bWHERE\s+\S`,
+    String.raw`\bVALUES\s*\(`,
+    String.raw`\bCOALESCE\s*\(`,
+    String.raw`\b(?:IS(?:\s+NOT)?|NOT)\s+NULL\b`,
+    String.raw`\S\s+AS\s+[a-z_]\w*`,
+    String.raw`\b[a-z_][\w.]*\s+(?:TEXT|INTEGER|REAL|BLOB)\b`,
+    String.raw`\b(?:AND|OR|SET)\s+[a-z_][\w.]*\s*(?:=|<|>|!=|\bIS\b|\bIN\b|\bLIKE\b)`,
+  ].join('|'),
+);
 
-/** A placeholder or a column list: a piece of a statement with no keyword in it. */
-const SQL_PIECE = /=\s*\?|\?\s*(?:,|\)|$)/;
+/** A placeholder where SQL puts one (`vertical = ?`, `(?, ?)`), never a question's own mark. */
+const SQL_PIECE = /(?:^|[=(,<>]|\bIN|\bLIKE)\s*\?(?=\s*(?:,|\)|$|AND\b|OR\b|LIMIT\b))/;
 const columnList = (text) =>
   text.includes(',') && text.split(',').filter((t) => t.trim()).every((t) => /^\s*[a-z_][\w.]*\s*$/.test(t));
 
@@ -89,6 +121,7 @@ const NAMES = [
   /(?<![\w])\/[\w$:{}<>.*-]+(?:\/[\w$:{}<>.*-]*)*/g,
   /\bx-[\w-]*(?:verticals?|engines?)[\w-]*/gi,
   /\$\{[^}]*\}/g,
+  /[?&](?:verticals?|engines?)=/gi,
 ];
 
 /**
@@ -157,10 +190,17 @@ function textOf(node) {
 
 /** The literals in `source` that use a retired word, as `{ line, start, end, words, text }`. */
 export function messagesIn(source, path = 'source.ts') {
-  const lines = source.split('\n');
-  const allowed = (line) => /outward-words-allow:\s*\S/.test(`${lines[line - 1] ?? ''}\n${lines[line - 2] ?? ''}`);
+  const ast = parse(source, path);
+  // The allowance is a comment's, never a literal's: on the literal's line or the line above.
+  const marks = new Set();
+  for (const c of ast.comments ?? []) {
+    if (!/outward-words-allow:\s*\S/.test(c.value)) continue;
+    marks.add(c.loc.start.line);
+    marks.add(c.loc.end.line + 1);
+  }
+  const allowed = (line) => marks.has(line);
   const found = [];
-  for (const [node, parent] of walk(parse(source, path).program)) {
+  for (const [node, parent] of walk(ast.program)) {
     if (node.type !== 'StringLiteral' && node.type !== 'TemplateLiteral') continue;
     if (notText(node, parent)) continue;
     const text = textOf(node);
@@ -172,57 +212,11 @@ export function messagesIn(source, path = 'source.ts') {
 }
 
 /**
- * Files still saying the retired words, and how many literals each holds. Grouped by area:
- * the PR that converts an area deletes its group.
+ * Files still saying the retired words, and how many literals each holds. Empty: every
+ * server package this gate reads says app and module now, so a new literal with a retired
+ * word is red unless it says why with an allow comment.
  */
-export const PENDING = [
-  // The kernel, its contracts and both adapters. The adapters' HostAdmin sentences are one
-  // contract the shared suites hold on both, so they move together.
-  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 9 },
-  { path: 'packages/adapter-cloudflare/src/directory-copy-reference.ts', literals: 1 },
-  { path: 'packages/adapter-cloudflare/src/directory-tenant-connections.ts', literals: 3 },
-  { path: 'packages/adapter-cloudflare/src/directory-split-inventory.ts', literals: 2 },
-  { path: 'packages/adapter-cloudflare/src/host.ts', literals: 43 },
-  { path: 'packages/adapter-cloudflare/src/route-resolver.ts', literals: 4 },
-  { path: 'packages/adapter-cloudflare/src/scope-do.ts', literals: 1 },
-  { path: 'packages/adapter-sqlite/src/index.ts', literals: 35 },
-  { path: 'packages/adapter-sqlite/src/local-relay-router.ts', literals: 3 },
-  { path: 'packages/adapter-sqlite/src/vertical-broker.ts', literals: 5 },
-  { path: 'packages/contracts/src/ci.ts', literals: 2 },
-  { path: 'packages/contracts/src/connections.ts', literals: 1 },
-  { path: 'packages/contracts/src/deploy.ts', literals: 3 },
-  { path: 'packages/contracts/src/entitlement-namespace.ts', literals: 2 },
-  { path: 'packages/contracts/src/manifest.ts', literals: 1 },
-  { path: 'packages/contracts/src/model.ts', literals: 1 },
-  { path: 'packages/contracts/src/openapi.ts', literals: 1 },
-  { path: 'packages/contracts/src/operations.ts', literals: 6 },
-  { path: 'packages/contracts/src/outside-connector-release.ts', literals: 1 },
-  { path: 'packages/contracts/src/peer-transport.ts', literals: 4 },
-  { path: 'packages/contracts/src/registry.ts', literals: 1 },
-  { path: 'packages/contracts/src/scope-store-proof.ts', literals: 1 },
-  { path: 'packages/contracts/src/scope-types.ts', literals: 3 },
-  { path: 'packages/contracts/src/script-names.ts', literals: 2 },
-  { path: 'packages/contracts/src/seam.ts', literals: 1 },
-  { path: 'packages/contracts/src/vertical-connector.ts', literals: 1 },
-  { path: 'packages/kernel/src/attachment-sweep.ts', literals: 1 },
-  { path: 'packages/kernel/src/connector-revoke.ts', literals: 2 },
-  { path: 'packages/kernel/src/delivery-contract.ts', literals: 1 },
-  { path: 'packages/kernel/src/install-receipts.ts', literals: 2 },
-  { path: 'packages/kernel/src/live-read.ts', literals: 1 },
-  { path: 'packages/kernel/src/peer.ts', literals: 4 },
-  { path: 'packages/kernel/src/platform-sweep.ts', literals: 2 },
-  { path: 'packages/kernel/src/promote-review.ts', literals: 3 },
-  { path: 'packages/kernel/src/release-within-major.ts', literals: 1 },
-  { path: 'packages/kernel/src/reserved-roles.ts', literals: 1 },
-  { path: 'packages/kernel/src/scope-record.ts', literals: 1 },
-  { path: 'packages/kernel/src/scope-types.ts', literals: 2 },
-  { path: 'packages/kernel/src/stale-scopes.ts', literals: 1 },
-  { path: 'packages/kernel/src/store-driver-releases.ts', literals: 1 },
-  { path: 'packages/kernel/src/store-proof.ts', literals: 1 },
-  { path: 'packages/kernel/src/system-switch-record.ts', literals: 1 },
-  { path: 'packages/kernel/src/vertical-events.ts', literals: 4 },
-  { path: 'packages/kernel/src/vertical-scope-stores.ts', literals: 1 },
-];
+export const PENDING = [];
 
 /** Judge `files` (`{ path, source }`) against the ledger. */
 export function judge(files, pending = PENDING) {

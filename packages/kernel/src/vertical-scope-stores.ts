@@ -106,7 +106,7 @@ function indexOne(db: SwitchSql, verticalSlug: string, versionId: string, manife
       throw substratError(
         'conflict',
         `scope store '${binding}' of '${verticalSlug}' is a '${held.driver}', and a binding keeps its driver for ` +
-          `the life of its vertical: objects of the old driver may still hold data under that name. ` +
+          `the life of its app: objects of the old driver may still hold data under that name. ` +
           `Declare the '${driver}' store under a new binding name`,
       );
     }

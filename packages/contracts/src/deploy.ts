@@ -446,7 +446,7 @@ const storeDriverRegistrationFields = z.object({
 });
 const namesItsVerticals = (registration: { isolationBasis: { kind: string }; verticals?: readonly string[] }) =>
   registration.isolationBasis.kind !== 'decisionRecord' || registration.verticals !== undefined;
-const namesItsVerticalsMessage = { message: 'a driver registered on a decision record names the verticals it serves', path: ['verticals'] };
+const namesItsVerticalsMessage = { message: 'a driver registered on a decision record names the apps it serves', path: ['verticals'] };
 
 export const storeDriverRegistration = storeDriverRegistrationFields.strict().refine(namesItsVerticals, namesItsVerticalsMessage);
 export type StoreDriverRegistration = z.infer<typeof storeDriverRegistration>;
@@ -1280,8 +1280,8 @@ export function assertScopeStoresServeVertical(
     if (registration && !storeDriverServesVertical(registration, vertical)) {
       throw substratError(
         'forbidden',
-        `deploy refused: scope store '${store.binding}' declares driver '${store.driver}', which does not serve vertical '${vertical}'. ` +
-          `The verticals it serves are named in its registration, in this repo.`,
+        `deploy refused: scope store '${store.binding}' declares driver '${store.driver}', which does not serve app '${vertical}'. ` +
+          `The apps it serves are named in its registration, in this repo.`,
       );
     }
   }

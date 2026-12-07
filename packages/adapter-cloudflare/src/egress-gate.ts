@@ -18,10 +18,14 @@
  * refuses is answered 403 with a problem document, and nothing is sent: `forward` is not called and
  * the body is never read.
  *
- * **No rule of its own.** The platform deny list is the caller's to pass and has no default here;
- * there is no tenant policy and no rate limit unless a limiter is passed. Where an admitted call goes
- * (`forward`) is the caller's too: in an app's script, the script's own `fetch`, which the dispatch
- * namespace sends through the fence.
+ * **Fed the platform's deny list.** Given no `platformDeny`, the gate judges with contracts'
+ * `platformEgressDeny`, built from the platform's own domains its deployment names in
+ * `SUBSTRAT_PLATFORM_DOMAINS` (comma-separated, the variable the pass box reads for a public read).
+ * A gate whose deployment names none refuses every call (`no-deny-list`) rather than let an app reach
+ * the platform as a stranger. Every address literal is refused besides (`judgeEgress`). A `platformDeny`
+ * passed in replaces the list, for a host that judges with its own. There is no tenant policy, and no
+ * rate limit unless a limiter is passed. Where an admitted call goes (`forward`) is the caller's: in
+ * an app's script, the script's own `fetch`, which the dispatch namespace sends through the fence.
  *
  * Each verdict is one `egress-gate` log line: the verdict, the caller, the host and the method, and
  * nothing else.
@@ -29,6 +33,10 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 // The zod-free subpath, so the platform can bundle this file on its own (#3476 M3).
 import { judgeEgress, type EgressGateVerdict, type EgressRateLimiter } from '@substrat-run/contracts/egress-gate';
+import { PLATFORM_EGRESS_DENY, platformEgressDeny } from '@substrat-run/contracts/egress-deny';
+
+/** Where a deployment names the platform's own base domains, comma-separated: what the gate denies besides the fixed list. */
+export const EGRESS_GATE_PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
 
 /** The caller, as the loader names it in the entrypoint's props. */
 export interface EgressGateProps {
@@ -42,7 +50,7 @@ export interface EgressGateProps {
 /** One verdict, as the gate logs it. Deliberately no header, body, path or credential. */
 export interface EgressGateLine {
   substrat: 'egress-gate';
-  verdict: EgressGateVerdict['verdict'] | 'no-caller';
+  verdict: EgressGateVerdict['verdict'] | 'no-caller' | 'no-deny-list';
   tenant: string | null;
   app: string | null;
   version: string | null;
@@ -51,8 +59,12 @@ export interface EgressGateLine {
 }
 
 export interface EgressGateOptions {
-  /** Hosts no app may call. Required, with no default: the platform's list is not this file's to pick. */
-  platformDeny: readonly string[];
+  /**
+   * Hosts no app may call, in place of the platform's. Absent: the platform's list, fed from the
+   * domains the deployment names (`EGRESS_GATE_PLATFORM_DOMAINS_VAR`), and refusing every call when
+   * it names none.
+   */
+  platformDeny?: readonly string[];
   /** Where an admitted call goes, handed the request exactly as the facet made it. */
   forward(request: Request): Promise<Response>;
   /** A rate limit per (tenant, app, host); none without one. */
@@ -78,8 +90,23 @@ const refusal = (code: string, detail: string): Response =>
     { status: 403, headers: { 'content-type': 'application/problem+json' } },
   );
 
-/** Judge one call from a facet, and hand it on or refuse it. */
-export async function gateEgress(request: Request, props: unknown, options: EgressGateOptions): Promise<Response> {
+/**
+ * The deny list a gate judges with: the one it was given, else the platform's, fed from the domains
+ * `env` names. Null when it was given none and `env` names no domain: the list would lack the
+ * platform's own, so the gate refuses rather than judge with part of it.
+ */
+function denyListOf(options: EgressGateOptions, env: unknown): readonly string[] | null {
+  if (options.platformDeny !== undefined) return options.platformDeny;
+  const raw = typeof env === 'object' && env !== null ? (env as Record<string, unknown>)[EGRESS_GATE_PLATFORM_DOMAINS_VAR] : undefined;
+  const deny = platformEgressDeny(typeof raw === 'string' ? raw.split(',') : []);
+  return deny.length > PLATFORM_EGRESS_DENY.length ? deny : null;
+}
+
+/**
+ * Judge one call from a facet, and hand it on or refuse it. `env` is the gate's own, read only for
+ * the platform's domains when `options` passes no deny list.
+ */
+export async function gateEgress(request: Request, props: unknown, options: EgressGateOptions, env?: unknown): Promise<Response> {
   const host = new URL(request.url).hostname.toLowerCase();
   const method = request.method;
   const log = options.log ?? ((line: EgressGateLine) => console.log(JSON.stringify(line)));
@@ -87,9 +114,14 @@ export async function gateEgress(request: Request, props: unknown, options: Egre
     log({ substrat: 'egress-gate', verdict: 'no-caller', tenant: null, app: null, version: null, host, method });
     return refusal('no-caller', 'the gate was reached without a caller its loader named, so nothing is sent');
   }
+  const platformDeny = denyListOf(options, env);
+  if (platformDeny === null) {
+    log({ substrat: 'egress-gate', verdict: 'no-deny-list', tenant: props.tenant, app: props.app, version: props.version, host, method });
+    return refusal('no-deny-list', "the gate's deployment names none of the platform's domains, so its deny list is incomplete and nothing is sent");
+  }
   const verdict = judgeEgress(
     { hostname: host, method },
-    { platformDeny: options.platformDeny, appHosts: props.hosts },
+    { platformDeny, appHosts: props.hosts },
     options.limiter ? { limiter: options.limiter, key: { tenant: props.tenant, app: props.app } } : undefined,
   );
   log({ substrat: 'egress-gate', verdict: verdict.verdict, tenant: props.tenant, app: props.app, version: props.version, host, method });
@@ -105,14 +137,15 @@ export class EgressGateEntrypoint extends WorkerEntrypoint {
 
   override async fetch(request: Request): Promise<Response> {
     const options = this.gateOptions();
-    if (!Array.isArray(options.platformDeny)) throw new Error('egress gate: platformDeny is required, and has no default');
-    return gateEgress(request, this.ctx.props, options);
+    if (options.platformDeny !== undefined && !Array.isArray(options.platformDeny)) throw new Error('egress gate: platformDeny is a list of hosts');
+    return gateEgress(request, this.ctx.props, options, this.env);
   }
 }
 
 /**
  * The gate as an entrypoint class, for a script to export and a loader to point a facet's
- * `globalOutbound` at with the caller in its props. `options` may be read from the script's env.
+ * `globalOutbound` at with the caller in its props. `options` may be read from the script's env, and
+ * the platform's deny list is fed from it when `options` passes none.
  */
 export function defineEgressGate(options: EgressGateOptions | ((env: unknown) => EgressGateOptions)): typeof EgressGateEntrypoint {
   return class EgressGate extends EgressGateEntrypoint {

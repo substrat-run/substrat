@@ -194,14 +194,14 @@ export function installsReconciledNote(g: InstallsReconciled): string {
       `${g.installs} install(s) that reconciled ${g.versionId} ${gaps.filter(Boolean).join(' and ')}${bound} (one is ${g.example})${lags}` +
       (unknown ? `, so every bootstrap shape of ${g.versionId} with a table holder counts as bound` : '') +
       `; the drop waits for ${waits.filter(Boolean).join(' and ')}: the sweep reconciles them again each pass. ` +
-      "An install whose vertical's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the " +
+      "An install whose app's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the " +
       `${report} stays here: push a version built on current releases of both packages`
     );
   }
   const which = g.versionId === null ? 'with no reconcile receipt (a switch, a rewind or a restore cleared it, or none was written yet)' : `that last reconciled ${g.versionId}${bound}`;
   return (
     `${g.installs} install(s) ${which} (one is ${g.example})${lags}; the drop waits for their reconcile. ` +
-    "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host " +
+    "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host " +
     'that cannot reconcile), no sweep writes its receipt: fix the reconcile or push a version built on a ' +
     'current vertical-host, so the retirement reaches it'
   );

@@ -25,7 +25,7 @@ async function main(): Promise<number> {
 
 	const ws = new LocalWorkspace({ root });
 	if (!(await ws.exists(verticalDir))) {
-		process.stderr.write(`no such vertical directory: ${verticalDir} (root ${root})\n`);
+		process.stderr.write(`no such app directory: ${verticalDir} (root ${root})\n`);
 		return 2;
 	}
 

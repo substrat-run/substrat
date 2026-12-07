@@ -358,7 +358,7 @@ export interface Signup {
   created_at: string;
 }
 
-/** Every operation this vertical binds to HTTP, one method each. */
+/** Every operation this app binds to HTTP, one method each. */
 export interface Ticket0Client {
   /**
    * Refuse a sender

@@ -93,7 +93,7 @@ describe('a CP-less projection judges its role set inside its own unit (#2531)',
       const refused = await failure(release([member, stafferSystem]));
       expect(errorCodeOf(refused)).toBe('forbidden');
       expect(refused?.message).toMatch(SENTENCE);
-      expect(refused?.message).toContain(`scope ${scope}: the vertical's roles cannot be defined here: role 'staffer'`);
+      expect(refused?.message).toContain(`scope ${scope}: the app's roles cannot be defined here: role 'staffer'`);
       // No principal is named by the in-unit sentence.
       expect(refused?.message).not.toContain(who);
     } finally {

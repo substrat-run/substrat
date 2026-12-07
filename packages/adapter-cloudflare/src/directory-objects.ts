@@ -68,6 +68,7 @@ import {
   recordCutoverIn,
   recordOwedIn,
   rowChangeOf,
+  type CarriedWrite,
   type CutoverRecord,
   type CutoverSender,
   type DefineRoleFirst,
@@ -440,7 +441,9 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
    * The second family: one unit over the tenant's tuples and fences (`runTupleOp`), run here first as
    * the directory would run it, in one transaction with each key's version stamp and the write's entry
    * in the owed ledger. Its admin rows, and whatever the directory writes beside it (`carried`), ride
-   * the entry to the directory. A unit that wrote nothing (a refusal) records nothing.
+   * the entry to the directory. A unit that wrote nothing (a refusal) records nothing; one that wrote no
+   * row here but owes an admin row (a revoke whose record a racing revocation already tombstoned, while
+   * the tuple it removed did move) records an entry of its admin rows alone, as the directory writes it.
    */
   tupleFirst(owner: string, jurisdiction: Jurisdiction, input: TupleFirst): { result: TupleOpResult; seq: number | null } {
     return this.tx(() => {
@@ -448,6 +451,8 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
       if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a tuple of ${input.tenantId} is not ${owner}'s`);
       const touched = new Map<string, { table: string; key: readonly string[] }>();
       const audits: TupleAdminEntry[] = [];
+      // What the directory writes beside the unit's rows: handed in by the caller, or named by the unit.
+      const carried: CarriedWrite[] = [...(input.carried ?? [])];
       const result = runTupleOp(
         {
           sql: this.sql,
@@ -457,15 +462,16 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
           orgKnown: (tenantId, orgId) =>
             input.op.kind === 'membership' && input.op.orgKnown !== null ? input.op.orgKnown : readOrgRow(this.sql, tenantId, orgId) !== undefined,
           touched: (table, key) => touched.set(JSON.stringify([table, ...key]), { table, key }),
+          carry: (write) => carried.push(write),
         },
         input.tenantId,
         input.op,
       );
-      if (touched.size === 0) return { result, seq: null };
+      if (touched.size === 0 && audits.length === 0) return { result, seq: null };
       const now = new Date().toISOString();
       const changes = [...touched.values()].map(({ table, key }) => rowChangeOf(this.sql, table, mirrorKeyColumns(this.sql, table), key));
       for (const change of changes) stampFirstWrite(this.sql, change, input.version, now);
-      return { result, seq: recordOwedIn(this.sql, changes, audits, now, input.carried ?? []) };
+      return { result, seq: recordOwedIn(this.sql, changes, audits, now, carried) };
     });
   }
 

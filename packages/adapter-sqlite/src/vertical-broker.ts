@@ -123,16 +123,16 @@ export async function assertLiveCaller(callerHost: SqliteScopeHost | undefined, 
     throw substratError(
       'forbidden',
       `scope ${caller.scopeId} is not an instance of '${caller.vertical}' in this tenant — a peer ` +
-        'call is made by a live instance of the calling vertical',
+        'call is made by a live instance of the calling app',
     );
   }
   const tenant = await callerHost!.admin.getTenant(LOCAL_BROKER_ACTOR, caller.tenantId);
   if (tenant?.status !== 'active' || record.status !== 'active' || !isPrimaryScope(record)) {
     throw substratError(
       'forbidden',
-      `scope ${caller.scopeId} of '${caller.vertical}' may not call other verticals: it is ` +
+      `scope ${caller.scopeId} of '${caller.vertical}' may not call other apps: it is ` +
         (tenant?.status !== 'active' ? `in a ${tenant?.status ?? 'missing'} tenant` : record.status !== 'active' ? `${record.status}` : 'a preview or a fork') +
-        ' — only a live primary instance acts as its vertical',
+        ' — only a live primary instance acts as its app',
     );
   }
 }
@@ -178,7 +178,7 @@ export function createLocalVerticalBroker(
       if (selected !== null) {
         const candidate = await hostOf(target_)?.admin.getScopeRecord(LOCAL_BROKER_ACTOR, caller.tenantId, selected);
         if (!candidate || candidate.vertical !== target_ || candidate.status !== 'active' || !isPrimaryScope(candidate)) {
-          throw substratError('not_found', 'target is not a live primary instance of this vertical in this tenant');
+          throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
         }
       }
       const key = bindingKey(caller, target_);
@@ -223,7 +223,7 @@ export function createLocalVerticalBroker(
             scopes, { id: caller.tenantId, slug: null }, target_, binding?.targetScopeId ?? null, binding?.invalidated ?? false,
           );
           if (resolution.outcome === 'not-installed') {
-            throw substratError('not_found', `vertical '${target_}' is not installed in this tenant`);
+            throw substratError('not_found', `app '${target_}' is not installed in this tenant`);
           }
           if (resolution.outcome === 'bound-unavailable') {
             throw substratError('conflict', `the bound instance of '${target_}' is unavailable; rebind or clear this app's peer binding`);

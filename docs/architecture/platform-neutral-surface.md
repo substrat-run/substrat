@@ -6,7 +6,7 @@ description: What Substrat exposes, minus Cloudflare.
 
 # The platform-neutral surface — what Substrat exposes, minus Cloudflare
 
-This document draws one picture: **what a module/vertical declares, and what the platform
+This document draws one picture: **what a module/app declares, and what the platform
 exposes**, stated in substrate vocabulary with the Cloudflare implementation held at arm's
 length. It exists to answer two questions that are hard to see from inside the running
 system — *what do we actually expose, versus what is a Cloudflare detail?* and *could this
@@ -19,7 +19,7 @@ dependency") and the adapter matrix already lists a pure-SQLite twin for every c
 the whole exposed surface and maps it, concept by concept, to a non-Cloudflare substrate.
 The verdict up front: **the kernel, `contracts`, the OpenAPI builder and the routing
 contract carry no Cloudflare types.** Cloudflare lives in three well-fenced places —
-`packages/adapter-cloudflare`, each vertical's `worker.ts`, and behind named injected
+`packages/adapter-cloudflare`, each app's `worker.ts`, and behind named injected
 callbacks in `control-plane-api`. The clean seam is `ScopeHost.getScope()`, not the
 database driver.
 
@@ -46,7 +46,7 @@ keep them apart:
    (substrate vocab)          (deploy vocab)             (Cloudflare primitives)
 ```
 
-The seam is deliberate: a vertical authored with `substrat.runtimeNeeds` writes **no**
+The seam is deliberate: an app authored with `substrat.runtimeNeeds` writes **no**
 deploy config for any specific substrate — the CLI derives it at push time (decision
 D-38: builders keep the substrate vocabulary; the Cloudflare mapping lives behind the
 platform). Swap the substrate and you swap only the right-hand column and the derivation
@@ -54,7 +54,7 @@ step. The left-hand column does not move.
 
 ---
 
-## 2. What a module/vertical declares — the manifest
+## 2. What a module/app declares — the manifest
 
 There are four declaration layers. The first three are neutral; the fourth is the
 Cloudflare-shaped boundary object the platform *derives* from them.
@@ -101,7 +101,7 @@ Pure kernel/contracts types — no substrate leakage.
 
 ### 2.3 `RuntimeNeeds` — what the workload needs (neutral, the K8s-mappable one)
 
-`packages/contracts/src/deploy.ts:84`, from a vertical's `package.json`
+`packages/contracts/src/deploy.ts:84`, from an app's `package.json`
 `substrat.runtimeNeeds`. This is the declaration that maps most directly onto another
 substrate, because it states *needs*, not *bindings*:
 
@@ -121,7 +121,7 @@ interface RuntimeNeeds {
 - `TenantStoreNeed` (`{ binding, kind: 'relational' }`, line 53) — one relational DB
   **per tenant**, platform-minted. The load-bearing detail: the builder supplies **no
   database id**. The platform mints it per tenant and injects it (`TenantStoreHandle`,
-  line 68, carries an opaque `ref` the vertical never parses — a D1 `database_id` on
+  line 68, carries an opaque `ref` the app never parses — a D1 `database_id` on
   Cloudflare, a `.sqlite` path token on the pure adapter).
 
 ### 2.4 `DeployManifest` — the Cloudflare-shaped boundary object (deployment vocab)
@@ -137,7 +137,7 @@ substrate-specific:
 - `ADMISSIBLE_BINDING_TYPES` (line 121) — the §4 sandbox positive allowlist, explicitly
   Cloudflare: `durable_object_namespace`, `d1`, `kv_namespace`, `queue`, `r2_bucket`,
   `analytics_engine`, `secret_text`, `plain_text`. `service` and `dispatch_namespace` are
-  *named refusals* — a hosted vertical is one serving script that reaches the platform
+  *named refusals* — a hosted app is one serving script that reaches the platform
   only through the router (K-27), never a sibling binding.
 - `registry: PermissionRegistry` (neutral — the machine-readable twin of PERMISSIONS.md)
   and `digests` (manifest/permission/migration content hashes, the promotion checkpoint)
@@ -146,7 +146,7 @@ substrate-specific:
 
 `packages/contracts/src/tenancy.ts` (`scope`, line 185) is the neutral tenancy/execution
 unit: `id` (globally unique, not per-tenant), `tenantId`, `parentScopeId`, `slug`, `kind`
-(vertical vocabulary — the kernel never branches on it), `status`, `vertical`,
+(app vocabulary — the kernel never branches on it), `status`, `vertical`,
 `schemaVersion`, lifecycle timestamps. `ScopeStatus` is a neutral lifecycle
 (`provisioning | active | suspended | archiving | archived | reaped`).
 
@@ -198,7 +198,7 @@ Every mutation takes a `PlatformActorId` (staff subject, typed distinctly from a
 `PrincipalId`) and writes an append-only audit row. The whole surface is **async on
 purpose** (line 414): a durable/remote control plane cannot be backed synchronously — the
 second adapter surfaced this (D-14). It covers roles/grants, membership/orgs, the
-vertical+version registry, hostnames/routing, tenants, scopes, entitlements, connections,
+app+version registry, hostnames/routing, tenants, scopes, entitlements, connections,
 identity, and audit.
 
 Its HTTP transport is `createControlPlaneApi` (`packages/control-plane-api/src/api.ts`), a
@@ -241,12 +241,12 @@ a per-scope single-writer store co-located with (or leased to) the executing pro
 Effects on the outside world are deliberately *not* here — they go through `emit` +
 registered executors/connectors, so module code holds no `fetch` (boundary-lint R3).
 
-### 3.4 The vertical's own HTTP surface
+### 3.4 The app's own HTTP surface
 
-Each vertical ships its own thin HTTP server, but the *conventions* are shared and neutral:
+Each app ships its own thin HTTP server, but the *conventions* are shared and neutral:
 
 - **Operations catalog + `/openapi.json`** — `packages/contracts/src/openapi.ts`. A
-  vertical exports an `ApiCatalog` (operation name → `{ summary, input?: ZodType, output? }`),
+  app exports an `ApiCatalog` (operation name → `{ summary, input?: ZodType, output? }`),
   and the **same Zod schema** is both the runtime validator and the documented contract
   (no drift). `buildOpenApiDocument` renders OpenAPI 3.1 with one path per operation under
   `POST /api/op/{operationName}`.
@@ -256,7 +256,7 @@ Each vertical ships its own thin HTTP server, but the *conventions* are shared a
   `HeaderReader` is just `{ get(name): string | null }`, which a real `Headers` or a plain
   test object both satisfy. This is the seam a Kubernetes ingress would populate.
 
-The per-vertical `worker.ts` is where the substrate binding actually lives (it imports
+The per-app `worker.ts` is where the substrate binding actually lives (it imports
 `CloudflareScopeHost`, declares DO namespaces, guards `/internal/*` platform-RPC routes
 with `assertPlatformCall`). The dev server (`server.ts`) is the parallel node/SQLite
 implementation of the same routes. A Kubernetes deployment writes a third sibling that
@@ -273,7 +273,7 @@ K8s question is really "what replaces each one":
 1. **Durable storage** — the SQLite that *is* the scope database (Shape A;
    `scope-do.ts`, `this.sql = ctx.storage.sql`).
 2. **Compute isolation** — the operation handler runs *inside* the scope's execution
-   domain; the vertical *is* the DO (D-34).
+   domain; the app *is* the DO (D-34).
 3. **Single-threaded coordination** — strict per-scope serialization, one operation at a
    time to completion, transactions spanning `await` (`serialization.ts`, `OperationQueue`).
    This is the **load-bearing, hardest-to-replicate** property.
@@ -301,7 +301,7 @@ feasibility, not a build plan.
 | Scope (unit of isolation + storage) | one ScopeDO instance | a per-scope shard: leader-leased process + one PV-backed SQLite |
 | `ScopeHost.getScope()` seam | `scopeNs.get(idFromName(scopeId))` | resolve scope → shard, return an RPC stub to it |
 | DO durable storage (Shape A) | DO-embedded SQLite | PersistentVolume + SQLite per scope |
-| DO compute isolation | the vertical runs in the DO | pod/process per scope (or a sharded worker keyed by scopeId) |
+| DO compute isolation | the app runs in the DO | pod/process per scope (or a sharded worker keyed by scopeId) |
 | DO single-thread serialization | DO input gate + `OperationQueue` | per-scope leader lease + single-consumer queue |
 | DO alarms / timers | `alarm()` self-rearm | CronJob, or a poll-loop Deployment calling `drainDue` / `migrateScope` |
 | Named singleton (control plane) | `idFromName('control-plane')` | StatefulSet with stable identity, or a leader-elected singleton |
@@ -309,7 +309,7 @@ feasibility, not a build plan.
 | `tenantStores` (per-tenant relational DB) | platform-minted D1 | operator-provisioned per-tenant DB (PVC-backed SQLite or managed Postgres) |
 | `StoreNeed` / `doClasses` | wrangler DO binding + `new_sqlite_classes` | the shard's state class set + its volume claims |
 | `envSpec` / secrets | `secret_text` / `plain_text` bindings | `ConfigMap` + `Secret` (+ the rendered settings form) |
-| Router (hostname → node) + WfP dispatch | router Worker + `env.DISPATCH.get(ref)` | Ingress/Gateway → per-vertical `Service`; `deploymentRef` → Deployment selector |
+| Router (hostname → node) + WfP dispatch | router Worker + `env.DISPATCH.get(ref)` | Ingress/Gateway → per-app `Service`; `deploymentRef` → Deployment selector |
 | Jurisdiction (region-pinned) | DO id encodes region; can't relocate | topology / node-affinity constraints per scope |
 | Deploy upload (`wfp.ts` multipart PUT) | WfP dispatch-namespace script PUT | build an image + `kubectl apply` / operator reconcile |
 | Control-plane transport | Hono on a Worker | the **same** Hono app on `@hono/node-server` |
@@ -377,7 +377,7 @@ at exactly one interface:
 - **Provide new plumbing:** a front router that resolves hostname → node and stamps the
   `x-substrat-*` headers (replacing the CF router + WfP dispatch); a per-scope
   single-writer store honouring the synchronous `ScopedSql` contract (the DO's job today);
-  a per-vertical server file sibling to `worker.ts` / `server.ts`; and a scheduler to call
+  a per-app server file sibling to `worker.ts` / `server.ts`; and a scheduler to call
   `drainDue` / `migrateScope` / the sweep (replacing DO alarms + cron triggers).
 
-**No engine or module code changes** — which is the entire reason the boundary exists.
+**No published module or module code changes** — which is the entire reason the boundary exists.
