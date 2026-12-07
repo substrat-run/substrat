@@ -18,7 +18,7 @@
 | `content:read` | Read entries, revisions, and content models | `@substrat-run/demo-manyfold` |
 | `content:review` | Approve or reject entries in review | `@substrat-run/demo-manyfold` |
 
-## 2. Roles — as defined by this vertical's provisioning code
+## 2. Roles — as defined by this app's provisioning code
 
 Identical in every tenant. Per-tenant customisation is a runtime concern.
 
@@ -44,8 +44,8 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 ## 4. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
-proof walk lists this module's keys only; a composed engine's key it reaches is declared by
-the engine. "Checked in code, not declared" is an operation whose handler makes its own check
+proof walk lists this module's keys only; a composed module's key it reaches is declared by
+the module. "Checked in code, not declared" is an operation whose handler makes its own check
 with nothing declared, so no artifact can name its key. Who holds a key is §3 and the grant
 shapes.
 

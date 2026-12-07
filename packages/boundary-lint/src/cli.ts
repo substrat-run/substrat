@@ -19,7 +19,7 @@ const owners = packages.filter((p) => !p.lint);
 
 if (verbose) {
   console.log('boundary-lint: linting');
-  for (const p of linted) console.log(`  · ${p.name}  (${p.dir})${p.engine ? '  [engine: R1]' : ''}`);
+  for (const p of linted) console.log(`  · ${p.name}  (${p.dir})${p.engine ? '  [published module: R1]' : ''}`);
   console.log('boundary-lint: table ownership from');
   for (const p of owners) console.log(`  · ${p.name}  (${p.dir})`);
   console.log();
@@ -33,7 +33,7 @@ if (linted.length === 0) {
   console.error(
     'boundary-lint: no module code found.\n\n' +
       `  Looked in: ${root}\n` +
-      '  Expected `src/` (a standalone vertical) or `engines/*/src` + `demos/*/src` (the monorepo).\n' +
+      '  Expected `src/` (a standalone app) or `engines/*/src` + `demos/*/src` (the monorepo).\n' +
       '  Point it at your module code with boundary-lint.config.json:\n\n' +
       '    { "packages": [{ "src": "src" }] }\n',
   );
@@ -52,7 +52,7 @@ const declared = declaredEngines(root, config);
 
 if (owners.length === 0 && declared.length > 0) {
   console.error(
-    'boundary-lint: engines are declared but none resolved — R5 (tables private) would check nothing.\n\n' +
+    'boundary-lint: published modules are declared but none resolved — R5 (tables private) would check nothing.\n\n' +
       `  Declared: ${declared.join(', ')}\n` +
       `  Looked in: ${root}/node_modules/@substrat-run/engine-*\n\n` +
       '  Their tables are what R5 protects. Unresolvable, the ownership map holds only\n' +
