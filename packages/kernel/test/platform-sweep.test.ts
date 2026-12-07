@@ -3213,7 +3213,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(installsReconciledNote(group({ boundShapes: null, retirementsFinished: false }))).toBe(
       '2 install(s) that reconciled v3 with its retirements not finished and without reporting which binding shapes links have ' +
         'bound (one is s1), so every bootstrap shape of v3 with a table holder counts as bound; the drop waits for their ' +
-        'retirements to finish and their report: the sweep reconciles them again each pass. An install whose vertical\'s ' +
+        'retirements to finish and their report: the sweep reconciles them again each pass. An install whose app\'s ' +
         '@substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the retirement and binding reports (#2185, ' +
         '#2184) stays here: push a version built on current releases of both packages',
     );
