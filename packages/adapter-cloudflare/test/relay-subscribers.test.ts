@@ -110,7 +110,7 @@ it("answers a named environment's caller only for a router that asks, with the a
   const bound = async (slug: string, scope: string, extra: Parameters<typeof manifest>[0]) => {
     const version = ulid();
     await host.admin.publishVersion(staff, {
-      id: version, verticalSlug: slug, version: '1.0.0', manifestDigest: `m-${version}`, permissionDigest: 'p', migrationDigest: 'g',
+      id: version, verticalSlug: slug, version: `1.0.${version.toLowerCase()}`, manifestDigest: `m-${version}`, permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `d-${version.toLowerCase()}`, manifestJson: manifest(extra),
     });
     await host.admin.bindScopeVersion(staff, t, scopeId.parse(scope), version);
