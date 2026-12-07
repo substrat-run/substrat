@@ -436,13 +436,20 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
         })
         .strict(),
     ])
-    .superRefine((parsed, ctx) => {
-      // Read structurally: the provider rule is generic here, which narrows nothing.
-      const req = parsed as { provider: string; connection?: { provider: string } };
-      if (req.connection && req.connection.provider !== req.provider) {
-        ctx.addIssue({ code: 'custom', path: ['connection', 'provider'], message: `the connection is for ${req.connection.provider}, not ${req.provider}` });
-      }
-    });
+    .superRefine(connectionIsForProvider);
+}
+
+/**
+ * A call's connection is for the provider the call names: a credential for one provider is never
+ * labelled and served as another's. A check on the union, so a union rebuilt from its members
+ * (`connectorScriptCallRequest`) applies it again.
+ */
+function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
+  // Read structurally: the provider rule is generic here, which narrows nothing.
+  const req = parsed as { provider: string; connection?: { provider: string } };
+  if (req.connection && req.connection.provider !== req.provider) {
+    ctx.addIssue({ code: 'custom', path: ['connection', 'provider'], message: `the connection is for ${req.connection.provider}, not ${req.provider}` });
+  }
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
@@ -558,7 +565,10 @@ export const connectorCheckoutCall = z
   })
   .strict();
 
-export const connectorScriptCallRequest = z.discriminatedUnion('role', [...firstPartyCallRequest.options, connectorCheckoutCall]);
+// The members alone carry no union-level check: the provider rule is applied again, and reaches `checkout` too.
+export const connectorScriptCallRequest = z
+  .discriminatedUnion('role', [...firstPartyCallRequest.options, connectorCheckoutCall])
+  .superRefine(connectionIsForProvider);
 export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallRequest>;
 
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
