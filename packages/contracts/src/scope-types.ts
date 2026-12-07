@@ -164,7 +164,7 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     names.add(t.name);
   }
   if (!names.has(HOME_SCOPE_TYPE)) {
-    out.push(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
+    out.push(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every app has one`);
   }
 
   const inSomeType = { modules: new Set<string>(), roles: new Set<string>() };
@@ -188,7 +188,7 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     for (const id of t.modules) {
       const own = moduleKeys.get(id);
       if (!own) {
-        out.push(`${where} names module '${id}', which this vertical does not declare in modules`);
+        out.push(`${where} names module '${id}', which this app does not declare in modules`);
         continue;
       }
       inSomeType.modules.add(id);
@@ -197,7 +197,7 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     for (const key of t.roles ?? []) {
       const role = roles.get(key);
       if (!role) {
-        out.push(`${where} names role '${key}', which this vertical does not declare in roles`);
+        out.push(`${where} names role '${key}', which this app does not declare in roles`);
         continue;
       }
       inSomeType.roles.add(key);

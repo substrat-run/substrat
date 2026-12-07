@@ -27,7 +27,7 @@ export function isVerticalConnectorProvider(provider: string): boolean {
 
 export const verticalConnectorProvider = connectionProvider.refine(
   isVerticalConnectorProvider,
-  'a vertical-defined provider is <namespace>.<name>',
+  'a namespaced provider is <namespace>.<name>',
 );
 
 /**

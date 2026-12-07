@@ -1011,7 +1011,7 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
           fixture.interleave(`UPDATE scopes SET vertical = '${slug}' WHERE scope_id = '${s}'`);
           const refused = await refusalOf(host.admin.deleteVertical(staff, slug));
           expect(errorCodeOf(refused)).toBe('conflict');
-          expect(refused.message).toBe(`vertical '${slug}' still backs 1 scope(s) — delete or rebind them first`);
+          expect(refused.message).toBe(`app '${slug}' still backs 1 scope(s) — delete or rebind them first`);
           expect(await verticalOf(host, staff, slug)).toBeDefined();
           expect(await rowsSince(host, staff, 'deleteVertical', since)).toEqual([]);
         });

@@ -333,7 +333,7 @@ export type AdmissionStatus = z.infer<typeof admissionStatus>;
  * points at a version whose admission is only this note, and a staff `admitVersion`
  * clears it (the human vouch, recorded).
  */
-export const AUTO_ADMISSION_NOTE = 'auto-admitted: private vertical';
+export const AUTO_ADMISSION_NOTE = 'auto-admitted: private app';
 
 /**
  * #3612: what an admission adds to its admin-log line about the bytes it vouched for: the version

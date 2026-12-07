@@ -164,7 +164,7 @@ const VERTICAL_SECURITY: ApiDocumentSecurity = {
       in: 'cookie',
       name: 'sb_session',
       description:
-        "The vertical's session cookie. Instances on the Better-Auth provider use its cookie instead; same-origin requests carry either automatically.",
+        "The app's session cookie. Instances on the Better-Auth provider use its cookie instead; same-origin requests carry either automatically.",
     },
     // The API-client path: OIDC-configured instances also accept the
     // issuer's own bearer token (vertical-auth's resolve fallback).

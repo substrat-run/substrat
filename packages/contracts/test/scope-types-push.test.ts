@@ -79,7 +79,7 @@ describe('pushedScopeTypeProblems', () => {
     const manifest = manifestOf(TYPES);
     // A registry from another source than the modules: the record type names a module the push does not carry.
     expect(pushedScopeTypeProblems({ ...manifest, modules: manifest.modules.filter((m) => m.id !== 'record') })).toEqual(
-      expect.arrayContaining([expect.stringContaining("names module 'record', which this vertical does not declare")]),
+      expect.arrayContaining([expect.stringContaining("names module 'record', which this app does not declare")]),
     );
     expect(pushedScopeTypeProblems({ ...manifest, modules: undefined })).toEqual([
       'the registry declares scope types, but the manifest carries no modules to check them against',

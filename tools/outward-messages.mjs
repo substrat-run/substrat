@@ -77,7 +77,8 @@ const SQL = /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|PRAGMA|FROM|WHER
 
 /** A placeholder or a column list: a piece of a statement with no keyword in it. */
 const SQL_PIECE = /=\s*\?|\?\s*(?:,|\)|$)/;
-const columnList = (text) => text.includes(',') && text.split(',').every((t) => /^\s*[a-z_][\w.]*\s*$/.test(t));
+const columnList = (text) =>
+  text.includes(',') && text.split(',').filter((t) => t.trim()).every((t) => /^\s*[a-z_][\w.]*\s*$/.test(t));
 
 /** A retired word that is part of a name: a field, a path, a flag, a parameter, a header, a shape. */
 const NAMES = [
@@ -171,58 +172,11 @@ export function messagesIn(source, path = 'source.ts') {
 }
 
 /**
- * Files still saying the retired words, and how many literals each holds. Grouped by area:
- * the PR that converts an area deletes its group.
+ * Files still saying the retired words, and how many literals each holds. Empty: every
+ * server package this gate reads says app and module now, so a new literal with a retired
+ * word is red unless it says why with an allow comment.
  */
-export const PENDING = [
-  // The kernel, its contracts and both adapters. The adapters' HostAdmin sentences are one
-  // contract the shared suites hold on both, so they move together.
-  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 12 },
-  { path: 'packages/adapter-cloudflare/src/directory-copy-reference.ts', literals: 1 },
-  { path: 'packages/adapter-cloudflare/src/directory-split-inventory.ts', literals: 2 },
-  { path: 'packages/adapter-cloudflare/src/host.ts', literals: 43 },
-  { path: 'packages/adapter-cloudflare/src/route-resolver.ts', literals: 4 },
-  { path: 'packages/adapter-cloudflare/src/scope-do.ts', literals: 1 },
-  { path: 'packages/adapter-sqlite/src/index.ts', literals: 35 },
-  { path: 'packages/adapter-sqlite/src/local-relay-router.ts', literals: 3 },
-  { path: 'packages/adapter-sqlite/src/vertical-broker.ts', literals: 5 },
-  { path: 'packages/contracts/src/ci.ts', literals: 2 },
-  { path: 'packages/contracts/src/connections.ts', literals: 1 },
-  { path: 'packages/contracts/src/deploy.ts', literals: 3 },
-  { path: 'packages/contracts/src/entitlement-namespace.ts', literals: 2 },
-  { path: 'packages/contracts/src/manifest.ts', literals: 1 },
-  { path: 'packages/contracts/src/model.ts', literals: 1 },
-  { path: 'packages/contracts/src/openapi.ts', literals: 1 },
-  { path: 'packages/contracts/src/operations.ts', literals: 6 },
-  { path: 'packages/contracts/src/outside-connector-release.ts', literals: 1 },
-  { path: 'packages/contracts/src/peer-transport.ts', literals: 4 },
-  { path: 'packages/contracts/src/registry.ts', literals: 1 },
-  { path: 'packages/contracts/src/scope-store-proof.ts', literals: 1 },
-  { path: 'packages/contracts/src/scope-types.ts', literals: 3 },
-  { path: 'packages/contracts/src/script-names.ts', literals: 2 },
-  { path: 'packages/contracts/src/seam.ts', literals: 1 },
-  { path: 'packages/contracts/src/vertical-connector.ts', literals: 1 },
-  { path: 'packages/kernel/src/attachment-sweep.ts', literals: 1 },
-  { path: 'packages/kernel/src/connect-links.ts', literals: 1 },
-  { path: 'packages/kernel/src/connector-revoke.ts', literals: 2 },
-  { path: 'packages/kernel/src/delivery-contract.ts', literals: 1 },
-  { path: 'packages/kernel/src/findings.ts', literals: 1 },
-  { path: 'packages/kernel/src/install-receipts.ts', literals: 2 },
-  { path: 'packages/kernel/src/live-read.ts', literals: 1 },
-  { path: 'packages/kernel/src/peer.ts', literals: 4 },
-  { path: 'packages/kernel/src/platform-sweep.ts', literals: 2 },
-  { path: 'packages/kernel/src/promote-review.ts', literals: 3 },
-  { path: 'packages/kernel/src/release-within-major.ts', literals: 1 },
-  { path: 'packages/kernel/src/reserved-roles.ts', literals: 1 },
-  { path: 'packages/kernel/src/scope-record.ts', literals: 1 },
-  { path: 'packages/kernel/src/scope-types.ts', literals: 2 },
-  { path: 'packages/kernel/src/stale-scopes.ts', literals: 1 },
-  { path: 'packages/kernel/src/store-driver-releases.ts', literals: 1 },
-  { path: 'packages/kernel/src/store-proof.ts', literals: 1 },
-  { path: 'packages/kernel/src/system-switch-record.ts', literals: 1 },
-  { path: 'packages/kernel/src/vertical-events.ts', literals: 4 },
-  { path: 'packages/kernel/src/vertical-scope-stores.ts', literals: 1 },
-];
+export const PENDING = [];
 
 /** Judge `files` (`{ path, source }`) against the ledger. */
 export function judge(files, pending = PENDING) {

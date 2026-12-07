@@ -45,7 +45,7 @@ const TENANT = 'A tenant’s state';
 const ROLLUPS = 'Rollups and logs';
 const REPORTS = 'Platform reports';
 const HOSTNAMES = 'Hostnames';
-const SCOPE_STORES = 'Vertical scope stores';
+const SCOPE_STORES = 'App scope stores';
 const ROUTING = 'Routing read model';
 const MIRROR = 'Dual-write (step 3b)';
 
@@ -139,7 +139,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'recordMigrationsExtracted', 'recordWireAuth', 'setAdmission', 'admitVersion', 'rejectVersion', 'promoteChannel',
     'registerIdentityPool', 'setIssueStatus'].map((m) => row(m, 'writeAndAudit → G', 'registry')),
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
-    row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the vertical’s row in G.')),
+    row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('insertMarkupRowAndAudit', 'writeAndAudit → G', 'registry', 'none', 'The rfc counts it in G; a per-tenant markup row goes to D (§3.1), so a 3b caller routes by the row’s tenant.'),
   ...['setTenantName', 'putTenantStore', 'putBlobStore', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',

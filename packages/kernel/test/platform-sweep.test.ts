@@ -3130,7 +3130,7 @@ describe('installs judged from their receipt and retirements (#2185)', () => {
   it('names what an unfinished group waits for, and what a vertical built on packages that cannot report must do', () => {
     expect(installsReconciledNote({ versionId: 'v3', runningVersionId: null, retirementsFinished: false, boundShapes: [], installs: 2, example: 's1' })).toBe(
       '2 install(s) that reconciled v3 with its retirements not finished (one is s1); the drop waits for their retirements to finish: ' +
-        "the sweep reconciles them again each pass. An install whose vertical's @substrat-run/adapter-cloudflare or " +
+        "the sweep reconciles them again each pass. An install whose app's @substrat-run/adapter-cloudflare or " +
         '@substrat-run/vertical-host predates the retirement report (#2185) stays here: push a version built on current ' +
         'releases of both packages',
     );
@@ -3207,7 +3207,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(installsReconciledNote(group({ boundShapes: null }))).toBe(
       '2 install(s) that reconciled v3 without reporting which binding shapes links have bound (one is s1), so every bootstrap ' +
         'shape of v3 with a table holder counts as bound; the drop waits for their report: the sweep reconciles them again each ' +
-        "pass. An install whose vertical's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the binding " +
+        "pass. An install whose app's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the binding " +
         'report (#2184) stays here: push a version built on current releases of both packages',
     );
     expect(installsReconciledNote(group({ boundShapes: null, retirementsFinished: false }))).toBe(

@@ -2928,7 +2928,7 @@ function edgeEnds(
   from: string,
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
-  if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER vertical` };
+  if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
   const self = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), vertical);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
     return {
@@ -3115,7 +3115,7 @@ export async function crossVerticalHealth(
   // import nothing, so the default would report "no edges". That is an answer it cannot give.
   if (!cv.reach && host.servesScopesElsewhere?.()) {
     report.unavailable =
-      "edge health cannot reach the deployments that serve this tenant's apps: no cross-vertical reach is " +
+      "edge health cannot reach the deployments that serve this tenant's apps: no cross-app reach is " +
       'configured on this control plane (DISPATCH / PLATFORM_SECRET)';
     return report;
   }

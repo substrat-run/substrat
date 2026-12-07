@@ -341,7 +341,7 @@ describe('#1666 — the switch is moved in the serving deployment, and audited h
       const { host, node, calls, audit, position } = await tenantHeld();
       const e = await host.admin.revokeFromSystem(staff, { moduleId: SCHED, node, reason: 'r' }).then(() => null, (x: unknown) => x);
       expect(errorCodeOf(e)).toBe('precondition_failed');
-      expect(String((e as Error).message)).toMatch(/predates the kill switch's tenant-grant denial.*Redeploy the vertical/);
+      expect(String((e as Error).message)).toMatch(/predates the kill switch's tenant-grant denial.*Redeploy the app/);
       // No compensating ON: it could undo a newer call's switch.
       expect(calls.map((c) => [c.to, c.tenantHeld])).toEqual([['off', true]]);
       expect(await position()).toEqual(['off']);

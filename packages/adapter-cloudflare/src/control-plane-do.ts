@@ -5127,7 +5127,7 @@ export class ControlPlaneDO extends DurableObject {
         'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?', targetScopeId,
       ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null } | undefined;
       if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
-        return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this vertical in this tenant' };
+        return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }
     const before = this.peerBinding(tenantId, callerScopeId, vertical);
@@ -5519,7 +5519,7 @@ export class ControlPlaneDO extends DurableObject {
     let before: unknown = null;
     this.writeAndAudit(() => {
       const r = this.readVertical(slug);
-      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!r) throw substratError('not_found', `unknown app '${slug}'`);
       before = judge(r);
       return this.sql.exec(`UPDATE verticals SET ${set} WHERE slug = ?`, ...args, slug).rowsWritten > 0;
     }, audit && (() => ({ ...audit, before })));
@@ -5560,16 +5560,16 @@ export class ControlPlaneDO extends DurableObject {
     let before: unknown = null;
     this.writeAndAudit(() => {
       const existing = this.readVertical(slug);
-      if (!existing) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
       // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
       // refusal names reap/restore, because the app itself is already gone.
       const bound = this.countScopesForVertical(slug);
       if (bound.live > 0) {
-        throw substratError('conflict', `vertical '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
+        throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
       }
       if (bound.archived > 0) {
         throw substratError('conflict',
-          `vertical '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
+          `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
       }
       before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
       this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
@@ -5636,7 +5636,7 @@ export class ControlPlaneDO extends DurableObject {
     let admission = v.admission;
     this.writeAndAudit(() => {
       const owning = this.readVertical(v.verticalSlug);
-      if (!owning) throw substratError('not_found', `unknown vertical '${v.verticalSlug}'`);
+      if (!owning) throw substratError('not_found', `unknown app '${v.verticalSlug}'`);
       const selfAdmits = owning.owner_tenant !== null && !owning.listed;
       admission = selfAdmits ? 'admitted' : 'pending';
       this.sql.exec(
@@ -5687,7 +5687,7 @@ export class ControlPlaneDO extends DurableObject {
     let raced = false;
     this.writeAndAudit(() => {
       const r = this.readVertical(slug);
-      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!r) throw substratError('not_found', `unknown app '${slug}'`);
       before = r.serving_ref ? { ref: r.serving_ref, versionId: r.serving_version_id } : null;
       raced = expected !== undefined && !servesAsFrom(r, expected);
       if (raced) return false;
@@ -5732,7 +5732,7 @@ export class ControlPlaneDO extends DurableObject {
     let before: unknown = null;
     return this.writeAndAudit(() => {
       const r = this.readVertical(slug);
-      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!r) throw substratError('not_found', `unknown app '${slug}'`);
       const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
       before = held ? { ref: held.ref, versionId: held.versionId } : null;
       const earlier = releasedEarlierMajorJson({
@@ -5881,7 +5881,7 @@ export class ControlPlaneDO extends DurableObject {
     this.writeAndAudit(() => {
       const v = this.sql.exec('SELECT vertical_slug, retires_at FROM vertical_versions WHERE id = ?', id)
         .toArray()[0] as { vertical_slug: string; retires_at: string | null } | undefined;
-      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for vertical '${verticalSlug}'`);
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
       const at = versionRetirementJudgement(id, v.retires_at, retiresAt, Date.now());
       if (at === null) return false;
       row = { before: { retiresAt: v.retires_at }, after: { versionId: id, retiresAt: at } };
@@ -7065,7 +7065,7 @@ export class ControlPlaneDO extends DurableObject {
       const owner = row.ownerScopeId ? ` owned by scope ${row.ownerScopeId}` : '';
       throw new Error(
         `tenant ${row.tenantId} already has a live '${row.provider}' connection ` +
-          `for vertical '${row.vertical}'${account}${owner} — revoke it before connecting another`,
+          `for app '${row.vertical}'${account}${owner} — revoke it before connecting another`,
       );
     }
     this.sql.exec(
@@ -7222,7 +7222,7 @@ export class ControlPlaneDO extends DurableObject {
     // arbitrary one of the tenant's provider accounts (scope-host.ts).
     if (rows.length > 1) {
       throw new Error(
-        `tenant ${tenantId} has multiple live '${provider}' connections for vertical ` +
+        `tenant ${tenantId} has multiple live '${provider}' connections for app ` +
           `'${vertical}' — pass externalAccountRef to select one`,
       );
     }
@@ -7434,7 +7434,7 @@ export class ControlPlaneDO extends DurableObject {
         if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
         if (scope.vertical !== conn.vertical) {
           throw new Error(
-            `connection ${row.connectionId} is for vertical '${conn.vertical}' and scope ` +
+            `connection ${row.connectionId} is for app '${conn.vertical}' and scope ` +
               `${row.scopeId} runs '${scope.vertical ?? 'none'}'`,
           );
         }

@@ -1082,7 +1082,7 @@ export const permissions = {
       }),
     );
     expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain("scope store 'GRAPH' declares driver 'graph', which does not serve vertical 'helpdesk'.");
+    expect(r.stderr).toContain("scope store 'GRAPH' declares driver 'graph', which does not serve app 'helpdesk'.");
     expect(r.stdout).not.toMatch(/digest:/);
   });
 
