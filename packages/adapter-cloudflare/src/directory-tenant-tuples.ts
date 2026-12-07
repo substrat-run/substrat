@@ -54,6 +54,13 @@ import {
   type ConnectLinkFilter,
   type ConnectLinkMint,
 } from './directory-tenant-connect-links.js';
+import {
+  runConnectionOp,
+  runConnectionRead,
+  type ConnectionOp,
+  type ConnectionOpResult,
+  type ConnectionRead,
+} from './directory-tenant-connections.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
 export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
@@ -249,7 +256,7 @@ export function applyMembershipIn(
 
 /**
  * One unit of a cut-over family (tuples and fences, then orgs, then entitlements, then identity links,
- * then connect links), as the directory hands it to a cut-over
+ * then connect links, then a connection's record, credential, keys and state), as the directory hands it to a cut-over
  * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
  * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
  * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
@@ -276,7 +283,10 @@ export type TupleOp =
   | { kind: 'mintConnectLink'; row: ConnectLinkMint; audit: TupleAdminEntry }
   | { kind: 'revokeConnectLink'; key: ConnectLinkKeyRow; audit: TupleAdminEntry }
   | { kind: 'consumeConnectLink'; input: ConnectLinkConsumeInput; now: string; audit: TupleAdminEntry }
-  | { kind: 'restoreConnectLink'; key: ConnectLinkKeyRow; now: string; audit: TupleAdminEntry };
+  | { kind: 'restoreConnectLink'; key: ConnectLinkKeyRow; now: string; audit: TupleAdminEntry }
+  // The seventh family: a connection's record, sealed credential, sealing keys and connector state
+  // (`directory-tenant-connections.ts`), judged in the object. Its grants stay the directory's.
+  | { kind: 'connection'; op: ConnectionOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -284,7 +294,8 @@ export type TupleOp =
  * created or the slug's conflict (refusals cross the hop as data, so their code survives it),
  * `grantEntitlement` its before/after, `revokeEntitlement` the row it removed, `linkIdentity` whether it
  * linked or the binding's conflict, `unlinkIdentity` whether it removed anything, a connect-link move
- * the link it moved (`null` for none; a revocation with whether it changed it), a consume its outcome.
+ * the link it moved (`null` for none; a revocation with whether it changed it), a consume its outcome,
+ * a connection unit its `connection` answer (`ConnectionOpResult`).
  */
 export type TupleOpResult =
   | Record<string, never>
@@ -300,7 +311,8 @@ export type TupleOpResult =
   | { unlinked: boolean }
   | { connectLink: ConnectLink | null }
   | { connectLinkMove: { link: ConnectLink; changed: boolean } | null }
-  | { consumed: ConnectLinkConsume };
+  | { consumed: ConnectLinkConsume }
+  | ConnectionOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -383,6 +395,8 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
     case 'restoreConnectLink':
       sameTenant(tenantId, op.key.tenantId);
       return { connectLink: restoreConnectLinkIn(store, op.key, op.now, op.audit) ?? null };
+    case 'connection':
+      return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op);
     default:
       // An op this build does not know (a newer directory against an older object) writes nothing.
       throw new Error(`unknown tuple op ${(op as { kind: string }).kind}`);
@@ -402,7 +416,8 @@ export type TupleRead =
   | { kind: 'identity'; provider: string; externalId: string }
   | { kind: 'identities' }
   | { kind: 'connectLink'; key: ConnectLinkKeyRow }
-  | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string };
+  | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string }
+  | { kind: 'connectionRead'; q: ConnectionRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -420,6 +435,7 @@ export function runTupleRead(
   | ConnectLink
   | ConnectLink[]
   | { principal: string; scopeId: string | null }
+  | ReturnType<typeof runConnectionRead>
   | boolean
   | null {
   switch (q.kind) {
@@ -451,5 +467,7 @@ export function runTupleRead(
     case 'connectLinks':
       sameTenant(tenantId, q.filter.tenantId);
       return listConnectLinksIn(sql, q.filter, q.now);
+    case 'connectionRead':
+      return runConnectionRead(sql, tenantId, q.q);
   }
 }
