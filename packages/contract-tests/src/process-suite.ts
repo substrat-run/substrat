@@ -14,6 +14,7 @@ import {
   CANCELLED_JOB_NOTE,
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_NEEDS_ACTION_NOTE,
@@ -39,7 +40,11 @@ import { PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_K
  *
  * A scope per test: `runDueJobs` drives a whole scope.
  */
-export function processContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+export function processContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<ScopeHostFixture>,
+  options?: { simulateOldApprovalRpc(scope: ScopeId): void },
+): void {
   describe(`process v0 (Track C): ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
@@ -56,6 +61,8 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
     /** `proc-once`'s step not safe to repeat: whether it fails without saying if it took effect, and how often it ran. */
     let flaky = false;
     let sends = 0;
+    const losePublishResult = new Set<ScopeId>();
+    const catchHaltAfterDraft = new Set<ScopeId>();
 
     const newScope = async (): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
@@ -66,9 +73,8 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
         await host.admin.grant(staff, { principalId: who, permission: PROCESS_WRITE_KEY as PermissionKey, node, grantedBy: who });
       }
       // The starter may sign too, so refusing them their own sign-off is the rule, not a missing key.
-      for (const who of [starter, signer]) {
-        await host.admin.grant(staff, { principalId: who, permission: PROCESS_SIGN_KEY as PermissionKey, node, grantedBy: who });
-      }
+      await host.admin.grant(staff, { principalId: starter, permission: PROCESS_SIGN_KEY as PermissionKey, node, grantedBy: starter });
+      await host.admin.assignRole(staff, { principalId: signer, roleKey: 'signer', node });
       await host.admin.grant(staff, { principalId: outsider, permission: PROCESS_START_KEY as PermissionKey, node, grantedBy: outsider });
       await host.admin.assignRole(staff, { principalId: starter, roleKey: 'approver', node });
       await call(s, starter, 'proc/add-doc', { docId: 'd1', title: 'A' });
@@ -116,7 +122,18 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
         await door.invoke('proc/read-doc', { docId });
         await pass.step(
           'draft',
-          () => door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` }),
+          async () => {
+            const draft = await door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` });
+            if (catchHaltAfterDraft.has(door.scopeId)) {
+              try {
+                await pass.approval('sign');
+              } catch {
+                // Job code may catch the halt. Its cached starter door must still stop new calls.
+                try { await door.invoke('proc/rename-doc', { docId, title: 'wrote after halt' }); } catch { /* expected */ }
+              }
+            }
+            return draft;
+          },
           undefined,
           { compensate: (draft) => ({ operation: 'proc/restore-doc', input: { docId, title: draft.previous ?? '' } }) },
         );
@@ -125,7 +142,12 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       };
       const signedOff = drafted(async (pass, docId, next) => {
         const signed = await pass.approval('sign');
-        await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        await pass.step('publish', async () => {
+          const door = await signed.scope();
+          const result = await door.invoke('proc/rename-doc', { docId, title: next }, { idempotencyKey: `${pass.run.id}:publish` });
+          if (losePublishResult.delete(door.scopeId)) throw new Error('test: publish committed, step result lost');
+          return result;
+        });
       });
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
       host.registerJob(
@@ -169,6 +191,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       await host.admin.createTenant(staff, { id: t, slug: 'process', name: 'Process' });
       await host.admin.grantEntitlement(staff, t, 'process');
       await host.admin.defineRole(staff, t, { key: 'approver', permissions: [PROCESS_START_KEY as PermissionKey], source: 'vertical' });
+      await host.admin.defineRole(staff, t, { key: 'signer', permissions: [PROCESS_SIGN_KEY as PermissionKey], source: 'vertical' });
     });
 
     afterAll(async () => {
@@ -272,6 +295,21 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await renamedBy(s)).toEqual([starter, signer]);
     });
 
+    it('re-checks an approval granted only on the document the process holds', async () => {
+      const s = await newScope();
+      await host.admin.grant(staff, {
+        principalId: other,
+        permission: PROCESS_SIGN_KEY as PermissionKey,
+        node: { tenantId: t, scopeId: s },
+        entity: { entityType: 'pdoc', entityId: 'd1' },
+        grantedBy: other,
+      });
+      await start(s, { job: 'proc-signed' });
+      await answer(s, other, true);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await renamedBy(s)).toEqual([starter, other]);
+    });
+
     it('fails on a denial, and undoes the steps before it as the app', async () => {
       const s = await newScope();
       await start(s, { job: 'proc-signed' });
@@ -281,6 +319,58 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
       expect(await title(s)).toBe('A');
       expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+    });
+
+    it('never runs an approved step after its signer loses the approval key', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+      await answer(s, signer, true);
+      await host.admin.unassignRole(staff, { principalId: signer, roleKey: 'signer', node: { tenantId: t, scopeId: s } });
+
+      // The signer still has the operation's write key. The refusal must come from the approval.
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1, retrying: 0 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_APPROVER_REFUSED_NOTE}: 'sign'` });
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+      expect(await title(s)).toBe('A');
+      await call(s, signer, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('replays a committed approved invoke after revocation without running the operation again', async () => {
+      const s = await newScope();
+      losePublishResult.add(s);
+      await start(s, { job: 'proc-signed' });
+      await answer(s, signer, true);
+      expect(await host.runDueJobs(t, s, { maxPasses: 1 })).toMatchObject({ retrying: 1 });
+      expect(await title(s)).toBe('B');
+      await host.admin.unassignRole(staff, { principalId: signer, roleKey: 'signer', node: { tenantId: t, scopeId: s } });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1, failed: 0 });
+      expect(await renamedBy(s)).toEqual([starter, signer]);
+    });
+
+    if (options) {
+      it('does not send an approved step through the old RPC when the new RPC is unavailable', async () => {
+        const s = await newScope();
+        options.simulateOldApprovalRpc(s);
+        await start(s, { job: 'proc-signed' });
+        expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+        await answer(s, signer, true);
+        expect(await host.runDueJobs(t, s, { maxPasses: 1 })).toMatchObject({ completed: 0, retrying: 1 });
+        expect(await renamedBy(s)).toEqual([starter]);
+        expect(await title(s)).toBe('B (draft)');
+      });
+    }
+
+    it('stops a cached starter door and compensates a write that committed before a caught halt', async () => {
+      const s = await newScope();
+      catchHaltAfterDraft.add(s);
+      await start(s, { job: 'proc-signed' });
+      await answer(s, signer, false);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1, retrying: 0 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+      expect(await title(s)).toBe('A');
     });
 
     it('never runs the approved step as an approver who was erased before it ran', async () => {
