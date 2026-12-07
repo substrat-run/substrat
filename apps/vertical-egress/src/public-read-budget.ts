@@ -3,10 +3,11 @@
  * (`idFromName('<tenant>/<app>')`) holds today's count of reads and bytes, and nothing older: a new
  * UTC day starts from zero, so the object never grows.
  *
- * A read is admitted against the count before it is sent, and its bytes are added when its body
- * ends. So the requests are held exactly, and the bytes to within the one read that crosses the
- * line: a read is admitted while the day's bytes are under the budget, whatever it then carries,
- * up to the version's own maximum.
+ * A read is admitted against the count before it is sent, and it reserves its maximum then: the
+ * day's bytes rise by the most it may carry, and a read whose maximum does not fit in what is left
+ * is refused. When its body ends, is cut off or is cancelled, the part of the reservation it did
+ * not use is given back. So both the requests and the bytes are held exactly, reads running in
+ * parallel included, and a read nobody finishes stays counted at its maximum.
  *
  * Addressed by `fetch`, not RPC, so this file imports nothing from `cloudflare:workers` and the
  * worker's node suites can import the entry that exports it.
@@ -52,24 +53,42 @@ export function budgetLimitsOf(env: { PUBLIC_READ_DAILY_REQUESTS?: string; PUBLI
   };
 }
 
+/**
+ * What one read reserves of the day's bytes: its maximum, never more than the whole day's budget,
+ * so a version declaring more than a deployment's daily bytes is still admitted on a fresh day.
+ * The read is then cut off at this, not at its declared maximum.
+ */
+export const reservationOf = (maxBytes: number, limits: BudgetLimits): number => Math.max(0, Math.min(maxBytes, limits.bytes));
+
 /** Today's use as stored, or a fresh day when what is stored is another day's. */
 const today = (stored: BudgetDay | undefined, day: string): BudgetDay =>
   stored?.day === day ? stored : { day, requests: 0, bytes: 0 };
 
 /**
- * Admit one more read on `day`, or refuse it. A refusal changes nothing, so a refused read is never
- * counted against tomorrow's budget or today's.
+ * Admit one more read on `day`, reserving `reserve` bytes, or refuse it. A refusal changes nothing,
+ * so a refused read is never counted against tomorrow's budget or today's.
  */
-export function admitRead(stored: BudgetDay | undefined, day: string, limits: BudgetLimits): { ok: boolean; used: BudgetDay } {
+export function admitRead(
+  stored: BudgetDay | undefined,
+  day: string,
+  limits: BudgetLimits,
+  reserve: number,
+): { ok: boolean; used: BudgetDay } {
   const used = today(stored, day);
-  if (used.requests >= limits.requests || used.bytes >= limits.bytes) return { ok: false, used };
-  return { ok: true, used: { ...used, requests: used.requests + 1 } };
+  if (used.requests >= limits.requests || used.bytes >= limits.bytes || used.bytes + reserve > limits.bytes) return { ok: false, used };
+  return { ok: true, used: { ...used, requests: used.requests + 1, bytes: used.bytes + reserve } };
 }
 
-/** Add a read's bytes to the day it was admitted on; a day already over adds nothing to the next. */
-export function recordBytes(stored: BudgetDay | undefined, day: string, bytes: number): BudgetDay | undefined {
-  if (stored?.day !== day || !(bytes > 0)) return stored;
-  return { ...stored, bytes: stored.bytes + bytes };
+/**
+ * Settle a read on the day it was admitted on: it carried `bytes` of the `reserved` it held, so the
+ * rest is given back. It never adds more than it reserved, and a day already over settles nothing
+ * on the next.
+ */
+export function recordBytes(stored: BudgetDay | undefined, day: string, bytes: number, reserved: number): BudgetDay | undefined {
+  if (stored?.day !== day) return stored;
+  const carried = Math.min(Math.max(0, Number.isFinite(bytes) ? bytes : 0), reserved);
+  if (carried === reserved) return stored;
+  return { ...stored, bytes: Math.max(0, stored.bytes - (reserved - carried)) };
 }
 
 const KEY = 'day';
@@ -81,7 +100,13 @@ const notABudgetCall = (): Response =>
     headers: { 'content-type': PROBLEM_CONTENT_TYPE },
   });
 
-/** The Durable Object: `POST /admit {day, limits}` → `{ ok, used }`; `POST /record {day, bytes}` → 204. */
+/** A whole number of bytes from a call's body, or 0. */
+const wholeBytes = (raw: unknown): number => (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : 0);
+
+/**
+ * The Durable Object: `POST /admit {day, limits, reserve}` → `{ ok, used }`;
+ * `POST /record {day, bytes, reserved}` → 204.
+ */
 export class PublicReadBudget {
   constructor(private readonly state: DurableObjectState) {}
 
@@ -93,12 +118,12 @@ export class PublicReadBudget {
     const stored = await this.state.storage.get<BudgetDay>(KEY);
     if (path === '/admit') {
       const limits = body?.['limits'] as BudgetLimits;
-      const verdict = admitRead(stored, day, limits);
+      const verdict = admitRead(stored, day, limits, wholeBytes(body?.['reserve']));
       if (verdict.ok) await this.state.storage.put(KEY, verdict.used);
       return Response.json(verdict);
     }
     if (path === '/record') {
-      const next = recordBytes(stored, day, Number(body?.['bytes']));
+      const next = recordBytes(stored, day, wholeBytes(body?.['bytes']), wholeBytes(body?.['reserved']));
       if (next !== stored && next !== undefined) await this.state.storage.put(KEY, next);
       return new Response(null, { status: 204 });
     }

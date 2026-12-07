@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env, type OutboundPolicy } from '../src/worker.js';
-import { admitRead, PublicReadBudget, recordBytes, type BudgetDay } from '../src/public-read-budget.js';
+import { admitRead, PublicReadBudget, recordBytes, reservationOf, type BudgetDay } from '../src/public-read-budget.js';
 
 /**
  * D-86: a public read, for an app's worker. The version declares it (`publicRead` on the dispatch's
@@ -218,11 +218,25 @@ describe('a public read (D-86)', () => {
     expect(internet).not.toHaveBeenCalled();
   });
 
-  it('starts each UTC day from zero, and adds no bytes from a day already past', () => {
+  it('starts each UTC day from zero, and settles nothing from a day already past', () => {
     const limits = { requests: 1, bytes: 100 };
     const spent: BudgetDay = { day: '2026-12-06', requests: 1, bytes: 100 };
-    expect(admitRead(spent, '2026-12-06', limits).ok).toBe(false);
-    expect(admitRead(spent, '2026-12-07', limits)).toEqual({ ok: true, used: { day: '2026-12-07', requests: 1, bytes: 0 } });
-    expect(recordBytes({ day: '2026-12-07', requests: 1, bytes: 0 }, '2026-12-06', 50)).toEqual({ day: '2026-12-07', requests: 1, bytes: 0 });
+    expect(admitRead(spent, '2026-12-06', limits, 0).ok).toBe(false);
+    expect(admitRead(spent, '2026-12-07', limits, 10)).toEqual({ ok: true, used: { day: '2026-12-07', requests: 1, bytes: 10 } });
+    expect(recordBytes({ day: '2026-12-07', requests: 1, bytes: 10 }, '2026-12-06', 0, 10)).toEqual({ day: '2026-12-07', requests: 1, bytes: 10 });
+  });
+
+  it('reserves each read at its maximum when admitted, so reads running together cannot pass the bytes', () => {
+    const limits = { requests: 100, bytes: 100 };
+    const first = admitRead(undefined, '2026-12-07', limits, 60);
+    expect(first).toEqual({ ok: true, used: { day: '2026-12-07', requests: 1, bytes: 60 } });
+    // A second read admitted before the first has recorded anything still sees its reservation.
+    expect(admitRead(first.used, '2026-12-07', limits, 60).ok).toBe(false);
+    expect(admitRead(first.used, '2026-12-07', limits, 40).used.bytes).toBe(100);
+    // The first read carried 25 of its 60: the 35 it did not use is given back, never more than it held.
+    expect(recordBytes(first.used, '2026-12-07', 25, 60)?.bytes).toBe(25);
+    expect(recordBytes(first.used, '2026-12-07', 90, 60)?.bytes).toBe(60);
+    // A version declaring more than the day's bytes reserves (and is cut off at) the day's bytes.
+    expect(reservationOf(500, limits)).toBe(100);
   });
 });
