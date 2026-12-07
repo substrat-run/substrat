@@ -420,7 +420,7 @@ function outboundRefused(
  *  call refused for carrying no caller identity — already metered as `peer`, so not again). */
 function logRefusal(
   env: Env,
-  verdict: 'refused' | 'inert' | 'peer' | 'credential' | 'capped' | 'budget',
+  verdict: 'refused' | 'inert' | 'peer' | 'credential' | 'capped' | 'budget' | 'unbudgeted',
   hostname: string,
   slug: string | null,
 ): void {
@@ -586,8 +586,8 @@ interface BudgetHold {
  */
 async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: number, env: Env): Promise<BudgetHold | Response> {
   const unavailable = (detail: string): Response => {
-    meter(env, hostname, 'budget');
-    logRefusal(env, 'budget', hostname, policy.slug);
+    meter(env, hostname, 'unbudgeted');
+    logRefusal(env, 'unbudgeted', hostname, policy.slug);
     return problemResponse(byCode('unavailable', detail), { [EGRESS_HEADER]: 'refused' }, { error: 'outbound refused', host: hostname, vertical: policy.slug });
   };
   const ns = env.PUBLIC_READ_BUDGET;
@@ -654,8 +654,11 @@ type StoreCallOutcome =
 /** Where a subrequest ended up: the verdicts the meter distinguishes. `inert` is a third-party
  *  subrequest refused because the scope is not primary (#2005). `injected` is a declared host's
  *  request sent with a credential the fence added, and `credential` one that asked for a credential
- *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget';
+ *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. `budget` is a public read
+ *  refused because its (tenant, app) used today's budget (D-86); `unbudgeted` one refused because no
+ *  budget could count it (none bound, no app named, or the budget unreachable or answering no
+ *  verdict), so a failure is never read as a spent budget. */
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written

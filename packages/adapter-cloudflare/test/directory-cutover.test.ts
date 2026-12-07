@@ -1145,6 +1145,11 @@ describe('directory cut-over, connection grants (K-68 step 3e)', () => {
     expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: true }, revoked as never)).toEqual({ changed: true });
     expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: false }, again as never)).toEqual({ changed: false });
     expect(await adminIds(directory, [revoked.id, again.id])).toEqual([revoked.id]);
+    // A tuple the coordinator removed while a racing revocation had already tombstoned the record moves no
+    // row here, and is still audited, as the directory audits it.
+    const raced = entry(t, 'revokeFromConnection');
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: true }, raced as never)).toEqual({ changed: false });
+    expect(await adminIds(directory, [revoked.id, again.id, raced.id])).toEqual([revoked.id, raced.id].sort());
 
     // Revoking the connection tombstones every live record of it first in the object, and the directory's with the fallback.
     const revokedAt = '2026-11-30T00:00:00.000Z';
@@ -1204,6 +1209,19 @@ describe('directory cut-over, connection grants (K-68 step 3e)', () => {
       JSON.stringify([world.connection, 'parked:read', world.scope]),
     ]));
     expect(await keysIn()).not.toContain(JSON.stringify([888]));
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0 });
+
+    // An older change sent under a rowid settles only what was parked under it at its version or before: a
+    // newer one parked there stays, and heals over it.
+    const newer = legacy(555, 'race:read', null);
+    await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql.exec(
+        `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, 2000000, ?, 'refused', ?)`,
+        GRANTS, JSON.stringify([555]), JSON.stringify({ ...newer, row: { ...newer.row, expires_at: FAR } }), NOW,
+      ),
+    );
+    expect(await tenantObject(t).applyMirror(owner, 'global', { version: 1_500_000, changes: [legacy(555, 'race:read', null)] })).toMatchObject({ applied: 1, healed: 1 });
+    expect((await grantsIn(tenantObject(t), t)).filter((g) => g['permission'] === 'race:read')).toMatchObject([{ expires_at: FAR }]);
     expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0 });
   });
 });
