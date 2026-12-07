@@ -104,7 +104,7 @@ regenerating the file:
 
 | Variable | Effect |
 |---|---|
-| `SUBSTRAT_TEST_SCOPE_ID` | Every merge rebinds that scope to the just-built version — the [long-lived test environment](/guide/environments-and-previews#a-long-lived-test-environment). |
+| `SUBSTRAT_TEST_SCOPE_ID` | Every merge rebinds that scope to the just-built version — the [long-lived test environment](/guide/environments-and-previews#tracking-main). |
 | `SUBSTRAT_PER_BUILD_PREVIEW` | Set to `1` and each PR push also mints a frozen [per-build URL](/guide/environments-and-previews#sticky-per-pr-and-per-build-urls) alongside the sticky one. |
 
 The command is **offline** — it never authenticates and never calls the control plane — so it
@@ -901,7 +901,7 @@ substrat scope bind <scopeId> --version <versionId> [--snapshot]
 
 Pins **one** scope to a version of the same app — the per-scope rollout primitive. A prod
 promote cascades every tenant scope; `scope bind` moves a single one, which is how you canary
-*tenant A first* or advance a long-lived [test environment](/guide/environments-and-previews#a-long-lived-test-environment)
+*tenant A first* or advance a long-lived [test environment](/guide/environments-and-previews#tracking-main)
 on each merge. `--snapshot` forks the scope's data before a migration-crossing bind (the rollback
 point). A scope that runs on its bound version's own deployment, such as a preview or a test
 environment forked from one, has its data copied before binding when routing moves between distinct
@@ -940,7 +940,7 @@ substrat scope domain <scopeId> --domain test.app.example.com [--surface app]
 
 Binds a **custom domain** to any scope you own — not just a prod app, but a preview or a long-lived
 test environment. The hostname resolves to the *scope*, and the router serves whatever version that
-scope is bound to, so a custom domain on a [pinned test preview](/guide/environments-and-previews#a-long-lived-test-environment)
+scope is bound to, so a custom domain on a [pinned test preview](/guide/environments-and-previews#tracking-main)
 gives it a stable address like `test.app.example.com`. It walks the same DNS-validation + certificate
 issuance as a prod domain (`verifying` → `active`); publish the CNAME/TXT it prints, then
 [`substrat hostnames verify <hostname>`](#hostnames) re-polls. A scope carrying a bound domain is

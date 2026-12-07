@@ -773,7 +773,7 @@ substrat init --ci github --release changesets   # only a package.json version m
 Both paths render from one generator, so the committed workflow and the generated one cannot
 drift. Two extras are opt-in through repository *variables* rather than a regenerated file:
 `SUBSTRAT_TEST_SCOPE_ID` makes every merge rebind a
-[long-lived test environment](/guide/environments-and-previews#a-long-lived-test-environment), and
+[long-lived test environment](/guide/environments-and-previews#tracking-main), and
 `SUBSTRAT_PER_BUILD_PREVIEW` adds a frozen
 [per-build URL](/guide/environments-and-previews#sticky-per-pr-and-per-build-urls) to each PR
 comment alongside the sticky one. See [`substrat init`](/reference/cli#init).

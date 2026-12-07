@@ -118,7 +118,7 @@ by pushes made before the wipe existed, are not removed yet
 
 Every preview carries a TTL (`--ttl 72h` by default) so an abandoned one is garbage-collected even
 if never deleted — and reuse **renews** the deadline, so an actively-pushed preview never dies under
-you. `--ttl none` **pins** it until you delete it (see [the test environment](#a-long-lived-test-environment) below).
+you. `--ttl none` **pins** it until you delete it (see [the test environment](#tracking-main) below).
 
 ::: tip Previews are for an app you own
 A preview forks *your own tenant's* scope and serves no install, so a builder may preview an app
@@ -401,6 +401,8 @@ says so.
 
 Everything else is unchanged: `substrat push`, `push --promote prod`, `promote` and `preview create`
 take the flags they took before, and a call that names no environment means production.
+
+<a id="a-long-lived-test-environment"></a>
 
 ### Tracking `main`
 
