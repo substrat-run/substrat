@@ -77,7 +77,8 @@ const SQL = /\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|PRAGMA|FROM|WHER
 
 /** A placeholder or a column list: a piece of a statement with no keyword in it. */
 const SQL_PIECE = /=\s*\?|\?\s*(?:,|\)|$)/;
-const columnList = (text) => text.includes(',') && text.split(',').every((t) => /^\s*[a-z_][\w.]*\s*$/.test(t));
+const columnList = (text) =>
+  text.includes(',') && text.split(',').filter((t) => t.trim()).every((t) => /^\s*[a-z_][\w.]*\s*$/.test(t));
 
 /** A retired word that is part of a name: a field, a path, a flag, a parameter, a header, a shape. */
 const NAMES = [

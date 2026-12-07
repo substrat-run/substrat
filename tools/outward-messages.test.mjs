@@ -18,6 +18,7 @@ test("SQL keeps the code's words: a statement, a fragment, a column list, a plac
   const src = [
     "db.prepare('SELECT vertical FROM scopes WHERE scope_id = ?');",
     "const cols = 'id, tenant_id, vertical, provider';",
+    "const tail = 'id, vertical, ';",
     "const where = 'vertical = ?';",
     'const sel = `${byScope ? "\'\' AS vertical" : `${p.vertical} AS vertical`}`;',
     "const ddl = 'vertical TEXT';",
