@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env, type OutboundPolicy } from '../src/worker.js';
+import { admitRead, PublicReadBudget, recordBytes, type BudgetDay } from '../src/public-read-budget.js';
 
 /**
  * D-86: a public read, for an app's worker. The version declares it (`publicRead` on the dispatch's
@@ -18,7 +19,31 @@ const policy = (over: Partial<OutboundPolicy> = {}): OutboundPolicy => ({
 const meterInto = (points: unknown[]) =>
   ({ writeDataPoint: (p: unknown) => void points.push(p) }) as unknown as AnalyticsEngineDataset;
 
+/** A budget namespace over the real `PublicReadBudget`, one in-memory object per name. */
+function budgets() {
+  const days = new Map<string, BudgetDay>();
+  const objects = new Map<string, PublicReadBudget>();
+  const ns = {
+    idFromName: (name: string) => name,
+    get: (name: string) => {
+      let o = objects.get(name);
+      if (!o) {
+        const storage = {
+          get: async (k: string) => days.get(`${name}:${k}`),
+          put: async (k: string, v: BudgetDay) => void days.set(`${name}:${k}`, v),
+        };
+        o = new PublicReadBudget({ storage } as unknown as DurableObjectState);
+        objects.set(name, o);
+      }
+      const obj = o;
+      return { fetch: (url: string, init: RequestInit) => obj.fetch(new Request(url, init)) };
+    },
+  };
+  return { ns: ns as unknown as DurableObjectNamespace, day: (name: string) => days.get(`${name}:day`) };
+}
+
 const envWith = (over: Partial<Env> = {}): Env => ({
+  PUBLIC_READ_BUDGET: budgets().ns,
   ROUTER: { fetch: vi.fn() } as unknown as Fetcher,
   PLATFORM_BASE_DOMAINS: 'substrat.run',
   PLATFORM_CP_URL: 'https://console.substrat.net',
@@ -138,5 +163,47 @@ describe('a public read (D-86)', () => {
     expect(res.status).toBe(403);
     expect(await res.text()).toMatch(/public read/);
     expect(internet).not.toHaveBeenCalled();
+  });
+
+  it("counts each read and its bytes against the (tenant, app)'s day, and refuses past it with a 429 that says when it opens", async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const b = budgets();
+    const sent = vi.fn(async () => new Response('0123456789'));
+    vi.stubGlobal('fetch', sent);
+    const points: { blobs: string[] }[] = [];
+    const env = envWith({ PUBLIC_READ_BUDGET: b.ns, PUBLIC_READ_DAILY_REQUESTS: '2', ANALYTICS: meterInto(points) });
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as unknown as ExecutionContext;
+
+    for (let i = 0; i < 2; i++) expect(await (await worker.fetch(new Request('https://feeds.publisher.example/rss'), env, ctx)).text()).toBe('0123456789');
+    await Promise.all(waits);
+    expect(b.day('tenant-a/feeds')).toMatchObject({ requests: 2, bytes: 20 });
+
+    const refused = await worker.fetch(new Request('https://other.publisher.example/rss'), env, ctx);
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(refused.headers.get('x-substrat-egress')).toBe('refused');
+    expect(await refused.text()).toMatch(/2 of 2 reads.*00:00 UTC.*substrat\.outbound/);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(points.at(-1)?.blobs.slice(0, 2)).toEqual(['other.publisher.example', 'budget']);
+    // Another app of the tenant has a budget of its own.
+    expect((await worker.fetch(new Request('https://feeds.publisher.example/rss'), { ...env, OUTBOUND_POLICY: policy({ slug: 'other' }) }, ctx)).status).toBe(200);
+  });
+
+  it('refuses every public read, sending nothing, where no budget is bound to count it against', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internet = vi.fn();
+    vi.stubGlobal('fetch', internet);
+    const res = await worker.fetch(new Request('https://feeds.publisher.example/rss'), envWith({ PUBLIC_READ_BUDGET: undefined }));
+    expect(res.status).toBe(503);
+    expect(internet).not.toHaveBeenCalled();
+  });
+
+  it('starts each UTC day from zero, and adds no bytes from a day already past', () => {
+    const limits = { requests: 1, bytes: 100 };
+    const spent: BudgetDay = { day: '2026-12-06', requests: 1, bytes: 100 };
+    expect(admitRead(spent, '2026-12-06', limits).ok).toBe(false);
+    expect(admitRead(spent, '2026-12-07', limits)).toEqual({ ok: true, used: { day: '2026-12-07', requests: 1, bytes: 0 } });
+    expect(recordBytes({ day: '2026-12-07', requests: 1, bytes: 0 }, '2026-12-06', 50)).toEqual({ day: '2026-12-07', requests: 1, bytes: 0 });
   });
 });

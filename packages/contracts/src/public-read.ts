@@ -97,3 +97,12 @@ export function publicReadOfJson(text: string | null | undefined): PublicReadDec
     return null;
   }
 }
+
+/**
+ * The public reads one `(tenant, app)` may make in a UTC day, before a public read is refused with a
+ * 429 (D-86). A placeholder the owner may tune: a deployment overrides it with the egress worker's
+ * `PUBLIC_READ_DAILY_REQUESTS`.
+ */
+export const PUBLIC_READ_DAILY_REQUESTS_DEFAULT = 10_000;
+/** The bytes those reads may carry in a UTC day (10 GiB), overridden by `PUBLIC_READ_DAILY_BYTES`. */
+export const PUBLIC_READ_DAILY_BYTES_DEFAULT = 10 * 1024 * 1024 * 1024;

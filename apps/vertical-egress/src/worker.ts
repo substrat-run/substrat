@@ -52,8 +52,10 @@
  *    `substrat.publicRead`, carried on `OUTBOUND_POLICY`) and the request is one: `GET` or `HEAD`, no
  *    body, a public host by name (contracts' `publicReadRefusal`). Its credentials are dropped both
  *    ways, its body cut off at the version's maximum and its time at the platform's, and it is
- *    metered as `public-read` with its bytes. Off by default, and off means every undeclared host is
- *    refused as before, whatever the version declares (`publicReadAsked`).
+ *    metered as `public-read` with its bytes. Each `(tenant, app)` has a daily budget of reads and
+ *    bytes (`PUBLIC_READ_BUDGET`); past it a public read is refused with a 429 that says when it opens
+ *    again. Off by default, and off means every undeclared host is refused as before, whatever the
+ *    version declares (`publicReadAsked`).
  *
  * Deliberately transparent on the allowed path: verticals need no SDK, no special
  * client, no code change — a plain `fetch('https://api.example.com/…')` just works once
@@ -108,6 +110,10 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
+import { budgetLimitsOf, secondsToUtcMidnight, utcDay, type BudgetDay } from './public-read-budget.js';
+
+/** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
+export { PublicReadBudget } from './public-read-budget.js';
 
 /** What the router passes per dispatch (its `OutboundPolicy` — one shape, two ends). */
 export interface OutboundPolicy {
@@ -225,6 +231,15 @@ export interface Env extends InjectionEnv {
    * until the daily budget per (tenant, app) lands, which the decision ships the worker's half with.
    */
   PUBLIC_READ?: string;
+  /**
+   * D-86: the daily budget of public reads, one object per `(tenant, app)` (`PublicReadBudget`).
+   * Unbound with `PUBLIC_READ=on`: every public read is refused, never sent unbudgeted.
+   */
+  PUBLIC_READ_BUDGET?: DurableObjectNamespace;
+  /** D-86: the reads one `(tenant, app)` may make in a UTC day. Unset: the platform's default. */
+  PUBLIC_READ_DAILY_REQUESTS?: string;
+  /** D-86: the bytes those reads may carry in a UTC day. Unset: the platform's default. */
+  PUBLIC_READ_DAILY_BYTES?: string;
   /**
    * Per-subrequest egress metering (D-30: meter, don't bill): one datapoint per decision,
    * index = vertical slug. This is the observability that makes the unenforced tail
@@ -405,7 +420,7 @@ function outboundRefused(
  *  call refused for carrying no caller identity — already metered as `peer`, so not again). */
 function logRefusal(
   env: Env,
-  verdict: 'refused' | 'inert' | 'peer' | 'credential' | 'capped',
+  verdict: 'refused' | 'inert' | 'peer' | 'credential' | 'capped' | 'budget',
   hostname: string,
   slug: string | null,
 ): void {
@@ -458,14 +473,18 @@ function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPo
  * platform's time limit. One `public-read` datapoint per read carries its bytes, written when the
  * body ends, is cut off (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
  *
- * Not here yet: the daily budget per (tenant, app), and the five-hop count over a redirect chain,
- * which waits on a contract naming the hops of one chain (D-86, as ratified).
+ * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), and its
+ * bytes are added to it when the datapoint is written.
+ *
+ * Not here yet: the five-hop count over a redirect chain, which waits on a contract naming the hops
+ * of one chain (D-86, as ratified).
  */
 async function publicRead(
   request: Request,
   hostname: string,
   policy: OutboundPolicy & { publicRead: { maxBytes: number } },
   env: Env,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const own = relayHost(env);
   const why = publicReadRefusal(
@@ -482,6 +501,8 @@ async function publicRead(
         `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
     );
   }
+  const budget = await admitBudget(hostname, policy, env);
+  if (budget instanceof Response) return budget;
   const max = Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING);
   const headers = new Headers(request.headers);
   for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
@@ -500,6 +521,7 @@ async function publicRead(
   if (Number.isFinite(declared) && declared > max) {
     await upstream.body?.cancel();
     meter(env, hostname, 'capped', undefined, 0);
+    budget.record(0, ctx);
     logRefusal(env, 'capped', hostname, policy.slug);
     return problemResponse(
       problemForStatus(413, `'${hostname}' answered with ${declared} bytes, past the ${max} this version's public read may carry (D-86)`),
@@ -513,6 +535,7 @@ async function publicRead(
     if (metered) return;
     metered = true;
     meter(env, hostname, verdict, undefined, bytes);
+    budget.record(bytes, ctx);
   };
   if (upstream.body === null || upstream.status === 101) {
     done('public-read');
@@ -540,6 +563,64 @@ async function publicRead(
   return new Response(capped, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 
+/** An admitted read's hold on its budget: add its bytes when they are known. */
+interface BudgetHold {
+  record(bytes: number, ctx?: ExecutionContext): void;
+}
+
+/**
+ * Admit one public read against its `(tenant, app)`'s budget for today (D-86), or answer the refusal.
+ * Fails closed: no budget bound, no app named, or the budget unreachable refuses the read, because a
+ * public read is the one request this worker sends to a host nobody declared.
+ */
+async function admitBudget(hostname: string, policy: OutboundPolicy, env: Env): Promise<BudgetHold | Response> {
+  const unavailable = (detail: string): Response => {
+    meter(env, hostname, 'budget');
+    logRefusal(env, 'budget', hostname, policy.slug);
+    return problemResponse(byCode('unavailable', detail), { [EGRESS_HEADER]: 'refused' }, { error: 'outbound refused', host: hostname, vertical: policy.slug });
+  };
+  const ns = env.PUBLIC_READ_BUDGET;
+  if (!ns) return unavailable('public reads are not available in this environment: the egress worker has no PUBLIC_READ_BUDGET binding to count them against (D-86)');
+  if (!policy.slug || !policy.tenant) return unavailable('a public read is counted against its app and tenant, and this dispatch names neither (D-86)');
+  const now = new Date();
+  const day = utcDay(now);
+  const limits = budgetLimitsOf(env);
+  const stub = ns.get(ns.idFromName(`${policy.tenant}/${policy.slug}`));
+  let verdict: { ok: boolean; used: BudgetDay };
+  try {
+    const res = await stub.fetch('https://public-read-budget/admit', { method: 'POST', body: JSON.stringify({ day, limits }) });
+    verdict = (await res.json()) as { ok: boolean; used: BudgetDay };
+  } catch {
+    return unavailable('the budget public reads are counted against could not be reached, so none is sent; try again (D-86)');
+  }
+  if (!verdict.ok) {
+    const reset = secondsToUtcMidnight(now);
+    meter(env, hostname, 'budget');
+    logRefusal(env, 'budget', hostname, policy.slug);
+    return problemResponse(
+      byCode(
+        'rate_limited',
+        `the public reads of '${policy.slug}' for this tenant have used today's budget: ${verdict.used.requests} of ` +
+          `${limits.requests} reads, ${verdict.used.bytes} of ${limits.bytes} bytes. It opens again at 00:00 UTC, in ` +
+          `${reset} seconds. A host the version declares in package.json substrat.outbound is not counted against it (D-86).`,
+      ),
+      { [EGRESS_HEADER]: 'refused', 'retry-after': String(reset) },
+      { error: 'outbound refused', host: hostname, vertical: policy.slug },
+    );
+  }
+  return {
+    record(bytes, ctx) {
+      const sent = stub
+        .fetch('https://public-read-budget/record', { method: 'POST', body: JSON.stringify({ day, bytes }) })
+        .then((r) => r.body?.cancel())
+        .catch(() => {
+          // A lost count under-counts one read's bytes; it never fails the read that already went out.
+        });
+      ctx?.waitUntil(sent);
+    },
+  };
+}
+
 /** What the router's peer entrypoint answers. */
 type PeerCallOutcome = { ok: true; result: unknown } | { ok: false; status: number; code: string; message: string };
 
@@ -555,7 +636,7 @@ type StoreCallOutcome =
  *  subrequest refused because the scope is not primary (#2005). `injected` is a declared host's
  *  request sent with a credential the fence added, and `credential` one that asked for a credential
  *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped';
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
@@ -718,7 +799,7 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const hostname = new URL(request.url).hostname;
     // #3476: `null` unless injection is switched on AND the request names a credential, so with the
     // switch off nothing below reads the header and every path is the one it always was.
@@ -827,7 +908,7 @@ export default {
           byCode('forbidden', `a credential is injected only into a call to a host the version declares, and '${hostname}' is reached only as a public read, which carries none (D-86)`),
         );
       }
-      return publicRead(request, hostname, policy, env);
+      return publicRead(request, hostname, policy, env, ctx);
     }
     return outboundRefused(
       env,
