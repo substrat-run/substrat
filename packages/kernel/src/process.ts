@@ -103,7 +103,9 @@
  *     entity from an admitted operation, or an admitted operation addressing it that changes rows
  *     beyond the kernel's answers to a process. Before its next step the process reads the mark and
  *     takes its failure path (`PROCESS_ENTITY_CHANGED_NOTE`): it fails without a retry and runs its
- *     compensations, rather than write over a change it never saw. Unlike a lapsed hold it still
+ *     compensations, rather than write over a change it never saw. A change that commits between that
+ *     re-check and the step's invoke is caught in the invoke's own transaction before the operation
+ *     runs (`assertProcessUnchanged`); a compensation's invoke is exempt. Unlike a lapsed hold it still
  *     undoes its steps: while the hold stood only what the lifecycle admits could change the entity,
  *     and each compensation runs its own check and its own transition. The kernel cannot tell a write
  *     that moved the entity from one that only added to it (a comment), so every admitted write
@@ -307,6 +309,9 @@ export const PROCESS_ENTITY_CHANGED_NOTE = 'the entity this process holds was ch
 /** The run's `last_error` when a process that holds nothing passed its deadline (rule 11). */
 export const PROCESS_DEADLINE_NOTE = 'this process holds nothing, and its deadline passed before it finished';
 
+/** The refusal's reason when a forward process invoke finds its entity changed under the hold (rule 10). */
+export const PROCESS_ENTITY_CHANGED = 'process_entity_changed';
+
 /** The longest a parked process waits before its next re-check (start key, hold), when nothing wakes it. */
 export const PROCESS_WAIT_RECHECK_MS = 60 * 60_000;
 
@@ -370,6 +375,11 @@ export interface ProcessPass {
   readonly owner: string;
   /** Present only on the door opened by a named approval. */
   readonly approval?: string;
+  /**
+   * Present only on the door compensations run through. Undoing is never stopped by a change the hold
+   * admitted (rule 10): that change is what the undoing goes on after.
+   */
+  readonly compensation?: true;
 }
 
 /** Throws unless `declaration` is a process declaration a host may register. */
@@ -598,6 +608,25 @@ export function watchHeldTarget(
       noteHoldChange(sql, admitting, operation, now);
     },
   };
+}
+
+/**
+ * Rule 10, inside the scope's transaction: refuse a process's FORWARD invoke — a step through the
+ * starter's or an approver's door, never a compensation — once a write its hold admitted has changed
+ * the entity. The re-check before each step reads the mark ahead of the step's invoke, and an admitted
+ * write queued between the two would commit unseen; read here, in the invoke's own transaction, it
+ * cannot. The driver turns the refusal into the process's failure path. Called under the resume switch.
+ */
+export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass): void {
+  if (pass.compensation) return;
+  const [run] = sql.query<{ hold_terms: string | null }>(
+    `SELECT hold_terms FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`,
+    [pass.runId, pass.owner],
+  );
+  const changed = holdTermsOf(run?.hold_terms).changed;
+  if (changed) {
+    throw substratError('conflict', `${PROCESS_ENTITY_CHANGED_NOTE}: '${changed.operation}'`, { reason: PROCESS_ENTITY_CHANGED });
+  }
 }
 
 /**

@@ -119,6 +119,16 @@ export function processContractSuite(
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-pair', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-unheld-brief', rename);
+      // The step's re-check has passed when its body runs; an admitted retitle commits before its invoke.
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-raced', async (pass) => {
+        const { docId, title: next } = pass.payload as { docId: string; title: string };
+        await pass.step('rename', async () => {
+          const door = await pass.scope();
+          await call(door.scopeId, other, 'proc/touch-doc', { docId, title: 'C' });
+          return door.invoke('proc/rename-doc', { docId, title: next });
+        });
+        return { done: true };
+      });
       /**
        * Rename the document to a draft as the starter, undone by restoring it as the app; then `finish`.
        * The door is opened, and read through, BEFORE the first step, deliberately: a pass refused
@@ -264,6 +274,14 @@ export function processContractSuite(
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/comment-doc'` });
       // The approved step never ran, and the draft is undone: the hold stood, so only what the lifecycle admits changed it.
       expect(await title(s)).toBe('A');
+    });
+
+    it('refuses its own step when an admitted write committed after the step was re-checked, and never writes over it', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-raced' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'` });
+      expect(await title(s)).toBe('C');
     });
 
     it('bounds a process that holds nothing by a deadline: due again by it while it waits, and failed once it passed', async () => {

@@ -7,6 +7,8 @@ import {
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_ENTITY_CHANGED,
+  PROCESS_ENTITY_CHANGED_NOTE,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
@@ -1656,6 +1658,12 @@ export async function runJobPass(options: {
         } catch (err) {
           if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
             throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
+          }
+          // Process v1 (rule 10): the scope found the entity changed under the hold inside this
+          // invoke's transaction, so nothing ran. The process takes its failure path.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_ENTITY_CHANGED) {
+            const said = message(err);
+            throw stop(new ProcessStepRefused(said.startsWith(PROCESS_ENTITY_CHANGED_NOTE) ? said : PROCESS_ENTITY_CHANGED_NOTE));
           }
           throw err;
         }

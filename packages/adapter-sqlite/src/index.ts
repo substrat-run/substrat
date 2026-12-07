@@ -1018,6 +1018,7 @@ import {
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   assertProcessApproval,
+  assertProcessUnchanged,
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
@@ -8209,6 +8210,9 @@ export class SqliteScopeHost implements ScopeHost {
                 ctx.check,
               );
             }
+            // Process v1 (rule 10): a forward step's invoke re-reads the change mark in its own
+            // transaction, so an admitted write that committed after the step's re-check stops it here.
+            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8786,6 +8790,7 @@ export class SqliteScopeHost implements ScopeHost {
         return this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false, undefined, {
           runId: run.id,
           owner: run.lease_owner,
+          compensation: true,
         });
       },
     };

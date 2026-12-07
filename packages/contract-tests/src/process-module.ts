@@ -17,6 +17,8 @@
  *   what the document's lifecycle admits while it waits (`admits`).
  * - `proc-admits` — `proc-signed` that admits what the document's lifecycle admits while it waits, so
  *   a test can change the document under it before the approved step (process v1's resume check).
+ * - `proc-raced` — admits what the document's lifecycle admits while it waits; the suite's step lets
+ *   an admitted write commit between its re-check and its own invoke.
  * - `proc-unheld` and `proc-unheld-brief` — `proc-signed` and `proc-rename` for a process started
  *   holding nothing (`proc/start` with `holdless`), with a minute's and a millisecond's deadline.
  *
@@ -226,6 +228,12 @@ export const processMod: ModuleRegistration = {
       payload,
       process: { ...process, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } }, admits: admittedIn(pdocLifecycle, 'waiting') },
       permissions: [P(PROCESS_WRITE_KEY)],
+    },
+    'proc-raced': {
+      version: 1,
+      start: { permission: P(PROCESS_START_KEY) },
+      payload,
+      process: { ...process, admits: admittedIn(pdocLifecycle, 'waiting') },
     },
     'proc-unheld': {
       version: 1,

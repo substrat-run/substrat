@@ -501,6 +501,7 @@ import {
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   assertProcessApproval,
+  assertProcessUnchanged,
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
@@ -4377,6 +4378,8 @@ function scopeClass(
                 ctx.check,
               );
             }
+            // Process v1 (rule 10): the pure adapter's in-transaction re-read of the change mark.
+            if (processPass && this.processResume()) assertProcessUnchanged(doSpineSql(this.sql), processPass);
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the
             // permission check lives inside the handler and must answer first — a
