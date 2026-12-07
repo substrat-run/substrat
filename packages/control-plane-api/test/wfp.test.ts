@@ -32,6 +32,7 @@ async function metadataOf(
     brokerDeliveryLakeApps?: ReadonlySet<string>;
     issuerMailBroker?: { app: string; service: string };
     purgeDue?: 'event';
+    passRecords?: 'on';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -54,6 +55,7 @@ async function metadataOf(
     ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
     ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
+    ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -214,6 +216,11 @@ describe('createWfpUploader — version identity (#1242)', () => {
         (b) => b.type === 'plain_text',
       );
     expect(await plain('event')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_PURGE_DUE', text: 'event' }]);
+  });
+
+  it('binds the pass-record switch only when the platform turns it on (D-85)', async () => {
+    const plain = (await metadataOf({}, { passRecords: 'on' }))['bindings'] as { type: string; name: string }[];
+    expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_PASS_RECORDS', text: 'on' }]);
   });
 
   it('a bundle that names no version declares no plain_text binding at all', async () => {

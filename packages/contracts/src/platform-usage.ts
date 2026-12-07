@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { costAttribution, costQuantity, utcDay, type CostDimension } from './control-plane.js';
 import { instant, tenantId } from './ids.js';
 import { billedDimension, usageKind, type BilledDimension } from './markup.js';
+import { CONTAINER_INSTANCES } from './job-run.js';
 import { mulDivDecimal } from './money.js';
 
 /** The billed dimensions platform usage reports: Cloudflare's, in the order a reader scans them. */
@@ -129,6 +130,41 @@ export function listCostOf(dimension: PlatformUsageDimension, quantity: string, 
   if (!rate) return null;
   const per = dimension === 'storage' ? BigInt(rate.per) * BigInt(daysInMonth(day)) : rate.per;
   return mulDivDecimal(quantity, rate.usd, per);
+}
+
+/**
+ * D-85: the price of a container pass, USD per second it ran, by the instance type it ran on, dated
+ * like the list rates: a change is a new entry with the UTC day it takes effect, so a past pass keeps
+ * the price it was charged at. A pass is priced from its record (`JobPass` in the kernel: its
+ * instance type and its duration), on the day it started.
+ *
+ * **Every figure is a placeholder of 0.** What a pass costs a tenant, and whether it is charged on top
+ * of the container usage the #3316 rollup already prices or instead of it, is the owner's decision,
+ * not yet taken. Until then a pass record is counted and priced at nothing.
+ */
+export const CONTAINER_PASS_RATES: readonly {
+  effectiveFrom: string;
+  usdPerSecond: Readonly<Record<(typeof CONTAINER_INSTANCES)[number], string>>;
+}[] = [
+  {
+    effectiveFrom: '2000-01-01',
+    usdPerSecond: { lite: '0', 'standard-1': '0', 'standard-2': '0', 'standard-3': '0', 'standard-4': '0' },
+  },
+];
+
+/**
+ * D-85: what a container pass of `durationMs` on `instanceType`, started on `day`, is charged, USD;
+ * null for an instance type no rate in force names, or before the first entry.
+ */
+export function containerPassPriceOf(instanceType: string, durationMs: number, day: string): string | null {
+  let found: (typeof CONTAINER_PASS_RATES)[number] | undefined;
+  for (const entry of CONTAINER_PASS_RATES) {
+    if (entry.effectiveFrom <= day && (!found || entry.effectiveFrom >= found.effectiveFrom)) found = entry;
+  }
+  if (!found || !(CONTAINER_INSTANCES as readonly string[]).includes(instanceType)) return null;
+  if (!Number.isSafeInteger(durationMs) || durationMs < 0) throw new RangeError(`a pass's duration is whole milliseconds, got ${durationMs}`);
+  const rate = found.usdPerSecond[instanceType as (typeof CONTAINER_INSTANCES)[number]];
+  return mulDivDecimal(String(durationMs), rate, 1000);
 }
 
 const usd = costQuantity;

@@ -279,6 +279,8 @@ import type {
 import type {
   JobDriveReport,
   JobHandler,
+  JobPass,
+  JobPassPage,
   JobRun,
   JobRunFilter,
   StartJobRunInput,
@@ -3459,6 +3461,19 @@ export interface HostAdmin {
     target: string,
     recording: PeerRecording | null,
   ): Promise<{ changed: boolean; had: boolean }>;
+  /**
+   * Pair a named environment's peer calls to `target` with `target`'s environment `pair`, whatever its
+   * name, or pair them by name again with `null` (D-83, #3530, kernel `setEnvironmentPeerPairIn`): a
+   * choice a person makes per environment. `prod` and a name that is no environment are `not_found`;
+   * `prod` as the pair is `validation_failed`, since nothing but production calls production. Audited when
+   * it changed; `changed: false` writes nothing. Every peer resolution applies it at once.
+   */
+  setEnvironmentPeerPair(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    pair: string | null,
+  ): Promise<{ changed: boolean; before: string | null }>;
   /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given
@@ -7024,6 +7039,13 @@ export interface ScopeHost {
    * after for the same reason: a record nobody can read is not evidence.
    */
   jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]>;
+
+  /**
+   * D-85: the scope's container pass records, in the order they opened, a page at a time — what each
+   * pass ran on and for how long, and how it ended (`JOB_PASS_LIST_SQL`). Empty while the scope's
+   * pass-record switch is off. Fleet maintenance, no actor, as `jobRuns`.
+   */
+  jobPasses(tenantId: TenantId, scopeId: ScopeId, page?: JobPassPage): Promise<JobPass[]>;
 
   /**
    * Execute ONE connector delivery with this host's directory, credentials and egress —

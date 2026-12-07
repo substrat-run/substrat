@@ -63,8 +63,14 @@ class CounterStore(DurableObject):
             self.sql.exec("UPDATE counter SET n = n + 1 WHERE id = 1")
             return _json(self._row().n)
         if operation == "substrat.erase":
-            # For a test: what the driver's alarm has done, which a caller cannot ask of a fenced object.
-            return _json({"erased": 0, "alarms": self._row().alarms, "n": self._row().n})
+            # K-67: a session bound to one of the erased person's actors goes, and is counted. Beside it, for
+            # a test, what the driver's alarm has done, which a caller cannot ask of a fenced object.
+            actors = [str(actor) for actor in ((payload.get("input") or {}).get("actors") or [])]
+            erased = 0
+            for actor in actors:
+                erased += len(list(self.sql.exec("SELECT id FROM sessions WHERE actor = ?", actor).toArray()))
+                self.sql.exec("DELETE FROM sessions WHERE actor = ?", actor)
+            return _json({"erased": erased, "alarms": self._row().alarms, "n": self._row().n})
         if operation == "substrat.wipe":
             # As the graph driver does: everything goes, the entry's tombstone with it. Then its table again.
             await self.ctx.storage.deleteAll()
