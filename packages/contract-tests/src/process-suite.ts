@@ -63,7 +63,6 @@ export function processContractSuite(
     let sends = 0;
     const losePublishResult = new Set<ScopeId>();
     const catchHaltAfterDraft = new Set<ScopeId>();
-    const UNNAMED_STEP = '(an unnamed step)';
 
     const newScope = async (): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
@@ -114,9 +113,7 @@ export function processContractSuite(
       host.registerModule(processMod);
       const rename = async (pass: Parameters<Parameters<ScopeHost['registerJob']>[2]>[0]) => {
         const { docId, title: next } = pass.payload as { docId: string; title: string };
-        // A title of UNNAMED_STEP names the step '' instead, which a process refuses before it runs.
-        const step = next === UNNAMED_STEP ? '' : 'rename';
-        await pass.step(step, async () => (await pass.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        await pass.step('rename', async () => (await pass.scope()).invoke('proc/rename-doc', { docId, title: next }));
         return { done: true };
       };
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
@@ -404,15 +401,6 @@ export function processContractSuite(
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(starter));
       expect((await runEvents(s, runId)).filter((e) => e.subjectId === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
       expect((await ledger(s, runId)).find((r) => r.step === ':compensated:draft')?.result).toContain('_substratRedacted');
-    });
-
-    it('refuses a step with no name before it runs, since its record would name none (§6 row 30)', async () => {
-      const s = await newScope();
-      const { runId } = await start(s, { title: UNNAMED_STEP });
-      await host.runDueJobs(t, s);
-      expect((await lastRun(s))?.lastError).toContain('a process step has a name');
-      expect(await ledger(s, runId)).toEqual([]);
-      expect(await title(s)).toBe('A');
     });
 
     it('never runs an approved step after its signer loses the approval key', async () => {

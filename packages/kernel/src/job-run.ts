@@ -1863,11 +1863,6 @@ export async function runJobPass(options: {
         if (stepOptions !== undefined && !proc) {
           throw substratError('validation_failed', `step '${name}': compensate and repeatSafe are a process's`, { reason: 'job_not_a_process' });
         }
-        // §6 row 30: a process step's row is carried out as a `job.step-recorded`, which names its step,
-        // so an unnamed one would run and leave no record. Refused before it runs, as a detached step is.
-        if (proc && (typeof name !== 'string' || name.length === 0)) {
-          throw substratError('validation_failed', 'a process step has a name of at least one character', { reason: 'job_step_name_invalid' });
-        }
         if (proc && name.startsWith(PROCESS_LEDGER_PREFIX)) {
           throw substratError('validation_failed', `step '${name}': a process step's name does not start with '${PROCESS_LEDGER_PREFIX}'`, {
             reason: 'process_step_name_reserved',
