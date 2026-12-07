@@ -800,7 +800,17 @@ export interface ObservabilityReader {
    * Optional for `connectorCallsSeries`'s reason: the backend must be told which dataset the egress
    * worker writes, and absent must 501, never answer "no reads".
    */
-  publicReads?(input: { tenantId: string; hours: number; since?: string; until?: string }): Promise<PublicReadRow[]>;
+  publicReads?(input: {
+    tenantId: string;
+    hours: number;
+    since?: string;
+    until?: string;
+    /**
+     * The tenant's apps and their script families. Named, a container's reads (its pass box's
+     * `egress` lines) are added to the worker's, summed per (app, host); absent, the worker's alone.
+     */
+    apps?: ReadonlyArray<{ app: string; service: string }>;
+  }): Promise<PublicReadRow[]>;
 
   /**
    * K-69 (#3540): the rows scope objects executed per UTC day in `[since, until]` (inclusive days),

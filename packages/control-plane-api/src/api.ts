@@ -4606,7 +4606,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (input.since !== undefined && !options.observability.absoluteTenantWindows) {
       throw new ControlPlaneError(501, 'absolute tenant telemetry windows are not supported by this backend');
     }
-    return c.json({ hours: input.hours, rows: await options.observability.publicReads(input) });
+    // A container's reads are in its app's own script (the pass box), so the tenant's apps and
+    // their script families are named; each family is one cached egress cube.
+    const apps = new Map<string, string>();
+    for (const s of await c.var.admin.listScopes(c.get('actor'), { tenantId: input.tenantId })) {
+      if (s.vertical) apps.set(stableDeploymentRefFor(s.vertical), s.vertical);
+    }
+    const rows = await options.observability.publicReads({ ...input, apps: [...apps].map(([service, app]) => ({ app, service })) });
+    return c.json({ hours: input.hours, rows });
   });
 
   // -- platform-request backlog, fleet-wide (#1690 §2) -----------------------

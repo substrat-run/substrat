@@ -553,8 +553,8 @@ export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-cover
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';
 // #1877: the aggregate seam under ObservabilityReader, and the store its cache keeps
 // closed blocks in (a Durable Object's SQL in production).
-export { cachedSource, memoryCubeStore, grainFor, blockMsFor, CLOSE_LAG_MS } from './aggregate-source.js';
-export type { AggregateSource, Cube, CubeQuery, CubeStore, StoredBlock, RequestCubeRow, PatternCubeRow } from './aggregate-source.js';
+export { cachedSource, memoryCubeStore, grainFor, blockMsFor, CLOSE_LAG_MS, EGRESS_CUBE_SHAPE } from './aggregate-source.js';
+export type { AggregateSource, Cube, CubeQuery, CubeStore, StoredBlock, RequestCubeRow, PatternCubeRow, EgressCubeRow } from './aggregate-source.js';
 export { aggregateReads } from './aggregate-reads.js';
 export { sqlCubeStore, CUBE_RETENTION_MS } from './cube-store-sql.js';
 export type { SqlExecLike } from './cube-store-sql.js';
