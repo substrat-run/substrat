@@ -16,7 +16,8 @@
  * - `proc-pair` — holds the document and also the note its payload names (`holds`), and lets through
  *   what the document's lifecycle admits while it waits (`admits`).
  * - `proc-admits` — `proc-signed` that admits what the document's lifecycle admits while it waits, so
- *   a test can change the document under it before the approved step (process v1's resume check).
+ *   a test can change the document under it before the approved step (process v1's resume check); the
+ *   suite's handler also edits the note `n1` in an undoable step, an undo addressing another entity.
  * - `proc-raced` — admits what the document's lifecycle admits while it waits; the suite's step lets
  *   an admitted write commit between its re-check and its own invoke.
  * - `proc-unheld` and `proc-unheld-brief` — `proc-signed` and `proc-rename` for a process started

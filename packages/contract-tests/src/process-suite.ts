@@ -15,7 +15,6 @@ import {
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
   PROCESS_APPROVER_REFUSED_NOTE,
-  PROCESS_CHANGED_NOT_COMPENSATED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_DEADLINE_NOTE,
   PROCESS_ENTITY_CHANGED_NOTE,
@@ -24,6 +23,7 @@ import {
   PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
+  PROCESS_UNDO_NOT_APPLIED_NOTE,
   ulid,
   type JobPassContext,
   type JobStarted,
@@ -169,7 +169,6 @@ export function processContractSuite(
         });
       });
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
-      host.registerJob(PROCESS_MODULE_ID as never, 'proc-admits', signedOff);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-unheld', signedOff);
       host.registerJob(
         PROCESS_MODULE_ID as never,
@@ -185,6 +184,22 @@ export function processContractSuite(
           await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
         }),
         { baseDelayMs: 0 },
+      );
+      // `proc-signed` with a second undoable step, on the note: its undo addresses another entity than
+      // the document, so a change the hold admitted on the document does not hold it back.
+      host.registerJob(
+        PROCESS_MODULE_ID as never,
+        'proc-admits',
+        drafted(async (pass, docId, next) => {
+          await pass.step(
+            'note',
+            async () => (await pass.scope()).invoke('proc/edit-note', { noteId: 'n1' }),
+            undefined,
+            { compensate: () => ({ operation: 'proc/edit-note', input: { noteId: 'n1' } }) },
+          );
+          const signed = await pass.approval('sign');
+          await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        }),
       );
       host.registerJob(
         PROCESS_MODULE_ID as never,
@@ -272,10 +287,13 @@ export function processContractSuite(
       await call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'C' });
       await answer(s, signer, true, 'proc-admits');
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
-      // The approved step never ran, and restoring the draft's 'A' would replace 'C': it is left for a person.
+      // The approved step never ran. Restoring the draft's 'A' would replace 'C', so that undo is left
+      // for a person; the note's undo addresses another entity, and ran (it is not named).
       expect(await lastRun(s)).toMatchObject({
         status: 'failed',
-        lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'; ${PROCESS_CHANGED_NOT_COMPENSATED_NOTE} (not undone: 'draft')`,
+        lastError:
+          `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'; ${PROCESS_NEEDS_ACTION_NOTE}: ${PROCESS_UNDO_NOT_APPLIED_NOTE} ` +
+          `(step 'draft': proc/restore-doc on pdoc:d1, changed by 'proc/touch-doc')`,
       });
       expect(await title(s)).toBe('C');
     });

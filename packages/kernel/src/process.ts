@@ -105,10 +105,11 @@
  *     takes its failure path (`PROCESS_ENTITY_CHANGED_NOTE`): it fails without a retry, rather than
  *     write over a change it never saw. A change that commits between that re-check and the step's
  *     invoke is caught in the invoke's own transaction before the operation runs
- *     (`assertProcessUnchanged`). Like a lapsed hold, a changed entity also stops the undoing: a
- *     compensation writes from what the process last saw and could replace the admitted write, so each
- *     compensation's invoke reads the mark in its own transaction too, and once it is set the run fails
- *     naming the steps left for a person (`PROCESS_CHANGED_NOT_COMPENSATED_NOTE`). The kernel cannot tell a write
+ *     (`assertProcessUnchanged`). Its compensations still run, each read against the mark in its own
+ *     transaction: one that addresses the changed entity (or declares no target) writes from what the
+ *     process last saw and could replace the admitted write, so it is not applied. It is recorded on
+ *     the step ledger as needing action, with the entity and the write that changed it, and the run's
+ *     outcome says so (`PROCESS_UNDO_NOT_APPLIED_NOTE`); one that addresses another entity runs. The kernel cannot tell a write
  *     that moved the entity from one that only added to it (a comment), so every admitted write
  *     counts, as every event moves the If-Match version (`entity-version.ts`): conservative, never
  *     the other way.
@@ -314,11 +315,15 @@ export const PROCESS_DEADLINE_NOTE = 'this process holds nothing, and its deadli
 export const PROCESS_ENTITY_CHANGED = 'process_entity_changed';
 
 /**
- * Added to the run's `last_error` when undoing stopped because a write the hold admitted changed the
- * entity (rule 10), followed by the steps left as they are, as `PROCESS_NOT_COMPENSATED_NOTE` is.
+ * Rule 10: an undo that was not applied, because a write the hold admitted changed the entity it
+ * writes, and applying it could replace that write. In the run's `last_error` after
+ * `PROCESS_NEEDS_ACTION_NOTE`, followed by each such step, its operation, the entity and the write
+ * that changed it; and on the step ledger as `processCompensationSkippedStep(step)`. A person judges.
  */
-export const PROCESS_CHANGED_NOT_COMPENSATED_NOTE =
-  'undoing stopped, because a write the hold admitted changed the entity and undoing could replace it';
+export const PROCESS_UNDO_NOT_APPLIED_NOTE = 'an undo was not applied, because a write the hold admitted changed the entity it writes';
+
+/** The step ledger row an undo not applied under rule 10 is recorded in, for a person to act on. */
+export const processCompensationSkippedStep = (step: string): string => `:undo-not-applied:${step}`;
 
 /** The longest a parked process waits before its next re-check (start key, hold), when nothing wakes it. */
 export const PROCESS_WAIT_RECHECK_MS = 60 * 60_000;
@@ -383,6 +388,11 @@ export interface ProcessPass {
   readonly owner: string;
   /** Present only on the door opened by a named approval. */
   readonly approval?: string;
+  /**
+   * Present only on the door compensations run through. Once a write the hold admitted changed the
+   * entity, a compensation addressing that entity is refused (rule 10); one addressing another runs.
+   */
+  readonly compensation?: true;
 }
 
 /** Throws unless `declaration` is a process declaration a host may register. */
@@ -617,19 +627,26 @@ export function watchHeldTarget(
  * Rule 10, inside the scope's transaction: refuse a process's invoke once a write its hold admitted
  * has changed the entity. The re-check before each step reads the mark ahead of the step's invoke, and
  * an admitted write queued between the two would commit unseen; read here, in the invoke's own
- * transaction, it cannot. A forward step's refusal is the process's failure path; a compensation's
- * stops the undoing, since it writes from what the process last saw and could replace the newer
- * write (`PROCESS_CHANGED_NOT_COMPENSATED_NOTE`). Called under the resume switch.
+ * transaction, it cannot. A forward step is refused whatever it addresses: the process takes its
+ * failure path. A compensation is refused only when it addresses the changed entity, or declares no
+ * target by which the kernel could tell (`operation`'s `target`, read off its parsed `input`): it
+ * writes from what the process last saw and could replace the newer write, so the driver records it
+ * as an undo not applied (`PROCESS_UNDO_NOT_APPLIED_NOTE`). One addressing another entity runs.
+ * Called under the resume switch.
  */
-export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass): void {
-  const [run] = sql.query<{ hold_terms: string | null }>(
-    `SELECT hold_terms FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`,
+export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass, target?: OperationTarget, input?: unknown): void {
+  const [run] = sql.query<{ hold_terms: string | null; hold_entity_type: string | null; hold_entity_id: string | null }>(
+    `SELECT hold_terms, hold_entity_type, hold_entity_id FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`,
     [pass.runId, pass.owner],
   );
   const changed = holdTermsOf(run?.hold_terms).changed;
-  if (changed) {
-    throw substratError('conflict', `${PROCESS_ENTITY_CHANGED_NOTE}: '${changed.operation}'`, { reason: PROCESS_ENTITY_CHANGED });
+  if (!changed) return;
+  if (pass.compensation && target) {
+    const id = (input as Record<string, unknown> | null | undefined)?.[target.idFrom];
+    const addressesChanged = target.entity === run?.hold_entity_type && id === run?.hold_entity_id;
+    if (typeof id === 'string' && !addressesChanged) return;
   }
+  throw substratError('conflict', `${PROCESS_ENTITY_CHANGED_NOTE}: '${changed.operation}'`, { reason: PROCESS_ENTITY_CHANGED });
 }
 
 /**

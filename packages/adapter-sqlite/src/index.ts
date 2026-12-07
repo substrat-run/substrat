@@ -8212,8 +8212,8 @@ export class SqliteScopeHost implements ScopeHost {
             }
             // Process v1 (rule 10): a process's invoke — a step's, or a compensation's — re-reads the
             // change mark in its own transaction, so an admitted write that committed after the step's
-            // re-check stops it here, and is never undone over.
-            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass);
+            // re-check stops it here, and a compensation addressing that entity never undoes over it.
+            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, target, parsed);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8791,6 +8791,7 @@ export class SqliteScopeHost implements ScopeHost {
         return this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false, undefined, {
           runId: run.id,
           owner: run.lease_owner,
+          compensation: true,
         });
       },
     };
