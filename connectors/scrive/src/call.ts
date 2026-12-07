@@ -99,18 +99,22 @@ export interface ScriveCallDelivery {
 
 /**
  * What the platform opened for a dispatch carried in the call (contracts' `connectorCallOpened`, #3377),
- * read by this package's own schema: a connector compiles against the oldest contracts its peer range
- * admits (`lint:peer-floor`), and that one has no such field.
+ * read by this package's own schema and taken off the call before the contracts' parser reads the rest:
+ * a connector runs against the oldest contracts its peer range admits (`lint:peer-floor`), whose strict
+ * dispatch has no such field and would refuse the whole call.
  */
-const openedCall = z.object({
-  opened: z
-    .object({
-      cells: z.array(z.object({ keyId: z.string(), ciphertext: z.string(), value: z.string() })),
-      attachments: z.array(z.object({ id: z.string(), filename: z.string(), length: z.number().int().nonnegative() })),
-    })
-    .optional(),
+const openedSchema = z.object({
+  cells: z.array(z.object({ keyId: z.string(), ciphertext: z.string(), value: z.string() })),
+  attachments: z.array(z.object({ id: z.string(), filename: z.string(), length: z.number().int().nonnegative() })),
 });
-type ScriveCallOpened = NonNullable<z.infer<typeof openedCall>['opened']>;
+type ScriveCallOpened = z.infer<typeof openedSchema>;
+
+/** A call with its `opened` taken off: the rest, for the contracts' parser, and `opened` read here. */
+function splitOpened(body: unknown): { rest: unknown; opened?: unknown } {
+  if (body === null || typeof body !== 'object' || Array.isArray(body) || !('opened' in body)) return { rest: body };
+  const { opened, ...rest } = body as Record<string, unknown>;
+  return { rest, opened };
+}
 
 /** One attachment's bytes, as they travel beside a call that declares them opened. */
 export type ScriveCallAttachmentBytes = ScriveBoundDocument['body']['stream'];
@@ -164,19 +168,21 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * with `rethrow`, its error thrown).
  */
 export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promise<ScriveCallAnswer> {
-  const parsed = connectorScriptCallRequest.safeParse(body);
+  const split = splitOpened(body);
+  const parsed = connectorScriptCallRequest.safeParse(split.rest);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return { status: 400, body: { error: `not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim() } };
   }
   const req = parsed.data;
   if (req.provider !== 'scrive') return { status: 400, body: { error: `this connector serves scrive, not ${req.provider}` } };
-  const opened = req.role === 'dispatch' ? openedCall.safeParse(body) : undefined;
+  if (split.opened !== undefined && req.role !== 'dispatch') return { status: 400, body: { error: `not a connector call: a ${req.role} carries nothing opened` } };
+  const opened = split.opened === undefined ? undefined : openedSchema.safeParse(split.opened);
   if (opened && !opened.success) return { status: 400, body: { error: `not a connector call: opened ${opened.error.issues[0]?.message ?? ''}`.trim() } };
-  if (opened?.data.opened && deps.delivery) {
+  if (opened && deps.delivery) {
     return { status: 400, body: { error: 'a scrive dispatch is handed its delivery’s doors or carries what was opened for it, never both' } };
   }
-  const delivery = deps.delivery ?? (opened?.data.opened ? openedDelivery(opened.data.opened, deps.attachments ?? []) : undefined);
+  const delivery = deps.delivery ?? (opened ? openedDelivery(opened.data, deps.attachments ?? []) : undefined);
   const served = ['probe', 'probe-candidate', 'activity', ...(delivery ? ['dispatch'] : []), ...(deps.landing ? ['reconcile'] : [])];
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by the scrive connector here; it serves ${served.join(', ')}` } };
