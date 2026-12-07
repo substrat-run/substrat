@@ -1407,6 +1407,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_ANALYTICS_DATASET?: string;
   /**
+   * D-86: the dataset the egress worker meters into (`substrat_egress`), for a team's read of its
+   * public reads (`GET /tenants/:id/public-reads`). Per environment and never defaulted, for
+   * ROUTER_ANALYTICS_DATASET's reason. Unset or empty ⇒ the route 501s and the dashboard shows no
+   * public reads: the switch for that view, empty in production.
+   */
+  EGRESS_ANALYTICS_DATASET?: string;
+  /**
    * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474). One name
    * for both halves: the uploader binds it on every pushed script as `SUBSTRAT_BROKER_TELEMETRY`,
    * and a trace read takes each delivery from it. Per environment and never defaulted, for
@@ -2081,6 +2088,8 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
     ...(env.REQUESTS_FROM_ROUTER_SINCE ? { requestsFromRouterSince: env.REQUESTS_FROM_ROUTER_SINCE } : {}),
     // #1691: the same never-defaulted rule for the connector-call dataset.
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
+    // D-86: the egress worker's dataset, for a team's public reads. Same never-defaulted rule.
+    ...(env.EGRESS_ANALYTICS_DATASET?.trim() ? { egressDataset: env.EGRESS_ANALYTICS_DATASET.trim() } : {}),
     // K-69 (#3540): the scope-work dataset the uploader binds on each app's script, read for what a
     // fixed cadence costs each tenant (`GET /meters/scope-work`). Same never-defaulted rule.
     ...(env.SCOPE_WORK_DATASET?.trim() ? { scopeWorkDataset: env.SCOPE_WORK_DATASET.trim() } : {}),

@@ -127,6 +127,13 @@ describe('TenantNarrowedControlPlane — the tenant-narrowed authority seam', ()
     expect(rows[0]).toMatchObject({ provider: 'mail', calls: 2, errors: 1, durationP95: 80 });
   });
 
+  it('reads public reads (D-86) only through the pinned tenant path, a missing count as 0', async () => {
+    const { cp, calls } = harness(200, { rows: [{ app: 'shop', host: 'example.org', reads: 3, bytes: 900 }] });
+    const rows = await cp.publicReads({ hours: 24 });
+    expect(calls[0]!.url).toBe(`https://cp/api/tenants/${T}/public-reads?hours=24`);
+    expect(rows).toEqual([{ app: 'shop', host: 'example.org', reads: 3, bytes: 900, capped: 0, overBudget: 0 }]);
+  });
+
   it('the inspection reads (#605) are tenant-pinned, and only ask for live state when told to', async () => {
     const { cp, calls } = harness(200, []);
     const CN = '01JZ00000000000000000000CN';
