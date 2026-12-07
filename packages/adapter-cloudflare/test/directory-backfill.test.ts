@@ -77,7 +77,7 @@ describe('directory backfill (K-68 step 3c)', () => {
     const { t, keys } = await runInDurableObject(directory, (_i, state) => {
       const sql = state.storage.sql;
       const world = seed(sql);
-      insertOf(sql, GRANTS, { connection_id: world.connection, permission: 'tickets:read', scope_id: null });
+      insertOf(sql, GRANTS, { connection_id: world.connection, tenant_id: world.t, permission: 'tickets:read', scope_id: null });
       // The fill stopped inside the table on the previous build, its cursor the row's rowid.
       const page = readOwnerRows(sql, (table) => mirrorKeyColumns(sql, table), [GRANTS], `tenant:${world.t}`, { ord: 0, after: '[1]' }, {
         rows: 10, bytes: Number.MAX_SAFE_INTEGER, spanTables: false,
