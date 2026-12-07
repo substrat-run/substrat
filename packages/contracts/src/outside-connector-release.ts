@@ -1,7 +1,14 @@
 import { z } from 'zod';
-import { connectionProvider } from './connections.js';
+import { connectionProbe, connectionProvider } from './connections.js';
 import { permissionKey } from './ids.js';
 import { outboundHost } from './outbound-host.js';
+import {
+  CONNECTOR_CALL_PATH,
+  CONNECTOR_PROBE_PATH,
+  connectorBindResult,
+  connectorScriptCallRequest,
+  connectorSweepResult,
+} from './vertical-connector.js';
 
 /**
  * A connector that lives outside this repository, uploaded as a release and run only after a staff
@@ -10,8 +17,9 @@ import { outboundHost } from './outbound-host.js';
  * A release is a set of modules, one of which is {@link OUTSIDE_CONNECTOR_MANIFEST_MODULE}: the
  * manifest below, as JSON. The control plane names the release by the digest it takes of the bytes
  * it received (the same digest a vertical's version is admitted on, #3612), so the manifest is
- * covered by the digest and its facts cannot change under an approval. Nothing here runs a release:
- * which worker serves it, and how a connection selects it, are not built.
+ * covered by the digest and its facts cannot change under an approval. A release's worker speaks the
+ * connector worker protocol below; where that worker runs (RFC Q1) and how a connection selects a
+ * release (Q2) are not built.
  */
 
 /** The module that carries a release's manifest. */
@@ -35,7 +43,7 @@ export type OutsideConnectorRole = z.infer<typeof outsideConnectorRole>;
  * vertical-defined connector's (vertical-connectors.md §4), which a release can never claim.
  */
 export const outsideConnectorProvider = connectionProvider.refine((p) => !p.includes('.'), {
-  message: 'an outside connector provider is a plain slug; a dotted name is a vertical-defined connector',
+  message: 'an outside connector provider is a plain slug; a dotted name is a namespaced connector',
 });
 
 /** A module's name in a release: relative, printable ASCII without spaces, never climbing out. */
@@ -151,3 +159,59 @@ export const OUTSIDE_CONNECTOR_RELEASE_ACTIONS = {
   approve: 'approveOutsideConnectorRelease',
   revoke: 'revokeOutsideConnectorRelease',
 } as const satisfies { readonly [K in OutsideConnectorReleaseAudit['action']]: string };
+
+/**
+ * The connector worker protocol, major 1 (RFC §1, D-73): the one call contract every connector speaks,
+ * `connectorScriptCallRequest` → `connectorCallResponse`, as a first-party connector script is called,
+ * narrowed to what a release may be handed.
+ *
+ * - **The roles a manifest may declare**, each its own wire role: `probe` (a stored connection's), `bind`,
+ *   `sweep`, `dispatch`. A call for a role the release's manifest does not declare is refused before it
+ *   is sent. `probe-candidate` is not offered: it exists to carry a credential not stored yet.
+ * - **Never a credential value** (target §8): the connection's `secret` is empty on every call. A
+ *   credential is used by reference, through the platform's relay or the fence's injection, never read
+ *   by the release's code.
+ * - **No deployment configuration and nothing opened**: `config` and `opened` are first-party facts.
+ *
+ * The call is a `POST` of the request as JSON to the release's entry, at {@link outsideConnectorCallPath}
+ * of its role, with {@link OUTSIDE_CONNECTOR_PROTOCOL_HEADER} naming the major, and the answer is a 200
+ * carrying `connectorCallResponse` as JSON, whose `result` on success is the role's
+ * ({@link outsideConnectorResultOf}). It is a fetch handler's contract, so it holds however the entry
+ * is reached: a worker of its own per digest, a loaded isolate, or the control plane's own (RFC Q1).
+ */
+export const OUTSIDE_CONNECTOR_PROTOCOL_HEADER = 'x-substrat-connector-protocol';
+/** The most bytes a release's answer may carry, read no further: state writes and a result, bounded. */
+export const OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
+
+/** One call into a release's worker: the connector script's call, narrowed by the protocol. */
+export const outsideConnectorCallRequest = connectorScriptCallRequest.superRefine((parsed, ctx) => {
+  const req = parsed as { role: string; connection?: { secret: Record<string, string> }; config?: unknown; opened?: unknown };
+  if (!outsideConnectorRole.safeParse(req.role).success) {
+    ctx.addIssue({ code: 'custom', path: ['role'], message: `an outside connector serves ${outsideConnectorRole.options.join(', ')}, not '${req.role}'` });
+  }
+  if (req.connection && Object.keys(req.connection.secret).length > 0) {
+    ctx.addIssue({ code: 'custom', path: ['connection', 'secret'], message: 'an outside connector is never handed a credential value' });
+  }
+  if (req.config !== undefined) ctx.addIssue({ code: 'custom', path: ['config'], message: 'an outside connector is handed no deployment configuration' });
+  if (req.opened !== undefined) ctx.addIssue({ code: 'custom', path: ['opened'], message: 'an outside connector is handed nothing opened' });
+});
+export type OutsideConnectorCallRequest = z.infer<typeof outsideConnectorCallRequest>;
+
+/** The path a role's call takes on the release's entry: a probe's is the connection-level path. */
+export function outsideConnectorCallPath(role: OutsideConnectorRole): string {
+  return role === 'probe' ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
+}
+
+/** What a successful answer's `result` is, per role. A dispatch's is the connector's own. */
+export function outsideConnectorResultOf(role: OutsideConnectorRole): z.ZodType {
+  switch (role) {
+    case 'probe':
+      return connectionProbe;
+    case 'bind':
+      return connectorBindResult;
+    case 'sweep':
+      return connectorSweepResult;
+    case 'dispatch':
+      return z.unknown();
+  }
+}

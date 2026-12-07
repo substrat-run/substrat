@@ -1,5 +1,33 @@
 # @substrat-run/vertical-host
 
+## 0.248.0
+
+### Minor Changes
+
+- ae00aed: A relay between two environments' brokers (D-83, #3530; K-74). Behind a router switch that is off by default (`ENVIRONMENT_BROKER_RELAY=on`), a named environment's broker relays to the broker of its pair, the environment the same rule as its peer call resolves, dispatched as no install, and the relay envelope names the pair's environment (`relayEnvelope.target.environment`, new and optional), which vertical-host's relay door hands to that environment's broker (`deliveryBroker(env, tenant, environment)`). Production's relays are unchanged and name no environment. A scope supervisor refuses a relay naming an environment. The router's dispatch decision gains `targetEnvironment`. Off, an environment's relay is refused as before.
+- fa4b20b: A scope type may name the role its owner is seated in (`ownerRole` on a scope type declaration, one of the type's own roles). Provisioning and the owner hand-over seat that role on a scope of the type, and `ownerRoleKey` stays the role for a type that names none. The registry carries it only when declared, so no permission digest moves; the permission diff, `PERMISSIONS.md` and the bump classifier show a change to it.
+- bdb5e58: `door.storeCall` takes `onBehalf: 'session'` (K-67): the door obtains the signed-in person's own live token itself, with the session's kept refresh token (`refreshTokens: true`), through vertical-auth's new `sessionToken`, before anything is minted.
+
+### Patch Changes
+
+- ee5c6c5: A mailed connect link is asked for by writing (K-58 step 6, #3374 decision (b)). An operation calls `requestConnectLink(ctx, { provider, to, subject, message })` from `@substrat-run/kernel` after its own check, and the platform mints the link and mails it through its own sender, so the link's URL never reaches the app; it answers with `connect-link.sent` (the link's id and expiry) or `connect-link.send-refused`. The control plane runs it behind a switch that is off by default (`CONNECT_LINK_SEND=on`); off, each request is refused with its event. `mintConnectLinkUrl` and `connectLinkUrlOf` are the mint core the relay and the new handler (`connectLinkSendHandler`) share. vertical-host's `mintConnectLink` and `listConnectLinks` deprecation notes name the replacement.
+- 031cf44: Refusals and log lines from the app host, the router and the egress hop say app instead of vertical, and a namespaced connector instead of a vertical-defined one (D-75).
+- Updated dependencies [ee5c6c5]
+- Updated dependencies [56ec35d]
+- Updated dependencies [9a7a916]
+- Updated dependencies [14c8946]
+- Updated dependencies [ae00aed]
+- Updated dependencies [eaebbfa]
+- Updated dependencies [647fe27]
+- Updated dependencies [e26800e]
+- Updated dependencies [fa4b20b]
+- Updated dependencies [bdb5e58]
+- Updated dependencies [a960fd0]
+- Updated dependencies [0f46b43]
+  - @substrat-run/contracts@0.241.0
+  - @substrat-run/kernel@0.248.0
+  - @substrat-run/vertical-auth@0.45.0
+
 ## 0.247.0
 
 ### Minor Changes

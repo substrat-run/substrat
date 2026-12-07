@@ -15,10 +15,10 @@ description: Permission checks off the control-plane hot path.
 > place this document describes something the target replaces.
 
 **Status:** **built.** All three stages of §8 have shipped — the pluggable local reader (#163),
-projection-on-write (#165), and CP-less verticals with Callout as the first (#166/#167). The
+projection-on-write (#165), and CP-less apps with Callout as the first (#166/#167). The
 design below is preserved as the rationale; `scopeLocalPermissions` / `provisionScopeLocal` on
 `CloudflareScopeHost` are the landed surface. Prerequisite for genuinely isolated, self-serve,
-untrusted verticals (dashboard.md §6 step 5; self-serve-deploy.md — "the untrusted trust
+untrusted apps (dashboard.md §6 step 5; self-serve-deploy.md — "the untrusted trust
 model"). It landed staged, behind the two human checkpoints (permission diff, migration diff).
 
 ## 1. The problem — one global DO on every check
@@ -39,10 +39,10 @@ Three separate problems, one cause:
   read (and why KV-caching it was rejected).
 - **Isolation.** "Each app is its own isolated scope" is not true while every scope shares
   one authority DO per request.
-- **Trust / self-serve.** An **untrusted** vertical (self-serve-deploy.md) MUST NOT hold a
-  `CONTROL_PLANE` binding — `assertSandboxContract` refuses it. So an untrusted vertical
+- **Trust / self-serve.** An **untrusted** app (self-serve-deploy.md) MUST NOT hold a
+  `CONTROL_PLANE` binding — `assertSandboxContract` refuses it. So an untrusted app
   *cannot* do the per-op CP read at all. The current model is structurally incompatible
-  with the untrusted-vertical vision the platform is built around.
+  with the untrusted-app vision the platform is built around.
 
 All three converge on the same fix.
 
@@ -76,21 +76,21 @@ So the checker's `ControlPlaneReader` is the **sole** per-request CP dependency.
 it returns can instead be **projected into the ScopeDO** and read locally.
 
 **Entitlements ride the same projection (#304).** They used to be a coordinator-only,
-trust-at-provision check — which gated *module loading* but gave a hosted vertical no way to
+trust-at-provision check — which gated *module loading* but gave a hosted app no way to
 read plan/quota/tier at *request time* without the forbidden `CONTROL_PLANE` binding. They are
 now projected into the scope's `_substrat_entitlements` alongside roles/tuples: `ctx.entitlement`
 reads them locally, and the per-operation gate fails closed against the projection. A grant or
 revoke is a tenant-level write, so it fans out to invalidate — the same project-on-write /
 event-invalidation shape as roles, which is exactly kernel open-question 5's answer. Expiry is
 applied at **read** (an expired grant is absent from the view and the gate), and `plan`/`quota`
-are carried but not kernel-enforced — the vertical reads the number and enforces its own quota.
+are carried but not kernel-enforced — the app reads the number and enforces its own quota.
 Enforcement flips **per scope** the first time entitlements are projected (an `entitlements_enforced`
 marker): a scope provisioned before #304 keeps trusting upstream until a fan-out / reconcile /
 re-provision back-fills it, so the switch strands no live scope.
 
-A **dispatched** vertical has no control plane to project from, so the platform delivers the
+A **dispatched** app has no control plane to project from, so the platform delivers the
 tenant's entitlements **with provisioning** (#310): the control-plane's provision endpoint gathers
-them itself (`admin.listEntitlements`, never trusting the caller) and hands them to the vertical,
+them itself (`admin.listEntitlements`, never trusting the caller) and hands them to the app,
 which projects them in `provisionScopeLocal`. A grant/revoke *after* provision rides a re-provision
 (idempotent, K-31 — the same channel role-definition changes use); expiry still enforces locally in
 the meantime because the projected row carries it.
@@ -100,7 +100,7 @@ source of truth (`linkIdentity`/`unlinkIdentity`); a link/unlink is a tenant-lev
 it fans out into the tenant's projected scopes (`_substrat_identity_links`) like every other
 tenant-level change, and the CP-less delivery is the same provision/reconcile channel
 entitlements use (`admin.listIdentityLinks`, gathered by the platform, never the caller).
-The vertical's auth adapter resolves `(provider, externalId) → principal` from the scope's
+The app's auth adapter resolves `(provider, externalId) → principal` from the scope's
 own storage via `resolveIdentityLocal` — replacing the login map compiled into the bundle,
 which made offboarding a deploy and let a version rollback resurrect a removed login. The
 projection is a full replace with no tombstones (the admin log is the audit; `unlinkIdentity`
@@ -129,7 +129,7 @@ scope in that tenant**. When a scope is created, it **pulls the current projecti
 tenant. The four-rule algebra in `checker.ts` is unchanged — it just reads projected rows
 instead of calling the singleton.
 
-A scope provisioned for an **untrusted / CP-less vertical** takes the extreme case: it holds
+A scope provisioned for an **untrusted / CP-less app** takes the extreme case: it holds
 its role definitions locally and receives only **scope-level** assignments, so its reader
 never needs a tenant projection at all — and the `CONTROL_PLANE` binding disappears.
 
@@ -183,7 +183,7 @@ still a control-plane act.)
 2. **Projection on write.** `defineRole` / tenant `assignRole` / tenant `grant` / membership
    fan out into the tenant's scopes; scope creation pulls the projection; a reconciliation
    sweep repairs drift. Now the RPC path is dead for projected scopes.
-3. **CP-less verticals.** Provision verticals with scope-level assignments + local role defs;
+3. **CP-less apps.** Provision apps with scope-level assignments + local role defs;
    drop `CONTROL_PLANE` + `CONTROL_PLANE_SVC`; trust the router-asserted node. Make **Callout**
    the first: push it into the WfP dispatch namespace via `createWfpUploader` (the CF-API
    uploader already wired behind `CF_API_TOKEN`), promote a prod version, and the dashboard's
@@ -194,7 +194,7 @@ still a control-plane act.)
    so `defineScopeSweeperDO` (adapter-cloudflare) keeps a scope roster fed by
    `/internal/provision`/`/internal/reconcile` and alarm-drives each scope's `drainDue` +
    `runDueSchedules` locally — see scheduler.md §3.3. Since #1902 the platform supplies that
-   sweeper at upload to a vertical that declares schedules and wires none.
+   sweeper at upload to an app that declares schedules and wires none.
 
 ## 9. Open questions
 
@@ -202,14 +202,14 @@ still a control-plane act.)
    many-scope tenant is the case to size.
 2. **Migration of existing scopes** — back-fill the projection tables for scopes provisioned
    before this; a one-shot reconciliation.
-3. **Org membership projection** — memberships are tenant-level today; whether verticals that
+3. **Org membership projection** — memberships are tenant-level today; whether apps that
    don't use orgs skip it entirely (they can) or it is always projected.
-4. **Does the dashboard's own scope go CP-less too**, or does the platform vertical keep a
+4. **Does the dashboard's own scope go CP-less too**, or does the platform app keep a
    privileged reader? It runs in the platform's own deployment, so it is not forced to.
 
 ### Human lockout repair and service accounts (#1896)
 
-A CP-less vertical that mints service principals supplies `CloudflareScopeHostOptions.servicePrincipals`
+A CP-less app that mints service principals supplies `CloudflareScopeHostOptions.servicePrincipals`
 from its own durable account record. The host reads this set before provisioning or reconciliation;
 a failed read refuses the projection. The owner-of-record is re-seated when no effective role holder
 remains outside that set. Service role tuples are preserved and continue to authorize service work.

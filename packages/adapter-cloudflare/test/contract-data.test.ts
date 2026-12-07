@@ -2292,7 +2292,7 @@ describe('#2185 — wedge risk: the retirements-finished column added to an exis
       const row = () => state.storage.sql.exec('SELECT provisioned_version_id, retirements_finished_version_id FROM scopes WHERE scope_id = ?', 'old-scope').toArray()[0];
       const migrated = row();
       const groups = installsReconciledOf(state.storage.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams('old-vertical', { ref: 'old-script', versionId: 'v1' }, null)).toArray());
-      cp.markScopeProvisioned('old-scope', 'v1', true);
+      void cp.markScopeProvisioned('old-scope', 'v1', true);
       const converged = row();
       const after = installsReconciledOf(state.storage.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams('old-vertical', { ref: 'old-script', versionId: 'v1' }, null)).toArray());
       return { before, after: columns().includes('retirements_finished_version_id'), migrated, groups, converged, finishedGroups: after };
@@ -2446,8 +2446,8 @@ describe('#2184 — wedge risk: the bound-shapes column added to an existing dir
       const groups = () => installsReconciledOf(state.storage.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams('old-vertical', { ref: 'old-script', versionId: 'v1' }, null)).toArray());
       const migrated = groups();
       // Reported: three bound `contact`, one bound nothing, one is left unknown.
-      for (const id of ['s1', 's2', 's3']) cp.markScopeProvisioned(id, 'v1', true, ['contact']);
-      cp.markScopeProvisioned('s4', 'v1', true, []);
+      for (const id of ['s1', 's2', 's3']) void cp.markScopeProvisioned(id, 'v1', true, ['contact']);
+      void cp.markScopeProvisioned('s4', 'v1', true, []);
       const reported = groups();
       // A receipt rewritten for another version by code that does not know the column: the pair no longer counts.
       state.storage.sql.exec("UPDATE scopes SET provisioned_version_id = 'v2', retirements_finished_version_id = 'v2' WHERE scope_id = 's1'");

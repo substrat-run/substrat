@@ -18,10 +18,10 @@ is untouched).
 
 1. **The push import tolerates a node-ful entry** rather than *requiring* every entry be node-free
    (§3.1). `push` bundles the `permissions` entry with esbuild leaving all packages **external**,
-   writing the temp module *inside* the vertical dir so Node resolves those externals (including a
-   native addon a node-ful entry pulls) from the vertical's own `node_modules`. Real verticals
+   writing the temp module *inside* the app dir so Node resolves those externals (including a
+   native addon a node-ful entry pulls) from the app's own `node_modules`. Real apps
    still author a node-free `provision.ts`; the three seed-based demos keep their node-ful
-   `seed.ts` entry and push handles them unchanged — so no vertical extraction was needed. The CLI
+   `seed.ts` entry and push handles them unchanged — so no app extraction was needed. The CLI
    gains an `esbuild` dependency.
 2. **Backward-compat for stored manifests.** Making `registry` required (§3.3) would break
    re-parsing manifests persisted *before* it existed, so contracts also exports a lenient
@@ -42,15 +42,15 @@ That layering is sound and stays. The **mechanism** it shipped left three things
 you follow the pattern," plus one artifact that shouldn't exist:
 
 1. **Discovery is a magic re-export.** `tools/permission-diff.mts` reads `MODULES` / `ROLES`
-   / `ENTITY_GRANTS` from each vertical's `src/seed.ts` **by name**. Those objects actually
+   / `ENTITY_GRANTS` from each app's `src/seed.ts` **by name**. Those objects actually
    live in `provision.ts` (the node-free file the worker imports); `seed.ts` re-exports them
-   *solely so the tool can find them* — with a comment in every vertical reminding the author
-   not to forget. TypeScript enforces none of this: wrong name, wrong file, or a vertical
+   *solely so the tool can find them* — with a comment in every app reminding the author
+   not to forget. TypeScript enforces none of this: wrong name, wrong file, or an app
    outside `demos/`/`apps/` simply disappears from the checkpoint with **no error**.
 
 2. **Absence is silent.** `readRegistry` returns `undefined` when the surface is missing
    (`packages/cli/src/push.ts`), and `push` then hashes the *empty* surface and ships. "This
-   vertical declares no permissions" and "someone forgot to generate it" are indistinguishable
+   app declares no permissions" and "someone forgot to generate it" are indistinguishable
    — and the second fails in the wrong direction (deploys, unreviewed).
 
 3. **`registry` is optional on the wire.** `deployManifest.registry` is `.optional()`
@@ -65,18 +65,18 @@ you follow the pattern," plus one artifact that shouldn't exist:
    the review artifact; the JSON twin does not.
 
 None of these is a model bug. They are the gap between *the content can't drift* (true, and
-enforced by `--check`) and *a vertical can't skip the mechanism, and the wire form isn't a
+enforced by `--check`) and *an app can't skip the mechanism, and the wire form isn't a
 second copy in git* (both false today).
 
 ## 2. Principle
 
 > The declared permission surface is a **required**, **compile-checked** part of a deployable
-> vertical, **derived from the same TypeScript the host registers** — never authored as JSON,
+> app, **derived from the same TypeScript the host registers** — never authored as JSON,
 > never discovered from a second copy that exists to be found, never absent-by-default, and
 > never snapshotted to a machine-only file in git.
 
 This is D-39's own rationale (`state that can drift from enforcement is worse than no state`)
-applied one level up: a mechanism a vertical can silently opt out of is, for those verticals,
+applied one level up: a mechanism an app can silently opt out of is, for those apps,
 no mechanism — and a generated machine file in git is exactly the drift-prone derived state
 the rest of the design refuses.
 
@@ -86,7 +86,7 @@ the rest of the design refuses.
 
 The surface stays in TypeScript, declared **once**, with a typed helper whose return type *is*
 the shape the tool and the wire consume — so a missing field or a mistyped role is a **compile
-error**, not a silently-skipped vertical:
+error**, not a silently-skipped app:
 
 ```ts
 // provision.ts — the single declaration, beside MODULES/ROLES it already owns
@@ -100,13 +100,13 @@ export const permissions = definePermissions({
 `definePermissions()` is a **pure-data** identity helper in `contracts`: it returns a plain
 object (no side effects, no worker/DO globals touched at import), so its built module is
 freely importable in a Node context. The `seed.ts` re-export block — and its "don't forget to
-re-export these" comment — is **deleted from every vertical**. That is the one copy of the
+re-export these" comment — is **deleted from every app**. That is the one copy of the
 permission truth that was pure indirection; the code↔`_substrat_roles` copy is a
 template↔instance relationship and stays (see §4).
 
 ### 3.2 The wire form is derived at push, not stored in git
 
-`substrat push` obtains the registry by importing the vertical's built `permissions` export
+`substrat push` obtains the registry by importing the app's built `permissions` export
 (plain data, node-importable — *not* the worker entry, which references bindings), assembles it
 into the deploy manifest, and computes `digests.permission` from it. **No `permissions.json` in
 the repo.**
@@ -126,7 +126,7 @@ the repo.**
   the gate that matters — the CLI is the builder's and can be bypassed.
 - **CLI (early, friendly).** `push` refuses before upload when the `permissions` entry is
   absent or unresolvable, rather than defaulting to empty.
-- **Honest-empty stays expressible, only explicitly.** A vertical that genuinely exposes
+- **Honest-empty stays expressible, only explicitly.** An app that genuinely exposes
   nothing declares `definePermissions({ modules, roles: [], entityGrants: [] })` over modules
   that declare no keys — a *stated, reviewed* fact. The vacuity plug in `permission-diff.mts`
   (a registered module declaring zero permissions is already exit-2) keeps that honest.
@@ -163,7 +163,7 @@ for the console, not for this proposal.)
   practice: re-emit `permissions.json` from the entry and have `push` read the file. The digest
   and review properties are identical either way; only *where the wire form comes from* differs.
 - **Leave discovery on `seed.ts`, just add the throw.** Fixes absence but keeps the magic
-  re-export and the "vertical outside `demos/`/`apps/` vanishes" failure. Half the smell.
+  re-export and the "app outside `demos/`/`apps/` vanishes" failure. Half the smell.
 - **Author `permissions.json` by hand as the source of truth.** Loses types and the
   keys→roles referential check the tool does today; inverts the current (correct) direction
   where the surface flows *from* typed code.
@@ -178,7 +178,7 @@ for the console, not for this proposal.)
 
 Additive and staged; each step is independently shippable behind the two checkpoints.
 
-1. Add `definePermissions()` to `contracts`; migrate each vertical's `provision.ts` to it and
+1. Add `definePermissions()` to `contracts`; migrate each app's `provision.ts` to it and
    delete the `seed.ts` re-exports. Point `permission-diff.mts` at the declared entry and drop
    the `seed.ts` scan. `PERMISSIONS.md` output stays **byte-identical**, so `--check` proves the
    migration is inert.

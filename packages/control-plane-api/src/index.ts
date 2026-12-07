@@ -66,7 +66,25 @@ export {
   RELAY_INTENT_RETRY_MAX_MS,
 } from './relay-intents.js';
 export type { RelayWriteIntentDeps } from './relay-intents.js';
-export { relayConnectLinkMint, relayConnectLinkList, relayConnectLinkRevoke, connectLinkViewOf } from './connect-links.js';
+export {
+  relayConnectLinkMint,
+  relayConnectLinkList,
+  relayConnectLinkRevoke,
+  connectLinkViewOf,
+  mintConnectLinkUrl,
+  connectLinkUrlOf,
+} from './connect-links.js';
+export type { ConnectLinkMintInput } from './connect-links.js';
+// K-58 step 6 (#3374 (b)): a mailed connect link a vertical asks for by writing; the platform mints and mails it.
+export {
+  connectLinkSendHandler,
+  connectLinkMail,
+  CONNECT_LINK_SEND_OFF,
+  CONNECT_LINK_SEND_RETRY_BASE_MS,
+  CONNECT_LINK_SEND_RETRY_MAX_MS,
+  MAX_CONNECT_LINK_SEND_ATTEMPTS,
+} from './connect-link-intent.js';
+export type { ConnectLinkSendDeps } from './connect-link-intent.js';
 export {
   reconcileConnectionGrants,
   type ConnectionGrantReconcileDeps,
@@ -294,8 +312,10 @@ export {
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   admitOutsideConnectorRelease,
   approveOutsideConnectorRelease,
+  callOutsideConnector,
   decodeOutsideConnectorRelease,
   liveOutsideConnectorApproval,
   outsideConnectorReleaseKey,
@@ -305,6 +325,7 @@ export {
   type OutsideConnectorApproval,
   type OutsideConnectorRelease,
   type OutsideConnectorReleaseBytes,
+  type OutsideConnectorTransport,
 } from './outside-connectors.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
@@ -459,6 +480,7 @@ export type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  PublicReadRow,
   ScopeWorkDay,
   RequestFacetKey,
   RequestWhere,
@@ -485,6 +507,7 @@ export type {
 export {
   TENANT_SERIES_SCOPE_CAP,
   TENANT_METRICS_LIMIT,
+  PUBLIC_READ_ROWS_MAX,
   REQUEST_FACET_KEYS,
   LINE_FACET_KEYS,
   REQUEST_FACET_TOP,
@@ -533,8 +556,8 @@ export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-cover
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';
 // #1877: the aggregate seam under ObservabilityReader, and the store its cache keeps
 // closed blocks in (a Durable Object's SQL in production).
-export { cachedSource, memoryCubeStore, grainFor, blockMsFor, CLOSE_LAG_MS } from './aggregate-source.js';
-export type { AggregateSource, Cube, CubeQuery, CubeStore, StoredBlock, RequestCubeRow, PatternCubeRow } from './aggregate-source.js';
+export { cachedSource, memoryCubeStore, grainFor, blockMsFor, CLOSE_LAG_MS, EGRESS_CUBE_SHAPE } from './aggregate-source.js';
+export type { AggregateSource, Cube, CubeQuery, CubeStore, StoredBlock, RequestCubeRow, PatternCubeRow, EgressCubeRow } from './aggregate-source.js';
 export { aggregateReads } from './aggregate-reads.js';
 export { sqlCubeStore, CUBE_RETENTION_MS } from './cube-store-sql.js';
 export type { SqlExecLike } from './cube-store-sql.js';
@@ -660,6 +683,7 @@ export {
   connectionBindingDoor,
   connectionStateOf,
   deliveryConnectionOf,
+  firstPartyCheckout,
   firstPartyConnectionDoor,
   firstPartyPassReturnDoor,
   firstPartyReturnDoor,
@@ -682,12 +706,23 @@ export {
   type FirstPartyConnectorRegistration,
   type FirstPartyScopeBinding,
   type FirstPartyScopeSweep,
+  type FirstPartyAnsweredReturnIo,
+  type FirstPartyCarriedReturnIo,
+  type FirstPartyCheckoutAsk,
   type FirstPartyReturnIo,
   type FirstPartyReturnTarget,
   type FirstPartyScopeSweepIo,
   type FirstPartyScopeSweepDoor,
   type FirstPartyScopeSweeper,
 } from './first-party-connections.js';
+// #3377 (D-73): a first-party connector's state carried in the call and its writes applied, the state half of a hop.
+export {
+  CARRIED_STATE_LEASE_MS,
+  CARRIED_STATE_LEASE_PREFIX,
+  CarriedStateBusy,
+  withCarriedState,
+  type CarriedStateSelection,
+} from './carried-connector-state.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

@@ -364,7 +364,7 @@ describe('vertical-defined connectors — the platform side', () => {
     };
     expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: expect.stringContaining('router unreachable') });
     answer = async () => ({ status: 502, body: 'bad gateway' });
-    expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: "the vertical's connector answered HTTP 502" });
+    expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: "the app's connector answered HTTP 502" });
     expect(uses.mock.calls.map(([, use]) => use.ok)).toEqual([false, false]);
 
     const probe = { ok: true, refused: false, accountRef: 'acct-1', accountLabel: 'Acme AB', facts: [], error: null };

@@ -15,7 +15,7 @@ unchanged.
 
 Both halves are in `@substrat-run/adapter-cloudflare`: `defineScopeSupervisorDO` and
 `defineScopeFacet`. A generated entry exports the supervisor when its declaration opts in with
-`substrat.entry.scopes: "supervised"` (§6), and no deployed vertical declares it, so every scope
+`substrat.entry.scopes: "supervised"` (§6), and no deployed app declares it, so every scope
 runs as it did before (`defineScopeDO`, the scope as one object), and that path is untouched apart
 from one fence in its constructor (below). The uploader does not ship a supervised entry yet (§7).
 The local suites are `packages/adapter-cloudflare/scope-facets/`, run by
@@ -41,7 +41,7 @@ arguments, built for a facet. Three things differ from the object form:
 exports in place of the scope class. `code` is the facet bundle as Worker Loader modules (inert
 text in the upload, never imported by the script). Every method the scope class exposes over RPC
 is forwarded to the facet, so `CloudflareScopeHost` addresses a supervised scope exactly as it
-addresses a scope object, and `forward` adds a fixture's or a vertical's own methods to that list.
+addresses a scope object, and `forward` adds a fixture's or an app's own methods to that list.
 
 ## 2. The isolate, the network and the env
 
@@ -194,7 +194,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   (below). The switches are turned on together, by a person, once the rest of this section is built.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
-  the vertical pins, bundled with esbuild from the vertical's own directory, so the adapter, the
+  the app pins, bundled with esbuild from the app's own directory, so the adapter, the
   kernel and the modules are the versions the entry beside it was built against. The result is one
   module that imports only `cloudflare:*` and node's builtins, since the loader resolves nothing
   beyond it; a pinned model-emit or adapter too old to render or export the facet is refused by
@@ -221,7 +221,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
     reaches only the broker of the (tenant, app, environment) the supervisor serves, so the commit's
     handoff and a subject's erasure work in a supervised scope;
   - the scope sweeper's run of this scope's due work, which is how purges due by event run. In a
-    facet the due alarm always asks the sweeper, since the vertical's own host registry lives in the
+    facet the due alarm always asks the sweeper, since the app's own host registry lives in the
     script's isolate and not the facet's.
 
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
@@ -415,9 +415,9 @@ the control plane; and both fences.
 
 **The packaged module.** What a supervised broker's facet would be loaded from is built by the CLI:
 `bundleBrokerFacet` in `@substrat-run/cli` bundles `definePlatformDeliveryBrokerFacet()` from the
-adapter-cloudflare and kernel the vertical pins, never the CLI's own, into one ES module exporting
+adapter-cloudflare and kernel the app pins, never the CLI's own, into one ES module exporting
 `BrokerFacet` and importing only `cloudflare:*` and node's builtins. The platform's broker reads no
-module of the app, so nothing of the vertical is rendered into it. A script hands that text to the
+module of the app, so nothing of the app is rendered into it. A script hands that text to the
 supervisor as the `SUBSTRAT_BROKER_FACET` var, and `brokerFacetCodeFrom` in the adapter reads it as the
 supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
 (`vitest.broker-facet.config.ts`) loads its broker from that module, bundled from Todo's packages: a

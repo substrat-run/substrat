@@ -114,7 +114,7 @@ describe('engine-workorder — the seam is parsed, not asserted', () => {
     await drift(`UPDATE workorder_orders SET number = 'A-17'`);
 
     await expect(h.run((ctx) => getWorkOrder(ctx, order.id))).rejects.toThrow(
-      /does not match the shape this engine publishes.*number/s,
+      /does not match the shape this module publishes.*number/s,
     );
   });
 
@@ -126,7 +126,7 @@ describe('engine-workorder — the seam is parsed, not asserted', () => {
     // Wrong data on page one is the failure this closes: the entry rendered fine
     // and its number was a string nobody declared.
     await expect(staff.invoke<Page<WorkOrder>>('workorder/list')).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
   });
 
@@ -148,7 +148,7 @@ describe('engine-workorder — the seam is parsed, not asserted', () => {
         SELECT id, order_id, NULL, hours, note, reported_at FROM workorder_time_entries_v0`);
 
     await expect(h.run((ctx) => getReportedLines(ctx, order.id))).rejects.toThrow(
-      /does not match the shape this engine publishes.*technician/s,
+      /does not match the shape this module publishes.*technician/s,
     );
     // The whole read refuses — a half-published set would be the wrong-data
     // failure wearing an exception.

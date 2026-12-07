@@ -442,7 +442,7 @@ describe('storageReaderFor (#1524)', () => {
   });
 
   it('fails, rather than reading a placeholder, when no deployment resolves', async () => {
-    await expect(storageReaderFor(async () => undefined)(scope('todo'))).rejects.toThrow(/no deployment resolves for vertical 'todo'/);
+    await expect(storageReaderFor(async () => undefined)(scope('todo'))).rejects.toThrow(/no deployment resolves for app 'todo'/);
   });
 
   /** A real `VerticalClient` whose deployment answers `res` — the producer the reader classifies. */
@@ -468,7 +468,7 @@ describe('storageReaderFor (#1524)', () => {
     ] as const) {
       const err = await answeredBy(res)(scope('todo')).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(StorageReadUnsupported);
-      expect((err as Error).message).toMatch(new RegExp(`vertical 'todo' cannot read a database size \\(${status}\\)`));
+      expect((err as Error).message).toMatch(new RegExp(`app 'todo' cannot read a database size \\(${status}\\)`));
     }
   });
 
@@ -566,7 +566,7 @@ describe('attachmentReaderFor (#2501)', () => {
   it("reads through the deployment that resolves for the scope, and fails when none does", async () => {
     const s = scope('todo');
     await expect(answeredBy(() => Response.json({ bytes: 2_048 }))(s)).resolves.toBe(2_048);
-    await expect(attachmentReaderFor(async () => undefined)(s)).rejects.toThrow(/no deployment resolves for vertical 'todo'/);
+    await expect(attachmentReaderFor(async () => undefined)(s)).rejects.toThrow(/no deployment resolves for app 'todo'/);
   });
 
   it('turns a deployment without the route (501, or a plain-text route miss) into the standing condition, never 0', async () => {
@@ -576,7 +576,7 @@ describe('attachmentReaderFor (#2501)', () => {
     ] as const) {
       const err = await answeredBy(res)(scope('todo')).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(StorageReadUnsupported);
-      expect((err as Error).message).toMatch(new RegExp(`vertical 'todo' cannot read attachment bytes \\(${status}\\); redeploy it`));
+      expect((err as Error).message).toMatch(new RegExp(`app 'todo' cannot read attachment bytes \\(${status}\\); redeploy it`));
     }
   });
 

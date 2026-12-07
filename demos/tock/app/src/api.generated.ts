@@ -271,7 +271,7 @@ export interface FinalMeasurementCount {
   count: number;
 }
 
-/** Every operation this vertical binds to HTTP, one method each. */
+/** Every operation this app binds to HTTP, one method each. */
 export interface TockClient {
   /**
    * Count a mapped run and freeze it

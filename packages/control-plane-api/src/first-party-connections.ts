@@ -1,11 +1,15 @@
 import {
   CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS,
+  connectionCheckoutResult,
   connectionId as connectionIdSchema,
   connectorCallStateWrites,
   connectorScriptCallRequest,
+  type ConnectorCallState,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   verticalConnectorBinding,
+  type ConnectionCheckoutRequest,
+  type ConnectionCheckoutResult,
   type ConnectionId,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
@@ -30,6 +34,7 @@ import {
   type ScopeHost,
   type ScopeStub,
 } from '@substrat-run/kernel';
+import { withCarriedState, type CarriedStateSelection } from './carried-connector-state.js';
 import { ConnectorCallFailed } from './failure-attribution.js';
 import { openKeyedConnection, recordingFetch, type CredentialGuard } from './keyed-connector-calls.js';
 
@@ -55,6 +60,11 @@ import { openKeyedConnection, recordingFetch, type CredentialGuard } from './key
 export type FirstPartyConnectionState = ConnectionContext['state'] & {
   /** Write `value` only while the row holds `expected` (`undefined` for no row, `null` for a tombstone). */
   swap(key: string, expected: unknown, value: unknown): Promise<boolean>;
+  /**
+   * Write a batch only while one other row, the fence, still holds `fence.expected`, in one transaction
+   * (`putConnectorStateFenced`): a call's answered writes, fenced on the lease it held (#3377).
+   */
+  putFenced(fence: { key: string; expected: unknown }, writes: readonly { key: string; value: unknown }[]): Promise<boolean>;
 };
 
 /** A connection's own state rows, and nobody else's: the connector names keys, never the connection. */
@@ -64,6 +74,7 @@ export function connectionStateOf(admin: HostAdmin, id: ConnectionId): FirstPart
     put: (key, value) => admin.putConnectorState(id, key, value),
     list: (prefix) => admin.listConnectorState(id, prefix),
     swap: (key, expected, value) => admin.swapConnectorState(id, key, expected, value),
+    putFenced: (fence, writes) => admin.putConnectorStateFenced(id, fence, writes),
   };
 }
 
@@ -672,6 +683,25 @@ export interface FirstPartyReturnIo {
 }
 
 /**
+ * {@link FirstPartyReturnIo} for a call that carries the state it needs (`carriedState`): no live state is
+ * handed beside it, and the connector answers its writes for the platform to apply.
+ */
+export type FirstPartyCarriedReturnIo = Omit<FirstPartyReturnIo, 'state'> & { state?: undefined };
+
+/**
+ * {@link FirstPartyReturnIo} for a call that carries its state AND answers where it lands
+ * (`serveAnswered`, #3377, Stripe's reconcile first): the egress alone is handed beside it. The
+ * connector names each landing and the rows it was decided against in its answer (`land`, `holds`), and
+ * the platform lands them in the call's one scope, as the connection, once those rows still hold: the
+ * whole of a hop's way, but for the hop.
+ */
+export type FirstPartyAnsweredReturnIo = Pick<FirstPartyReturnIo, 'fetch' | 'rethrow'> & {
+  state?: undefined;
+  scope?: undefined;
+  attachments?: undefined;
+};
+
+/**
  * The return path of a first-party connector whose own records say where an answer lands (#3377, Scrive
  * first): the connection's state, which reads without opening anything, and `reconcile`, which is one call
  * of the contract's `reconcile` role per record. The connector reads its records and names each target;
@@ -684,6 +714,11 @@ export interface FirstPartyReturnIo {
  * connector throws reaches the caller as it was thrown; an answer with state writes is refused, since a
  * connector served in process writes through the live state it was handed. `result` is the connector's
  * own and is handed on unparsed.
+ *
+ * A connector that names what each call carries (`carriedState`) is handed no live state: the call
+ * carries the record's rows, and the platform applies the writes it answers, fenced on a lease the
+ * calls on that record share (`withCarriedState`). That is the state half of a hop; the scope's doors
+ * are still handed beside the call, in process only.
  */
 export function firstPartyReturnDoor<R = unknown>(
   door: { connectionId: ConnectionId; state: FirstPartyConnectionState; open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<FirstPartyConnection> },
@@ -691,7 +726,18 @@ export function firstPartyReturnDoor<R = unknown>(
   connector: {
     /** The deployment's configuration, carried in the call. Read per call, so a missing setting fails that call alone. */
     config(): Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
+    /**
+     * Present, each call carries the state the connector names for it and answers its writes, which the
+     * platform applies (`withCarriedState`), instead of being handed the state live. A hop's way.
+     */
+    carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
+    /**
+     * Present (with `carriedState`), each call is served through this instead of `serve`, handed the
+     * egress alone, and answers where it lands (`land`, with the rows it holds), which the platform
+     * lands in the call's one scope, as the connection, before applying its writes (`withCarriedState`).
+     */
+    serveAnswered?(request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
   },
 ): { connectionId: ConnectionId; state: FirstPartyConnectionState; reconcile(target: FirstPartyReturnTarget): Promise<R> } {
   return {
@@ -711,30 +757,46 @@ async function reconcileOver<R>(
   conn: FirstPartyConnection,
   connectionId: ConnectionId,
   provider: string,
-  connector: { serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse> },
+  connector: {
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
+    carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
+    /**
+     * Present (with `carriedState`), each call is served through this instead of `serve`, handed the
+     * egress alone, and answers where it lands (`land`, with the rows it holds), which the platform
+     * lands in the call's one scope, as the connection, before applying its writes (`withCarriedState`).
+     */
+    serveAnswered?(request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
+  },
   record: string,
   scope: ScopeId,
   config: Record<string, string>,
 ): Promise<R> {
   const secret = callSecretOf(connectionId, conn.secret);
   // Parsed here, so a record or a configuration past the contract's bounds is the platform's failure, before the connector runs.
-  const request = connectorScriptCallRequest.parse({
-    role: 'reconcile',
-    provider,
-    connection: { ...conn.connection, secret },
-    scopeId: scope,
-    record,
-    state: [],
-    ...(Object.keys(config).length > 0 ? { config } : {}),
-  });
-  const response = await connector.serve(request, {
-    fetch: conn.fetch,
-    state: conn.state,
-    scope: () => conn.scope(scope),
-    attachments: () => conn.attachments(scope),
-    rethrow: true,
-  });
+  const requestWith = (state: ConnectorCallState) =>
+    connectorScriptCallRequest.parse({
+      role: 'reconcile',
+      provider,
+      connection: { ...conn.connection, secret },
+      scopeId: scope,
+      record,
+      state,
+      ...(Object.keys(config).length > 0 ? { config } : {}),
+    });
+  const doors = { fetch: conn.fetch, scope: () => conn.scope(scope), attachments: () => conn.attachments(scope), rethrow: true as const };
+  const selection = connector.carriedState?.({ role: 'reconcile', record, scopeId: scope });
+  const answered = connector.serveAnswered?.bind(connector);
+  if (answered && !selection) throw new Error(`the ${provider} connector answers where it lands, which only a call carrying its state does`);
+  const response = !selection
+    ? await connector.serve(requestWith([]), { ...doors, state: conn.state })
+    : answered
+      ? await withCarriedState(conn.state, selection, (carried) => answered(requestWith(carried), { fetch: conn.fetch, rethrow: true }), {
+          landing: { scope: () => conn.scope(scope) },
+        })
+      : await withCarriedState(conn.state, selection, (carried) => connector.serve(requestWith(carried), doors));
   if (!response.ok) throw new ConnectorCallFailed(response);
+  // Taken off by `withCarriedState` once landed; still on the answer, nothing landed them.
+  refuseUnlanded(response, provider);
   if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
   return response.result as R;
 }
@@ -751,6 +813,10 @@ async function reconcileOver<R>(
  * and refuses a second place, so every call of the pass is made with the credential, the account and the
  * egress the pass opened, and a connection that cannot be opened fails the pass before any record is
  * read. `reconcile` before `open` is refused. What the connector throws reaches the caller as thrown.
+ *
+ * A connector that names what each call carries (`carriedState`) is handed no live state, as on
+ * {@link firstPartyReturnDoor}: Stripe's reconcile carries its checkout row and the scope's binding, and
+ * answers its ledger write as a compare-and-swap over the row it was carried (#3377).
  */
 export function firstPartyPassReturnDoor<At, R = unknown>(
   door: { connectionId: ConnectionId; state: FirstPartyConnectionState; open(at: At): Promise<FirstPartyConnection> },
@@ -758,7 +824,19 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
   connector: {
     /** The deployment's configuration, carried in each call. Read per call, so a missing setting fails that call alone. */
     config(): Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
+    /**
+     * Present, each call carries the rows the connector names for it and answers its writes, which the
+     * platform applies (`withCarriedState`), instead of being handed the state live: Stripe's, by compare
+     * and swap over the rows it was carried.
+     */
+    carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
+    /**
+     * Present (with `carriedState`), each call is served through this instead of `serve`, handed the
+     * egress alone, and answers where it lands (`land`, with the rows it holds), which the platform
+     * lands in the call's one scope, as the connection, before applying its writes (`withCarriedState`).
+     */
+    serveAnswered?(request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
   },
 ): {
   connectionId: ConnectionId;
@@ -783,5 +861,74 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
       return reconcileOver<R>(await opened.conn, door.connectionId, provider, connector, record, scope, config);
     },
   };
+}
+
+/**
+ * Refuse an ok answer that still carries landings or holds: a caller that lands nothing it was answered
+ * must not report the call a success, since a landing dropped is an outcome lost (#3377).
+ */
+function refuseUnlanded(response: Extract<ConnectorCallResponse, { ok: true }>, provider: string): void {
+  if ((response.land?.length ?? 0) > 0 || (response.holds?.length ?? 0) > 0) {
+    throw new Error(`the ${provider} connector answered a landing or a hold, and this call lands nothing it answers; it was handed the door to land itself`);
+  }
+}
+
+/** What a vertical's checkout asks the provider for: the relay's request, less what the call carries elsewhere. */
+export type FirstPartyCheckoutAsk = Omit<ConnectionCheckoutRequest, 'tenantId' | 'scopeId' | 'provider'>;
+
+/**
+ * #3377 (D-73, Stripe first): a checkout opened inside a vertical's request, as one call of the
+ * contract's `checkout` role. The relay has proven the scope and chosen the connection; the platform
+ * opens it (`door.open`, which refuses any connection but this one), carries the credential, the scope
+ * the payment lands in, what the vertical asked for and the deployment's configuration in the call, and
+ * hands the connection's live state and a door into that one scope beside it, in process: a reference
+ * is claimed and its session published by compare and swap as the call runs, which no carried snapshot
+ * can do, and reopening a reference may land the outcome of the session it replaces.
+ *
+ * The answer is parsed as `connectionCheckoutResult`, for the connection the call was made over, so a
+ * connector answering another connection's checkout, or a page that is not a URL, is the platform's
+ * refusal rather than the vertical's surprise. What the connector throws reaches the caller as thrown,
+ * so the relay answers a provider's refusal with the status it carries.
+ */
+export async function firstPartyCheckout(
+  door: { connectionId: ConnectionId; open(): Promise<FirstPartyConnection> },
+  provider: string,
+  call: { scopeId: string; checkout: FirstPartyCheckoutAsk },
+  connector: {
+    /** The deployment's configuration, carried in the call. */
+    config(): Record<string, string>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+  },
+): Promise<ConnectionCheckoutResult> {
+  const scope = scopeIdSchema.parse(call.scopeId);
+  const config = connector.config();
+  const conn = await door.open();
+  const secret = callSecretOf(door.connectionId, conn.secret);
+  // Parsed here, so a request or a configuration past the contract's bounds is the platform's failure, before the connector runs.
+  const request = connectorScriptCallRequest.parse({
+    role: 'checkout',
+    provider,
+    connection: { ...conn.connection, secret },
+    scopeId: scope,
+    checkout: call.checkout,
+    state: [],
+    ...(Object.keys(config).length > 0 ? { config } : {}),
+  });
+  const response = await connector.serve(request, {
+    fetch: conn.fetch,
+    state: conn.state,
+    scope: () => conn.scope(scope),
+    attachments: () => conn.attachments(scope),
+    rethrow: true,
+  });
+  if (!response.ok) throw new ConnectorCallFailed(response);
+  // A checkout is handed the scope's door and lands through it, so a landing it answered is one nobody lands.
+  refuseUnlanded(response, provider);
+  if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
+  const result = connectionCheckoutResult.parse(response.result);
+  if (result.connectionId !== door.connectionId) {
+    throw new Error(`the ${provider} connector answered a checkout for connection ${result.connectionId}, and the call was made over ${door.connectionId}`);
+  }
+  return result;
 }
 

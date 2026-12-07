@@ -175,3 +175,9 @@ _No lifecycle is declared: nothing here moves through stages._
   modules, roles and portal shape moved from `src/seed.ts` to `src/provision.ts`, which the entry
   imports, so `PERMISSIONS.md` names a new source; no key, role or shape changed. The repair
   timeline and protocol list routes are declared beside the entry (`src/entry-routes.ts`).
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.
+- 2026-12-07: Two descriptions of composed published modules' keys say app and module (D-75):
+  `protocol:bind` ("Bind app-owned document content") and, where composed,
+  `notifications:send-digests` ("held by the module's system principal"). Wording only; no key or
+  role changed.

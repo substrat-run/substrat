@@ -96,7 +96,7 @@ export function storeOperationKeyOffences(surface: StoreOperationKeySurface): st
     }
     for (const [operation, key] of operations) {
       if (!storeCatalogOperation.safeParse(operation).success) {
-        offences.push(`store '${store.binding}': '${operation}' is not a store operation a vertical may call`);
+        offences.push(`store '${store.binding}': '${operation}' is not a store operation an app may call`);
       }
       if (typeof key !== 'string' || !declared.has(key)) {
         offences.push(`store '${store.binding}' operation '${operation}': key '${String(key)}' is declared by no module`);

@@ -48,8 +48,12 @@ interface World {
 function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; hostStatus?: string } = {}): World {
   const id = ulid().toLowerCase();
   const w: World = { tenant: ulid(), scope: ulid(), host: `app-${id}.example.com`, vertical: `rrm-${id}` };
+  // D-86: only v2 declares a public read, so every step below says which version's policy a route took.
   const manifest = (host: string, store: string) =>
-    JSON.stringify({ outbound: [host], calls: [], scopeStores: [{ binding: store, driver: 'graph' }] });
+    JSON.stringify({
+      outbound: [host], calls: [], scopeStores: [{ binding: store, driver: 'graph' }],
+      ...(store === 'TWO' ? { publicRead: { maxBytes: 4096 } } : {}),
+    });
   sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, w.tenant, `t-${id}`, AT);
   for (const [n, host, store] of [['1', 'one.example', 'ONE'], ['2', 'two.example', 'TWO']] as const) {
     sql.exec(
@@ -93,7 +97,7 @@ describe('#3395: the routing read model', () => {
         {
           name: 'hostname activated',
           change: () => sql.exec(`UPDATE hostnames SET status = 'active' WHERE hostname = ?`, w.host),
-          expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], primary: true }),
+          expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], publicRead: null, primary: true }),
         },
         {
           name: 'a second hostname bound to the scope',
@@ -120,7 +124,9 @@ describe('#3395: the routing read model', () => {
         {
           name: 'promote: the serving version moves, and no route is rewritten for it',
           change: () => sql.exec(`UPDATE verticals SET serving_version_id = ? WHERE slug = ?`, `${w.vertical}-v2`, w.vertical),
-          expect: (t) => expect(t).toMatchObject({ outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }] }),
+          expect: (t) => expect(t).toMatchObject({
+            outboundHosts: ['two.example'], publicRead: { maxBytes: 4096 }, scopeStores: [{ binding: 'TWO', driver: 'graph' }],
+          }),
         },
         {
           // K-65 (#3539 part 2): a new major is served from a script of its own; the scope stays on
@@ -134,18 +140,26 @@ describe('#3395: the routing read model', () => {
               `${w.vertical}_m2`, `${w.vertical}-serving`, `${w.vertical}-v1`, AT, AT, w.vertical,
             ),
           expect: (t) => expect(t).toMatchObject({
-            deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], scopeStores: [{ binding: 'ONE', driver: 'graph' }],
+            deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], publicRead: null, scopeStores: [{ binding: 'ONE', driver: 'graph' }],
           }),
         },
         {
           name: 'the scope moves to another serving script (no stores off the current one)',
           change: () => sql.exec(`UPDATE scopes SET serving_ref = 'elsewhere' WHERE scope_id = ?`, w.scope),
-          expect: (t) => expect(t).toMatchObject({ deploymentRef: 'elsewhere', outboundHosts: ['two.example'], scopeStores: [] }),
+          expect: (t) => expect(t).toMatchObject({ deploymentRef: 'elsewhere', outboundHosts: ['two.example'], publicRead: { maxBytes: 4096 }, scopeStores: [] }),
         },
         {
           name: 'the scope runs its bound version on that version\'s own script',
           change: () => sql.exec(`UPDATE scopes SET serving_ref = NULL WHERE scope_id = ?`, w.scope),
           expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-v1`, outboundHosts: ['one.example'] }),
+          // D-86: a version that declares no public read publishes the entry it did before the field,
+          // byte for byte, so nothing republishes for it.
+          kv: expect.objectContaining({
+            dispatch: {
+              kind: 'version', ref: `${w.vertical}-v1`, outbound_json: '["one.example"]', calls_json: '[]',
+              scope_stores_json: '[{"binding":"ONE","driver":"graph"}]',
+            },
+          }),
         },
         {
           name: 'the scope becomes a preview: inert, and still routed',
@@ -165,7 +179,7 @@ describe('#3395: the routing read model', () => {
             sql.exec(`UPDATE scopes SET serving_ref = 'env-script', vertical_version_id = ? WHERE scope_id = ?`, `${w.vertical}-v2`, w.scope);
           },
           expect: (t) => expect(t).toMatchObject({
-            deploymentRef: 'env-script', outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }], primary: false,
+            deploymentRef: 'env-script', outboundHosts: ['two.example'], publicRead: { maxBytes: 4096 }, scopeStores: [{ binding: 'TWO', driver: 'graph' }], primary: false,
           }),
         },
         {

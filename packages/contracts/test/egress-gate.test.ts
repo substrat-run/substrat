@@ -31,6 +31,15 @@ describe('judgeEgress', () => {
     ['a declared host with a trailing dot', get('api.example.com.'), rules(), 'allowed'],
     ['a declared apex is not its wildcard, trailing dot or not', get('crm.example.'), rules(), 'undeclared'],
     ['a tenant-denied host with a trailing dot', get('api.example.com.'), rules({ tenant: { deny: ['api.example.com'] } }), 'tenant-denied'],
+    // An address literal is refused as a public read refuses one (D-86), whatever a version or a tenant says.
+    ...[
+      '10.0.0.1', '127.1', '2130706433', '0x7f.1', '0177.0.0.1', '8.8.8.8.', '[::1]', '[fd00:ec2::254]', 'fe80::1',
+    ].map((host): [string, ReturnType<typeof get>, EgressGateRules, string] => [
+      `the address ${host}`, get(host), rules({ appHosts: null, tenant: { allow: [host] } }), 'platform-denied',
+    ]),
+    // A name with a number inside it, or a hex-looking label that is not its last, is a name.
+    ['a name that only contains numbers', get('1.2.3.example'), rules({ appHosts: null }), 'unenforced'],
+    ['a name whose last label starts with a digit', get('api.0abc'), rules({ appHosts: null }), 'unenforced'],
   ])('%s', (_name, target, r, verdict) => {
     expect(judgeEgress(target, r).verdict).toBe(verdict);
   });

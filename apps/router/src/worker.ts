@@ -22,10 +22,8 @@ import {
   createRouteResolver,
   DIRECTORY_RESOLUTION,
   RouteMemoryCache,
-  routeReadModelModeOf,
   type PeerCallDecision,
   type PeerReadModelOptions,
-  type RouteReadModelMode,
   type RouteResolution,
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
@@ -95,32 +93,15 @@ export interface Env {
    */
   CONTROL_PLANE: DurableObjectNamespace;
   /**
-   * The routing read model (#3395): the KV namespace the control plane publishes routes to.
-   * Read only, and only when `ROUTE_READ_MODEL` asks for it.
+   * The routing read model (#3395, K-72): the KV namespace the control plane publishes routes,
+   * serving policy and peer-call answers to. Bound, routes and peer calls read memory → KV → the
+   * directory, which answers every key the read model does not hold (one not published yet, a
+   * residency-pinned one, a refusal) and is asked to publish it. Bound in production and in test;
+   * unbound (local runs, tests) the router reads the directory alone, recorded as `off`. The modes
+   * that once chose between these (`ROUTE_READ_MODEL`, its `ROUTE_READ_MODEL_DEFAULT` and
+   * `PEER_READ_MODEL`) are gone: a secret still set under one of those names is not read.
    */
   ROUTES?: KVNamespace;
-  /**
-   * How routes are read (#3395): `off` (absent, or anything else) reads the directory on every
-   * request; `compare` serves from the directory and logs where the read model disagrees; `on`
-   * reads memory → KV → the directory. A deployment var, so it changes without a code deploy.
-   * Being a secret, its value cannot be read back: every request line and datapoint records the
-   * mode that ran and what answered (`routeMode`, `routeSource`, #3707), which is how it is read.
-   * Set, it wins over `ROUTE_READ_MODEL_DEFAULT`, whatever it says: a value it does not read is
-   * `off`, never the default, so a mistyped override fails to the directory.
-   */
-  ROUTE_READ_MODEL?: string;
-  /**
-   * The mode when `ROUTE_READ_MODEL` is not set (#3707): a plain `vars` entry in `wrangler.jsonc`,
-   * so the default is read in config rather than hidden in a secret. Same three values; absent is
-   * `off`, as before. The secret, while it exists, overrides it.
-   */
-  ROUTE_READ_MODEL_DEFAULT?: string;
-  /**
-   * How peer-call answers are read (#3395 follow-up, K-72): the same three values as
-   * `ROUTE_READ_MODEL`, and off unless set. Its own switch because routes already read the read
-   * model in production: sharing theirs would move every peer call the moment this deployed.
-   */
-  PEER_READ_MODEL?: string;
   /**
    * D-83 (#3530): `on` answers a named environment's peer call to an app with no environment of its
    * name from the recording a person gave that environment for the app, and refuses a call the
@@ -264,6 +245,13 @@ interface OutboundPolicy {
   tenant: string;
   hosts: string[] | null;
   /**
+   * D-86: the public read the dispatched version declares, from the same resolve as `hosts` — the
+   * most bytes one read may carry. The egress worker admits a request to a host `hosts` does not
+   * name as a public read only with it. Set on a dispatch resolved from a hostname; left out of a
+   * peer, connector or relay dispatch, whose undeclared hosts stay refused.
+   */
+  publicRead?: { maxBytes: number } | null;
+  /**
    * #1706: the SCOPE this dispatch serves, the declared outgoing peer calls of the code it
    * runs, and how deep a chain of peer calls this dispatch already sits in. Together with
    * `slug` and `tenant` they are the caller's whole identity on a peer call — set here, by
@@ -325,6 +313,7 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       slug: target.verticalSlug,
       tenant: target.tenantId,
       hosts: target.outboundHosts,
+      publicRead: target.publicRead,
       scope: target.scopeId,
       calls: target.calls,
       stores: target.scopeStores,
@@ -466,13 +455,11 @@ const isReplayable = (request: Request): boolean => request.body === null;
  */
 const resolverFor = (
   env: Env,
-  ctx: ExecutionContext | undefined,
   /** #3707: told how the route was read, for this request's line and datapoint. */
   observe: (resolution: RouteResolution) => void,
 ): RouteResolver => {
-  const mode = routeReadModelOf(env);
-  // Unbound, the read model cannot be read whatever the flag says: recorded as `off`, since it is.
-  if (mode === 'off' || !env.ROUTES) {
+  // Unbound, there is no read model to read: the directory answers, recorded as `off`, since it is.
+  if (!env.ROUTES) {
     const resolve = createRouteResolver(env.CONTROL_PLANE);
     return async (hostname) => {
       const target = await resolve(hostname);
@@ -484,34 +471,19 @@ const resolverFor = (
     controlPlane: env.CONTROL_PLANE,
     kv: env.ROUTES,
     cache: routeMemory,
-    mode,
+    mode: 'on',
     observe,
-    ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
   });
 };
 
 /**
- * The route read-model mode this deployment runs (#3707): the `ROUTE_READ_MODEL` secret when it is
- * set, else the `ROUTE_READ_MODEL_DEFAULT` var, else `off`. Only an unset secret falls through, so
- * an override that says something unreadable stays `off` rather than taking the default.
+ * The peer resolver's read-model options (#3395 follow-up, K-72): memory → KV → the directory, which
+ * answers every key not published yet and is asked to publish it. None when `ROUTES` is unbound, so
+ * the directory answers every call. Shares the routes' memory: a vertical's serving policy read for
+ * a route serves its peer calls too.
  */
-export const routeReadModelOf = (env: Pick<Env, 'ROUTE_READ_MODEL' | 'ROUTE_READ_MODEL_DEFAULT'>): RouteReadModelMode =>
-  routeReadModelModeOf(env.ROUTE_READ_MODEL !== undefined ? env.ROUTE_READ_MODEL : env.ROUTE_READ_MODEL_DEFAULT);
-
-/**
- * The peer resolver's read-model options, or none when `PEER_READ_MODEL` is off (#3395 follow-up).
- * Shares the routes' memory: a vertical's serving policy read for a route serves its peer calls too.
- */
-const peerReadModelOf = (env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): PeerReadModelOptions | undefined => {
-  const mode = routeReadModelModeOf(env.PEER_READ_MODEL);
-  if (mode === 'off' || !env.ROUTES) return undefined;
-  return {
-    kv: env.ROUTES,
-    cache: routeMemory,
-    mode,
-    ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
-  };
-};
+const peerReadModelOf = (env: Env): PeerReadModelOptions | undefined =>
+  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on' } : undefined;
 
 /**
  * #3395: one isolate's memory of routes, kept across requests. Unlike the memoised resolver the
@@ -630,7 +602,7 @@ function record(
       // The signer's count (RFC wire-signing §8), per deployment and tenant, only while it signs.
       ...(m.wire ? { wire: m.wire } : {}),
       ...(m.traceId ? { traceId: m.traceId } : {}),
-      // #3707: how the route was read — the one place the running ROUTE_READ_MODEL is visible.
+      // #3707: how the route was read: `on` with what answered it, or `off` where `ROUTES` is unbound.
       ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
     }),
   );
@@ -830,6 +802,7 @@ async function dispatch(
       // simply not there. Bounded, so a real misconfiguration fails fast instead
       // of hanging — 502, the same answer as a vertical with no binding.
       console.error(
+        // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
         `router: vertical '${target.verticalSlug}' not found on retry for ` +
           `hostname ${hostname} (scope ${target.scopeId})`,
       );
@@ -885,7 +858,7 @@ export default {
     const hostname = new URL(request.url).hostname;
 
     let resolution: RouteResolution | undefined;
-    const target = await resolverFor(env, ctx, (r) => (resolution = r))(hostname);
+    const target = await resolverFor(env, (r) => (resolution = r))(hostname);
     if (!target) {
       // Unknown, non-active lifecycle, still validating, or failed — all the same from outside. Which of
       // those it is belongs in the console, not in a response to an anonymous caller.
@@ -1048,8 +1021,6 @@ export async function handlePeerCall(
    * it decides nothing here. #3368: and the calling request's `traceparent`, continued below.
    */
   rawContext?: unknown,
-  /** The entrypoint's execution context: `PEER_READ_MODEL=compare` reads the read model in its `waitUntil`. */
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<PeerCallOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -1061,7 +1032,7 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(caller, request.vertical);
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1179,7 +1150,7 @@ export async function handlePeerCall(
         status: 503,
         code: 'unavailable',
         message:
-          `vertical '${decision.vertical}' is installed in this tenant but its deployment did not ` +
+          `app '${decision.vertical}' is installed in this tenant but its deployment did not ` +
           `answer — this is usually a deploy still propagating. Nothing ran; retry.`,
       };
     }
@@ -1228,7 +1199,6 @@ export async function handleBrokerRelay(
   env: Env,
   rawCaller: unknown,
   rawHandoff: unknown,
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<BrokerRelayOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -1244,7 +1214,7 @@ export async function handleBrokerRelay(
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but this call was dispatched for scope ${caller.scopeId}`);
   }
-  return carryRelay(env, secret, caller, handoff, ctx);
+  return carryRelay(env, secret, caller, handoff);
 }
 
 /**
@@ -1258,13 +1228,12 @@ export async function carryRelay(
   secret: string,
   caller: PeerCaller,
   handoff: RelayHandoff,
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<BrokerRelayOutcome> {
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but its caller is scope ${caller.scopeId}`);
   }
   // Asked as a peer call asks, so the two share one remembered answer per key; a recorded one is refused below.
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(
     {
       ...caller,
       // A request is an outgoing call and is held to `substrat.calls`. An event or a reply is not a
@@ -1587,7 +1556,7 @@ function incoherenceOf(
 ): string | null {
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
-    if (request.connection.vertical !== target.slug) return 'the connection belongs to another vertical than the target';
+    if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.

@@ -181,7 +181,7 @@ export async function connectionReachOfScope(
  * it is serving.
  */
 export const PROVEN_CALLER_REFUSAL =
-  "a scope's own connection is changed only by that scope: make this call from the vertical's worker, on the request it is serving";
+  "a scope's own connection is changed only by that scope: make this call from the app's worker, on the request it is serving";
 
 export async function relayConnectionUpsert(
   host: ScopeHost,
@@ -265,7 +265,7 @@ export async function relayConnectionUpsert(
   // The vertical comes from THIS directory's record, never from the caller.
   const rec = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!rec?.vertical) {
-    throw new ConnectionRelayError('scope has no vertical bound', 404);
+    throw new ConnectionRelayError('scope has no app bound', 404);
   }
   // #2005: a connection is the TENANT's, keyed on (tenant, vertical, provider), so a preview
   // or a fork shares it with the install. Refused before the probe and the store, on every
@@ -308,7 +308,7 @@ export async function relayConnectionUpsert(
   let grants = input.grants;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
-      throw new ConnectionRelayError(`'${input.provider}' is a vertical-defined provider, and this deployment is not configured to run one`, 503);
+      throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
     }
     const found = await options.declarationOf(input.provider, { tenantId: input.tenantId, vertical });
     if ('refused' in found) throw new ConnectionRelayError(found.refused, 409);
@@ -451,7 +451,7 @@ export async function relayConnectionUpsert(
     // created before this caller started naming them — refusing beats rotating one
     // arbitrarily (the same law as `openConnection`'s multi-account throw).
     throw new ConnectionRelayError(
-      `tenant holds ${live.length} live '${input.provider}' connections for vertical '${vertical}' — name externalAccountRef to pick one`,
+      `tenant holds ${live.length} live '${input.provider}' connections for app '${vertical}' — name externalAccountRef to pick one`,
       409,
     );
   }

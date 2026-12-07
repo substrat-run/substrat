@@ -28,7 +28,7 @@ describe('store keys on the permission surface (#2996)', () => {
     ['a key no module declares', [{ binding: 'GRAPH', operations: { read: 'graph:admin' } }], /key 'graph:admin' is declared by no module/],
     ['a binding declared twice', [{ binding: 'GRAPH', operations: { read: 'graph:read' } }, { binding: 'GRAPH', operations: { put: 'graph:write' } }], /declared twice/],
     ['a binding with no operation', [{ binding: 'GRAPH', operations: {} }], /declares no operation/],
-    ['a reserved operation', [{ binding: 'GRAPH', operations: { 'substrat.wipe': 'graph:write' } }], /not a store operation a vertical may call/],
+    ['a reserved operation', [{ binding: 'GRAPH', operations: { 'substrat.wipe': 'graph:write' } }], /not a store operation an app may call/],
     ['a binding that is not a binding name', [{ binding: 'graph', operations: { read: 'graph:read' } }], /not a binding name/],
   ])('refuses %s when the surface loads, and where the registry is built', (_, stores, message) => {
     expect(() => definePermissions(surface(stores))).toThrow(message);

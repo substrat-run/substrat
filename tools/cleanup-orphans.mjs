@@ -19,6 +19,16 @@
  *      record (api.ts), so a failed record leaves a namespace script nothing
  *      references. Removed via the Cloudflare API (needs CLOUDFLARE_API_TOKEN).
  *
+ *   4. D-85 PASS-BOX CONTAINER APPLICATIONS (opt-in, `--pass-applications`): the
+ *      uploader makes one per uploaded script and never deletes one. Reported as
+ *      active, apparently orphaned or unknown, and each active one as retired (only
+ *      retired version scripts bind it) or kept, with the reason
+ *      (tools/pass-applications.mjs says how each is decided). REPORT-ONLY BY
+ *      DEFAULT: `--apply` alone deletes none and counts none. They are deleted only
+ *      when `--reap-pass-applications <level>` is set too, and only up to that level:
+ *      `orphaned` reaps the apparently orphaned ones (no script binds them), and
+ *      `retired` reaps those and the retired ones. An unknown one is never reaped.
+ *
  * What it deliberately does NOT touch: tenant tombstones, archived primary
  * scopes and their DO storage, revoked tuples/entitlements — those are the
  * audit evidence the tombstone policy (K-21) exists to keep. They are REPORTED
@@ -35,10 +45,25 @@
  *   --cp <url>            control-plane base URL (e.g. https://console.substrat.net)
  *   --namespace <name>    WfP dispatch namespace (default substrat-verticals)
  *   --skip-hostnames / --skip-forks / --skip-wfp   skip a phase
+ *   --pass-applications   also report D-85 pass-box applications (needs CLOUDFLARE_API_TOKEN
+ *                         with Containers Read and Workers Scripts Read)
+ *   --reap-pass-applications <orphaned|retired>
+ *                         the setting that lets `--apply` delete pass-box applications, up to
+ *                         that level (implies --pass-applications; deleting needs Containers Edit).
+ *                         Unset, they are reported and never deleted. `retired` is not safe against a
+ *                         preview a person later binds to such a version by naming it: it uploads
+ *                         nothing, and its passes fail at start until that script is uploaded again.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  REAP_LEVELS,
+  classifyPassApplications,
+  deletePassApplications,
+  readPassApplicationInventory,
+  retiredPassApplications,
+} from './pass-applications.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -47,6 +72,12 @@ const opt = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const APPLY = flag('--apply');
+// The setting that lets --apply delete pass-box applications (phase 4). Unset, it reports them only.
+const REAP_PASSES = flag('--reap-pass-applications') ? opt('--reap-pass-applications') : null;
+if (REAP_PASSES !== null && !REAP_LEVELS.includes(REAP_PASSES)) {
+  console.error(`--reap-pass-applications takes one of ${REAP_LEVELS.join(', ')}; it was given '${REAP_PASSES ?? ''}'`);
+  process.exit(1);
+}
 
 // -- control-plane client (the CLI's resolve order, config.ts) ---------------
 
@@ -159,18 +190,25 @@ const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID ?? '8cbb7553a78d4d4bc4159906
 const namespace = opt('--namespace') ?? 'substrat-verticals';
 let orphanScripts = [];
 let wfpNote = '';
+/** Each vertical's rows under `/verticals/:slug/<what>`, stamped with the vertical's slug. */
+const perVertical = (verticals, what) =>
+  Promise.all(verticals.map((v) => cpAll(`/verticals/${encodeURIComponent(v.slug)}/${what}`).then((rows) => rows.map((r) => ({ verticalSlug: v.slug, ...r })))));
+/** Every vertical and every recorded version, read once for phases 3 and 4. */
+let recorded;
+const recordedVersions = async () => {
+  if (!recorded) {
+    const verticals = await cpAll('/verticals');
+    recorded = { verticals, versions: (await perVertical(verticals, 'versions')).flat() };
+  }
+  return recorded;
+};
 if (flag('--skip-wfp')) {
   wfpNote = 'skipped (--skip-wfp)';
 } else if (!cfToken) {
   wfpNote = 'skipped — set CLOUDFLARE_API_TOKEN to include dispatch scripts';
 } else {
-  const verticals = await cpAll('/verticals');
-  const versionLists = await Promise.all(
-    verticals.map((v) => cpAll(`/verticals/${encodeURIComponent(v.slug)}/versions`)),
-  );
-  const recordedRefs = new Set(
-    versionLists.flat().map((v) => v.deploymentRef).filter((r) => r != null),
-  );
+  const { versions } = await recordedVersions();
+  const recordedRefs = new Set(versions.map((v) => v.deploymentRef).filter((r) => r != null));
   const cfBase = `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/workers/dispatch/namespaces/${namespace}`;
   const cfHeaders = { authorization: `Bearer ${cfToken}` };
   const listed = await fetch(`${cfBase}/scripts?per_page=1000`, { headers: cfHeaders });
@@ -185,6 +223,38 @@ if (flag('--skip-wfp')) {
   }
 }
 
+// -- phase 4: D-85 pass-box applications (report-only by default) -------------
+// Read, classified and judged here, printed below. They reach the apply section only
+// through `passReap`, which is empty unless --reap-pass-applications is set: with
+// --apply alone nothing in this phase is counted in `total` or deleted.
+
+let passApplications = null;
+let passRetirement = null;
+let passNote = '';
+if (!flag('--pass-applications') && REAP_PASSES === null) {
+  passNote = 'not read (pass --pass-applications)';
+} else if (!cfToken) {
+  passNote = 'not read — set CLOUDFLARE_API_TOKEN to include them';
+} else {
+  passApplications = classifyPassApplications(
+    await readPassApplicationInventory({ fetch, account: cfAccount, token: cfToken }),
+  );
+  const { verticals, versions } = await recordedVersions();
+  // Only the retired judgement reads channels. A failed read retires nothing (`channelsGap`).
+  let channels = [];
+  let channelsGap;
+  try {
+    channels = (await perVertical(verticals, 'channels')).flat();
+  } catch (err) {
+    channelsGap = err.message;
+  }
+  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels, channelsGap, scopes, now });
+}
+/** What --apply deletes in phase 4: nothing, unless the setting names a level. */
+const passReap = !passApplications || REAP_PASSES === null
+  ? []
+  : [...passApplications.orphaned, ...(REAP_PASSES === 'retired' ? passRetirement.retired : [])];
+
 // -- report -------------------------------------------------------------------
 
 const list = (title, items, render) => {
@@ -198,6 +268,32 @@ list('orphaned hostname rows (unbind)', orphanHostnames,
   (h) => `${h.row.hostname} [${h.row.status}] → scope ${h.row.scopeId} — ${h.reason}`);
 console.log(`\norphaned dispatch scripts: ${orphanScripts.length}${wfpNote ? ` (${wfpNote})` : ''}`);
 for (const name of orphanScripts) console.log(`  - ${name}`);
+
+if (!passApplications) {
+  console.log(`\npass-box applications: ${passNote}`);
+} else {
+  const p = passApplications;
+  const reaps = REAP_PASSES === null
+    ? 'REPORT ONLY: none is deleted (set --reap-pass-applications to let --apply reap them)'
+    : `--apply reaps the ${REAP_PASSES === 'retired' ? 'apparently orphaned and the retired' : 'apparently orphaned'} ones`;
+  console.log(`\npass-box applications in account ${p.account} — ${reaps}:`);
+  if (REAP_PASSES === 'retired') {
+    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing, so its passes');
+    console.log('  fail at start until that script is uploaded again. Nothing restores an application on a bind.');
+  }
+  console.log(`  active (bound by a script): ${p.active.length}`);
+  list('    retired (only retired version scripts bind it)', passRetirement.retired,
+    (a) => `${a.name} — ${a.reason}`);
+  console.log(`    kept: ${passRetirement.kept.length}`);
+  for (const a of passRetirement.kept) console.log(`      - ${a.name} — ${a.reason}`);
+  list('  apparently orphaned (no script binds its namespace; every inventory read to the end)', p.orphaned,
+    (a) => `${a.name} (namespace ${a.namespaceId})`);
+  list('  unknown (ownership not established)', p.unknown, (a) => `${a.name} — ${a.reason}`);
+  if (!p.complete) {
+    console.log('  inventory incomplete, so nothing is reported as orphaned:');
+    for (const gap of p.gaps) console.log(`    - ${gap}`);
+  }
+}
 
 // Report-only: debris a human should look at, but that the tombstone policy
 // (K-21) says a script must not delete on its own.
@@ -218,7 +314,8 @@ if (pinnedForks.length) {
 
 // -- apply --------------------------------------------------------------------
 
-const total = orphanForks.length + orphanHostnames.length + orphanScripts.length;
+// Pass-box applications (phase 4) count only as far as --reap-pass-applications reaches (`passReap`).
+const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length;
 if (total === 0) {
   console.log('\nnothing to clean up.');
   process.exit(0);
@@ -263,6 +360,17 @@ if (orphanScripts.length) {
       );
       if (!res.ok) throw new Error(`CF delete → ${res.status}: ${(await res.text()).slice(0, 200)}`);
     });
+  }
+}
+if (passReap.length) {
+  // Only with --reap-pass-applications set: `passReap` is empty otherwise.
+  console.log(`\nreaping pass-box applications (--reap-pass-applications ${REAP_PASSES})…`);
+  for (const r of await deletePassApplications({ fetch, account: cfAccount, token: cfToken, applications: passReap })) {
+    if (r.ok) console.log(`  deleted pass-box application ${r.name}${r.gone ? ' (already gone)' : ''}`);
+    else {
+      failed += 1;
+      console.error(`  FAILED pass-box application ${r.name}: ${r.error}`);
+    }
   }
 }
 

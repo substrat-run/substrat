@@ -4,16 +4,26 @@
  * over a fake `ctx`: its storage, its alarm and a container whose `monitor()` the test settles.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { SubstratPassBox } from '../src/supplied-pass-box.js';
+import { SubstratPassBox, SubstratPassEgress } from '../src/supplied-pass-box.js';
 
 const HOST_KEY = Symbol.for('substrat.scope-due-host');
 const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
+const counted: { runId: string; host: string; bytes: number; requests?: number }[] = [];
 
 globals[HOST_KEY] = () => ({
   serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
     failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
     return new Response('{}');
+  },
+  recordContainerPassEgress: async (
+    _tenant: string,
+    _scope: string,
+    ticket: { runId: string },
+    egress: { host: string; bytes: number; requests?: number },
+  ) => {
+    counted.push({ runId: ticket.runId, ...egress });
+    return true;
   },
 });
 afterAll(() => {
@@ -22,6 +32,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   failed.length = 0;
+  counted.length = 0;
 });
 
 const ticket = (runId: string) => ({ runId, moduleId: 'acme', job: 'encode', instance: 'i-1' });
@@ -129,5 +140,73 @@ describe('the pass box watches its container start (#3995)', () => {
       /^the container could not start \(runtime 'node24-ffmpeg', instance 'standard-1', image '.*substrat-pass-node24-ffmpeg@sha256:1'\): There is no container application/,
     );
     expect([...data.keys()]).toEqual([]);
+  });
+});
+
+describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
+  const exit = (records: string | undefined, maxBytes: number | null) => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    const props = { tenantId: 't', scopeId: 's', ticket: ticket('r6'), maxBytes };
+    Object.defineProperties(egress, {
+      ctx: { value: { props, waitUntil: () => {} } },
+      env: { value: records === undefined ? {} : { SUBSTRAT_PASS_RECORDS: records } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it('counts a read that went out, with its bytes, before its body ends; nothing off, or for a request never sent', async () => {
+    globalThis.fetch = (async () => new Response('hello')) as typeof fetch;
+    const read = await exit('on', 1_000).fetch(new Request('https://example.com/a'));
+    // The request is counted before the container has the answer: a pass may use only the status and commit.
+    // Nothing is read, or counted, from the body until the container asks for it (no speculative pull).
+    await settled();
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
+    expect(await read.text()).toBe('hello');
+    expect(counted.at(-1)).toEqual({ runId: 'r6', host: 'example.com', bytes: 5, requests: 0 });
+
+    counted.length = 0;
+    await (await exit(undefined, 1_000).fetch(new Request('https://example.com/a'))).text();
+    expect((await exit('on', null).fetch(new Request('https://example.com/a'))).status).toBe(403);
+    expect(counted).toEqual([]);
+  });
+
+  it('counts no bytes for a chunk the cap refused, which the container never received', async () => {
+    // A streamed body: no Content-Length, so only the cap on what flows judges it.
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('hello'));
+            c.close();
+          },
+        }),
+      )) as typeof fetch;
+    const read = await exit('on', 4).fetch(new Request('https://example.com/a'));
+    await expect(read.text()).rejects.toThrow(/4-byte maximum/);
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
+  });
+
+  it('counts each chunk before the container has it, so a pass that commits mid-body has its bytes counted', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('header'));
+          },
+        }),
+      )) as typeof fetch;
+    const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
+    expect((await reader.read()).value?.byteLength).toBe(6);
+    // The body is still open: what the pass has read is already on its record.
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 6, requests: 0 },
+    ]);
+    await reader.cancel('read enough');
+    expect(counted).toHaveLength(2);
   });
 });

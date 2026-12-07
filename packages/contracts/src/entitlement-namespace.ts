@@ -59,8 +59,8 @@ export function entitlementNamespaceRefusal(
   const key = keys.find((k) => !declarableEntitlementKey(slug, k, otherVerticalSlugs));
   if (key === undefined) return undefined;
   return (
-    `entitlement '${key}' is not declarable by '${bareSlug(slug)}': a vertical declares its own key ` +
-    `'${bareSlug(slug)}' and the published engine keys, a tenant-provisioner also any SKU that is not another vertical's slug, ` +
+    `entitlement '${key}' is not declarable by '${bareSlug(slug)}': an app declares its own key ` +
+    `'${bareSlug(slug)}' and the published modules' keys, a tenant-provisioner also any SKU that is not another app's slug, ` +
     `and a platform-granted key is never declared`
   );
 }
