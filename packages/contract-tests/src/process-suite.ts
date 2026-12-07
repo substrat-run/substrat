@@ -87,9 +87,9 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       throw new Error('not refused');
     };
     const title = async (s: ScopeId) => ((await call(s, other, 'proc/read-doc', { docId: 'd1' })) as { title: string }).title;
-    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', approved });
+    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', docId: 'd1', approved });
     const resolve = (s: ScopeId, as: PrincipalId, outcome: 'retry' | 'abandon') =>
-      call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', step: 'send', outcome });
+      call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
     const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
     const lastRun = async (s: ScopeId) => (await host.jobRuns(t, s))[0];
 
@@ -351,7 +351,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       // Undoing the tag succeeds; undoing the draft, back to 'A', is jammed and waits on the backoff.
       await call(s, other, 'proc/jam', { on: true, title: 'A' });
       await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node });
-      await call(s, signer, 'proc/answer', { job: 'proc-twice', instance: 'i1', approved: true });
+      await call(s, signer, 'proc/answer', { job: 'proc-twice', instance: 'i1', docId: 'd1', approved: true });
       expect(await host.runDueJobs(t, s)).toMatchObject({ retrying: 1 });
       expect(await title(s)).toBe('B (draft)');
 

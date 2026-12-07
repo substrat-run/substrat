@@ -1006,6 +1006,7 @@ import {
   processStepRefusal,
   refuseHeldEntity,
   watchHeldTarget,
+  type ProcessAnswerTally,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -8090,9 +8091,10 @@ export class SqliteScopeHost implements ScopeHost {
               : undefined;
           trace?.head({ operation, tenantId, scopeId, principalKind: subject.kind, principal: actorOf(subject) });
           const checks: CheckTally = { calls: 0 };
+          const answers: ProcessAnswerTally = { rows: 0 };
           const ctx = this.operationContext(
             rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, ceiling,
-            delegation, processPass,
+            delegation, processPass, answers,
           );
           const clonedInput = structuredClone(input);
           // #893: parse, don't trust — at the scope door, from the operation's own
@@ -8199,7 +8201,7 @@ export class SqliteScopeHost implements ScopeHost {
             checks.calls = 0;
             // Process holds: an operation addressing a held entity is watched, so a write that
             // changes rows and announces nothing is refused like one that emits (`process.ts`).
-            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass);
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
@@ -16736,6 +16738,8 @@ export class SqliteScopeHost implements ScopeHost {
      * its run holds. Only a process pass's stub passes one, and the scope verifies its lease.
      */
     processPass?: ProcessPass,
+    /** Process holds: where this invocation's answers to a process count their rows (`watchHeldTarget`). */
+    answers?: ProcessAnswerTally,
   ): OperationContext {
     // For a connection, system, capability or peer-vertical subject this carries THAT id so
     // the type holds — it is not a person, and the event actor below says what it is instead.
@@ -17263,6 +17267,7 @@ export class SqliteScopeHost implements ScopeHost {
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
         ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
         minted,
+        ...(answers ? { answers } : {}),
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),

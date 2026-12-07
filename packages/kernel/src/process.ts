@@ -86,7 +86,8 @@
  *    run when it starts, so a run keeps the terms it started under.
  * 9. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
  *    addresses a held entity by its declared target, and changes any row while it runs, is refused
- *    like an event would be, even when it emitted nothing. A read changes no row and passes. What is
+ *    like an event would be, even when it emitted nothing. A read changes no row and passes, and the
+ *    rows the kernel writes answering a process (`approve`, `resolve`) are not counted. What is
  *    still not seen: a write through an operation that addresses no held entity, and announces
  *    nothing — the kernel knows no table for an entity, only the target an operation declares.
  *
@@ -384,7 +385,17 @@ export interface HeldTargetWatch {
   assertUnchanged(): void;
 }
 
-function totalChanges(sql: ScopedSql): number {
+/**
+ * Rows the kernel wrote on an operation's behalf answering a process (`ctx.jobs.approve`,
+ * `ctx.jobs.resolve`): the run's own ledger and wake, never the held entity. One per invocation,
+ * shared by the operation's job verbs and its `watchHeldTarget`, which does not count them.
+ */
+export interface ProcessAnswerTally {
+  rows: number;
+}
+
+/** The connection's changed-row count, which `watchHeldTarget` and the answer tally both read. */
+export function totalChanges(sql: ScopedSql): number {
   return Number(sql.query<{ n: number }>('SELECT total_changes() AS n')[0]?.n ?? 0);
 }
 
@@ -394,7 +405,9 @@ function totalChanges(sql: ScopedSql): number {
  * announces itself. Null — nothing to watch — when the operation addresses nothing, the entity is
  * not held, the call is the holding process's own step, or the holding run admits the operation.
  * The watch counts the connection's changed rows, so a write anywhere during the operation counts:
- * an operation that addresses a held entity is taken to write it if it writes at all.
+ * an operation that addresses a held entity is taken to write it if it writes at all — except the
+ * rows the kernel wrote answering a process (`answers`): an approver's or a starter's answer comes
+ * naturally from an operation on the held entity, and the run's ledger is not the entity.
  */
 export function watchHeldTarget(
   sql: ScopedSql,
@@ -403,6 +416,7 @@ export function watchHeldTarget(
   input: unknown,
   now: string,
   pass?: ProcessPass,
+  answers?: ProcessAnswerTally,
 ): HeldTargetWatch | null {
   if (!target) return null;
   const id = (input as Record<string, unknown> | null | undefined)?.[target.idFrom];
@@ -412,9 +426,11 @@ export function watchHeldTarget(
   const holder = holdingRunOf(sql, entity, now, own, operation);
   if (holder === null) return null;
   const before = totalChanges(sql);
+  const answeredBefore = answers?.rows ?? 0;
   return {
     assertUnchanged() {
-      if (totalChanges(sql) !== before) throw heldConflict(entity, holder);
+      const answered = (answers?.rows ?? 0) - answeredBefore;
+      if (totalChanges(sql) - before !== answered) throw heldConflict(entity, holder);
     },
   };
 }

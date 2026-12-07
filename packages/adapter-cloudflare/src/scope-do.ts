@@ -492,6 +492,7 @@ import {
   processStepRefusal,
   refuseHeldEntity,
   watchHeldTarget,
+  type ProcessAnswerTally,
   type ProcessPass,
   declaredJobsOf,
   jobRunDueAt,
@@ -4275,6 +4276,7 @@ function scopeClass(
             : undefined;
           await this.revision.transaction(async () => {
             const checks: CheckTally = { calls: 0 };
+            const answers: ProcessAnswerTally = { rows: 0 };
             const ctx = this.operationContext(
               principal,
               tenantId,
@@ -4296,6 +4298,7 @@ function scopeClass(
               ceiling,
               delegated,
               processPass,
+              answers,
             );
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
@@ -4343,7 +4346,7 @@ function scopeClass(
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
             // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
-            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass);
+            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
@@ -11930,6 +11933,8 @@ function scopeClass(
       delegation?: ScopeDelegation,
       /** Process v0: the process pass an invoke is a step of — the one writer its run's hold admits. */
       processPass?: ProcessPass,
+      /** Process holds: where this invocation's answers to a process count their rows (`watchHeldTarget`). */
+      answers?: ProcessAnswerTally,
     ): OperationContext {
       const checker = this.checker;
       const relations = this.relations;
@@ -12374,6 +12379,7 @@ function scopeClass(
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
           ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
           minted,
+          ...(answers ? { answers } : {}),
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),

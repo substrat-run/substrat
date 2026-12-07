@@ -57,7 +57,9 @@ import {
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_STARTED,
   processApprovalStep,
+  totalChanges,
   type HoldTerms,
+  type ProcessAnswerTally,
   type ProcessDeclaration,
 } from './process.js';
 import type { OutcomeEventStamp } from './email-intent.js';
@@ -248,6 +250,11 @@ export interface JobVerbDeps {
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
    */
   minted: readonly string[];
+  /**
+   * Where `approve` and `resolve` count the rows they write — the run's ledger and wake — so the
+   * operation's `watchHeldTarget` does not take them for a write to the held entity.
+   */
+  answers?: ProcessAnswerTally;
 }
 
 const VERB = 'ctx.jobs.start';
@@ -301,6 +308,13 @@ function liveProcessRun(deps: JobVerbDeps, verb: string, job: string, instance: 
   return { declared, run };
 }
 
+/** Run `write`, counting the rows it changes as the kernel's answer to a process (`deps.answers`). */
+function answering(deps: JobVerbDeps, write: () => void): void {
+  const before = totalChanges(deps.sql);
+  write();
+  if (deps.answers) deps.answers.rows += totalChanges(deps.sql) - before;
+}
+
 /** Make a parked run due at once: an answer it waited for has landed. */
 function wake(deps: JobVerbDeps, runId: string): void {
   deps.sql.exec(`UPDATE _substrat_job_runs SET next_attempt_at = NULL, updated_at = ? WHERE id = ? AND status = 'running'`, [deps.now, runId]);
@@ -335,12 +349,14 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       if (answered.length > 0) {
         throw substratError('conflict', `${verb}: '${String(name)}' was already answered`, { reason: 'process_approval_answered' });
       }
-      deps.sql.exec(
-        `INSERT INTO _substrat_job_steps (run_id, step, result, attempts, last_error, recorded_at) VALUES (?, ?, ?, 0, NULL, ?)
-         ON CONFLICT (run_id, step) DO UPDATE SET result = excluded.result, recorded_at = excluded.recorded_at`,
-        [run.id, step, JSON.stringify({ by, approved: input.approved, at: deps.now }), deps.now],
-      );
-      wake(deps, run.id);
+      answering(deps, () => {
+        deps.sql.exec(
+          `INSERT INTO _substrat_job_steps (run_id, step, result, attempts, last_error, recorded_at) VALUES (?, ?, ?, 0, NULL, ?)
+           ON CONFLICT (run_id, step) DO UPDATE SET result = excluded.result, recorded_at = excluded.recorded_at`,
+          [run.id, step, JSON.stringify({ by, approved: input.approved, at: deps.now }), deps.now],
+        );
+        wake(deps, run.id);
+      });
       return { runId: run.id };
     },
 
@@ -365,15 +381,17 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       if (waiting.length === 0) {
         throw substratError('conflict', `${verb}: step '${step}' of this process does not need action`, { reason: 'process_step_not_waiting' });
       }
-      if (outcome === 'retry') {
-        deps.sql.exec(`DELETE FROM _substrat_job_steps WHERE run_id = ? AND step = ?`, [run.id, step]);
-      } else {
-        deps.sql.exec(`UPDATE _substrat_job_steps SET last_error = ?, recorded_at = ? WHERE run_id = ? AND step = ?`, [
-          PROCESS_STEP_ABANDONED, deps.now, run.id, step,
-        ]);
-      }
-      deps.sql.exec(`UPDATE _substrat_job_runs SET last_error = NULL WHERE id = ?`, [run.id]);
-      wake(deps, run.id);
+      answering(deps, () => {
+        if (outcome === 'retry') {
+          deps.sql.exec(`DELETE FROM _substrat_job_steps WHERE run_id = ? AND step = ?`, [run.id, step]);
+        } else {
+          deps.sql.exec(`UPDATE _substrat_job_steps SET last_error = ?, recorded_at = ? WHERE run_id = ? AND step = ?`, [
+            PROCESS_STEP_ABANDONED, deps.now, run.id, step,
+          ]);
+        }
+        deps.sql.exec(`UPDATE _substrat_job_runs SET last_error = NULL WHERE id = ?`, [run.id]);
+        wake(deps, run.id);
+      });
       return { runId: run.id };
     },
 

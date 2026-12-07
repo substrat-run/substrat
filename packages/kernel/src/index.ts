@@ -1371,6 +1371,7 @@ export {
 export type {
   HeldTargetWatch,
   HoldTerms,
+  ProcessAnswerTally,
   ProcessApproval,
   ProcessDeclaration,
   ProcessHold,

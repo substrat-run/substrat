@@ -64,6 +64,8 @@ export const pdocLifecycle: LifecycleDef = {
 };
 const PERMISSIONS = [PROCESS_WRITE_KEY, PROCESS_START_KEY, PROCESS_SIGN_KEY] as const;
 const doc = { key: PROCESS_WRITE_KEY, entity: 'pdoc', idFrom: 'docId' } as const;
+const signDoc = { key: PROCESS_SIGN_KEY, entity: 'pdoc', idFrom: 'docId' } as const;
+const resolveDoc = { key: PROCESS_START_KEY, entity: 'pdoc', idFrom: 'docId' } as const;
 const docOut = z.object({ docId: z.string() });
 const emits = (type: string) => ({ entity: 'pdoc', entityIdFrom: 'docId', type, schemaVersion: 1, piiClass: 'none' }) as const;
 const note = { key: PROCESS_WRITE_KEY, entity: 'pnote', idFrom: 'noteId' } as const;
@@ -129,16 +131,18 @@ const operations = defineOperations(entities, PERMISSIONS)({
     input: z.object({ docId: z.string() }),
     output: z.object({ actors: z.array(z.unknown()) }),
   },
+  // Both answers address the held document by id, the natural shape: the hold sees the operation, and
+  // must not take the kernel's own ledger rows for a write to the document.
   'proc/answer': {
     summary: "Approve or deny a process's sign-off",
-    permission: PROCESS_SIGN_KEY,
-    input: z.object({ job: z.string(), instance: z.string(), approved: z.boolean() }),
+    permission: signDoc,
+    input: z.object({ job: z.string(), instance: z.string(), docId: z.string(), approved: z.boolean() }),
     output: z.object({ runId: z.string() }),
   },
   'proc/resolve': {
     summary: 'Say what becomes of a process step that needs action',
-    permission: PROCESS_START_KEY,
-    input: z.object({ job: z.string(), instance: z.string(), step: z.string(), outcome: z.enum(['retry', 'abandon']) }),
+    permission: resolveDoc,
+    input: z.object({ job: z.string(), instance: z.string(), docId: z.string(), step: z.string(), outcome: z.enum(['retry', 'abandon']) }),
     output: z.object({ runId: z.string() }),
   },
   'proc/start': {
