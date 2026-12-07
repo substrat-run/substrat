@@ -91,7 +91,7 @@ describe('ConnectorCalls', () => {
 
   it.each([
     ['a connection of another tenant', target({ tenantId: OTHER_TENANT }), sweep(), /another tenant/],
-    ['a connection of another vertical', target({ slug: 'acme-other' }), sweep(), /another vertical/],
+    ['a connection of another app', target({ slug: 'acme-other' }), sweep(), /another app/],
     ['a sweep of another scope', target({ scopeId: OTHER_SCOPE }), sweep(), /sweep call names another scope/],
     ['a bind with no target scope', target({ scopeId: null }), { role: 'bind', provider: 'acme.docbox', connection: CONNECTION, scopeId: SCOPE, options: {} }, /bind call is scoped, and its target names no scope/],
     ['a probe whose target names a scope', target(), { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }, /probe call is connection-level/],
