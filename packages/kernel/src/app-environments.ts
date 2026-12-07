@@ -63,6 +63,7 @@ import {
   canonicalJson,
   environmentName,
   peerRecording,
+  scrubPeerRecording,
   verticalSlug,
   substratError,
   type AppEnvironment,
@@ -778,11 +779,39 @@ export function environmentPeerResolutionIn(
 }
 
 /**
+ * The recording a host stores for an environment (D-83, #3530): `recording` parsed, refused
+ * (`validation_failed`) unless it is a peer recording marked `scrubbed`, and then scrubbed here
+ * whatever its mark says. The mark is the caller's word and the directory does not take it: a client
+ * other than `substrat environment record` can send raw data marked scrubbed. The scrub changes
+ * nothing it already scrubbed, so a recording the CLI scrubbed is stored as given. Async because a
+ * recorded input's redacted values are kept as digests (`digestScrubJsonValue`), so a host awaits it
+ * before the directory transaction it hands {@link setEnvironmentPeerRecordingIn} the result in.
+ */
+export async function scrubbedPeerRecordingOf(recording: PeerRecording | null): Promise<PeerRecording | null> {
+  if (recording === null) return null;
+  return scrubPeerRecording(acceptedPeerRecording(recording));
+}
+
+function acceptedPeerRecording(recording: unknown): PeerRecording {
+  const parsed = peerRecording.safeParse(recording);
+  if (!parsed.success) {
+    throw substratError('validation_failed', `not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  if (!parsed.data.scrubbed) {
+    throw substratError('validation_failed',
+      'the recording was not scrubbed: a recorded result is the other app\'s data, so an environment takes only a scrubbed ' +
+      'recording (scrubPeerRecording, which `substrat environment record` applies). Read it before giving it.');
+  }
+  return parsed.data;
+}
+
+/**
  * Give a named environment a recording to answer its calls to `target` from while `target` has no
  * environment of its name (D-83, #3530), or take it away (`recording: null`), in the caller's one
  * directory transaction with its admin row. A choice a person makes per environment, as connections of
  * its own are: production is never answered from a recording, so naming it is `not_found`, as is a name
- * that is no environment. A recording that is not scrubbed is refused (`validation_failed`), and so is a
+ * that is no environment. `recording` is what {@link scrubbedPeerRecordingOf} returned, which a host
+ * awaits before its transaction; one not marked scrubbed is refused (`validation_failed`), and so is a
  * sixteenth-plus target (`conflict`). `changed: false`, with nothing written, when the row already holds
  * the same recording for `target`, or none is there to take away.
  */
@@ -797,19 +826,7 @@ export function setEnvironmentPeerRecordingIn(
   if (!parsedTarget.success) {
     throw substratError('validation_failed', `'${target}' is not an app name: ${parsedTarget.error.issues[0]?.message ?? 'invalid'}`);
   }
-  let next: PeerRecording | null = null;
-  if (recording !== null) {
-    const parsed = peerRecording.safeParse(recording);
-    if (!parsed.success) {
-      throw substratError('validation_failed', `not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
-    }
-    if (!parsed.data.scrubbed) {
-      throw substratError('validation_failed',
-        'the recording was not scrubbed: a recorded result is the other app\'s data, so an environment takes only a scrubbed ' +
-        'recording (scrubPeerRecording, which `substrat environment record` applies). Read it before giving it.');
-    }
-    next = parsed.data;
-  }
+  const next = recording === null ? null : acceptedPeerRecording(recording);
   const { tenantId, vertical, name } = input;
   const row = sql.all('SELECT peer_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
     | { peer_recordings: string | null }

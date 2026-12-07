@@ -660,6 +660,7 @@ import {
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  scrubbedPeerRecordingOf,
   connectionReachIn,
   sealingKeysForReach,
   deliveryEnvironmentIn,
@@ -11810,15 +11811,18 @@ export class SqliteScopeHost implements ScopeHost {
         })(),
       connectionReach: async (_actor, tenantId, scopeId) => connectionReachIn(switchSqlOf(this.directory), tenantId, scopeId),
       // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
-      setEnvironmentPeerRecording: async (actor, input, target, recording) =>
-        this.directory.transaction(() => {
+      setEnvironmentPeerRecording: async (actor, input, target, raw) => {
+        // Scrubbed here, whatever the recording's mark says (`scrubbedPeerRecordingOf`), before the transaction.
+        const recording = await scrubbedPeerRecordingOf(raw);
+        return this.directory.transaction(() => {
           const out = setEnvironmentPeerRecordingIn(switchSqlOf(this.directory), input, target, recording);
           if (out.changed) {
             this.recordAdmin(actor, 'setEnvironmentPeerRecording', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
               { recorded: out.had }, { vertical: input.vertical, scopeId: out.scopeId, target, recorded: recording !== null });
           }
           return { changed: out.changed, had: out.had };
-        })(),
+        })();
+      },
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(

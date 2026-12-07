@@ -1263,6 +1263,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
   'screenRelayError',
   'scriptMajorOf',
+  // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
+  'scrubbedPeerRecordingOf',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
   'sealingKeysForReach',

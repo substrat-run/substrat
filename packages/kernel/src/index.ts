@@ -1186,6 +1186,7 @@ export {
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
   environmentServeChangeAudit,
   type CheckpointSide,

@@ -450,6 +450,16 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: false, had: false });
       expect(await list()).not.toHaveProperty('peerRecordings');
 
+      // Raw data marked scrubbed is not taken on its word: the directory scrubs it, so it is stored as the
+      // scrub writes it, and giving the scrubbed copy afterwards changes nothing.
+      const lying = {
+        version: 1 as const, scrubbed: true,
+        calls: [{ operation: 'invoice/list', input: { customer: 'ada@example.com' }, result: { invoices: [{ id: 'i1', to: 'ada@example.com' }] } }],
+      };
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, lying)).toEqual({ changed: true, had: false });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: false, had: true });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: true, had: true });
+
       await host.admin.removeEnvironment(staff, input);
       await host.deleteSnapshot(staff, t, rec);
     });
