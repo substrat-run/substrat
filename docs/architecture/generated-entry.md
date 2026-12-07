@@ -240,9 +240,10 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   store is reached through its parent, and a mint that answers anything but a proof for this binding
   and operation is refused before the door. Who the call is for (K-67) is the route's `onBehalf`;
   naming none, an app that declares `runtimeNeeds.scopeStores` beside its routes has the entry
-  write the door's `storeCalls` from the platform's `SUBSTRAT_STORE_CALL_PERSON` (the control
-  plane's `VERTICAL_STORE_CALL_PERSON`, bound at upload, off by default): off, the app's call; on,
-  the signed-in person's, as `onBehalf: 'session'` makes it, with sessions keeping their refresh
+  write the door's `storeCalls` from the platform's `SUBSTRAT_STORE_CALL_PERSON`, bound `on` at
+  upload only for an app the control plane's `VERTICAL_STORE_CALL_PERSON` names (exact app IDs,
+  none by default, never fleet-wide, since the router takes a person for one selected store script
+  alone): unbound, the app's call; on, the signed-in person's, as `onBehalf: 'session'` makes it, with sessions keeping their refresh
   token while it is on. `onBehalf: 'app'` is the app's call either way, and so is a call from an
   instance that signs nobody in at an issuer. A door module may not set it. `packages/adapter-cloudflare/store-entry` holds the whole
   path in workerd: a fixture's entry, rendered by the current `renderEntry` and run as the uploader

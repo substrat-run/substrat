@@ -22,7 +22,8 @@ export const STORE_CALL_URL = `https://${STORE_CALL_HOST}/invoke`;
 
 /**
  * K-67 (#3567): the platform's switch for a generated entry's store calls. `on`, bound as plain text on
- * a pushed script by the control plane's `VERTICAL_STORE_CALL_PERSON`, makes a store call from a route
+ * the pushed scripts of the apps the control plane's `VERTICAL_STORE_CALL_PERSON` names (never
+ * fleet-wide), makes a store call from a route
  * of a generated entry the signed-in person's (`door.storeCall` with no `onBehalf` asks for the
  * session's token) rather than the app's. Unset: every such call is the app's, as before. The value is
  * read at upload, so a script follows a change at its next upload or serve.

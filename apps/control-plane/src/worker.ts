@@ -65,7 +65,6 @@ import {
   STORE_DRIVERS,
   scopeStorePublicKeysFrom,
   storeActorKeysFrom,
-  STORE_CALL_PERSON_ON,
   type ReservedStoreOperation,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
@@ -199,6 +198,7 @@ import {
   createCfObservabilityReader,
   brokerDatasetReadiness,
   brokerDeliveryLakeApps,
+  storeCallPersonApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -1566,11 +1566,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PROCESS_RESUME?: string;
   /**
-   * K-67 (#3567): `on` makes a store call from a route of every pushed generated entry the signed-in
-   * person's rather than the app's (`SUBSTRAT_STORE_CALL_PERSON`, bound at upload). Unset ⇒ every
-   * such call is the app's, as before. Takes effect for a script at its next upload or serve. Turn it
-   * on only once the router can verify a person for every scope it reaches: a scope with no recorded
-   * sign-in (`SCOPE_SIGN_IN_RECORD`) refuses a person's call rather than making it as the app.
+   * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
+   * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
+   * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
+   * its routes reach takes a person (the router signs version 2 for `STORE_CALLER_ENVELOPE_V2_SCRIPT`
+   * alone) and every scope it serves has a recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
+   * refuses the person's call rather than making it as the app. Takes effect at the app's next upload.
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
@@ -1829,8 +1830,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // Process v1: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
-    // K-67: off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_STORE_CALL_PERSON?.trim() === STORE_CALL_PERSON_ON ? { storeCallPerson: STORE_CALL_PERSON_ON } : {}),
+    // K-67: no app unless named; no wrangler config sets it.
+    ...storeCallPersonUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -1856,6 +1857,18 @@ export function brokerDatasetReadinessOf(
  */
 export function brokerDeliveryLakeReadinessOf(env: Pick<Env, 'BROKER_DELIVERY_LAKE_STREAM'>): BrokerDeliveryLakeReadiness {
   return brokerDeliveryLakeReadiness(env.BROKER_DELIVERY_LAKE_STREAM);
+}
+
+let storeCallPersonRefusalLogged = false;
+
+/** K-67: the apps whose scripts get `SUBSTRAT_STORE_CALL_PERSON`; a refused setting names none, once logged. */
+function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: ReadonlySet<string> } {
+  const selection = storeCallPersonApps(env.VERTICAL_STORE_CALL_PERSON);
+  if (selection.state === 'refused' && !storeCallPersonRefusalLogged) {
+    storeCallPersonRefusalLogged = true;
+    console.warn(`No pushed app makes its store calls as the person. VERTICAL_STORE_CALL_PERSON: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { storeCallPersonApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

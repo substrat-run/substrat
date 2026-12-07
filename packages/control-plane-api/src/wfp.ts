@@ -169,12 +169,12 @@ export interface WfpUploaderOptions {
    */
   processResume?: typeof PROCESS_RESUME_ON;
   /**
-   * K-67 (#3567): `on` binds `SUBSTRAT_STORE_CALL_PERSON` on every pushed script, so a generated
-   * entry's store call from a route of its own is the signed-in person's rather than the app's.
-   * Undefined binds nothing: every such call is the app's. Plain text, so it follows the
-   * environment's setting at each upload and serve.
+   * K-67 (#3567): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_STORE_CALL_PERSON`
+   * bound `on`, so a generated entry's store call from a route of its own is the signed-in person's
+   * rather than the app's (`storeCallPersonApps`). Undefined, or an app not in it, binds nothing:
+   * every such call is the app's. Plain text, so it follows the setting at each upload and serve.
    */
-  storeCallPerson?: typeof STORE_CALL_PERSON_ON;
+  storeCallPersonApps?: ReadonlySet<string>;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -365,6 +365,9 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const bindBrokerDeliveryLake =
       opts.brokerDeliveryLakeApps === undefined ||
       (app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' && opts.brokerDeliveryLakeApps.has(app.text));
+    // K-67: only for an app the setting names, never fleet-wide.
+    const bindStoreCallPerson =
+      app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' && (opts.storeCallPersonApps?.has(app.text) ?? false);
     const issuerMailBroker = opts.issuerMailBroker;
     const bindIssuerMailBroker = issuerMailBroker && bundle.supplyBroker &&
       app?.type === 'plain_text' && 'text' in app && app.text === issuerMailBroker.app;
@@ -409,7 +412,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
       ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
-      ...(opts.storeCallPerson === STORE_CALL_PERSON_ON ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
+      ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not
