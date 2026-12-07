@@ -1,5 +1,21 @@
 # @substrat-run/contract-tests
 
+## 0.247.0
+
+### Minor Changes
+
+- a61976d: Entity holds complete (Track C): a process declares `holds` for entities beyond the one it addresses and `admits` for the writes its lifecycle allows while it waits (`admittedIn`), and an operation addressing a held entity is refused when it changes rows without emitting.
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/kernel@0.247.0
+
 ## 0.246.0
 
 ### Minor Changes

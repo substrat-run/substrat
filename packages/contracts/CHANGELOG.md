@@ -1,5 +1,17 @@
 # @substrat-run/contracts
 
+## 0.240.0
+
+### Minor Changes
+
+- 46f1028: A vertical-defined connector can hold no credential on its scoped calls (Track D): `injectedConnector` in `@substrat-run/vertical-host/connectors` declares `credential: 'injected'`, and `bind`, `sweep` and `dispatch` get a context without `secret`. The declaration refuses one whose secret field lacks `injectAs`, and the platform sends those calls no secret (`callConnectionFor`). The probe and a whole-connection sweep keep the credential, since they serve no scope. Connectors defined as before are unchanged.
+- 7ada012: A vertical-defined connector's secret field may declare `injectAs` (a bearer token, or the value alone in one named header): how the platform would inject it into an app's request that names it by reference (Track D). `injectionSchemeOf` reads it; a push refuses `injectAs` on a field that is not secret. The credential resolver now answers the scheme a field declares and refuses a field that declares none.
+- 059f0e6: `PLATFORM_EGRESS_DENY` and `platformEgressDeny(platformDomains)`: the platform's egress deny list for the gate (Track D): private-network names, cloud instance metadata services, and the platform's own domains. Also at the import-free `@substrat-run/contracts/egress-deny` subpath. Nothing uses it yet.
+
+### Patch Changes
+
+- a656ccd: `resolveInjectedCredential`: the resolver credential injection in the egress worker asks (Track D). It opens only the caller's own connection of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and injection scheme, or a refusal that names no value. Nothing calls it unless the control plane's resolver switch is on. A credential value with a leading or trailing space, which a header would trim, is refused rather than sent changed.
+
 ## 0.239.0
 
 ### Minor Changes
