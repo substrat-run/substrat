@@ -1425,6 +1425,54 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await directory.settleDirectoryCutover();
     expect(await claimed()).toEqual(expect.any(String));
   });
+
+  it('records a scope’s sign-in in a cut-over tenant’s object first, its hold judged here, and records null after a write the object never made (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const scope = world.scope;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const b = { ...a, clientId: 'client-b' };
+    const none = [{ issuer: null, clientId: null }];
+    const recorded = (stub: DurableObjectStub) =>
+      runInDurableObject(stub, (_i, state) =>
+        state.storage.sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, scope).toArray(),
+      );
+    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, scope).toArray());
+    const deliver = async (signIn: typeof a) => {
+      const begun = await directory.beginScopeSignIn(t, scope, signIn, entry(t, 'recordScopeSignIn') as never);
+      if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+      return begun.hold;
+    };
+
+    // Written in the object, the directory's copy after it, with the admin row; the hold released here.
+    const first = entry(t, 'recordScopeSignIn');
+    expect(await directory.recordScopeSignIn(t, scope, a, first as never, await deliver(a))).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual([a]);
+    expect(await recorded(directory)).toEqual([a]);
+    expect(await adminIds(directory, [first.id])).toEqual([first.id]);
+    expect(await holds()).toEqual([]);
+
+    // A delivery that changes it clears the record in the object first; its record then never reaches the object.
+    const lost = await deliver(b);
+    expect(await recorded(tenantObject(t))).toEqual(none);
+    await runInDurableObject(directory, async (instance) => {
+      const own = instance as unknown as { scopeFirst: unknown; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
+      const scopeFirst = own.scopeFirst;
+      own.scopeFirst = () => Promise.reject(new Error('the object did not answer'));
+      try {
+        await expect(() => own.recordScopeSignIn(t, scope, b, entry(t, 'recordScopeSignIn'), lost)).rejects.toThrow(/did not answer/);
+      } finally {
+        own.scopeFirst = scopeFirst;
+      }
+    });
+    // Its hold lapsed rather than held the scope, and the next delivery, which that one may follow to the instance, records null.
+    const next = await deliver(b);
+    expect(await holds()).toEqual([{ tainted: 1 }]);
+    expect(await directory.recordScopeSignIn(t, scope, b, entry(t, 'recordScopeSignIn') as never, next)).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual(none);
+    expect(await recorded(directory)).toEqual(none);
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------
