@@ -79,14 +79,19 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
   const configure = (plane: 'on' | 'off', entries: { key: string; value: string }[]) =>
     planes[plane].request(`/tenants/${tA}/scopes/${sA}/configure`, { method: 'POST', headers, body: JSON.stringify({ entries }) });
 
-  it('records it with the setting on, and nothing with it off, without a sign-in or when the delivery failed', async () => {
+  it('records it with the setting on, clears it with the setting off, and touches nothing without a sign-in or when the delivery failed', async () => {
     recorded.length = 0;
     expect((await configure('on', [oidc()])).status).toBe(200);
     expect(recorded).toEqual([[tA, sA, { issuer: ISSUER, clientId: 'app-client' }]]);
     expect(JSON.stringify(recorded)).not.toContain('never-recorded');
 
+    // Off, a sign-in delivery clears what an earlier one recorded: a record never outlives its delivery.
     recorded.length = 0;
     expect((await configure('off', [oidc()])).status).toBe(200);
+    expect(recorded).toEqual([[tA, sA, null]]);
+
+    recorded.length = 0;
+    expect((await configure('off', [{ key: 'ADMIN_EMAIL', value: 'a@acme.test' }])).status).toBe(200);
     expect((await configure('on', [{ key: 'ADMIN_EMAIL', value: 'a@acme.test' }])).status).toBe(200);
     failDelivery = true;
     try {

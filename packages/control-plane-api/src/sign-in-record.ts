@@ -15,7 +15,9 @@ import type { HostAdmin } from '@substrat-run/kernel';
  *
  * Behind a control-plane setting, off by default. Nothing is backfilled: an instance delivered
  * before the setting was on is recorded at its next delivery, and until then a store call naming a
- * person is refused, as it is today. A reap clears the record with the scope.
+ * person is refused, as it is today. With the setting off, a delivery of `substrat:auth` clears any
+ * record instead, so turning it off does not leave an old issuer trusted. A reap clears the record
+ * with the scope.
  */
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -57,13 +59,18 @@ function verifiableIssuer(issuer: string): boolean {
 export interface SignInRecordDeps {
   readonly admin: HostAdmin;
   readonly actor: PlatformActorId;
-  /** The control-plane setting. Off (or absent), nothing is recorded or cleared. */
+  /**
+   * The control-plane setting. Off (or absent), nothing is recorded, and a delivery of
+   * `substrat:auth` clears what an earlier one recorded, so turning it off stops trust in a record
+   * at the instance's next sign-in delivery rather than leaving it standing.
+   */
   readonly enabled?: boolean;
 }
 
 /**
- * Record what `entries` delivered to the scope, if they deliver `substrat:auth` and recording is
- * on. Call it once the delivery succeeded. A host that does not record sign-ins records nothing. A
+ * Record what `entries` delivered to the scope, if they deliver `substrat:auth`: the sign-in with
+ * recording on, and a clear with it off, so a record is never kept past a delivery that replaced it.
+ * Call it once the delivery succeeded. A host that does not record sign-ins records nothing. A
  * failure is thrown: the delivery stands, and repeating it records again.
  */
 export async function recordDeliveredSignIn(
@@ -72,8 +79,10 @@ export async function recordDeliveredSignIn(
   scopeId: ScopeId,
   entries: readonly { key: string; value: string }[],
 ): Promise<void> {
-  if (deps.enabled !== true || !deps.admin.recordScopeSignIn) return;
+  if (!deps.admin.recordScopeSignIn) return;
   const signIn = deliveredSignIn(entries);
   if (signIn === undefined) return;
-  await deps.admin.recordScopeSignIn(deps.actor, tenantId, scopeId, signIn);
+  // Off, the delivery still replaced the sign-in the instance uses, so a record an earlier delivery
+  // left is cleared. With none recorded, the host writes nothing and leaves no admin row.
+  await deps.admin.recordScopeSignIn(deps.actor, tenantId, scopeId, deps.enabled === true ? signIn : null);
 }
