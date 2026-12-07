@@ -1282,12 +1282,26 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await directory.markScopeStoresFenced(t, a, false);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('claimed');
 
-    // A provisioning fork removed, with what the directory holds of it.
+    // A provisioning fork removed, with what the directory holds of it. Its receipt and its failed object-id
+    // read reach the tenant's object first (routed there through the scope's row), so their removal must too
+    // (#4128): applied after the scope's row went, it found no tenant and never left the directory.
     expect(await directory.provisionScope(t, gone, scopeRecord('gone'), NOW)).toBe(true);
-    await runInDurableObject(directory, (_i, state) => insertOf(state.storage.sql, 'scope_lifecycle_receipts', { scope_id: gone }));
+    await runInDurableObject(directory, (_i, state) => {
+      insertOf(state.storage.sql, 'scope_lifecycle_receipts', { scope_id: gone });
+      insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' });
+    });
+    await directory.settleDirectoryMirror();
+    const heldOf = (stub: DurableObjectStub) =>
+      runInDurableObject(stub, (_i, state) =>
+        state.storage.sql
+          .exec(`SELECT 'receipt' AS row FROM scope_lifecycle_receipts WHERE scope_id = ? UNION ALL SELECT 'read' FROM _substrat_scope_object_reads WHERE scope_id = ?`, gone, gone)
+          .toArray(),
+      );
+    expect(await heldOf(tenantObject(t))).toEqual([{ row: 'receipt' }, { row: 'read' }]);
     expect(await directory.deleteScopeDirectory(gone, 'provisioning')).toBe(true);
-    const receipts = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM scope_lifecycle_receipts WHERE scope_id = ?`, gone).toArray());
-    expect(receipts).toEqual([]);
+    await directory.settleDirectoryMirror();
+    expect(await heldOf(directory)).toEqual([]);
+    expect(await heldOf(tenantObject(t))).toEqual([]);
 
     const inObject = await scopesIn(tenantObject(t), t);
     expect(inObject.find((s) => s['scope_id'] === a)).toMatchObject({
