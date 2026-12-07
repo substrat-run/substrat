@@ -68,7 +68,7 @@ const stepRecordBase = {
   module: z.string().min(1),
   job: z.string().min(1),
   instance: z.string().min(1),
-  /** The ledger row: the step's own name, or the kernel's `:approval:<name>` / `:compensated:<step>`. */
+  /** The ledger row: the kernel's `:approval:<name>` / `:compensated:<step>`, or (a `step` record) the step's own name. */
   step: z.string().min(1),
   /** When the ledger row was last written. */
   recordedAt: z.string().min(1),
@@ -78,6 +78,8 @@ export const jobStepRecordedPayload = z.discriminatedUnion('kind', [
   z.strictObject({
     ...stepRecordBase,
     kind: z.literal('step'),
+    /** The step's own name, as the job named it: `pass.step` has always admitted '', so a record does too. */
+    step: z.string(),
     /**
      * The person who started the process. A step runs as them, or as the approver of the approval it
      * waited on: the ledger does not say which, and the step's own writes name their actor.
@@ -102,8 +104,8 @@ export const jobStepRecordedPayload = z.discriminatedUnion('kind', [
   z.strictObject({
     ...stepRecordBase,
     kind: z.literal('compensation'),
-    /** The step it undid. */
-    of: z.string().min(1),
+    /** The step it undid, by its own name ('' included, as `step` admits it). */
+    of: z.string(),
     /** The operation it ran, as `system:<module>`. */
     operation: z.string().min(1),
     as: z.string().min(1),

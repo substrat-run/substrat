@@ -63,6 +63,8 @@ export function processContractSuite(
     let sends = 0;
     const losePublishResult = new Set<ScopeId>();
     const catchHaltAfterDraft = new Set<ScopeId>();
+    /** A title that names the handler's first step '' instead: `pass.step` admits an empty name. */
+    const UNNAMED_STEP = '(an unnamed step)';
 
     const newScope = async (): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
@@ -113,7 +115,7 @@ export function processContractSuite(
       host.registerModule(processMod);
       const rename = async (pass: Parameters<Parameters<ScopeHost['registerJob']>[2]>[0]) => {
         const { docId, title: next } = pass.payload as { docId: string; title: string };
-        await pass.step('rename', async () => (await pass.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        await pass.step(next === UNNAMED_STEP ? '' : 'rename', async () => (await pass.scope()).invoke('proc/rename-doc', { docId, title: next }));
         return { done: true };
       };
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
@@ -129,7 +131,7 @@ export function processContractSuite(
         const door = await pass.scope();
         await door.invoke('proc/read-doc', { docId });
         await pass.step(
-          'draft',
+          next === UNNAMED_STEP ? '' : 'draft',
           async () => {
             const draft = await door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` });
             if (catchHaltAfterDraft.has(door.scopeId)) {
@@ -401,6 +403,27 @@ export function processContractSuite(
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(starter));
       expect((await runEvents(s, runId)).filter((e) => String(e.subjectId) === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
       expect((await ledger(s, runId)).find((r) => r.step === ':compensated:draft')?.result).toContain('_substratRedacted');
+    });
+
+    it('records a step with an empty name, and its compensation, like any other (§6 row 30)', async () => {
+      const s = await newScope();
+      const { runId } = await start(s, { title: UNNAMED_STEP });
+      await host.runDueJobs(t, s);
+      expect(await lastRun(s)).toMatchObject({ status: 'done' });
+      expect((await runEvents(s, runId)).filter((e) => kindOf(e) === 'step').map((e) => e.payload)).toMatchObject([
+        { step: '', outcome: 'completed', startedBy: starter },
+      ]);
+
+      const denied = await newScope();
+      const signed = await start(denied, { job: 'proc-signed', title: UNNAMED_STEP });
+      await host.runDueJobs(t, denied);
+      await answer(denied, signer, false);
+      expect(await host.runDueJobs(t, denied)).toMatchObject({ failed: 1 });
+      const events = await runEvents(denied, signed.runId);
+      expect(events.find((e) => kindOf(e) === 'step')).toMatchObject({ payload: { step: '', outcome: 'completed' } });
+      expect(events.find((e) => kindOf(e) === 'compensation')).toMatchObject({
+        payload: { step: ':compensated:', of: '', onBehalfOf: starter },
+      });
     });
 
     it('never runs an approved step after its signer loses the approval key', async () => {
