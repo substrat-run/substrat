@@ -175,8 +175,10 @@ export async function storePlatformFingerprint(
     { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
   );
   // K-67: which script refuses version 1 is part of the platform's half, so setting, moving or
-  // clearing it moves the fingerprint and the walk reaches that script. Unset, the digest is the
-  // one it always was, so no script is rebuilt for this change alone.
+  // clearing it moves the fingerprint and the walk reaches that script. Unset, the setting adds
+  // nothing to the digest. The verifier that reads the minimum is in every build, so the release
+  // that ships it moves the fingerprint once, as every verifier change does, and the walk re-uploads
+  // each script at the release it runs, admitting both versions as before.
   return buildDigest(keys.envelopeMinScript ? { ...built, envelopeMinScript: keys.envelopeMinScript } : built);
 }
 
