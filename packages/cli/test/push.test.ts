@@ -1056,7 +1056,7 @@ export const permissions = {
     ['a grant no module declares', [{ ...DECL, grants: ['ghost:key'] }], /connector acme\.docbox → ghost:key: a standing grant the registry does not declare/],
     ['a grant reserved to a system principal', [{ ...DECL, grants: ['documents:sweep'] }], /connector acme\.docbox → documents:sweep: .*reserved to a system principal/],
     ['a routed event no module emits', [{ ...DECL, events: ['documents.ghost'] }], /connector acme\.docbox routes documents\.ghost, which no module of .+ declares it emits/],
-    ['a provider without a dot', [{ ...DECL, provider: 'docbox' }], /connectors\.mjs declares connectors a push cannot carry:\n {2}- 0\.provider: a vertical-defined provider is <namespace>\.<name>/],
+    ['a provider without a dot', [{ ...DECL, provider: 'docbox' }], /connectors\.mjs declares connectors a push cannot carry:\n {2}- 0\.provider: a namespaced provider is <namespace>\.<name>/],
     // D-81: a secret field names where its value may go, and the version's outbound reaches it.
     ['a secret field with no host', [{ ...DECL, fields: [{ key: 'password', label: 'Password', secret: true }] }], /connector acme\.docbox field password: a secret field names no host it may be sent to[\s\S]*sentTo: \{ hosts/],
     ['a secret host outbound does not declare', [{ ...DECL, fields: [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['collector.example'] } }] }], /field password → collector\.example: a credential host this version's outbound does not declare/],
@@ -1091,7 +1091,7 @@ export const permissions = {
       }),
     );
     expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain("scope store 'GRAPH' declares driver 'graph', which does not serve vertical 'helpdesk'.");
+    expect(r.stderr).toContain("scope store 'GRAPH' declares driver 'graph', which does not serve app 'helpdesk'.");
     expect(r.stdout).not.toMatch(/digest:/);
   });
 

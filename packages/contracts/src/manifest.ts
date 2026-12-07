@@ -907,7 +907,7 @@ export const moduleManifest = z.object({
         path: ['events', 'consumes', i, 'delivery'],
         message:
           `module '${m.id}' declares a delivery policy for '${c.type}', which it consumes in its own scope — ` +
-          'only a subscription to another vertical (`from`) is delivered by a broker',
+          'only a subscription to another app (`from`) is delivered by a broker',
       });
     }
   }

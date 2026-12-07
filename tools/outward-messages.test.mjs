@@ -10,8 +10,11 @@ test('a message a person reads is refused, in a string or a template', () => {
     'const m = `unknown vertical \'${slug}\'`;',
     "refuse(409, 'a composed engine owns that table');",
     "say('the scope predates it: redeploy the vertical. Nothing changed.');",
+    "say('choose a vertical OR an engine');",
+    "say('which vertical?');",
+    "say('the vertical failed; outward-words-allow: legacy wording');",
   ].join('\n');
-  assert.deepEqual(words(src), ['vertical', 'vertical', 'engine', 'vertical']);
+  assert.deepEqual(words(src), ['vertical', 'vertical', 'engine', 'vertical', 'vertical', 'engine', 'vertical', 'vertical']);
 });
 
 test("SQL keeps the code's words: a statement, a fragment, a column list, a placeholder", () => {
@@ -22,6 +25,8 @@ test("SQL keeps the code's words: a statement, a fragment, a column list, a plac
     "const where = 'vertical = ?';",
     'const sel = `${byScope ? "\'\' AS vertical" : `${p.vertical} AS vertical`}`;',
     "const ddl = 'vertical TEXT';",
+    "const ins = 'INSERT INTO scopes (id, vertical) VALUES (?, ?)';",
+    "const cond = 'AND vertical IN (?, ?)';",
   ].join('\n');
   assert.deepEqual(words(src), []);
 });
@@ -31,6 +36,7 @@ test('a name is not a word: a field, a path, a flag, a header, a shape', () => {
     "say('set substrat.vertical in package.json');",
     "say('GET /verticals/todo answered 404');",
     "say('ask rebind-review?vertical=<target> first');",
+    "say('end the URL with ?vertical= and the slug');",
     "say('deploy it through POST /verticals/:slug/deploy instead');",
     "say('pass --vertical to name it');",
     "say('the x-substrat-vertical header is missing');",
