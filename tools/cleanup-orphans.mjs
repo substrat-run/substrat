@@ -19,6 +19,13 @@
  *      record (api.ts), so a failed record leaves a namespace script nothing
  *      references. Removed via the Cloudflare API (needs CLOUDFLARE_API_TOKEN).
  *
+ *   4. D-85 PASS-BOX CONTAINER APPLICATIONS (opt-in, `--pass-applications`): the
+ *      uploader makes one per uploaded script and never deletes one. REPORTED
+ *      ONLY, as active, apparently orphaned or unknown (tools/pass-applications.mjs
+ *      says how each is decided). Never deleted and never counted as an orphan to
+ *      clean up, with or without --apply: when a version's pass is retired, and
+ *      whether an application is ever reaped, are owner decisions not taken yet.
+ *
  * What it deliberately does NOT touch: tenant tombstones, archived primary
  * scopes and their DO storage, revoked tuples/entitlements — those are the
  * audit evidence the tombstone policy (K-21) exists to keep. They are REPORTED
@@ -35,10 +42,13 @@
  *   --cp <url>            control-plane base URL (e.g. https://console.substrat.net)
  *   --namespace <name>    WfP dispatch namespace (default substrat-verticals)
  *   --skip-hostnames / --skip-forks / --skip-wfp   skip a phase
+ *   --pass-applications   also report D-85 pass-box applications (report only; needs
+ *                         CLOUDFLARE_API_TOKEN with Containers Read and Workers Scripts Read)
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { classifyPassApplications, readPassApplicationInventory } from './pass-applications.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -185,6 +195,22 @@ if (flag('--skip-wfp')) {
   }
 }
 
+// -- phase 4: D-85 pass-box applications (REPORT ONLY) ------------------------
+// Read and classified here, printed below, and never handed to the apply section:
+// nothing in this phase is counted in `total` or deleted, with or without --apply.
+
+let passApplications = null;
+let passNote = '';
+if (!flag('--pass-applications')) {
+  passNote = 'not read (pass --pass-applications)';
+} else if (!cfToken) {
+  passNote = 'not read — set CLOUDFLARE_API_TOKEN to include them';
+} else {
+  passApplications = classifyPassApplications(
+    await readPassApplicationInventory({ fetch, account: cfAccount, token: cfToken }),
+  );
+}
+
 // -- report -------------------------------------------------------------------
 
 const list = (title, items, render) => {
@@ -198,6 +224,21 @@ list('orphaned hostname rows (unbind)', orphanHostnames,
   (h) => `${h.row.hostname} [${h.row.status}] → scope ${h.row.scopeId} — ${h.reason}`);
 console.log(`\norphaned dispatch scripts: ${orphanScripts.length}${wfpNote ? ` (${wfpNote})` : ''}`);
 for (const name of orphanScripts) console.log(`  - ${name}`);
+
+if (!passApplications) {
+  console.log(`\npass-box applications: ${passNote}`);
+} else {
+  const p = passApplications;
+  console.log(`\npass-box applications in account ${p.account} — REPORT ONLY, never deleted here (--apply included):`);
+  console.log(`  active (bound by a script): ${p.active.length}`);
+  list('  apparently orphaned (no script binds its namespace; every inventory read to the end)', p.orphaned,
+    (a) => `${a.name} (namespace ${a.namespaceId})`);
+  list('  unknown (ownership not established)', p.unknown, (a) => `${a.name} — ${a.reason}`);
+  if (!p.complete) {
+    console.log('  inventory incomplete, so nothing is reported as orphaned:');
+    for (const gap of p.gaps) console.log(`    - ${gap}`);
+  }
+}
 
 // Report-only: debris a human should look at, but that the tombstone policy
 // (K-21) says a script must not delete on its own.
@@ -218,6 +259,7 @@ if (pinnedForks.length) {
 
 // -- apply --------------------------------------------------------------------
 
+// Pass-box applications (phase 4) are deliberately absent: they are reported, never counted or deleted.
 const total = orphanForks.length + orphanHostnames.length + orphanScripts.length;
 if (total === 0) {
   console.log('\nnothing to clean up.');
