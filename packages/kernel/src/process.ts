@@ -73,13 +73,30 @@
  * answer either lands before the pass that will read it is claimed, or after the pass that did not
  * see it has parked and released the run — never in between, where the park would bury it.
  *
+ * The hold is complete (broker RFC §5.5) in three more rules:
+ *
+ * 7. **Beyond the addressed entity** (`ProcessDeclaration.holds`): each entry names an entity, the
+ *    payload field carrying its id, and the key the caller must pass on it. A run holds every one of
+ *    them beside the addressed entity, on the same terms and until the same expiry. The extra
+ *    entities live in the run's `hold_terms` column (JSON), beside the three columns of the first.
+ * 8. **What the lifecycle admits while it waits** (`ProcessDeclaration.admits`): the operations the
+ *    hold on the ADDRESSED entity lets through, derived from that entity's declared lifecycle with
+ *    `admittedIn(…, waitingState)`. It never lifts the hold on an entity held through `holds`. An admitted operation still runs its own check and its own `assertTransition`,
+ *    so the lifecycle, not the hold, judges what it may do in the waiting state. Snapshotted on the
+ *    run when it starts, so a run keeps the terms it started under.
+ * 9. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
+ *    addresses a held entity by its declared target, and changes any row while it runs, is refused
+ *    like an event would be, even when it emitted nothing. A read changes no row and passes, and the
+ *    rows the kernel writes answering a process (`approve`, `resolve`) are not counted. What is
+ *    still not seen: a write through an operation that addresses no held entity, and announces
+ *    nothing — the kernel knows no table for an entity, only the target an operation declares.
+ *
  * What it does NOT do, stated so an absence reads as intent (target §6 rows): the operation that
- * starts a process answers as it did (no 200/202 with a status address); a lifecycle's waiting
- * state does not admit any writes through the hold; a process without a hold waits for an answer
- * with no deadline but its start key; and the kernel still serialises per operation (K-6), so a
- * step is one ordinary invoke.
+ * starts a process answers as it did (no 200/202 with a status address); there is no version check
+ * on resume; a process without a hold waits for an answer with no deadline but its start key; and
+ * the kernel still serialises per operation (K-6), so a step is one ordinary invoke.
  */
-import { substratError, type EntityRef, type OperationTarget, type PermissionKey } from '@substrat-run/contracts';
+import { substratError, type EntityRef, type LifecycleDef, type OperationTarget, type PermissionKey } from '@substrat-run/contracts';
 import type { ScopedSql, ScopeStub } from './scope-host.js';
 
 /** What a process declares, beside the job's `version`, `start` and `payload`. */
@@ -90,11 +107,65 @@ export interface ProcessDeclaration {
    */
   readonly holdMs: number;
   /**
+   * Entities the run holds beyond the one its operation addresses (broker RFC §5.5's `holds: [...]`).
+   * Each is read off the run's parsed payload (`idFrom`), and taken only by a caller who passes
+   * `permission` on it. Held on the same terms and until the same expiry as the addressed entity.
+   */
+  readonly holds?: readonly ProcessHold[];
+  /**
+   * The operations the hold on the addressed entity lets through while the run waits: the writes that
+   * entity's lifecycle admits in its waiting state (`admittedIn(lifecycle, state)`). An entity held
+   * through `holds` admits nothing. Each still runs its own check and its own
+   * transition assertion; every other writer is refused.
+   */
+  readonly admits?: readonly string[];
+  /**
    * The steps another person approves, by name (a lowercase slug): each with the key that may answer
    * it, checked as the approver on the entity the run holds (scope-wide when it holds none). A key
    * the module's manifest declares.
    */
   readonly approvals?: Readonly<Record<string, { readonly permission: PermissionKey }>>;
+}
+
+/** One entity a process holds beside the one its operation addresses. */
+export interface ProcessHold {
+  /** The entity type, as events and `EntityRef`s name it. */
+  readonly entity: string;
+  /** The payload field carrying its id. */
+  readonly idFrom: string;
+  /** The key the caller must pass on that entity to take the hold. */
+  readonly permission: string;
+}
+
+/**
+ * The operations `lifecycle` admits in `state`: the ones that move the entity out of it (`on`) and the
+ * ones legal in it that move nothing (`allow`). What a process waiting with the entity in `state`
+ * declares as its `admits`, so the lifecycle decides what passes the hold.
+ */
+export function admittedIn(lifecycle: LifecycleDef, state: string): string[] {
+  const def = lifecycle.states[state];
+  if (!def) throw new Error(`admittedIn: '${state}' is not a state of the lifecycle over '${lifecycle.field}'`);
+  return [...new Set([...Object.keys(def.on ?? {}), ...(def.allow ?? [])])].sort();
+}
+
+/** What a run holds beyond its first entity, as the `hold_terms` column carries it (JSON). */
+export interface HoldTerms {
+  readonly also: readonly EntityRef[];
+  readonly admits: readonly string[];
+}
+
+/** `hold_terms` read back; a column that does not decode holds nothing more and admits nothing. */
+export function holdTermsOf(raw: string | null | undefined): HoldTerms {
+  if (!raw) return { also: [], admits: [] };
+  try {
+    const parsed = JSON.parse(raw) as Partial<HoldTerms>;
+    return {
+      also: Array.isArray(parsed.also) ? parsed.also : [],
+      admits: Array.isArray(parsed.admits) ? parsed.admits.filter((a): a is string => typeof a === 'string') : [],
+    };
+  } catch {
+    return { also: [], admits: [] };
+  }
 }
 
 /** An answered approval, as `pass.approval(name)` hands it to the step that needs it. */
@@ -226,6 +297,14 @@ export function assertProcessDeclaration(where: string, declaration: ProcessDecl
   if (!Number.isInteger(holdMs) || holdMs < 1 || holdMs > PROCESS_HOLD_MAX_MS) {
     throw new Error(`${where}: a process's holdMs is a positive integer of at most ${PROCESS_HOLD_MAX_MS}`);
   }
+  for (const hold of declaration.holds ?? []) {
+    if (![hold?.entity, hold?.idFrom, hold?.permission].every((v) => typeof v === 'string' && v.length > 0)) {
+      throw new Error(`${where}: each of a process's holds names an entity, the payload field carrying its id, and a permission`);
+    }
+  }
+  for (const operation of declaration.admits ?? []) {
+    if (typeof operation !== 'string' || operation.length === 0) throw new Error(`${where}: a process admits operations by name`);
+  }
   for (const [name, approval] of Object.entries(declaration.approvals ?? {})) {
     if (!APPROVAL_NAME.test(name)) throw new Error(`${where}: approval '${name}' is not a lowercase slug (${APPROVAL_NAME.source})`);
     if (typeof approval?.permission !== 'string') throw new Error(`${where}: approval '${name}' names the key that answers it`);
@@ -262,33 +341,98 @@ export function processPassHolds(sql: ScopedSql, pass: ProcessPass | undefined):
 }
 
 /**
- * The live run holding `entity` at `now`, or null. Seeks the running runs only, through the due
- * index's leading `status`, so it costs what is in flight, not what the scope ever ran.
+ * The live run holding `entity` at `now`, or null — as the addressed entity or one of its `holds`.
+ * Seeks the running runs only, through the due index's leading `status`, so it costs what is in
+ * flight, not what the scope ever ran. A run whose `admits` names `operation` does not hold its
+ * ADDRESSED entity against it: that write is one the entity's lifecycle admits while the process
+ * waits. `admits` is derived from that one entity's lifecycle, so it never lifts the hold on an
+ * entity the run holds through `holds`.
  */
-export function holdingRunOf(sql: ScopedSql, entity: EntityRef, now: string, exceptRunId?: string): string | null {
-  const [row] = sql.query<{ id: string }>(
-    `SELECT id FROM _substrat_job_runs
-      WHERE status = 'running' AND hold_entity_type = ? AND hold_entity_id = ? AND hold_until > ?
-        AND id IS NOT ?
-      LIMIT 1`,
-    [entity.entityType, entity.entityId, now, exceptRunId ?? null],
+export function holdingRunOf(sql: ScopedSql, entity: EntityRef, now: string, exceptRunId?: string, operation?: string): string | null {
+  const rows = sql.query<{ id: string; hold_terms: string | null; addressed: number | null }>(
+    `SELECT id, hold_terms, (hold_entity_type = ? AND hold_entity_id = ?) AS addressed FROM _substrat_job_runs AS r
+      WHERE status = 'running' AND hold_until > ? AND id IS NOT ?
+        AND ((hold_entity_type = ? AND hold_entity_id = ?)
+          OR EXISTS (SELECT 1 FROM json_each(r.hold_terms, '$.also') AS j
+                      WHERE json_extract(j.value, '$.entityType') = ? AND json_extract(j.value, '$.entityId') = ?))`,
+    [entity.entityType, entity.entityId, now, exceptRunId ?? null, entity.entityType, entity.entityId, entity.entityType, entity.entityId],
   );
-  return row?.id ?? null;
+  const holder = rows.find(
+    (row) => operation === undefined || !row.addressed || !holdTermsOf(row.hold_terms).admits.includes(operation),
+  );
+  return holder?.id ?? null;
+}
+
+function heldConflict(entity: EntityRef, holder: string): Error {
+  return substratError('conflict', `${entity.entityType}:${entity.entityId} is held by a process in progress (run ${holder}); try again when it ends`, {
+    reason: ENTITY_HELD,
+  });
 }
 
 /**
  * Refuse an event about an entity a process holds, unless it comes from that process's own step
- * (`pass`, verified against the run's live lease). Called by both adapters before an event is
- * written; the throw rolls the operation back.
+ * (`pass`, verified against the run's live lease) or from an operation the holding run admits.
+ * Called by both adapters before an event is written; the throw rolls the operation back.
  */
-export function refuseHeldEntity(sql: ScopedSql, entity: EntityRef, now: string, pass?: ProcessPass): void {
+export function refuseHeldEntity(sql: ScopedSql, entity: EntityRef, now: string, pass?: ProcessPass, operation?: string): void {
   const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
-  const holder = holdingRunOf(sql, entity, now, own);
-  if (holder !== null) {
-    throw substratError('conflict', `${entity.entityType}:${entity.entityId} is held by a process in progress (run ${holder}); try again when it ends`, {
-      reason: ENTITY_HELD,
-    });
-  }
+  const holder = holdingRunOf(sql, entity, now, own, operation);
+  if (holder !== null) throw heldConflict(entity, holder);
+}
+
+/** What `watchHeldTarget` hands back: asked after the handler, before the commit. */
+export interface HeldTargetWatch {
+  assertUnchanged(): void;
+}
+
+/**
+ * Rows the kernel wrote on an operation's behalf answering a process (`ctx.jobs.approve`,
+ * `ctx.jobs.resolve`): the run's own ledger and wake, never the held entity. One per invocation,
+ * shared by the operation's job verbs and its `watchHeldTarget`, which does not count them.
+ */
+export interface ProcessAnswerTally {
+  rows: number;
+}
+
+/** The connection's changed-row count, which `watchHeldTarget` and the answer tally both read. */
+export function totalChanges(sql: ScopedSql): number {
+  return Number(sql.query<{ n: number }>('SELECT total_changes() AS n')[0]?.n ?? 0);
+}
+
+/**
+ * Rule 6: an operation addressing a held entity (its declared `target`, read off its parsed input) is
+ * watched while it runs, so a write that changes rows without emitting is refused like one that
+ * announces itself. Null — nothing to watch — when the operation addresses nothing, the entity is
+ * not held, the call is the holding process's own step, or the holding run admits the operation.
+ * The watch counts the connection's changed rows, so a write anywhere during the operation counts:
+ * an operation that addresses a held entity is taken to write it if it writes at all — except the
+ * rows the kernel wrote answering a process (`answers`): an approver's or a starter's answer comes
+ * naturally from an operation on the held entity, and the run's ledger is not the entity.
+ */
+export function watchHeldTarget(
+  sql: ScopedSql,
+  target: OperationTarget | undefined,
+  operation: string,
+  input: unknown,
+  now: string,
+  pass?: ProcessPass,
+  answers?: ProcessAnswerTally,
+): HeldTargetWatch | null {
+  if (!target) return null;
+  const id = (input as Record<string, unknown> | null | undefined)?.[target.idFrom];
+  if (typeof id !== 'string' || id.length === 0) return null;
+  const entity: EntityRef = { entityType: target.entity, entityId: id };
+  const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
+  const holder = holdingRunOf(sql, entity, now, own, operation);
+  if (holder === null) return null;
+  const before = totalChanges(sql);
+  const answeredBefore = answers?.rows ?? 0;
+  return {
+    assertUnchanged() {
+      const answered = (answers?.rows ?? 0) - answeredBefore;
+      if (totalChanges(sql) - before !== answered) throw heldConflict(entity, holder);
+    },
+  };
 }
 
 /**

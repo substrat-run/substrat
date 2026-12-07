@@ -458,6 +458,7 @@ export const INDEX_VALUE_EXPORTS = [
   'admissionBackoffMs',
   'admissionMissOutcome',
   'admitPeer',
+  'admittedIn',
   'advanceDirectoryLakeBackfill',
   // K-74: how far a broker's answer moves a scope's handoff marks; both adapters' scopes.
   'advanceMarks',
@@ -777,6 +778,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
   'holdStoreDriverIn',
+  'holdTermsOf',
   'holdingRunOf',
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
@@ -1403,6 +1405,7 @@ export const INDEX_VALUE_EXPORTS = [
   'vouchedWithin',
   'walkEventCause',
   'walkEventEffects',
+  'watchHeldTarget',
   'watchUpdatedStamps',
   'webCryptoSecretBox',
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.

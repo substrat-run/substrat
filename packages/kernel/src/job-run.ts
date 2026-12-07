@@ -13,6 +13,7 @@ import {
   PROCESS_STEP_STARTED,
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
+  holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
   type ProcessApproval,
@@ -232,7 +233,11 @@ export const JOB_RUN_DDL = `
     -- Read only while status = 'running', so a run that ended holds nothing whatever they say.
     hold_entity_type TEXT,
     hold_entity_id TEXT,
-    hold_until TEXT
+    hold_until TEXT,
+    -- process.ts: what a hold covers beyond its first entity, as JSON {also: [EntityRef], admits:
+    -- [operation]}: the declaration's holds and the writes its lifecycle admits while it waits.
+    -- NULL = the first entity only, admitting nothing.
+    hold_terms TEXT
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -457,6 +462,8 @@ export interface JobRun extends JobRunKey {
   startedBy: string | null;
   /** Process v0: the entity the run holds and until when, or null. Only a `running` run's hold is live. */
   hold: { entity: { entityType: string; entityId: string }; until: string } | null;
+  /** The entities the run holds beyond `hold`'s (its declaration's `holds`), live while the run is. */
+  heldAlso: readonly { entityType: string; entityId: string }[];
   /**
    * Why this row could not be read whole, or null — which is the ordinary case and
    * what every run written by this driver carries.
@@ -825,6 +832,8 @@ export interface JobRunRow {
   readonly hold_entity_type?: string | null;
   readonly hold_entity_id?: string | null;
   readonly hold_until?: string | null;
+  /** What the hold covers beyond its first entity (`process.ts`'s `HoldTerms`). Optional for the same reason. */
+  readonly hold_terms?: string | null;
 }
 
 /**
@@ -1148,6 +1157,7 @@ export function jobRunOf(row: JobRunRow): JobRun {
       row.hold_entity_type && row.hold_entity_id && row.hold_until
         ? { entity: { entityType: row.hold_entity_type, entityId: row.hold_entity_id }, until: row.hold_until }
         : null,
+    heldAlso: holdTermsOf(row.hold_terms).also,
     decodeError,
   };
 }

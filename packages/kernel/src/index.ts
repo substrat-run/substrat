@@ -1361,12 +1361,25 @@ export {
   PROCESS_STEP_ABANDONED_NOTE,
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
+  admittedIn,
+  holdTermsOf,
   holdingRunOf,
   processPassHolds,
   processStepRefusal,
   refuseHeldEntity,
+  watchHeldTarget,
 } from './process.js';
-export type { ProcessApproval, ProcessDeclaration, ProcessPass, ProcessPassHooks, ProcessStepOptions } from './process.js';
+export type {
+  HeldTargetWatch,
+  HoldTerms,
+  ProcessAnswerTally,
+  ProcessApproval,
+  ProcessDeclaration,
+  ProcessHold,
+  ProcessPass,
+  ProcessPassHooks,
+  ProcessStepOptions,
+} from './process.js';
 // D-85 (#3752): a declared job's pass, detached from the drive and run in a container. Only what
 // the adapters and the contract suites reach is a value here; the placement vocabulary is contracts'.
 export type { DetachedPassTicket, DetachedStepBegun } from './job-run.js';

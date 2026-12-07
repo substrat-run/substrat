@@ -34,6 +34,8 @@ import { PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_K
  * person, re-checked before the step. A step may wait for another person's approval and run as
  * them; a process that fails for good undoes its steps as the app; a step that is not safe to repeat
  * waits for the starter when its outcome is unknown.
+ * The hold covers the entities its declaration `holds`, admits what the lifecycle admits while it
+ * waits, and sees a write that announces nothing.
  *
  * A scope per test: `runDueJobs` drives a whole scope.
  */
@@ -74,7 +76,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
     };
     const call = async (s: ScopeId, as: PrincipalId, op: string, input: Record<string, unknown>) =>
       (await host.getScope(as, t, s)).invoke(op, input);
-    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string }, as: PrincipalId = starter) =>
+    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string; noteId?: string }, as: PrincipalId = starter) =>
       call(s, as, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', ...input }) as Promise<JobStarted>;
     const refusal = async (fn: () => Promise<unknown>) => {
       try {
@@ -85,9 +87,9 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       throw new Error('not refused');
     };
     const title = async (s: ScopeId) => ((await call(s, other, 'proc/read-doc', { docId: 'd1' })) as { title: string }).title;
-    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', approved });
+    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', docId: 'd1', approved });
     const resolve = (s: ScopeId, as: PrincipalId, outcome: 'retry' | 'abandon') =>
-      call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', step: 'send', outcome });
+      call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
     const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
     const lastRun = async (s: ScopeId) => (await host.jobRuns(t, s))[0];
 
@@ -102,6 +104,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       };
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-pair', rename);
       /**
        * Rename the document to a draft as the starter, undone by restoring it as the app; then `finish`.
        * The door is opened, and read through, BEFORE the first step, deliberately: a pass refused
@@ -181,8 +184,12 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
         startedBy: starter,
         hold: { entity: { entityType: 'pdoc', entityId: 'd1' }, until: expect.any(String) },
       });
-      // Another writer is refused while the process holds the document; a read is not.
-      expect(await refusal(() => call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'X' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      // Another writer is refused while the process holds the document — one that announces nothing
+      // too, and a comment this process does not admit; a read is not.
+      const held = { code: 'conflict', reason: ENTITY_HELD };
+      expect(await refusal(() => call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'X' }))).toEqual(held);
+      expect(await refusal(() => call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'X' }))).toEqual(held);
+      expect(await refusal(() => call(s, other, 'proc/comment-doc', { docId: 'd1' }))).toEqual(held);
       expect(await title(s)).toBe('A');
 
       expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
@@ -192,6 +199,20 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       // Done: the hold is gone with the run.
       await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
       expect(await title(s)).toBe('C');
+    });
+
+    it('holds the entities its declaration names beside the addressed one, and admits what the lifecycle admits while it waits', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-pair', noteId: 'n1' });
+      expect((await host.jobRuns(t, s))[0]).toMatchObject({ heldAlso: [{ entityType: 'pnote', entityId: 'n1' }] });
+      // `admits` names `proc/edit-note` (the document's lifecycle), which frees the document only, never the note.
+      expect(await refusal(() => call(s, other, 'proc/edit-note', { noteId: 'n1' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      await call(s, other, 'proc/comment-doc', { docId: 'd1' });
+      // Another process on another document is refused for the note alone.
+      const second = { job: 'proc-pair', instance: 'i2', docId: 'd2', title: 'B', noteId: 'n1' };
+      expect(await refusal(() => call(s, starter, 'proc/start', second))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      await call(s, other, 'proc/edit-note', { noteId: 'n1' });
     });
 
     it('takes a hold only for someone who may write the entity, once per entity, and never joins another person’s process', async () => {
@@ -330,7 +351,7 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       // Undoing the tag succeeds; undoing the draft, back to 'A', is jammed and waits on the backoff.
       await call(s, other, 'proc/jam', { on: true, title: 'A' });
       await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node });
-      await call(s, signer, 'proc/answer', { job: 'proc-twice', instance: 'i1', approved: true });
+      await call(s, signer, 'proc/answer', { job: 'proc-twice', instance: 'i1', docId: 'd1', approved: true });
       expect(await host.runDueJobs(t, s)).toMatchObject({ retrying: 1 });
       expect(await title(s)).toBe('B (draft)');
 

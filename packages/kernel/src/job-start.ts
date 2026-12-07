@@ -57,6 +57,9 @@ import {
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_STARTED,
   processApprovalStep,
+  totalChanges,
+  type HoldTerms,
+  type ProcessAnswerTally,
   type ProcessDeclaration,
 } from './process.js';
 import type { OutcomeEventStamp } from './email-intent.js';
@@ -112,7 +115,7 @@ export interface JobStartInput {
    * A process job only: the operation the process will run and its input. The run holds the entity
    * that operation addresses (its declared `permission: { entity, idFrom }`; nothing, for one that
    * addresses no entity by id) for the declared `holdMs`, and the caller must pass that operation's key on that entity to take the hold. A start
-   * that joins a live run takes no second hold.
+   * that joins a live run takes no second hold. The declaration's `holds` are taken whether or not this is given.
    */
   holdFor?: { readonly operation: string; readonly input: unknown };
 }
@@ -200,6 +203,9 @@ export function declaredJobsOf(
       for (const [approval, { permission }] of Object.entries(declaration.process?.approvals ?? {})) {
         if (!keys.has(permission)) throw new Error(`${where} approved ('${approval}') by '${permission}', which its manifest does not declare`);
       }
+      for (const hold of declaration.process?.holds ?? []) {
+        if (!keys.has(hold.permission)) throw new Error(`${where} holding its ${hold.entity} by '${hold.permission}', which its manifest does not declare`);
+      }
       if (declaration.process) assertProcessDeclaration(where, declaration.process);
       out.set(name, { moduleId, name, declaration });
     }
@@ -244,6 +250,11 @@ export interface JobVerbDeps {
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
    */
   minted: readonly string[];
+  /**
+   * Where `approve` and `resolve` count the rows they write — the run's ledger and wake — so the
+   * operation's `watchHeldTarget` does not take them for a write to the held entity.
+   */
+  answers?: ProcessAnswerTally;
 }
 
 const VERB = 'ctx.jobs.start';
@@ -297,6 +308,13 @@ function liveProcessRun(deps: JobVerbDeps, verb: string, job: string, instance: 
   return { declared, run };
 }
 
+/** Run `write`, counting the rows it changes as the kernel's answer to a process (`deps.answers`). */
+function answering(deps: JobVerbDeps, write: () => void): void {
+  const before = totalChanges(deps.sql);
+  write();
+  if (deps.answers) deps.answers.rows += totalChanges(deps.sql) - before;
+}
+
 /** Make a parked run due at once: an answer it waited for has landed. */
 function wake(deps: JobVerbDeps, runId: string): void {
   deps.sql.exec(`UPDATE _substrat_job_runs SET next_attempt_at = NULL, updated_at = ? WHERE id = ? AND status = 'running'`, [deps.now, runId]);
@@ -331,12 +349,14 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       if (answered.length > 0) {
         throw substratError('conflict', `${verb}: '${String(name)}' was already answered`, { reason: 'process_approval_answered' });
       }
-      deps.sql.exec(
-        `INSERT INTO _substrat_job_steps (run_id, step, result, attempts, last_error, recorded_at) VALUES (?, ?, ?, 0, NULL, ?)
-         ON CONFLICT (run_id, step) DO UPDATE SET result = excluded.result, recorded_at = excluded.recorded_at`,
-        [run.id, step, JSON.stringify({ by, approved: input.approved, at: deps.now }), deps.now],
-      );
-      wake(deps, run.id);
+      answering(deps, () => {
+        deps.sql.exec(
+          `INSERT INTO _substrat_job_steps (run_id, step, result, attempts, last_error, recorded_at) VALUES (?, ?, ?, 0, NULL, ?)
+           ON CONFLICT (run_id, step) DO UPDATE SET result = excluded.result, recorded_at = excluded.recorded_at`,
+          [run.id, step, JSON.stringify({ by, approved: input.approved, at: deps.now }), deps.now],
+        );
+        wake(deps, run.id);
+      });
       return { runId: run.id };
     },
 
@@ -361,15 +381,17 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       if (waiting.length === 0) {
         throw substratError('conflict', `${verb}: step '${step}' of this process does not need action`, { reason: 'process_step_not_waiting' });
       }
-      if (outcome === 'retry') {
-        deps.sql.exec(`DELETE FROM _substrat_job_steps WHERE run_id = ? AND step = ?`, [run.id, step]);
-      } else {
-        deps.sql.exec(`UPDATE _substrat_job_steps SET last_error = ?, recorded_at = ? WHERE run_id = ? AND step = ?`, [
-          PROCESS_STEP_ABANDONED, deps.now, run.id, step,
-        ]);
-      }
-      deps.sql.exec(`UPDATE _substrat_job_runs SET last_error = NULL WHERE id = ?`, [run.id]);
-      wake(deps, run.id);
+      answering(deps, () => {
+        if (outcome === 'retry') {
+          deps.sql.exec(`DELETE FROM _substrat_job_steps WHERE run_id = ? AND step = ?`, [run.id, step]);
+        } else {
+          deps.sql.exec(`UPDATE _substrat_job_steps SET last_error = ?, recorded_at = ? WHERE run_id = ? AND step = ?`, [
+            PROCESS_STEP_ABANDONED, deps.now, run.id, step,
+          ]);
+        }
+        deps.sql.exec(`UPDATE _substrat_job_runs SET last_error = NULL WHERE id = ?`, [run.id]);
+        wake(deps, run.id);
+      });
       return { runId: run.id };
     },
 
@@ -416,7 +438,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         );
       }
       const startedBy = process ? String(deps.subject.id) : null;
-      const hold = process && input.holdFor ? await takeHold(deps, job, input.holdFor, process.holdMs, moduleId, instance) : null;
+      const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
       if (!process && input.holdFor !== undefined) {
         throw substratError('validation_failed', `${VERB}: '${job}' is not a process, so it holds nothing`, { reason: 'job_not_a_process' });
       }
@@ -426,15 +448,16 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         `INSERT INTO _substrat_job_runs
            (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
             last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version,
-            started_by, hold_entity_type, hold_entity_id, hold_until)
-         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?
+            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM _substrat_job_runs
              WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           )`,
         [
           runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
-          startedBy, hold?.entity.entityType ?? null, hold?.entity.entityId ?? null, hold?.until ?? null,
+          startedBy, hold?.entity?.entityType ?? null, hold?.entity?.entityId ?? null, hold?.until ?? null,
+          hold?.terms ? JSON.stringify(hold.terms) : null,
           moduleId, job, instance,
         ],
       );
@@ -459,37 +482,56 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
 }
 
 /**
- * Process v0: the hold a start takes — the entity `holdFor`'s operation addresses, checked as the
- * caller with that operation's key on it, and refused while another live process holds it. A start
- * that will join the instance's live run takes none (the live run's hold stands).
+ * The hold a start takes: the entity `holdFor`'s operation addresses, checked as the caller with that
+ * operation's key on it, and every entity the declaration's `holds` names, read off the parsed payload
+ * and checked with its own key. Refused while another live process holds any of them. A start that
+ * will join the instance's live run takes none (the live run's hold stands).
  */
 async function takeHold(
   deps: JobVerbDeps,
   job: string,
-  holdFor: NonNullable<JobStartInput['holdFor']>,
-  holdMs: number,
+  process: ProcessDeclaration,
+  holdFor: JobStartInput['holdFor'],
+  payload: unknown,
   moduleId: ModuleId,
   instance: string,
-): Promise<{ entity: EntityRef; until: string } | null> {
+): Promise<{ entity: EntityRef | null; until: string; terms: HoldTerms | null } | null> {
   const joins = deps.sql.query(
     `SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'`,
     [moduleId, job, instance],
   ).length > 0;
   if (joins) return null;
-  if (typeof holdFor?.operation !== 'string') {
-    throw substratError('validation_failed', `${VERB}: holdFor names the operation the process will run`, { reason: 'process_hold_unaddressed' });
+  let addressed: { entity: EntityRef; key: string } | null = null;
+  if (holdFor !== undefined) {
+    if (typeof holdFor?.operation !== 'string') {
+      throw substratError('validation_failed', `${VERB}: holdFor names the operation the process will run`, { reason: 'process_hold_unaddressed' });
+    }
+    addressed = holdEntityOf(deps.targetOf?.(holdFor.operation), holdFor.operation, holdFor.input);
   }
-  const addressed = holdEntityOf(deps.targetOf?.(holdFor.operation), holdFor.operation, holdFor.input);
-  if (!addressed) return null;
-  const { entity, key } = addressed;
-  assertAllowed(await deps.check(key as PermissionKey, entity));
-  const holder = holdingRunOf(deps.sql, entity, deps.now);
-  if (holder !== null) {
-    throw substratError('conflict', `${VERB}: ${entity.entityType}:${entity.entityId} is already held by a process in progress (run ${holder})`, {
-      reason: ENTITY_HELD,
-    });
+  const wanted = addressed ? [addressed] : [];
+  for (const hold of process.holds ?? []) {
+    const extra = holdEntityOf({ entity: hold.entity, idFrom: hold.idFrom, key: hold.permission }, job, payload);
+    if (extra && !wanted.some((w) => w.entity.entityType === extra.entity.entityType && w.entity.entityId === extra.entity.entityId)) {
+      wanted.push(extra);
+    }
   }
-  return { entity, until: new Date(Date.parse(deps.now) + holdMs).toISOString() };
+  if (wanted.length === 0) return null;
+  for (const { entity, key } of wanted) {
+    assertAllowed(await deps.check(key as PermissionKey, entity));
+    const holder = holdingRunOf(deps.sql, entity, deps.now);
+    if (holder !== null) {
+      throw substratError('conflict', `${VERB}: ${entity.entityType}:${entity.entityId} is already held by a process in progress (run ${holder})`, {
+        reason: ENTITY_HELD,
+      });
+    }
+  }
+  const also = (addressed ? wanted.slice(1) : wanted).map((w) => w.entity);
+  const admits = [...(process.admits ?? [])];
+  return {
+    entity: addressed?.entity ?? null,
+    until: new Date(Date.parse(deps.now) + process.holdMs).toISOString(),
+    terms: also.length > 0 || admits.length > 0 ? { also, admits } : null,
+  };
 }
 
 /**
