@@ -4319,11 +4319,25 @@ export class ControlPlaneDO extends DurableObject {
     // K-68 step 3e (the ninth family): a cut-over tenant's scope is judged and written first in its object.
     if (this.scopesCutOver(tenantId)) return this.provisionScopeFirst(tenantId, scopeId, record, createdAt);
     this.judgeProvisionTenant(tenantId);
+    // An id routed to a cut-over tenant whose fallback is still owed is that tenant's, as one this copy holds is.
+    if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to re-run), so an existing
     // scope short-circuits before the slug check: re-provisioning must not collide with itself.
     const created = provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record));
     if (created) this.armSnapshotReap(scopeId, record.expiresAt);
     return created;
+  }
+
+  /**
+   * Whether scope id `scopeId` is another tenant's: this copy holds it under another tenant, or routes it to
+   * one whose provision is still owed (`scopeTenantIn`). A provision naming it writes nothing and answers
+   * `false`, as this directory always answered an id it already held. Written either way, the later
+   * fallback would find the row by its id and hand the scope to the other tenant.
+   */
+  private scopeIdHeldElsewhere(tenantId: string, scopeId: string): boolean {
+    if (!this.directoryCutover) return false;
+    const holder = scopeTenantIn(this.sql, scopeId);
+    return holder !== null && holder !== tenantId;
   }
 
   /** A scope is provisioned under an active tenant only (the tenant's record is this directory's). */
@@ -4366,6 +4380,8 @@ export class ControlPlaneDO extends DurableObject {
   private provisionScopeFirst(tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string): Promise<boolean> {
     return this.scopeStep(tenantId, async () => {
       this.judgeProvisionTenant(tenantId);
+      // The object holds only this tenant's scopes, so an id another tenant holds is judged here.
+      if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
       const servingRef = this.inheritedServingRef(record);
       const routed = scopeTenantIn(this.sql, scopeId) === null && routeScopeIn(this.sql, scopeId, tenantId, new Date().toISOString());
       let created: boolean;
