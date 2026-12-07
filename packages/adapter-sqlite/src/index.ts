@@ -600,6 +600,16 @@ import {
   JOB_RUN_MISS_SETTLE_SQL,
   admissionMissOutcome,
   JOB_STEP_RECORD_SQL,
+  JOB_PASS_OPEN_SQL,
+  JOB_PASS_STAMP_SQL,
+  JOB_PASS_CLOSE_SQL,
+  JOB_PASS_LIST_SQL,
+  jobPassOf,
+  jobPassPageArgs,
+  type JobPass,
+  type JobPassOpen,
+  type JobPassPage,
+  type JobPassRow,
   JOB_LEASE_EXPIRED_NOTE,
   assertLeaseMs,
   DELIVERY_ERROR_REDACTION_SQL,
@@ -1503,6 +1513,12 @@ export interface SqliteScopeHostOptions {
    * reaches. Omitted, a container-placed job is run by the handler `registerJob` gave it, if any.
    */
   containerPasses?: ContainerPassLauncher;
+  /**
+   * D-85: write a record of each container pass (`JobRunStore.openPass`): what it ran on, from when to
+   * when, and how it ended, read back with `jobPasses`. The hosted switch is the scope object's
+   * `SUBSTRAT_PASS_RECORDS=on`. Default off: no record is written.
+   */
+  passRecords?: boolean;
   /**
    * Wrap each per-tenant attachment store this host opens (#2314): the per-tenant directory it
    * would use is handed in with its ref, and what comes back is used instead. For a deployment
@@ -2857,6 +2873,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly attachmentExtractors: readonly AttachmentExtractor[];
   /** D-85 (#3752): `SqliteScopeHostOptions.containerPasses`. */
   private readonly containerPasses: ContainerPassLauncher | undefined;
+  /** D-85: whether container passes are recorded (`SqliteScopeHostOptions.passRecords`). */
+  private readonly passRecords: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly fetchImpl: FetchLike;
@@ -2906,6 +2924,7 @@ export class SqliteScopeHost implements ScopeHost {
     assertAttachmentExtractors(options.attachmentExtractors ?? []);
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
+    this.passRecords = options.passRecords === true;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
@@ -8871,6 +8890,10 @@ export class SqliteScopeHost implements ScopeHost {
     const renewRun = db.prepare(JOB_RUN_RENEW_SQL);
     const recordStepRow = db.prepare(JOB_STEP_RECORD_SQL);
     const dropSteps = db.prepare('DELETE FROM _substrat_job_steps WHERE run_id = ?');
+    // D-85: the pass record rides on the run writes; with no open record each changes nothing.
+    const openPassRow = db.prepare(JOB_PASS_OPEN_SQL);
+    const stampPass = db.prepare(JOB_PASS_STAMP_SQL);
+    const closePass = db.prepare(JOB_PASS_CLOSE_SQL);
     const stepRow = db.prepare(
       'SELECT step, result, attempts, last_error FROM _substrat_job_steps WHERE run_id = ? AND step = ?',
     );
@@ -8892,11 +8915,16 @@ export class SqliteScopeHost implements ScopeHost {
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
       dropSteps.run(id);
+      const at = now();
+      closePass.run(at, at, 'committed', id, owner);
       if (p.status !== 'running') announceEnd(id);
       return true;
     });
     const patchTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
+      // A pass's end that is not a commit is its failure (`failOutcome`).
+      const at = now();
+      closePass.run(at, at, 'failed', id, owner);
       if (p.status !== 'running') announceEnd(id);
       return true;
     });
@@ -8921,11 +8949,21 @@ export class SqliteScopeHost implements ScopeHost {
     const recordStepTx = db.transaction(
       (runId: string, name: string, result: string | null, attempts: number, lastError: string | null,
         at: string, owner: string, leaseMs: number): boolean => {
-        if (renewRun.run(plus(now(), leaseMs), runId, owner).changes === 0) return false;
+        const stamp = now();
+        if (renewRun.run(plus(stamp, leaseMs), runId, owner).changes === 0) return false;
+        stampPass.run(stamp, runId, owner);
         recordStepRow.run(runId, name, result, attempts, lastError, at, runId, owner);
         return true;
       },
     );
+    // #2034: a step boundary renews the lease (and stamps an open pass record), in one transaction.
+    const beginStepTx = db.transaction((runId: string, name: string, owner: string, leaseMs: number) => {
+      const stamp = now();
+      if (renewRun.run(plus(stamp, leaseMs), runId, owner).changes === 0) return { held: false, row: null };
+      stampPass.run(stamp, runId, owner);
+      return { held: true, row: (stepRow.get(runId, name) as JobStepRow | undefined) ?? null };
+    });
+    const passRecords = this.passRecords;
     // Every store operation takes its own short turn on the scope actor, so no
     // statement here can land inside an `invoke`'s open transaction. `turn` is the
     // one place that happens; adding a method without it reintroduces the bug.
@@ -8976,10 +9014,7 @@ export class SqliteScopeHost implements ScopeHost {
       commitPass: (id: string, p: JobRunPatch, owner: string) => turn(() => afterCommit(() => commitPassTx(id, p, owner))),
       // #2034: a step boundary renews the lease; a pass that lost it reads nothing.
       beginStep: (runId: string, name: string, owner: string, leaseMs: number) =>
-        turn(() => {
-          if (renewRun.run(plus(now(), leaseMs), runId, owner).changes === 0) return { held: false, row: null };
-          return { held: true, row: (stepRow.get(runId, name) as JobStepRow | undefined) ?? null };
-        }),
+        turn(() => beginStepTx(runId, name, owner, leaseMs)),
       recordStep: (
         runId: string,
         name: string,
@@ -8993,6 +9028,14 @@ export class SqliteScopeHost implements ScopeHost {
         // Only while the run is still `running` (#1632) and this pass holds it (#2034), renewing
         // the lease in the same transaction — see `JOB_STEP_RECORD_SQL`.
         turn(() => recordStepTx(runId, name, result, attempts, lastError, at, owner, leaseMs)),
+      // D-85: off, nothing is written and the pass starts, as before the record existed.
+      openPass: (open: JobPassOpen) =>
+        turn(() => {
+          if (!passRecords) return true;
+          const at = now();
+          return openPassRow.run(open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).changes > 0;
+        }),
+      listPasses: (page: JobPassPage) => turn(() => db.prepare(JOB_PASS_LIST_SQL).all(...jobPassPageArgs(page)) as JobPassRow[]),
     };
   }
 
@@ -9082,6 +9125,8 @@ export class SqliteScopeHost implements ScopeHost {
         containerPassRegistration(this.containerPasses, run, {
           tenantId,
           scopeId,
+          // D-85: the pass record, behind `passRecords`.
+          ...(this.passRecords ? { record: this.jobStore(rt) } : {}),
           door: async (ticket) => ({
             store: this.jobStore(rt, () => {
               void rt.actor.enqueue(async () => {
@@ -9130,6 +9175,12 @@ export class SqliteScopeHost implements ScopeHost {
     const rt = this.runtime(tenantId, scopeId);
     await this.applyPendingMigrations(rt);
     return (await this.jobStore(rt).list(filter ?? {})).map(jobRunOf);
+  }
+
+  async jobPasses(tenantId: TenantId, scopeId: ScopeId, page?: JobPassPage): Promise<JobPass[]> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    return (await this.jobStore(rt).listPasses!(page ?? {})).map(jobPassOf);
   }
 
   async dispatchConnector(

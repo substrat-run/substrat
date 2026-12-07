@@ -517,6 +517,7 @@ import {
   type FreshnessRegistration,
   type FreshnessReport,
   jobRunOf,
+  jobPassOf,
   assertLeaseMs,
   runDueJobRuns,
   SYSTEM_DOOR_WAIT,
@@ -552,6 +553,10 @@ import {
   type JobRegistration,
   type JobRunClaim,
   type JobRunFilter,
+  type JobPass,
+  type JobPassOpen,
+  type JobPassPage,
+  type JobPassRow,
   type JobRunPatch,
   type JobRunScope,
   type JobRunRow,
@@ -2178,6 +2183,9 @@ interface ScopeStubRpc {
   jobRunPatch(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean>;
   jobCommitPass(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean>;
   jobStepBegin(runId: string, step: string, owner: string, leaseMs: number): Promise<{ held: boolean; row: JobStepRow | null }>;
+  /** D-85: the pass record — opened by the scope's own switch, and read a page at a time. */
+  jobPassOpen(open: JobPassOpen): Promise<boolean>;
+  jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
   jobStepRecord(
     runId: string,
     step: string,
@@ -4477,6 +4485,9 @@ export class CloudflareScopeHost implements ScopeHost {
       beginStep: (runId, name, owner, leaseMs) => stub.jobStepBegin(runId, name, owner, leaseMs),
       recordStep: (runId, name, result, attempts, lastError, at, owner, leaseMs) =>
         stub.jobStepRecord(runId, name, result, attempts, lastError, at, owner, leaseMs),
+      // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
+      openPass: (open) => stub.jobPassOpen(open),
+      listPasses: (page) => stub.jobPassList(page),
     };
   }
 
@@ -4604,6 +4615,7 @@ export class CloudflareScopeHost implements ScopeHost {
         containerPassRegistration(this.containerPasses ?? registeredContainerPasses(), run, {
           tenantId,
           scopeId,
+          record: this.jobStore(tenantId, scopeId),
           door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
@@ -4665,6 +4677,12 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.validateScopeAccess(tenantId, scopeId, 'jobRuns');
     await this.migrateAndRecord(scopeId);
     return (await this.jobStore(tenantId, scopeId).list(filter ?? {})).map(jobRunOf);
+  }
+
+  async jobPasses(tenantId: TenantId, scopeId: ScopeId, page?: JobPassPage): Promise<JobPass[]> {
+    await this.validateScopeAccess(tenantId, scopeId, 'jobPasses');
+    await this.migrateAndRecord(scopeId);
+    return (await this.jobStore(tenantId, scopeId).listPasses!(page ?? {})).map(jobPassOf);
   }
 
   async dispatchConnector(

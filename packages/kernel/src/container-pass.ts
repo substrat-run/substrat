@@ -44,6 +44,7 @@ import {
 } from './job-run.js';
 import { message } from './map-bounded.js';
 import type { AttachmentUploadInput } from './scope-host.js';
+import { ulid } from './ulid.js';
 
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 declare const TextDecoder: new () => { decode(input: Uint8Array): string };
@@ -116,16 +117,31 @@ export function registeredContainerPasses(): ContainerPassLauncher | undefined {
 export function containerPassRegistration(
   launcher: ContainerPassLauncher | undefined,
   run: { readonly module_id: string; readonly job: string },
-  context: { tenantId: TenantId; scopeId: ScopeId; door?: (ticket: DetachedPassTicket) => Promise<ContainerPassDoorDeps> },
+  context: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    door?: (ticket: DetachedPassTicket) => Promise<ContainerPassDoorDeps>;
+    /**
+     * D-85: the scope's store, when it records passes (`JobRunStore.openPass`). The pass's record opens
+     * under its lease before its container starts, and a pass that lost its run starts none.
+     */
+    record?: Pick<JobRunStore, 'openPass'>;
+  },
 ): JobRegistration | undefined {
   const placement = launcher?.placementOf(run.module_id as ModuleId, run.job);
   if (!launcher || !placement) return undefined;
   const door = context.door;
+  const record = context.record;
   return {
     leaseMs: CONTAINER_PASS_LEASE_MS,
     ...(placement.retry ? { retry: placement.retry } : {}),
     handler: async (pass) => {
       const ticket = pass.detach();
+      if (record?.openPass) {
+        const open = { id: ulid(), runId: ticket.runId, owner: ticket.owner, runtime: placement.runtime, instanceType: placement.instance };
+        // The lease is gone: the pass that took the run over starts its own container.
+        if (!(await record.openPass(open))) return { detached: true };
+      }
       await launcher.launch({ tenantId: context.tenantId, scopeId: context.scopeId, placement, ticket, ...(door ? { door: () => door(ticket) } : {}) });
       return { detached: true };
     },
