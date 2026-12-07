@@ -202,7 +202,7 @@ export function connectLinkSendHandler(deps: ConnectLinkSendDeps): PlatformReque
     if (!(await deps.mayEmail(ctx.vertical))) {
       await withdraw(prior.linkId);
       return refuse(
-        `not sent: vertical '${ctx.vertical}' does not hold the email-sender capability — ` +
+        `not sent: app '${ctx.vertical}' does not hold the email-sender capability — ` +
           'enable it in the owning team’s dashboard under Settings → Permissions',
         { origin: 'platform', code: 'permission_denied', permission: null },
         403,
