@@ -17,9 +17,12 @@
  * path the parity reading would have to tell apart: a warmed install's receipt is the wake's.
  *
  * An idle install is left to its own next wake, which is the point of K-69 (D-79: a tenant at rest
- * costs storage only). When the report cannot say who is idle (no report on this control plane, or
- * more idle findings than one read holds), nothing is warmed and the plan says why: the wake and the
- * batched pass still reach every install, so a skipped warm-up costs latency only.
+ * costs storage only). When the report cannot say who is idle (no report on this control plane, no
+ * take on record that judged `idle`, or more idle findings than one read holds), nothing is warmed and
+ * the plan says why: the wake and the batched pass still reach every install, so a skipped warm-up
+ * costs latency only. An empty idle list is read as "nobody is idle" only after a judged take: a
+ * report writes `idle` findings only when the request rollup covers the whole window, and keeps them
+ * across later takes that could not judge, so one judged take on record is enough.
  */
 import {
   STALE_SCOPES_LIMIT_MAX,
@@ -67,12 +70,16 @@ export interface ReconcileWarmupPlan {
  * the ones the latest stale-scopes report lists `idle`. Read from the directory; nothing is woken.
  */
 export async function reconcileWarmupPlan(
-  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'listStaleScopes'>,
+  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'listStaleScopes' | 'listStaleScopeTakes'>,
   actor: PlatformActorId,
   vertical: string,
 ): Promise<ReconcileWarmupPlan> {
-  if (!admin.listStaleScopes) {
+  if (!admin.listStaleScopes || !admin.listStaleScopeTakes) {
     return { targets: [], idle: 0, skipped: 'this control plane keeps no stale-scopes report, so it cannot tell an idle install' };
+  }
+  const takes = await admin.listStaleScopeTakes(actor);
+  if (!takes.some((take) => take.idleJudged === true)) {
+    return { targets: [], idle: 0, skipped: 'no stale-scopes report on record has judged idle yet, so an empty idle list says nothing' };
   }
   const idleRows = await admin.listStaleScopes(actor, { finding: 'idle', limit: STALE_SCOPES_LIMIT_MAX });
   if (idleRows.length >= STALE_SCOPES_LIMIT_MAX) {

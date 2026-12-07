@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { STALE_SCOPES_LIMIT_MAX, ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type Scope, type StaleScope } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type Scope, type StaleScope, type StaleScopeTake } from '@substrat-run/contracts';
 import { reconcileWarmupEnabled, reconcileWarmupPlan } from '../src/index.js';
 
 const actor = platformActorId.parse(ulid());
@@ -31,11 +31,14 @@ const scope = (over: Partial<Scope> = {}): Scope =>
 
 const idleRow = (s: Scope, vertical = SLUG) => ({ scopeId: s.id, tenantId: T, vertical, finding: 'idle' }) as unknown as StaleScope;
 
-const admin = (scopes: Scope[], idle: StaleScope[] | null) =>
+const take = (idleJudged: boolean | null) => ({ day: '2026-12-01', idleJudged }) as unknown as StaleScopeTake;
+const JUDGED = [take(true), take(false)];
+
+const admin = (scopes: Scope[], idle: StaleScope[] | null, takes: StaleScopeTake[] = JUDGED) =>
   ({
     listScopes: async () => scopes,
     verticalServing: async () => ({ ref: REF, versionId: V2 }),
-    ...(idle ? { listStaleScopes: async () => idle } : {}),
+    ...(idle ? { listStaleScopes: async () => idle, listStaleScopeTakes: async () => takes } : {}),
   }) as unknown as Parameters<typeof reconcileWarmupPlan>[0];
 
 describe('PROVISION_RECONCILE_WARMUP', () => {
@@ -65,6 +68,10 @@ describe('reconcileWarmupPlan (K-69)', () => {
     const one = scope();
     const none = await reconcileWarmupPlan(admin([one], null), actor, SLUG);
     expect(none).toMatchObject({ targets: [], idle: 0, skipped: expect.stringMatching(/no stale-scopes report/) });
+    for (const takes of [[], [take(false), take(null)]]) {
+      const unjudged = await reconcileWarmupPlan(admin([one], [], takes), actor, SLUG);
+      expect(unjudged).toMatchObject({ targets: [], idle: 0, skipped: expect.stringMatching(/judged idle/) });
+    }
     const full = Array.from({ length: STALE_SCOPES_LIMIT_MAX }, () => idleRow(scope()));
     const crowded = await reconcileWarmupPlan(admin([one], full), actor, SLUG);
     expect(crowded).toMatchObject({ targets: [], idle: 0, skipped: expect.stringMatching(/more than one read holds/) });
