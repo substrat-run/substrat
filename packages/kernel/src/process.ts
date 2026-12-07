@@ -29,8 +29,8 @@
  *    exempt from the hold.
  *    And before every step, the job's start key is checked again for them, and the hold's expiry
  *    read: a revoked key, or a lapsed hold, fails the run there and then (no retry), which releases
- *    the hold. A lapsed hold fails rather than continues because v0 has no version check on resume
- *    (§5.5): a process must not act on an entity others were free to change while it waited.
+ *    the hold. A lapsed hold fails rather than continues: once it lapsed anyone could write the
+ *    entity, and nothing recorded what they did, so a process must not act on it (§5.5).
  *
  * 4. **A step another person approves** (broker RFC §5.7). A process declares named `approvals`,
  *    each with the key that may answer it. A person holding that key on the held entity answers with
@@ -92,10 +92,33 @@
  *    still not seen: a write through an operation that addresses no held entity, and announces
  *    nothing — the kernel knows no table for an entity, only the target an operation declares.
  *
+ * Process v1 adds two rules, behind a host switch that is off by default (`PROCESS_RESUME_BINDING`
+ * on a Durable Object scope, `SqliteScopeHostOptions.processResume` on the pure host). Off, neither
+ * is written nor read, and a process behaves as v0 above:
+ *
+ * 10. **The version is checked on resume** (broker RFC §5.5). The hold refuses every writer of the
+ *     addressed entity but the process's own steps and what its lifecycle admits while it waits. An
+ *     admitted write moves the entity's version all the same, so the run records it, in the write's
+ *     own transaction (`hold_terms.changed`: the operation and when): an event about the addressed
+ *     entity from an admitted operation, or an admitted operation addressing it that changes rows
+ *     beyond the kernel's answers to a process. Before its next step the process reads the mark and
+ *     takes its failure path (`PROCESS_ENTITY_CHANGED_NOTE`): it fails without a retry and runs its
+ *     compensations, rather than write over a change it never saw. Unlike a lapsed hold it still
+ *     undoes its steps: while the hold stood only what the lifecycle admits could change the entity,
+ *     and each compensation runs its own check and its own transition. The kernel cannot tell a write
+ *     that moved the entity from one that only added to it (a comment), so every admitted write
+ *     counts, as every event moves the If-Match version (`entity-version.ts`): conservative, never
+ *     the other way.
+ * 11. **A process that holds nothing has a deadline** (`processDeadlineOf`): it started plus its
+ *     declared `holdMs`, the span a hold would have had, written into the run's `hold_terms` when it
+ *     starts. Past it the process fails at its next step (`PROCESS_DEADLINE_NOTE`) and undoes its
+ *     steps, and a parked one is due again by then at the latest (`processDueBy`). Before, such a
+ *     process waited for an answer with no bound but its start key.
+ *
  * What it does NOT do, stated so an absence reads as intent (target §6 rows): the operation that
- * starts a process answers as it did (no 200/202 with a status address); there is no version check
- * on resume; a process without a hold waits for an answer with no deadline but its start key; and
- * the kernel still serialises per operation (K-6), so a step is one ordinary invoke.
+ * starts a process answers as it did (no 200/202 with a status address, which waits on a Track C
+ * record); there is no generated skeleton (§5.8); and the kernel still serialises per operation
+ * (K-6), so a step is one ordinary invoke.
  */
 import { substratError, type EntityRef, type LifecycleDef, type OperationTarget, type PermissionKey } from '@substrat-run/contracts';
 import type { ScopedSql, ScopeStub } from './scope-host.js';
@@ -104,7 +127,8 @@ import type { ScopedSql, ScopeStub } from './scope-host.js';
 export interface ProcessDeclaration {
   /**
    * How long a hold taken at start lasts, in milliseconds: at most `PROCESS_HOLD_MAX_MS`. Past it
-   * the entity is writable again, and the process fails at its next step.
+   * the entity is writable again, and the process fails at its next step. For a process that holds
+   * nothing it is the deadline instead, from when the run started, under the resume switch (rule 11).
    */
   readonly holdMs: number;
   /**
@@ -153,6 +177,22 @@ export function admittedIn(lifecycle: LifecycleDef, state: string): string[] {
 export interface HoldTerms {
   readonly also: readonly EntityRef[];
   readonly admits: readonly string[];
+  /**
+   * Rule 10: the first write the hold let through on the addressed entity while the run was live, and
+   * when. Written only under the resume switch; absent, nothing changed the entity under the process.
+   */
+  readonly changed?: HoldChange;
+  /**
+   * Rule 11: when a run that holds nothing must have finished. Written at start under the resume
+   * switch, so a run keeps the terms it started under; absent, the run has no deadline.
+   */
+  readonly deadline?: string;
+}
+
+/** A write an admitted operation made to a held entity (rule 10). */
+export interface HoldChange {
+  readonly operation: string;
+  readonly at: string;
 }
 
 /** `hold_terms` read back; a column that does not decode holds nothing more and admits nothing. */
@@ -160,9 +200,14 @@ export function holdTermsOf(raw: string | null | undefined): HoldTerms {
   if (!raw) return { also: [], admits: [] };
   try {
     const parsed = JSON.parse(raw) as Partial<HoldTerms>;
+    const changed = parsed.changed;
     return {
       also: Array.isArray(parsed.also) ? parsed.also : [],
       admits: Array.isArray(parsed.admits) ? parsed.admits.filter((a): a is string => typeof a === 'string') : [],
+      ...(changed && typeof changed.operation === 'string' && typeof changed.at === 'string'
+        ? { changed: { operation: changed.operation, at: changed.at } }
+        : {}),
+      ...(typeof parsed.deadline === 'string' ? { deadline: parsed.deadline } : {}),
     };
   } catch {
     return { also: [], admits: [] };
@@ -243,6 +288,24 @@ export const PROCESS_NOT_COMPENSATED_NOTE = 'undoing stopped, because the hold h
 
 /** The run's `last_error` while a compensation could not run; followed by its error. Retried on the backoff. */
 export const PROCESS_COMPENSATION_FAILED_NOTE = 'a compensation failed and will be tried again';
+
+/**
+ * Process v1 (rules 10 and 11): the env binding a Durable Object scope reads its resume switch from,
+ * and the one value that turns it on. The uploader binds it from the control plane's
+ * `VERTICAL_PROCESS_RESUME`; the pure host takes `SqliteScopeHostOptions.processResume`. Off (the
+ * default), no change is recorded or read and a process that holds nothing has no deadline.
+ */
+export const PROCESS_RESUME_BINDING = 'SUBSTRAT_PROCESS_RESUME';
+export const PROCESS_RESUME_ON = 'on';
+
+/**
+ * The run's `last_error` when a write the hold admitted changed the addressed entity since the
+ * process last acted on it (rule 10). Followed by `: '<operation>'`, the write that changed it.
+ */
+export const PROCESS_ENTITY_CHANGED_NOTE = 'the entity this process holds was changed by a write its hold admitted, so it does not go on over that change';
+
+/** The run's `last_error` when a process that holds nothing passed its deadline (rule 11). */
+export const PROCESS_DEADLINE_NOTE = 'this process holds nothing, and its deadline passed before it finished';
 
 /** The longest a parked process waits before its next re-check (start key, hold), when nothing wakes it. */
 export const PROCESS_WAIT_RECHECK_MS = 60 * 60_000;
@@ -418,14 +481,62 @@ function heldConflict(entity: EntityRef, holder: string): Error {
 }
 
 /**
+ * Rule 10: the live runs whose hold on their ADDRESSED entity lets `operation` through — the runs a
+ * write by it changes the entity under. Never `exceptRunId`, the writer's own process.
+ */
+function admittingRunsOf(
+  sql: ScopedSql,
+  entity: EntityRef,
+  now: string,
+  exceptRunId: string | undefined,
+  operation: string,
+): { id: string; hold_terms: string | null }[] {
+  return sql
+    .query<{ id: string; hold_terms: string | null }>(
+      `SELECT id, hold_terms FROM _substrat_job_runs
+        WHERE status = 'running' AND hold_until > ? AND id IS NOT ? AND hold_entity_type = ? AND hold_entity_id = ?`,
+      [now, exceptRunId ?? null, entity.entityType, entity.entityId],
+    )
+    .filter((row) => holdTermsOf(row.hold_terms).admits.includes(operation));
+}
+
+/**
+ * Rule 10: record on each run that `operation` changed the entity it holds, in the write's own
+ * transaction, so the mark rolls back with a write that does. The first change is kept.
+ */
+function noteHoldChange(sql: ScopedSql, runs: readonly { id: string; hold_terms: string | null }[], operation: string, now: string): void {
+  for (const run of runs) {
+    if (holdTermsOf(run.hold_terms).changed) continue;
+    let raw: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = run.hold_terms ? JSON.parse(run.hold_terms) : {};
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>;
+    } catch {
+      // A column that does not decode holds nothing more and admits nothing: no run reaches here with one.
+    }
+    const changed: HoldChange = { operation, at: now };
+    sql.exec(`UPDATE _substrat_job_runs SET hold_terms = ? WHERE id = ?`, [JSON.stringify({ ...raw, changed }), run.id]);
+  }
+}
+
+/**
  * Refuse an event about an entity a process holds, unless it comes from that process's own step
  * (`pass`, verified against the run's live lease) or from an operation the holding run admits.
- * Called by both adapters before an event is written; the throw rolls the operation back.
+ * Called by both adapters before an event is written; the throw rolls the operation back. Under the
+ * resume switch (`resume`), an admitted operation's event is recorded on the run it passed (rule 10).
  */
-export function refuseHeldEntity(sql: ScopedSql, entity: EntityRef, now: string, pass?: ProcessPass, operation?: string): void {
+export function refuseHeldEntity(
+  sql: ScopedSql,
+  entity: EntityRef,
+  now: string,
+  pass?: ProcessPass,
+  operation?: string,
+  resume?: boolean,
+): void {
   const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
   const holder = holdingRunOf(sql, entity, now, own, operation);
   if (holder !== null) throw heldConflict(entity, holder);
+  if (resume === true && operation !== undefined) noteHoldChange(sql, admittingRunsOf(sql, entity, now, own, operation), operation, now);
 }
 
 /** What `watchHeldTarget` hands back: asked after the handler, before the commit. */
@@ -465,6 +576,7 @@ export function watchHeldTarget(
   now: string,
   pass?: ProcessPass,
   answers?: ProcessAnswerTally,
+  resume?: boolean,
 ): HeldTargetWatch | null {
   if (!target) return null;
   const id = (input as Record<string, unknown> | null | undefined)?.[target.idFrom];
@@ -472,28 +584,58 @@ export function watchHeldTarget(
   const entity: EntityRef = { entityType: target.entity, entityId: id };
   const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
   const holder = holdingRunOf(sql, entity, now, own, operation);
-  if (holder === null) return null;
+  // Rule 10, under the resume switch: an admitted operation is watched too, and a write it makes is
+  // recorded on the runs it passed rather than refused, even when it announced nothing.
+  const admitting = holder === null && resume === true ? admittingRunsOf(sql, entity, now, own, operation) : [];
+  if (holder === null && admitting.length === 0) return null;
   const before = totalChanges(sql);
   const answeredBefore = answers?.rows ?? 0;
   return {
     assertUnchanged() {
       const answered = (answers?.rows ?? 0) - answeredBefore;
-      if (totalChanges(sql) - before !== answered) throw heldConflict(entity, holder);
+      if (totalChanges(sql) - before === answered) return;
+      if (holder !== null) throw heldConflict(entity, holder);
+      noteHoldChange(sql, admitting, operation, now);
     },
   };
 }
 
 /**
+ * Rule 11: the deadline of a process that holds nothing — it started plus the declared `holdMs`, the
+ * span a hold would have had. What a start under the resume switch writes into the run's
+ * `hold_terms`; a process that holds something is bounded by its hold's expiry instead.
+ */
+export function processDeadlineOf(startedAt: string, declaration: Pick<ProcessDeclaration, 'holdMs'>): string {
+  return new Date(Date.parse(startedAt) + declaration.holdMs).toISOString();
+}
+
+/**
+ * When a parked process run is due again at the latest: its hold's expiry, or, for a run that holds
+ * nothing, the deadline its start recorded (rule 11). Null when it has neither.
+ */
+export function processDueBy(run: { readonly hold_until?: string | null; readonly hold_terms?: string | null }): string | null {
+  return run.hold_until ?? holdTermsOf(run.hold_terms).deadline ?? null;
+}
+
+/**
  * Why a process run's next step may not run, or null when it may. `startKeyHeld` is the host's
  * ordinary check of the job's start key for the starter, in the scope; it is not asked when the
- * row already decides.
+ * row already decides. Under the resume switch (`resume`), a change its hold admitted and a passed
+ * deadline refuse it too, both read off `hold_terms`, which the host reads fresh in the scope's own
+ * turn: other operations write the change while the pass runs.
  */
 export async function processStepRefusal(
-  run: { readonly started_by?: string | null; readonly hold_until?: string | null },
+  run: { readonly started_by?: string | null; readonly hold_until?: string | null; readonly hold_terms?: string | null },
   now: string,
   startKeyHeld: (principal: string) => Promise<boolean>,
+  resume?: boolean,
 ): Promise<string | null> {
   if (!run.started_by) return PROCESS_NO_STARTER_NOTE;
   if (run.hold_until && run.hold_until <= now) return PROCESS_HOLD_EXPIRED_NOTE;
+  if (resume === true) {
+    const terms = holdTermsOf(run.hold_terms);
+    if (terms.changed) return `${PROCESS_ENTITY_CHANGED_NOTE}: '${terms.changed.operation}'`;
+    if (!run.hold_until && terms.deadline !== undefined && terms.deadline <= now) return PROCESS_DEADLINE_NOTE;
+  }
   return (await startKeyHeld(run.started_by)) ? null : PROCESS_STARTER_REFUSED_NOTE;
 }

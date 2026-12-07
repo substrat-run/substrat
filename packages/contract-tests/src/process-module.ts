@@ -15,6 +15,10 @@
  *   that step's outcome is known.
  * - `proc-pair` — holds the document and also the note its payload names (`holds`), and lets through
  *   what the document's lifecycle admits while it waits (`admits`).
+ * - `proc-admits` — `proc-signed` that admits what the document's lifecycle admits while it waits, so
+ *   a test can change the document under it before the approved step (process v1's resume check).
+ * - `proc-unheld` and `proc-unheld-brief` — `proc-signed` and `proc-rename` for a process started
+ *   holding nothing (`proc/start` with `holdless`), with a minute's and a millisecond's deadline.
  *
  * `proc/start` starts any of them, holding the document `proc/rename-doc` addresses. `proc/rename-doc`
  * is the write a hold refuses, and answers the title it replaced, which is what a draft's
@@ -52,14 +56,15 @@ const entities = defineEntities({
 /**
  * While a process waits, the document stands in `waiting`, where a comment is legal — and, for the
  * suite's sake, an edit of a note, so `admits` names an operation that writes the OTHER held entity.
- * The hold on the note must refuse it: what the document's lifecycle admits never frees the note.
+ * The hold on the note must refuse it: what the document's lifecycle admits never frees the note. A
+ * retitle that announces nothing is legal too, so the resume check is seen to catch a silent write.
  */
 export const pdocLifecycle: LifecycleDef = {
   field: 'state',
   initial: 'open',
   states: {
     open: { allow: ['proc/rename-doc', 'proc/touch-doc', 'proc/comment-doc'] },
-    waiting: { allow: ['proc/comment-doc', 'proc/edit-note'] },
+    waiting: { allow: ['proc/comment-doc', 'proc/edit-note', 'proc/touch-doc'] },
   },
 };
 const PERMISSIONS = [PROCESS_WRITE_KEY, PROCESS_START_KEY, PROCESS_SIGN_KEY] as const;
@@ -148,7 +153,14 @@ const operations = defineOperations(entities, PERMISSIONS)({
   'proc/start': {
     summary: 'Start a process that renames a document, holding it',
     permission: PROCESS_START_KEY,
-    input: z.object({ job: z.string(), instance: z.string(), docId: z.string(), title: z.string(), noteId: z.string().optional() }),
+    input: z.object({
+      job: z.string(),
+      instance: z.string(),
+      docId: z.string(),
+      title: z.string(),
+      noteId: z.string().optional(),
+      holdless: z.boolean().optional(),
+    }),
     output: z.object({ runId: z.string(), joined: z.boolean(), version: z.number() }),
   },
 });
@@ -208,6 +220,21 @@ export const processMod: ModuleRegistration = {
     },
     'proc-once': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process, permissions: [P(PROCESS_WRITE_KEY)] },
     'proc-pair': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload: pairPayload, process: pair },
+    'proc-admits': {
+      version: 1,
+      start: { permission: P(PROCESS_START_KEY) },
+      payload,
+      process: { ...process, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } }, admits: admittedIn(pdocLifecycle, 'waiting') },
+      permissions: [P(PROCESS_WRITE_KEY)],
+    },
+    'proc-unheld': {
+      version: 1,
+      start: { permission: P(PROCESS_START_KEY) },
+      payload,
+      process: { ...process, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
+      permissions: [P(PROCESS_WRITE_KEY)],
+    },
+    'proc-unheld-brief': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process: { holdMs: 1 } },
   },
   migrations: [
     { version: '0001-docs', sql: 'CREATE TABLE process_docs (id TEXT PRIMARY KEY, title TEXT NOT NULL)' },
@@ -287,12 +314,12 @@ export const processMod: ModuleRegistration = {
         ctx.jobs.approve(i.job, { instance: i.instance, approval: 'sign', approved: i.approved })) as Handler,
       'proc/resolve': (async (ctx, i: { job: string; instance: string; step: string; outcome: 'retry' | 'abandon' }) =>
         ctx.jobs.resolve(i.job, { instance: i.instance, step: i.step, outcome: i.outcome })) as Handler,
-      'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string; noteId?: string }) => {
+      'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string; noteId?: string; holdless?: boolean }) => {
         assertAllowed(await ctx.check(P(PROCESS_START_KEY)));
         return ctx.jobs.start(i.job, {
           instance: i.instance,
           payload: { docId: i.docId, title: i.title, ...(i.noteId ? { noteId: i.noteId } : {}) },
-          holdFor: { operation: 'proc/rename-doc', input: { docId: i.docId } },
+          ...(i.holdless ? {} : { holdFor: { operation: 'proc/rename-doc', input: { docId: i.docId } } }),
         });
       }) as Handler,
     },

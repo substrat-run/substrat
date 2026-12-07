@@ -19,6 +19,7 @@ import {
   holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
+  processDueBy,
   type ProcessApproval,
   type ProcessPassHooks,
   type ProcessStepOptions,
@@ -1668,11 +1669,11 @@ export async function runJobPass(options: {
     const note = options.stepRefusal ? await options.stepRefusal() : null;
     if (note !== null) throw stop(new ProcessStepRefused(note));
   };
-  /** Process: park the run until an answer lands, or its next re-check — never past its hold. */
+  /** Process: park the run until an answer lands, or its next re-check — never past its hold or deadline. */
   const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
     const at = now();
     const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
-    const holdUntil = run.hold_until ?? null;
+    const holdUntil = processDueBy(run);
     const patched = await settle(store, run, owner, at, {
       status: 'running',
       attempts: run.attempts,
