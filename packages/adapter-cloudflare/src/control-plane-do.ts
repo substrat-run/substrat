@@ -368,7 +368,7 @@ import {
   type ScopeStore,
   type TransitionOutcome,
 } from './directory-tenant-scopes.js';
-import { connectionTenantIn, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -2275,6 +2275,11 @@ export class ControlPlaneDO extends DurableObject {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
         if (current === null || current > at) await ctx.storage.setAlarm(at);
+      } else if (this.directoryCutover?.readsWants()) {
+        // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
+        const current = await ctx.storage.getAlarm();
+        const at = Date.now() + CUTOVER_RETRY_MS;
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
       }
     });
   }
@@ -2354,7 +2359,9 @@ export class ControlPlaneDO extends DurableObject {
    * Flip a tenant's directory reads (and first writes) of the cut-over tables to its own object, or
    * back. On is gated in code (`DirectoryCutover.refusal`): the dual-write on, the tenant's last
    * comparison clean, nothing in flight. Off drains every write the object made first into this
-   * directory before reads return here. Staff only (the worker's route).
+   * directory before reads return here. Staff only (the worker's route). With
+   * `DIRECTORY_CUTOVER_AUTHORITY=registry` the flip is asked of the registry first and adopted here,
+   * its refusal settled back in the registry (`DirectoryCutover.cutOver`).
    */
   async cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: CutoverRow } | { refused: string }> {
     if (!this.directoryCutover) return { refused: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
@@ -2441,7 +2448,14 @@ export class ControlPlaneDO extends DurableObject {
    * tenant is not one this directory knows.
    */
   private directoryObjectOf(target: string):
-    | { stub: { bookmarks(): Promise<DirectoryObjectBookmarks>; rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> }; tenantId: string | null }
+    | {
+        stub: {
+          bookmarks(): Promise<DirectoryObjectBookmarks>;
+          rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+          rewindState(): Promise<{ session: string }>;
+        };
+        tenantId: string | null;
+      }
     | { refused: string } {
     const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
     const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
@@ -2483,6 +2497,9 @@ export class ControlPlaneDO extends DurableObject {
       at: new Date().toISOString(),
     });
     try {
+      // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
+      // registry can schedule the restore, and reconciles with the registry's view once it has landed.
+      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input);
       return await object.stub.rewind(input);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

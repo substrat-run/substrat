@@ -169,7 +169,9 @@
       // K-68 step 3b: the directory with the dual-write on — directory-mirror.test.ts.
       { "name": "MIRROR_CONTROL_PLANE", "class_name": "MirrorControlPlaneDO" },
       // K-68 step 3c: the directory with the dual-write and its backfill on — directory-backfill.test.ts.
-      { "name": "BACKFILL_CONTROL_PLANE", "class_name": "BackfillControlPlaneDO" }
+      { "name": "BACKFILL_CONTROL_PLANE", "class_name": "BackfillControlPlaneDO" },
+      // K-68 step 3e: the same, with the registry deciding each flip — directory-cutover-authority.test.ts.
+      { "name": "REGISTRY_CUTOVER_CONTROL_PLANE", "class_name": "RegistryCutoverControlPlaneDO" }
     ]
   },
   "migrations": [
@@ -357,6 +359,10 @@
     {
       "tag": "v45",
       "new_sqlite_classes": ["ListedControlPlaneDO"]
+    },
+    {
+      "tag": "v46",
+      "new_sqlite_classes": ["RegistryCutoverControlPlaneDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
