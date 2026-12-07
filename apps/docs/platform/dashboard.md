@@ -26,7 +26,7 @@ instead of being re-invented. The Vercel analogy maps almost one-to-one:
 | Integrations | **connections** (Scrive, Fortnox) |
 | "New Project from a template" | **create instance** (catalog → provision) |
 | Preview deployment | **[preview](/guide/environments-and-previews)** — a version bound to a scope with data, at its own URL |
-| Preview / staging *environment* | a **pinned preview + custom domain** — there is no `staging` channel, [only `prod`](/concepts/deploying#the-one-channel-prod) |
+| Preview / staging *environment* | a **[named environment](/guide/environments-and-previews#named-environments)**: a pinned preview with a name, serving its own version — there is no `staging` channel, [only `prod`](/concepts/deploying#the-one-channel-prod) |
 
 Concretely: a customer *is* a tenant; sign-up bootstraps that tenant, one **dashboard scope** (the
 customer's home), and the signer as its **owner**. A customer's apps are **scopes** in that same
@@ -108,8 +108,10 @@ wires to answer the card are in [Deploying](/guide/deploying#ship-it-substrat-pu
 
 ### Data
 
-Everything that is this scope's data, in four sections — **Tables · Schema · Previews · Export &
-import** — each keeping its own URL (`data/previews` …) the way Settings does.
+Everything that is this scope's data, in six sections — **Tables · Schema · Previews · Export &
+import · Personal data · Delivery** — each keeping its own URL (`data/previews` …) the way Settings
+does. Under a named environment, Tables and Delivery read that environment's scope, and the other
+sections say they are about production.
 
 **Tables** is a read-only browser of the app's **own** database: the app's tables on one side
 (with the `_substrat_*` spine grouped apart), a paged view of the selected table on the other, and a
@@ -133,6 +135,30 @@ export); *Import* replaces the app's data with an uploaded dump, behind a danger
 after the platform forks a safety preview first. Import is for a team **owner or admin**
 (`dashboard:restore-app-data`): a restore replaces the app's data and its permission state, so a
 member, who otherwise runs the team's apps, sees Export only and is refused with a 403.
+
+**Personal data** answers a data subject's access request (GDPR Art. 15, *what do you hold about
+me*), for a team **owner or admin** (`dashboard:subject-access`). The form takes the person's id, a
+one-line reference (not their name or address) and an identity confirmation, and hands back a JSON
+package and a self-contained HTML page with no script in it. It reads through the same plan an
+erasure uses: every event keyed to the person, then the rows of each entity whose
+[`erasure`](/concepts/model#erasure) names them. Every other person in it is pseudonymized with a
+salt fresh to the package, and the package says what it is missing: an entity with
+`erasure: { mode: 'custom' }` is named as not reached, since only its hook can reach it, and
+recipients read `not-available` rather than an empty list. A scope with a platform
+[store](/concepts/scope-stores) is refused with a `501`, and a subject too large for one package
+(fifty pages of a thousand items) with a `413`, never a truncated package. Each request is an
+admin-log row carrying counts, the reference and the confirmation, never content, and names the
+member who ran it.
+
+**Delivery** shows what the app's delivery broker owes and what it gave up on. The broker is off by
+default and switched on per tenant by the platform, so for most apps this section says the app does
+not deliver through the broker yet and points at Observability › Flow. Where it is on, the queue
+lists each receiver's pending, retrying and dead counts, the oldest pending message, and whether
+the receiver is paused or slowed, then each pending delivery with the reason it waits. An owner or
+admin can **resume** a paused receiver (its next send is still a single probe) and **send now** a
+message waiting on its backoff. Below it, **Dead letter** lists the messages the broker gave up on,
+kept for 14 days: **Show message** opens one with the receiver's error, and **Resend** and
+**Discard** each confirm first and move only a dead delivery, so a repeat moves nothing.
 
 ### Deployments
 
@@ -184,12 +210,18 @@ channel](/concepts/deploying#the-one-channel-prod). From here a builder can, for
 
 - **Create a preview** of any pushed version — a fork of prod, or an `--empty` clean room for an
   app with no prod scope yet. The [PR-preview CI](/guide/deploying#deploy-from-ci) creates and
-  updates these automatically; the list mirrors what the [`substrat preview`](/reference/cli#preview)
-  CLI shows.
+  updates these for a pull request that asks for one (the `preview` label, or the **Build preview**
+  link it comments), or for every pull request when the workflow says `previews: 'every-pr'`; the
+  list mirrors what the [`substrat preview`](/reference/cli#preview) CLI shows.
 - **Pin a preview** (no expiry) and **attach a custom domain** to it — turning it into a long-lived
-  **test environment** at a stable address like `crm-test.ahero.se`. The domain binds to the scope
-  (Settings → Domains works on a preview scope too), and a merge-to-main job rebinds that scope to the
-  head of `main` so the environment always runs the latest code.
+  **test environment** at a stable address like `test.app.example.com`. The domain binds to the scope
+  (Settings → Domains works on a preview scope too), and a merge-to-main job serves the head of
+  `main` on it so the environment always runs the latest code.
+- **Switch environments.** A pinned preview named an environment (`substrat environment add`)
+  appears after Production in the app's environment switcher, with the version it serves, its
+  tables, its delivery broker's dead letters and its logs. The selected environment stays in the
+  URL across the tabs, every existing link still opens Production, and a section that only reads
+  Production says so.
 
 The full workflow — sticky-per-PR + per-build URLs, the pinned test environment, canary rollout, and
 the release candidate — is [Environments & previews](/guide/environments-and-previews).
@@ -218,9 +250,17 @@ its own URL (`settings/environment` …) so deep links survive:
   `pending` and walks DNS validation + certificate issuance, going live only when `active`. The
   default hostname can't be removed here — deleting the app retires it. Backed by
   `dashboard/bind-app-hostname` / `unbind-app-hostname`.
-- **Integrations** — third-party **connections** (Scrive, Fortnox), begun with
-  `dashboard/begin-connection` and its signed OAuth handshake.
-- **Permissions** — the **declared** permission surface of the version this app runs — keys,
+- **Integrations** — third-party **[connections](/connectors/)** the app uses, begun with
+  `dashboard/begin-connection` and its signed handshake, and the connectors the app itself
+  declares. Where an app takes payments, *Use for checkouts* chooses which connected account its
+  checkouts go through. The app's [mail-in address](/connectors/mail-in) is here too, with its
+  counts: an owner or admin can get one, replace it, turn it off and set who may send.
+- **Members** — who works in this installed app: invite, move between its roles, and remove. Every
+  change is bounded in the app by what the signed-in person holds there, so a teammate who holds
+  nothing in it sees the list and changes nothing. The owner of record moves by handing the
+  [owner seat](#owner-seat) over, not here.
+- **Permissions** — a **Send email** switch (whether the app may send transactional mail through
+  Substrat, for every installation of it, set by the team that owns the app), then the **declared** permission surface of the version this app runs — keys,
   roles, and entity-grant shapes — read live from the manifest registry, plus the
   version-to-version diff when an update is available. It only displays: approving a widened role
   is the [permission-diff checkpoint](/concepts/permissions), and it happens when you press
