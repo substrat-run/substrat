@@ -729,7 +729,7 @@ const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
 const WANT_CURSOR = 'directory_mirror_cutover_want_cursor';
-const VERDICTS = 'directory_mirror_cutover_verdicts';
+const ADOPTIONS = 'directory_mirror_cutover_adoptions';
 
 /**
  * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
@@ -785,10 +785,13 @@ const DIRECTORY_DDL = [
   // `DIRECTORY_CUTOVER_AUTHORITY=registry`: where the alarm's walk over the registry's pending wants
   // stands, kept across passes and restarts, so a page of wants that keep failing cannot hide the rest.
   `CREATE TABLE IF NOT EXISTS ${WANT_CURSOR} (id INTEGER PRIMARY KEY CHECK (id = 1), wanted_at TEXT NOT NULL, tenant_id TEXT NOT NULL)`,
-  // `DIRECTORY_CUTOVER_AUTHORITY=registry`: a verdict on a tenant's want the registry has not taken yet,
-  // kept before it is sent and deleted once the registry has it, so a lost reply or a restart re-sends the
-  // verdict rather than deciding the want again. One row per tenant at most, and only while one is owed.
-  `CREATE TABLE IF NOT EXISTS ${VERDICTS} (tenant_id TEXT PRIMARY KEY, wanted_at TEXT NOT NULL, seq INTEGER NOT NULL, refusal TEXT)`,
+  // `DIRECTORY_CUTOVER_AUTHORITY=registry`: the last want of each tenant this directory decided, by its
+  // identity in the registry (`wanted_at`, `seq`), and the verdict (`refusal` null: adopted). Written in
+  // the transaction that decides it, before the registry is told, so telling the registry is a delivery
+  // that can be repeated and never a second decision: a lost reply, a restart, or a registry rewound to
+  // the want still pending each get this verdict again. One row per tenant, replaced by its next want.
+  `CREATE TABLE IF NOT EXISTS ${ADOPTIONS} (tenant_id TEXT PRIMARY KEY, wanted_at TEXT NOT NULL, seq INTEGER NOT NULL, refusal TEXT,
+     decided_at TEXT NOT NULL, delivered_at TEXT)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
@@ -966,16 +969,12 @@ export class DirectoryCutover {
   /**
    * The newest want this directory has seen of each tenant, in {@link compareWants} order: an older one
    * is never applied. Kept for the instance's life (one entry per tenant asked about), since an older want
-   * the alarm read before a newer one was asked can still be queued behind it.
+   * the alarm read before a newer one was asked can still be queued behind it. It describes the registry
+   * as this instance has read it, so a rewind of the registry starts it again ({@link registryRewound}).
    */
   private readonly newestWant = new Map<string, { at: string; seq: number }>();
-  /**
-   * The newest want of each tenant this directory decided, and its verdict: a copy of it still queued
-   * (the alarm read it pending while the staff call was deciding it) keeps that verdict rather than
-   * deciding again. Recorded BEFORE the registry is told; a verdict the registry has not taken yet is
-   * also kept in `directory_mirror_cutover_verdicts`, so it outlives the instance and is sent again.
-   */
-  private readonly settledWant = new Map<string, { at: string; seq: number; refusal: string | null }>();
+  /** The registry was rewound: the next pass forgets the order read before, once the restore has landed. */
+  private reconcileOwed = false;
 
   constructor(readonly options: DirectoryCutoverOptions) {
     this.sql = options.sql;
@@ -1161,15 +1160,13 @@ export class DirectoryCutover {
   }
 
   private async adoptNow(want: CutoverWant): Promise<CutoverRow> {
-    // Decided already (while this copy of it waited in the queue, or before the registry's reply was
-    // lost): the verdict stands, is sent again if the registry has not taken it, and a refusal answers
+    // Decided already (a copy of it was queued while it was decided, its delivery failed or its reply was
+    // lost, or the registry was rewound to it still pending): its verdict is delivered again and answers
     // as it did. The gate is not asked again: what it says now is not what it said then.
-    const settled = this.verdictOf(want.tenantId);
-    if (settled && compareWants(settled, want) >= 0) {
-      if (compareWants(settled, want) === 0) {
-        if (settled.owed) await this.settle(want, settled.refusal);
-        if (settled.refusal !== null) throw conflict(settled.refusal);
-      }
+    const kept = this.kept(want);
+    if (kept) {
+      await this.deliver(want);
+      if (kept.refusal !== null) throw conflict(kept.refusal);
       const flag = this.flag(want.tenantId);
       return flag ? rowOf(flag) : this.offRow(want.tenantId);
     }
@@ -1177,79 +1174,115 @@ export class DirectoryCutover {
     try {
       // The want is checked again where the flip is written (`apply`): a newer want of the tenant, asked
       // while this one waited on its object, is the one applied, and this one changes nothing.
-      row = await this.apply(want.tenantId, want.to, () => this.isNewest(want), want.by);
+      row = await this.apply(want.tenantId, want.to, want, want.by);
     } catch (err) {
-      if (isRefusal(err) && this.isNewest(want)) await this.settle(want, (err as Error).message);
+      // A refusal `apply` recorded is delivered; anything else leaves the want pending, for the alarm.
+      if (isRefusal(err) && this.kept(want)) await this.deliver(want);
       else if (!isRefusal(err)) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       throw err;
     }
     // Superseded: the newer want settles itself (a settle of this one would be ignored in any case).
     if (!this.isNewest(want)) return row;
-    if (want.to === 'on' && row.state !== 'on') await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
-    else await this.settle(want, null);
+    // A want on while the tenant drains back is not decided yet: it stays pending until the drain is done.
+    if (want.to === 'on' && row.state !== 'on') {
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      return row;
+    }
+    // Adopted, whether this call wrote the flag (and recorded the verdict with it) or found it as wanted.
+    this.options.transaction(() => this.keep(want, null));
+    await this.deliver(want);
     return row;
   }
 
   /**
-   * Settle a want in the registry. The verdict is kept first, here and in `directory_mirror_cutover_verdicts`:
-   * a want the registry still holds pending (its reply lost, or the call failed) is not decided again
-   * when the alarm reads it, only its verdict sent again.
+   * Record the verdict on `want`, inside the caller's transaction. A verdict already recorded for this
+   * very want stands: the first decision is the one delivered, however often a copy of the want arrives.
    */
-  private async settle(want: CutoverWant, refusal: string | null): Promise<void> {
-    const prior = this.verdictOf(want.tenantId);
-    if (prior && compareWants(prior, want) > 0) return;
-    this.settledWant.set(want.tenantId, { at: want.at, seq: want.seq, refusal });
-    this.options.transaction(() =>
-      this.sql.exec(
-        `INSERT INTO ${VERDICTS} (tenant_id, wanted_at, seq, refusal) VALUES (?, ?, ?, ?)
-         ON CONFLICT (tenant_id) DO UPDATE SET wanted_at = excluded.wanted_at, seq = excluded.seq, refusal = excluded.refusal`,
-        want.tenantId, want.at, want.seq, refusal,
-      ),
+  private keep(want: CutoverWant, refusal: string | null): void {
+    this.sql.exec(
+      `INSERT INTO ${ADOPTIONS} (tenant_id, wanted_at, seq, refusal, decided_at, delivered_at) VALUES (?, ?, ?, ?, ?, NULL)
+       ON CONFLICT (tenant_id) DO UPDATE SET wanted_at = excluded.wanted_at, seq = excluded.seq, refusal = excluded.refusal,
+         decided_at = excluded.decided_at, delivered_at = NULL
+       WHERE NOT (${ADOPTIONS}.wanted_at = excluded.wanted_at AND ${ADOPTIONS}.seq = excluded.seq)`,
+      want.tenantId, want.at, want.seq, refusal === null ? null : refusal.slice(0, 1000), this.iso(),
     );
+  }
+
+  /** The verdict recorded on this very want (its tenant, `wanted_at` and `seq`), if it was decided. */
+  private kept(want: CutoverWant): { refusal: string | null } | null {
+    return (
+      (this.sql
+        .exec(`SELECT refusal FROM ${ADOPTIONS} WHERE tenant_id = ? AND wanted_at = ? AND seq = ?`, want.tenantId, want.at, want.seq)
+        .toArray()[0] as { refusal: string | null } | undefined) ?? null
+    );
+  }
+
+  /**
+   * Deliver the recorded verdict on `want` to the registry. Repeatable: the registry settles only the want
+   * it still holds (its `seq` and `wanted_at`). One that fails leaves the want pending there, and the alarm
+   * that reads it delivers the same verdict again.
+   */
+  private async deliver(want: CutoverWant): Promise<void> {
+    const kept = this.kept(want);
+    if (!kept) return;
     try {
-      await this.options.sender.settleWant(want.tenantId, want.seq, want.at, refusal);
+      await this.options.sender.settleWant(want.tenantId, want.seq, want.at, kept.refusal);
       this.options.transaction(() =>
-        this.sql.exec(`DELETE FROM ${VERDICTS} WHERE tenant_id = ? AND wanted_at = ? AND seq = ?`, want.tenantId, want.at, want.seq),
+        this.sql.exec(`UPDATE ${ADOPTIONS} SET delivered_at = ? WHERE tenant_id = ? AND wanted_at = ? AND seq = ?`, this.iso(), want.tenantId, want.at, want.seq),
       );
     } catch (err) {
-      console.error(`directory cutover: settling ${want.tenantId}'s want ${want.seq} in the registry failed; the alarm sends its verdict again`, err);
+      console.error(`directory cutover: delivering the verdict on ${want.tenantId}'s want ${want.seq} to the registry failed; the alarm delivers it again`, err);
       await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
     }
   }
 
-  /** The newest verdict this directory reached on a tenant's want; `owed` while the registry has not taken it. */
-  private verdictOf(tenantId: string): { at: string; seq: number; refusal: string | null; owed: boolean } | null {
-    const row = this.sql.exec(`SELECT wanted_at, seq, refusal FROM ${VERDICTS} WHERE tenant_id = ?`, tenantId).toArray()[0] as
-      | { wanted_at: string; seq: number; refusal: string | null }
-      | undefined;
-    const owed = row ? { at: row.wanted_at, seq: row.seq, refusal: row.refusal, owed: true } : null;
-    const known = this.settledWant.get(tenantId);
-    if (!known) return owed;
-    if (!owed || compareWants(known, owed) > 0) return { ...known, owed: false };
-    return owed;
+  /**
+   * The registry was rewound (D-78, `ControlPlaneDO.rewindDirectoryObject`, the one door that rewinds it).
+   * Its wants are as they were at the point it went back to, so the order this instance read before means
+   * nothing: it is forgotten now and again on the next pass (the restore lands on the registry's restart,
+   * after this call), the walk starts from the oldest want, and a pass is armed. That pass delivers the
+   * recorded verdict on a want this directory decided and the rewind restored pending, and decides any
+   * other want afresh, so the two agree again on the registry's view. A registry-held generation could not
+   * do this: the restore discards whatever the registry wrote before it landed.
+   */
+  async registryRewound(): Promise<void> {
+    this.newestWant.clear();
+    this.reconcileOwed = true;
+    this.options.transaction(() => this.sql.exec(`DELETE FROM ${WANT_CURSOR}`));
+    await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
   }
 
   /**
-   * The flip itself, wherever it was decided. `current`, for a want, says whether it is still the
-   * tenant's newest: asked in the transaction that writes the flag, so a superseded want writes nothing.
+   * The flip itself, wherever it was decided. For a registry's `want`, whether it is still the tenant's
+   * newest is asked in the transaction that writes the flag, so a superseded want writes nothing, and the
+   * verdict on it is recorded in that same transaction (adopted, or refused with the reason).
    */
-  private async apply(tenantId: string, to: 'on' | 'off', current: (() => boolean) | null, actor: string): Promise<CutoverRow> {
+  private async apply(tenantId: string, to: 'on' | 'off', want: CutoverWant | null, actor: string): Promise<CutoverRow> {
     const owner = tenantOwnerOf(tenantId);
+    const current = (): boolean => want === null || this.isNewest(want);
     if (to === 'on') {
       const held = this.flag(tenantId);
       if (held && held.state !== 'off') return rowOf(held);
       // Asked before the transaction (an RPC cannot be inside it). A change parks only from a batch,
       // and a batch for this tenant holds outbox rows until it is acknowledged, which the gate refuses.
       const parked = await this.options.sender.parked(owner);
-      if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: ${parkedReason(parked)}`);
-      const flipped = this.options.transaction(() => {
+      if (parked > 0) {
+        const reason = `directory cutover refused for ${tenantId}: ${parkedReason(parked)}`;
+        if (want) this.options.transaction(() => current() && this.keep(want, reason));
+        throw conflict(reason);
+      }
+      const outcome = this.options.transaction((): boolean | { refused: string } => {
         // A flip that won the race while this one awaited its object (the alarm adopting the same want)
         // stands: this one changes nothing.
         const flag = this.flag(tenantId);
         if (flag && flag.state !== 'off') return false;
-        if (current && !current()) return false;
+        if (!current()) return false;
         const refused = this.refusal(tenantId);
-        if (refused) throw conflict(`directory cutover refused for ${tenantId}: ${refused}`);
+        if (refused) {
+          const reason = `directory cutover refused for ${tenantId}: ${refused}`;
+          if (want) this.keep(want, reason);
+          return { refused: reason };
+        }
         const version = takeMirrorVersion(this.sql);
         const [report] = this.options.verify!.owners({ owner });
         this.sql.exec(
@@ -1259,9 +1292,11 @@ export class DirectoryCutover {
              changed_at = excluded.changed_at, changed_by = excluded.changed_by, tables = excluded.tables`,
           tenantId, version, report?.checkedAt ?? null, this.iso(), actor, storedTables(CUTOVER_TABLES),
         );
+        if (want) this.keep(want, null);
         return true;
       });
-      if (flipped) await this.recordInRegistry(tenantId);
+      if (typeof outcome === 'object') throw conflict(outcome.refused);
+      if (outcome) await this.recordInRegistry(tenantId);
       // A superseded want of a tenant never flipped leaves no flag at all.
       const after = this.flag(tenantId);
       return after ? rowOf(after) : this.offRow(tenantId);
@@ -1269,11 +1304,12 @@ export class DirectoryCutover {
     const held = this.flag(tenantId);
     if (!held || held.state === 'off') return held ? rowOf(held) : this.offRow(tenantId);
     // A superseded want leaves the tenant as it is.
-    if (current && !current()) return rowOf(held);
+    if (!current()) return rowOf(held);
     if (held.state === 'on') {
-      this.options.transaction(() =>
-        this.sql.exec(`UPDATE ${FLAGS} SET state = 'draining', changed_at = ?, changed_by = ? WHERE tenant_id = ? AND state = 'on'`, this.iso(), actor, tenantId),
-      );
+      this.options.transaction(() => {
+        this.sql.exec(`UPDATE ${FLAGS} SET state = 'draining', changed_at = ?, changed_by = ? WHERE tenant_id = ? AND state = 'on'`, this.iso(), actor, tenantId);
+        if (want) this.keep(want, null);
+      });
     }
     await this.settleDraining(tenantId, actor);
     return rowOf(this.flag(tenantId)!);
@@ -1450,6 +1486,11 @@ export class DirectoryCutover {
       // that ends after a cursor arms one more pass from the start: a want that failed on an earlier page
       // had its own retry swallowed by the earlier continuation, and is tried again there.
       const page = this.options.wantPage ?? CUTOVER_ALARM_TENANTS;
+      if (this.reconcileOwed) {
+        // The registry was rewound: forget again whatever order was read before its restore landed.
+        this.reconcileOwed = false;
+        this.newestWant.clear();
+      }
       const after = this.sql.exec(`SELECT wanted_at, tenant_id FROM ${WANT_CURSOR} WHERE id = 1`).toArray()[0] as { wanted_at: string; tenant_id: string } | undefined;
       let wants: CutoverWant[] = [];
       try {

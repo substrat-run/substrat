@@ -42,6 +42,27 @@ async function compared(directory: Directory): Promise<string> {
 const wantOf = async (t: string) => (await registry().tenantCutover(t))?.want ?? null;
 const flagsOf = async (directory: Directory, t: string) => ((await directory.directoryCutoverStatus({ tenantId: t })) as { tenants: unknown[] }).tenants;
 
+/** The verdict the directory recorded on the tenant's last want it decided, and whether the registry took it. */
+const adoptionOf = (directory: Directory, t: string) =>
+  runInDurableObject(directory, (_i, s) =>
+    s.storage.sql.exec(`SELECT seq, refusal, delivered_at IS NOT NULL AS delivered FROM directory_mirror_cutover_adoptions WHERE tenant_id = ?`, t).toArray(),
+  );
+
+/**
+ * A rewind of the registry alone (D-78) back to `want` still pending, as the directory's rewind door
+ * leaves it: the registry's row as it was, and the directory told (the PITR restore itself needs the
+ * production plane).
+ */
+async function rewindRegistryTo(directory: Directory, want: { tenantId: string; to: 'on' | 'off'; seq: number; at: string }): Promise<void> {
+  await runInDurableObject(registry(), (_i, s) =>
+    s.storage.sql.exec(
+      `UPDATE directory_tenant_cutover SET wanted = ?, wanted_seq = ?, wanted_at = ?, settled_seq = ?, refusal = NULL WHERE tenant_id = ?`,
+      want.to, want.seq, want.at, want.seq - 1, want.tenantId,
+    ),
+  );
+  await runInDurableObject(directory, (instance) => (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover.registryRewound());
+}
+
 /**
  * The directory's own cut-over, rebuilt over a sender the test reshapes (and any option it sets), run in
  * the directory's storage: how a test holds an object's answer back or loses the registry's reply.
@@ -204,7 +225,7 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(asked).toBe(1);
     expect(await flagsOf(directory, t)).toEqual([]);
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused', refusal: expect.stringContaining('parked change') });
-    expect(await runInDurableObject(directory, (_i, s) => s.storage.sql.exec(`SELECT * FROM directory_mirror_cutover_verdicts`).toArray())).toEqual([]);
+    expect(await adoptionOf(directory, t)).toEqual([{ seq: 1, refusal: expect.stringContaining('parked change'), delivered: 1 }]);
   });
 
   it("arms its alarm before the registry records a want, so a want whose reply was lost is adopted by the alarm's pass", async () => {
@@ -259,6 +280,42 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
       { wantPage: 2 },
     );
     for (const id of stuck) expect((await wantOf(id))?.outcome).not.toBe('pending');
+  });
+
+  it('delivers again, without asking the gate, its verdict on a want the registry was rewound to while it was pending', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    const parked = (sql: string) =>
+      runInDurableObject(tenantDirectoryStub(env.TENANT_DIRECTORY, t, 'global'), (_i, s) =>
+        s.storage.sql.exec(sql, ...(sql.startsWith('INSERT') ? ['_substrat_roles', 'fixture', 1, '{}', 'cannot apply yet', AT] : [])),
+      );
+    await parked('INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, ?, ?, ?, ?)');
+    await expect(directory.cutOverTenantDirectory(t, 'on', 'staff:test')).resolves.toEqual({ refused: expect.stringContaining('parked change') });
+    const refused = (await wantOf(t))!;
+    // The gate would let a flip through now; the registry goes back to the want before it was refused.
+    await parked('DELETE FROM directory_mirror_parked');
+    await rewindRegistryTo(directory, refused);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'pending' });
+
+    await directory.settleDirectoryCutover();
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused', refusal: expect.stringContaining('parked change') });
+    expect(await flagsOf(directory, t)).toEqual([]);
+  });
+
+  it('decides afresh an older want the registry was rewound to, and the two agree on the registry’s view', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    await directory.cutOverTenantDirectory(t, 'on', 'staff:first');
+    const first = (await wantOf(t))!;
+    await directory.cutOverTenantDirectory(t, 'off', 'staff:second');
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'off' }]);
+
+    // Back to the first want (on) still pending: older than the last this directory read and decided.
+    await rewindRegistryTo(directory, first);
+    await directory.settleDirectoryCutover();
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, to: 'on', outcome: 'adopted' });
+    expect(await directory.directoryTenantCutoverParity(t)).toMatchObject({ standing: 'parity', verdict: 'agrees' });
   });
 
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {
