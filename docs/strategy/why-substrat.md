@@ -81,7 +81,7 @@ We didn't take that trade — this is the Wasp/Rails column, and we keep all of 
   PITR bookmark taken first and per-scope rewind available for ~30 days. *Version 2 landing
   on version 1's live data is the single most common way a generated app dies* — here it's a
   reviewed diff plus a rollback path, not a hope. **[shipped]**
-- **One model, many surfaces.** The router resolves `hostname → (tenant, scope, app,
+- **One model, many surfaces.** The router resolves `hostname → (tenant, scope, vertical,
   surface)`, so a storefront and a back office — or a player app and a manager console — are
   two apps over **one model and one source of truth**, not two databases and a sync job. The
   shop demo runs exactly this shape. **[shipped]**
