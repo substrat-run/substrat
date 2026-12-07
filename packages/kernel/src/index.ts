@@ -1363,7 +1363,6 @@ export {
   declaredJobsOf,
   JOB_LEDGER_READ_SQL,
   JOB_STEP_RECORDS_MAX,
-  JOB_STEP_RECORDS_OMITTED,
   JOB_STEPS_DROP_SQL,
   jobRunDueAt,
   jobRunEndedOutbox,
