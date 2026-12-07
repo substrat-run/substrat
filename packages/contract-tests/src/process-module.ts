@@ -26,6 +26,7 @@
  */
 import { z } from 'zod';
 import {
+  dataSubjectId,
   defineEntities,
   defineOperations,
   manifestEntities,
@@ -130,6 +131,18 @@ const operations = defineOperations(entities, PERMISSIONS)({
     permission: PROCESS_WRITE_KEY,
     input: z.object({ docId: z.string() }),
     output: z.object({ actors: z.array(z.unknown()) }),
+  },
+  'proc/note-person': {
+    summary: "Note something about a person, classified pseudonymous: an ordinary row an erasure blanks, beside a process's ledger records",
+    permission: PROCESS_WRITE_KEY,
+    input: z.object({ subject: z.string() }),
+    output: z.object({ subject: z.string() }),
+  },
+  'proc/ledger': {
+    summary: "A process run's step ledger, from the spine's own record (§6 row 30: kept once the run ends)",
+    permission: PROCESS_WRITE_KEY,
+    input: z.object({ runId: z.string() }),
+    output: z.object({ steps: z.array(z.object({ step: z.string(), result: z.string().nullable() })) }),
   },
   // Both answers address the held document by id, the natural shape: the hold sees the operation, and
   // must not take the kernel's own ledger rows for a write to the document.
@@ -280,6 +293,26 @@ export const processMod: ModuleRegistration = {
           )
           .map((r) => JSON.parse(r.actor) as unknown);
         return { actors };
+      }) as Handler,
+      'proc/note-person': (async (ctx, i: { subject: string }) => {
+        assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY)));
+        ctx.emit({
+          type: 'pperson.noted',
+          schemaVersion: 1,
+          entity: { entityType: 'pperson', entityId: i.subject },
+          piiClass: 'pseudonymous',
+          subjectId: dataSubjectId.parse(i.subject),
+          payload: { subject: i.subject },
+        });
+        return { subject: i.subject };
+      }) as Handler,
+      'proc/ledger': (async (ctx, i: { runId: string }) => {
+        assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY)));
+        const steps = ctx.sql.query<{ step: string; result: string | null }>(
+          'SELECT step, result FROM _substrat_job_steps WHERE run_id = ? ORDER BY step',
+          [i.runId],
+        );
+        return { steps };
       }) as Handler,
       // The verbs' own checks are these operations' checks: the approval's key on the held document,
       // and the start key for the person who started the process.

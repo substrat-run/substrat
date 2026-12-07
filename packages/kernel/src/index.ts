@@ -1358,12 +1358,23 @@ export type {
   StartJobRunInput,
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
-export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
+export {
+  createJobVerbs,
+  declaredJobsOf,
+  JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
+  JOB_STEPS_DROP_SQL,
+  jobRunDueAt,
+  jobRunEndedOutbox,
+  jobRunLedgerOutbox,
+  jobSystemKeysOf,
+} from './job-start.js';
 export type {
   DeclaredJob,
   JobApproveInput,
   JobDeclaration,
   JobDeclarations,
+  JobLedgerRow,
   JobResolveInput,
   JobRunScope,
   JobStartInput,
