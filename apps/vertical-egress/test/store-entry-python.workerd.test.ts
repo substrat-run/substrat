@@ -138,37 +138,43 @@ describe.each([
     caller = await generateScopeStoreKeyPair();
     platform = await generateScopeStoreKeyPair();
     const driverRoot = join(PACKAGE, 'src');
-    const built = withPythonStoreEntry(
-      {
-        entry: 'driver_counter/store.py',
-        modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
-          name: relative(driverRoot, path).replaceAll('\\', '/'),
-          content: readFileSync(path),
-        })),
-      },
-      { className: 'CounterStore', script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] },
-    );
-    const modules = built.modules.map((module) => ({
-      type: module.contentType === 'text/x-python' ? ('PythonModule' as const) : ('ESModule' as const),
-      path: module.name,
-      contents: module.content,
-    }));
+    const release = {
+      entry: 'driver_counter/store.py',
+      modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
+        name: relative(driverRoot, path).replaceAll('\\', '/'),
+        content: readFileSync(path),
+      })),
+    };
+    const options = { className: 'CounterStore', script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
     const sdk = vendored ? sdkModules(await fetchedWheel()) : [];
-    const bindings = built.bindings as readonly { type: string; name: string; text?: string; class_name?: string }[];
-    persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
-    start = () => new Miniflare({
-      workers: [{
-        name: 'store',
+    const worker = (name: string, built: ReturnType<typeof withPythonStoreEntry>) => {
+      const bindings = built.bindings as readonly { type: string; name: string; text?: string; class_name?: string }[];
+      return {
+        name,
         compatibilityDate: built.compatibilityDate,
         compatibilityFlags: built.compatibilityFlags,
-        modules: [...modules, ...sdk],
+        modules: [
+          ...built.modules.map((module) => ({
+            type: module.contentType === 'text/x-python' ? ('PythonModule' as const) : ('ESModule' as const),
+            path: module.name,
+            contents: module.content,
+          })),
+          ...sdk,
+        ],
         bindings: Object.fromEntries(bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text!])),
         durableObjects: Object.fromEntries(
           bindings.filter((b) => b.type === 'durable_object_namespace').map((b) => [b.name, { className: b.class_name!, useSQLite: true }]),
         ),
-      }],
-      durableObjectsPersist: persist,
-    });
+      };
+    };
+    // The envelope minimum (K-67) is an env read, which the two SDKs hand the verifier alike, so its
+    // worker boots under the runtime's own SDK alone: one Python boot fewer per run.
+    const workers = [
+      worker('store', withPythonStoreEntry(release, options)),
+      ...(vendored ? [] : [worker('minimum', withPythonStoreEntry(release, { ...options, envelopeMin: 2 }))]),
+    ];
+    persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
+    start = () => new Miniflare({ workers, durableObjectsPersist: persist });
     mf = start();
     // The boot is setup: a runtime that cannot start fails here, not in whichever `it` asks first.
     await mf.ready;
@@ -191,8 +197,9 @@ describe.each([
     });
     return { body, headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature } };
   }
-  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }) {
-    const response = await mf.dispatchFetch('http://store/invoke', { method: 'POST', headers: call.headers, body: call.body });
+  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }, to?: 'minimum') {
+    const init = { method: 'POST', headers: call.headers, body: call.body };
+    const response = to ? await (await mf.getWorker(to)).fetch('http://store/invoke', init) : await mf.dispatchFetch('http://store/invoke', init);
     const text = await response.text();
     return { status: response.status, text };
   }
@@ -266,6 +273,17 @@ describe.each([
       await session('k67-v1', 'app'),
       await session('k67-v1', person),
     ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+    // A platform erasure naming the person's actor drops the session bound to it, and no other (K-67).
+    const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
+    expect((result(erased) as { erased: number }).erased).toBe(1);
+    expect([await session('k67-person', other), await session('k67-v1', other)]).toEqual(['bind', '403 session.other_actor']);
+  });
+
+  it.skipIf(vendored)('with the envelope minimum bound, refuses a validly signed version 1 call and admits version 2 (K-67)', { timeout: TIMEOUT_MS }, async () => {
+    const name = newObject();
+    expect(await deliver(await signedCall(name, 'increment'), 'minimum')).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect(await deliver(await signedCall(name, 'substrat.size', 'platform'), 'minimum')).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect(result(await deliver(await signedCall(name, 'increment', 'caller', 'app'), 'minimum'))).toBe(1);
   });
 
   // Last in this block: it restarts the runtime the others share.

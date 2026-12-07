@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listCostOf, listRatesOn, mulDivDecimal, platformQuantityOf } from '../src/index.js';
+import { containerPassPriceOf, listCostOf, listRatesOn, mulDivDecimal, platformQuantityOf } from '../src/index.js';
 
 describe('mulDivDecimal (#3316)', () => {
   it('rounds once, at the end, half-up', () => {
@@ -32,5 +32,11 @@ describe('list cost (#3316)', () => {
   it('knows no rate before the first entry', () => {
     expect(listRatesOn('1999-12-31')).toEqual([]);
     expect(listCostOf('rows-written', '1', '1999-12-31')).toBeNull();
+  });
+
+  it('prices a container pass at the placeholder of 0, and nothing it cannot name (D-85)', () => {
+    expect(containerPassPriceOf('standard-2', 3_600_000, '2026-12-07')).toBe('0');
+    expect(containerPassPriceOf('huge', 1_000, '2026-12-07')).toBeNull();
+    expect(containerPassPriceOf('lite', 1_000, '1999-12-31')).toBeNull();
   });
 });

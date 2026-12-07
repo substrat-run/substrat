@@ -186,7 +186,7 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
 });
 
 describe('admitSignedRelay (#3466)', () => {
-  it('refuses a supervisor serving a named environment, and spends no nonce on any refusal it can see first', async () => {
+  it('refuses a supervisor serving a named environment, and a relay naming one, and spends no nonce on any refusal it can see first', async () => {
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
     const keys = await wireVerificationKeys({ router: e.SIGNED_RELAY_ROUTER_PUBLIC });
@@ -199,6 +199,9 @@ describe('admitSignedRelay (#3466)', () => {
     expect(await admit((await relayTo(t, s)).proof, 'staging')).toEqual({ ok: false, reason: 'environment' });
     expect(await admit((await relayTo(t, s, { scopeId: scopeId.parse(ulid()) })).proof, null)).toEqual({ ok: false, reason: 'scope' });
     expect(await admit((await relayTo(t, s, { v: 1 })).proof, null)).toEqual({ ok: false, reason: 'version' });
+    // D-83 (#3530): a relay between two environments' brokers names an environment, which no supervisor addresses yet.
+    const between = await relayTo(t, s, { body: (envelope) => ({ ...envelope, target: { ...envelope.target, environment: 'staging' } }) });
+    expect(await admit(between.proof, null)).toEqual({ ok: false, reason: 'environment' });
     expect(claimed).toEqual([]);
     const { proof, envelope } = await relayTo(t, s);
     expect(await admit(proof, null)).toEqual({ ok: true, envelope });

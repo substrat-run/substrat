@@ -16,7 +16,9 @@ tracking: ["#3752"]
 > 2026-12-03**, with the three departures **As ratified** records at the end, which the build and the
 > spike ([spikes/container-passes](../../spikes/container-passes/README.md)) settled. Built in #3752:
 > the placement, the detached pass and its door, the supplied pass box, the curated runtimes and the
-> release's pass bundle. The pass record on the usage ledger is not built yet.
+> release's pass bundle. The pass record is built in the scope, behind a switch that is off, at a
+> placeholder price of 0; a vanished pass's record reads as `lost` at its last stamp rather than being
+> closed in the takeover's transaction. Its way to the usage ledger is not built yet.
 
 **Work an app's worker cannot do, such as an hour of ffmpeg, is a job run (#1577) whose pass the
 platform runs in a container.** The run is the record: the row in the scope's `_substrat_job_runs`,
