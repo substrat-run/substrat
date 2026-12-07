@@ -8,15 +8,15 @@ description: Invitations to an organization, and the connector seam that effects
 
 Status: **built** — `@substrat-run/engine-invites`, live on npm.
 
-> **Written after the fact**, from the source. This engine predates the convention of
-> writing an engine design document. The membership seam it sits on *is* argued at length,
+> **Written after the fact**, from the source. This module predates the convention of
+> writing a published module design document. The membership seam it sits on *is* argued at length,
 > in [architecture/membership.md](../architecture/membership.md) and K-21/K-22 — this
-> describes the engine, not that argument.
+> describes the module, not that argument.
 
 **Composed by call**, with one deliberate exception: accepting an invitation checks no
 permission at all (§4). It is D-31's "two consumers on day one" case — Substrat's own
-dashboard and every hosted vertical need the same invitation surface, which is why it is an
-engine rather than control-plane plumbing.
+dashboard and every hosted app need the same invitation surface, which is why it is an
+published module rather than control-plane plumbing.
 
 ## 1. The one table
 
@@ -32,9 +32,9 @@ CREATE INDEX invites_by_org ON invites_invitation (org_id, state);
 salted with `ctx.scopeId`, so the same email produces a *different* hash in every scope.
 The reason is stated in the source: an unsalted hash would be the same value in every
 tenant, which reintroduces cross-tenant correlation through the back door. The public row
-type is `Omit<InvitationRow, 'identifier_hash'>`; the hash does not leave the engine.
+type is `Omit<InvitationRow, 'identifier_hash'>`; the hash does not leave the module.
 
-That is also why there is no "list invitations by email" — the engine cannot answer it, by
+That is also why there is no "list invitations by email" — the module cannot answer it, by
 construction rather than by omission.
 
 ## 2. State machine
@@ -106,7 +106,7 @@ This page restated four of the six — `sendInvite` and `acceptInvite`, the two 
 whole design, were never in the copy — which is what [`docs/README.md`](../README.md) means
 by *nothing belongs in both*. The reasoning behind them is §3 and §6 here.
 
-## 6. Events — and the seam the engine cannot cross
+## 6. Events — and the seam the module cannot cross
 
 All four — `invites.sent`, `invites.accepted`, `invites.revoked` and
 `member.add-requested`, all v1 — are at
@@ -114,13 +114,13 @@ All four — `invites.sent`, `invites.accepted`, `invites.revoked` and
 (published at [substrat.net/engines/invites/events](https://substrat.net/engines/invites/events)).
 `consumes` is empty. The argument below is what belongs here.
 
-The fourth is the interesting one. **The engine cannot write a membership tuple.**
+The fourth is the interesting one. **The module cannot write a membership tuple.**
 Membership is tenant-wide directory state, in a different Durable Object, outside this
 scope's transaction — so an in-scope membership write would be a two-phase write with no
 coordinator, and a rollback after the directory write lands would orphan the membership
 (K-22 §4.2).
 
-So the engine does not write it. It **asks**:
+So the module does not write it. It **asks**:
 
 ```
 invites.accepted        →  the vertical's own record-keeping
@@ -148,7 +148,7 @@ true *because* of the hashing decision in §1.
 2. **No revocation of an accepted invitation.** `revokeInvite` leaves settled invitations
    alone by design; removing the resulting membership is `unassignRole`, a different surface
    (dashboard-teams §7). Nothing links the two, so "undo this invitation" is two acts.
-3. **`expireOverdue` has no automatic caller inside the engine.** It is exported for a host
+3. **`expireOverdue` has no automatic caller inside the module.** It is exported for a host
    to schedule; `sendInvite` and the accept path in §3 call it, and that is what makes it
    safe to forget. Since #964 the read path does *not*: a row can therefore sit `invited`
    in storage while every reader is told `expired`, which is the divergence the original

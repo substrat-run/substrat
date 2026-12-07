@@ -246,6 +246,7 @@ import {
   releaseNoticeVersionIds,
   scriptMajorOf,
   type MajorsServed,
+  type ScriptMajor,
   type NoticeVersionFacts,
   isExportBreakUnjudged,
   isPrimaryScope,
@@ -325,7 +326,7 @@ import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
-import { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
+import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
@@ -997,6 +998,14 @@ export interface ControlPlaneApiOptions {
    * Absent ⇒ nothing is refused on this account (the default): what already runs keeps running.
    */
   unboundCredentialServe?: 'refuse';
+  /**
+   * K-64: whether a child scope follows its parent onto another script. With `'on'`, a move of a
+   * parent onto the newest major (`adopt-major`) or an environment's serve onto its own script moves
+   * the parent's live children after it, each judged before anything moves, and `adopt-major`
+   * refuses a child asked to move alone. Absent ⇒ a move takes the one scope it names, as it always
+   * has, and a child left on the earlier script reads as unknown to its parent's host code.
+   */
+  childScopesFollow?: 'on';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -5641,50 +5650,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return { current: label ? { ref: v.servingRef, versionId: v.servingVersionId, version: label } : null, earlier };
   };
 
+  /** A move between majors `judgeMajorMove` admitted, with everything `makeMajorMove` needs. */
+  type MajorMove = {
+    scope: Scope;
+    slug: string;
+    current: NonNullable<MajorsServed['current']>;
+    newest: number;
+    on: Extract<ScriptMajor, { kind: 'earlier' }>;
+    source: VerticalClient;
+    dest: VerticalClient;
+  };
+
   /**
-   * Move ONE install of a listed app from an earlier major onto the newest major's serving script,
-   * by its tenant's choice (K-65, #3539 part 3): K-33's adopt-serving hop between two majors of one
-   * app. Never run by a promote or a sweep; only the route below calls it.
-   *
-   * Everything that can refuse is asked before anything is written: the scope is a primary, active
-   * install on an earlier major's script; `major` is the newest major (a choice made against a
-   * notice a newer release has since overtaken is refused, not carried further); both majors'
-   * stored migrations say the newer major continues from what the scope applied
-   * (`majorMigrationsRefusal`), since a journal the destination cannot trust fails the scope closed
-   * only after its route has moved; the apps in this tenant the newer major would break (#1756); both
-   * scripts resolve; and the scope fits a copy (#2450).
-   *
-   * Then, in order, each step leaving the earlier script serving the scope intact if it fails: the
-   * tenant's relational and blob stores are bound on the newer script (their data is per tenant,
-   * not per script, and does not move); a snapshot of the scope is taken on the earlier script, the
-   * rollback point, which expires like a pre-promote snapshot; the data moves a page at a time, so a
-   * scope of any size the copy admits moves (`moveOntoServing`); and the route flips and the version
-   * pointer moves in ONE write, only while the scope is still bound where it was read, the newer
-   * major still serves the version judged, and no erasure has landed since the export (#1722,
-   * #2347). The earlier script's copy is then left to the fenced sweep, as adopt-serving leaves it.
-   *
-   * The scope's scope stores (#2207) are per scope in their own scripts, so they stay where they
-   * are. The scope's provision state is the earlier version's until the listed reconcile reaches it,
-   * as after any promote (#1653): what runs is what the reconcile follows.
+   * What `adoptScopeOntoMajor` asks of ONE scope before anything is written, and what it found: the
+   * scope already on the newest major (`already`), or the move to make.
    */
-  const adoptScopeOntoMajor = async (
+  const judgeMajorMove = async (
     c: ReqCtx,
-    tenantId: TenantId,
-    scopeId: ScopeId,
+    scope: Scope,
     opts: { major: number; acknowledge?: BindAcknowledgement },
-  ): Promise<{
-    vertical: string;
-    major: number;
-    servingRef: string;
-    versionId: string;
-    from?: { major: number; ref: string; versionId: string };
-    alreadyOnMajor?: true;
-    snapshot?: ScopeId;
-    tables?: number;
-  }> => {
+  ): Promise<{ already: true; slug: string; current: NonNullable<MajorsServed['current']>; newest: number } | MajorMove> => {
     const actor = c.get('actor');
-    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
-    if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const { tenantId, id: scopeId } = scope;
     if (!isPrimaryScope(scope)) {
       throw new ControlPlaneError(409, `scope ${scopeId} is a preview or a fork: only the install it copies moves between majors`);
     }
@@ -5705,11 +5692,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const on = scriptMajorOf(scope.servingRef, served);
-    if (on?.kind === 'current') {
-      // A move retried after its flip landed: re-assert the recorded OFF positions, as adopt-serving does.
-      await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
-      return { vertical: slug, major: newest, servingRef: current.ref, versionId: current.versionId, alreadyOnMajor: true };
-    }
+    if (on?.kind === 'current') return { already: true, slug, current, newest };
     if (!on) {
       throw new ControlPlaneError(
         409,
@@ -5740,6 +5723,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!source || !dest) throw new ControlPlaneError(501, 'a move between majors needs dispatch resolution for both scripts');
     // #2450: refused here, with its size, before a store is bound or a snapshot taken.
     await assertCopyFits(source, scopeId, copyMaxBytes, retryTransient);
+    return { scope, slug, current, newest, on, source, dest };
+  };
+
+  /** One judged move between majors (`judgeMajorMove`), made: see `adoptScopeOntoMajor`. */
+  const makeMajorMove = async (
+    c: ReqCtx,
+    move: MajorMove,
+    opts: { acknowledge?: BindAcknowledgement },
+  ): Promise<{ snapshot?: ScopeId; tables: number }> => {
+    const actor = c.get('actor');
+    const { scope, slug, current, newest, on, source, dest } = move;
+    const { tenantId, id: scopeId } = scope;
     // The tenant's stores are bound on the script that serves new installs; bind them there before
     // the scope runs on it, so it never runs without them. Idempotent, and nothing moves.
     if (options.patchScriptBindings) {
@@ -5782,14 +5777,98 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // #1674: the recorded OFF positions, put back in the store the scope now routes to.
     await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
+    return { ...(snapId ? { snapshot: snapId } : {}), tables: restored.tables };
+  };
+
+  /**
+   * Move ONE install of a listed app from an earlier major onto the newest major's serving script,
+   * by its tenant's choice (K-65, #3539 part 3): K-33's adopt-serving hop between two majors of one
+   * app. Never run by a promote or a sweep; only the route below calls it.
+   *
+   * Everything that can refuse is asked before anything is written (`judgeMajorMove`): the scope is a
+   * primary, active install on an earlier major's script; `major` is the newest major (a choice made
+   * against a notice a newer release has since overtaken is refused, not carried further); both
+   * majors' stored migrations say the newer major continues from what the scope applied
+   * (`majorMigrationsRefusal`), since a journal the destination cannot trust fails the scope closed
+   * only after its route has moved; the apps in this tenant the newer major would break (#1756); both
+   * scripts resolve; and the scope fits a copy (#2450).
+   *
+   * Then, in order, each step leaving the earlier script serving the scope intact if it fails
+   * (`makeMajorMove`): the tenant's relational and blob stores are bound on the newer script (their
+   * data is per tenant, not per script, and does not move); a snapshot of the scope is taken on the
+   * earlier script, the rollback point, which expires like a pre-promote snapshot; the data moves a
+   * page at a time, so a scope of any size the copy admits moves (`moveOntoServing`); and the route
+   * flips and the version pointer moves in ONE write, only while the scope is still bound where it
+   * was read, the newer major still serves the version judged, and no erasure has landed since the
+   * export (#1722, #2347). The earlier script's copy is then left to the fenced sweep, as
+   * adopt-serving leaves it.
+   *
+   * K-64, with `childScopesFollow`: the scope's live children follow it, as a reap takes them
+   * (`child-scopes.ts`). Every one of them is judged as the scope is, under the same
+   * acknowledgement, before anything moves; a child that is not active refuses the move. The scope
+   * moves first, then each child through the same steps, so a child is only ever left behind its
+   * parent, never ahead of it; a move cut short part-way is finished by asking again, since the
+   * scope, already on the newest major, goes on to the children still on the earlier one. A child is
+   * never moved alone.
+   *
+   * The scope's scope stores (#2207) are per scope in their own scripts, so they stay where they
+   * are. The scope's provision state is the earlier version's until the listed reconcile reaches it,
+   * as after any promote (#1653): what runs is what the reconcile follows.
+   */
+  const adoptScopeOntoMajor = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts: { major: number; acknowledge?: BindAcknowledgement },
+  ): Promise<{
+    vertical: string;
+    major: number;
+    servingRef: string;
+    versionId: string;
+    from?: { major: number; ref: string; versionId: string };
+    alreadyOnMajor?: true;
+    snapshot?: ScopeId;
+    tables?: number;
+    /** K-64, with `childScopesFollow`: the children this call moved after the scope. */
+    children?: { scopeId: ScopeId; snapshot?: ScopeId; tables?: number }[];
+  }> => {
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const follow = options.childScopesFollow === 'on';
+    if (follow && scope.parentScopeId) {
+      throw new ControlPlaneError(
+        409,
+        `scope ${scopeId} is a child of ${scope.parentScopeId}, and a child moves between majors with its parent, never alone: ` +
+          'move the parent. Nothing was moved.',
+      );
+    }
+    const judged = await judgeMajorMove(c, scope, opts);
+    const children = follow ? await followingChildrenOf(c.var.admin, actor, tenantId, scopeId) : [];
+    const childMoves: Awaited<ReturnType<typeof judgeMajorMove>>[] = [];
+    for (const child of children) childMoves.push(await judgeMajorMove(c, child, opts));
+    const { slug, current, newest } = judged;
+    let own: { from?: { major: number; ref: string; versionId: string }; alreadyOnMajor?: true; snapshot?: ScopeId; tables?: number };
+    if ('already' in judged) {
+      // A move retried after its flip landed: re-assert the recorded OFF positions, as adopt-serving does.
+      await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
+      own = { alreadyOnMajor: true };
+    } else {
+      const { on } = judged;
+      own = { from: { major: on.major, ref: on.entry.ref, versionId: on.versionId }, ...(await makeMajorMove(c, judged, opts)) };
+    }
+    const followed: { scopeId: ScopeId; snapshot?: ScopeId; tables?: number }[] = [];
+    for (const move of childMoves) {
+      if ('already' in move) continue;
+      followed.push({ scopeId: move.scope.id, ...(await makeMajorMove(c, move, opts)) });
+    }
     return {
       vertical: slug,
       major: newest,
       servingRef: current.ref,
       versionId: current.versionId,
-      from: { major: on.major, ref: on.entry.ref, versionId: on.versionId },
-      ...(snapId ? { snapshot: snapId } : {}),
-      tables: restored.tables,
+      ...own,
+      ...(followed.length ? { children: followed } : {}),
     };
   };
 
@@ -12969,6 +13048,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (refusal) throw refusal;
   };
 
+  /** What a serve of a named environment did (`serveEnvironmentInPlace`). */
+  type EnvironmentServed = {
+    ref: string;
+    firstServe: boolean;
+    tables?: number;
+    major?: number;
+    snapshot?: ScopeId;
+    /** K-64, with `childScopesFollow`: the preview's children this serve moved onto the script after it. */
+    children?: { scopeId: ScopeId; tables: number; snapshot?: ScopeId }[];
+  };
+
   /**
    * Serve `versionId` on a named environment's own script, in place (D-83, #3530 step 4), and move
    * the environment's preview scope onto it. The preview-create reuse path calls this in place of the
@@ -12992,6 +13082,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * Refused before anything moves: a control plane that serves no scripts (501), a name that is no
    * environment, a version with no archive script or retained manifest, a scope pinned to some other
    * script.
+   *
+   * K-64, with `childScopesFollow`: the preview's live children follow it onto the script, each moved
+   * as the preview is, after it. Each is judged before the upload: active, and, when it is not on the
+   * script yet, its script reachable and small enough to copy. A serve cut short part-way is finished
+   * by serving again.
    */
   const serveEnvironmentInPlace = async (
     c: ReqCtx,
@@ -13004,7 +13099,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     firstRef: string,
     /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
     acknowledge?: EnvironmentServeAcknowledgement,
-  ): Promise<{ ref: string; firstServe: boolean; tables?: number; major?: number; snapshot?: ScopeId }> => {
+  ): Promise<EnvironmentServed> => {
     const { deployVertical, fetchVerticalModules, resolveVerticalRef } = options;
     if (!deployVertical || !fetchVerticalModules || !resolveVerticalRef) {
       throw new ControlPlaneError(501, 'this control plane deploys no scripts, so an environment cannot serve from one of its own');
@@ -13044,7 +13139,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     firstRef: string,
     claim: string,
     acknowledge?: EnvironmentServeAcknowledgement,
-  ): Promise<{ ref: string; firstServe: boolean; tables?: number; major?: number; snapshot?: ScopeId }> => {
+  ): Promise<EnvironmentServed> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
     // Read under the lease: a serve that finished while this one waited has moved both.
@@ -13088,6 +13183,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const base = newMajor ? null : prior;
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
+    // K-64: the children that follow the preview, each judged here, once the script is known and before
+    // anything is deleted, uploaded or moved. Every one must be active; only one that is not on the script
+    // yet is copied, so only its data is reached and sized (a move's copy holds the same bound again).
+    const following = options.childScopesFollow === 'on' ? await followingChildrenOf(admin, actor, tenantId, scope.id) : [];
+    const childSources = new Map<ScopeId, VerticalClient>();
+    for (const child of following) {
+      if (child.status !== 'active') {
+        throw new ControlPlaneError(409,
+          `the child ${child.id} of the environment '${name}''s preview is ${child.status}: a child follows its parent onto the ` +
+          "environment's script only while active. Nothing was moved.");
+      }
+      if (child.servingRef === ref) continue;
+      const childSource = await verticalForScope(c, child);
+      if (!childSource) {
+        throw new ControlPlaneError(502, `cannot move the child ${child.id} of the environment '${name}''s preview: the script holding its data could not be reached`);
+      }
+      // #2450: refused here, with its size, before anything is uploaded.
+      await assertCopyFits(childSource, child.id, copyMaxBytes, retryTransient);
+      childSources.set(child.id, childSource);
+    }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
     // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
@@ -13175,7 +13290,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       // A first serve whose bind landed and whose re-assert did not is finished here, on its retry.
       await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id });
-      return { ref, firstServe: false };
+      const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor);
+      return { ref, firstServe: false, ...(children.length ? { children } : {}) };
     }
     // The first serve: the preview's data moves from its version script onto the environment's, once.
     // D-83 with K-65: or a newer major's, from the script the environment leaves onto its fresh one.
@@ -13206,7 +13322,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw e;
     }
     await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id }, { appliedInUnit: restored.switchedOff });
-    return { ref, firstServe: !leavingOwn, tables: restored.tables, ...(newMajor ? { major: newMajor.major } : {}), ...(snapId ? { snapshot: snapId } : {}) };
+    const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor);
+    return {
+      ref,
+      firstServe: !leavingOwn,
+      tables: restored.tables,
+      ...(newMajor ? { major: newMajor.major } : {}),
+      ...(snapId ? { snapshot: snapId } : {}),
+      ...(children.length ? { children } : {}),
+    };
+  };
+
+  /**
+   * K-64: an environment's preview's children onto the script it now serves from (`ref`, running
+   * `versionId`), each as the preview moved: one already there has only its pointer moved; one that
+   * is elsewhere moves data-first (`moveOntoServing`), keeping a rollback point when it leaves a
+   * script of the environment's own. Judged by the caller before anything moved (`following`, with
+   * the client holding each one's data in `sources`).
+   */
+  const followOntoEnvironment = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    following: readonly Scope[],
+    sources: ReadonlyMap<ScopeId, VerticalClient>,
+    ref: string,
+    versionId: string,
+    earlierMajors: readonly EnvironmentEarlierMajor[],
+    newMajor: boolean,
+  ): Promise<NonNullable<EnvironmentServed['children']>> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const moved: NonNullable<EnvironmentServed['children']> = [];
+    let dest: VerticalClient | undefined;
+    for (const child of following) {
+      if (child.servingRef === ref) {
+        if (child.verticalVersionId !== versionId) {
+          await admin.bindScopeVersion(actor, tenantId, child.id, versionId, { expectedVersionId: child.verticalVersionId ?? null })
+            .catch(relayHostRefusal);
+        }
+        await admin.reassertSystemSwitches(actor, { tenantId, scopeId: child.id });
+        continue;
+      }
+      dest ??= await options.resolveVerticalRef?.(ref);
+      if (!dest) throw new ControlPlaneError(502, `cannot move the child ${child.id} onto the script '${ref}': its script could not be reached. Serve it again to move it`);
+      const leavingOwn = newMajor || earlierMajors.some((e) => e.ref === child.servingRef);
+      let snapId: ScopeId | undefined;
+      let restored: Awaited<ReturnType<typeof moveOntoServing>>;
+      try {
+        restored = await moveOntoServing(c, child, sources.get(child.id)!, dest, ref, {
+          bind: { versionId, expectedVersionId: child.verticalVersionId ?? null },
+          ...(leavingOwn
+            ? { beforeFlip: async () => {
+                snapId = (await orchestratedSnapshot(c, tenantId, child, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) })).snapId;
+              } }
+            : {}),
+        });
+      } catch (e) {
+        if (snapId) await discardSnapshot(c, tenantId, snapId).catch(() => undefined);
+        throw e;
+      }
+      await admin.reassertSystemSwitches(actor, { tenantId, scopeId: child.id }, { appliedInUnit: restored.switchedOff });
+      moved.push({ scopeId: child.id, tables: restored.tables, ...(snapId ? { snapshot: snapId } : {}) });
+    }
+    return moved;
   };
 
   /**
@@ -14108,7 +14286,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(
           c,
           'conflict',
-          `this push would CREATE a new vertical '${slug}' — a separate lineage beside ${named}. ` +
+          `this push would CREATE a new app '${slug}' — a separate lineage beside ${named}. ` +
             `Installs of the existing lineage never update from pushes to '${slug}'. If you meant to ` +
             `update it, fix the project's identity first: package.json \`substrat.slug\` and ` +
             `\`substrat.tenant\` (or --tenant) decide where a push lands. To deliberately run a ` +

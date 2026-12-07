@@ -131,12 +131,12 @@ export const undeclaredCallMessage = (caller: string, target: string): string =>
 /** The refusal a preview earns. It names the way to exercise the edge instead. */
 export const previewCallerMessage = (vertical: string): string =>
   `peer calls are not available from a preview (the caller must be a primary, active scope), ` +
-  `so '${vertical}' cannot call another vertical from here. Test this edge locally with the ` +
-  `vertical broker (createLocalVerticalBroker from '@substrat-run/adapter-sqlite/vertical-broker'), ` +
-  `or install both verticals in a tenant.`;
+  `so '${vertical}' cannot call another app from here. Test this edge locally with the ` +
+  `local broker (createLocalVerticalBroker from '@substrat-run/adapter-sqlite/vertical-broker'), ` +
+  `or install both apps in a tenant.`;
 
 /** The refusal a too-deep chain earns. */
 export const callDepthMessage = (depth: number): string =>
   `peer call refused: this call is already ${depth} deep, and a chain may be at most ` +
-  `${PEER_CALL_DEPTH_MAX} (#1706). A chain that long is usually two verticals calling each ` +
+  `${PEER_CALL_DEPTH_MAX} (#1706). A chain that long is usually two apps calling each ` +
   `other in a loop; an event is the shape for work that does not need an answer.`;

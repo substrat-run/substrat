@@ -119,10 +119,10 @@ describe('engine-absence — the seam is parsed, not asserted', () => {
     await drift(`UPDATE absence_requests SET days = 'tre dagar'`);
 
     await expect(h.run((ctx) => listRequests(ctx), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes.*days/s,
+      /does not match the shape this module publishes.*days/s,
     );
     await expect(staff.invoke('absence/list-requests')).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     expect(r.days).toBe('3');
   });
@@ -136,10 +136,10 @@ describe('engine-absence — the seam is parsed, not asserted', () => {
     await drift(`UPDATE absence_leave_types SET active = 'yes'`);
 
     await expect(h.run((ctx) => listLeaveTypes(ctx), ALL)).rejects.toThrow(
-      /leave type row .* does not match the shape this engine publishes.*active/s,
+      /leave type row .* does not match the shape this module publishes.*active/s,
     );
     await expect(request()).rejects.toThrow(
-      /does not match the shape this engine publishes.*active/s,
+      /does not match the shape this module publishes.*active/s,
     );
   });
 
@@ -150,10 +150,10 @@ describe('engine-absence — the seam is parsed, not asserted', () => {
 
     await expect(
       h.run((ctx) => balanceAsOf(ctx, { subject: subj.ref, leaveTypeKey: 'vacation' }), ALL),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*delta/s);
+    ).rejects.toThrow(/does not match the shape this module publishes.*delta/s);
     await expect(
       staff.invoke('absence/balance', { subject: subj.ref, leaveTypeKey: 'vacation' }),
-    ).rejects.toThrow(/does not match the shape this engine publishes/);
+    ).rejects.toThrow(/does not match the shape this module publishes/);
   });
 
   it('the page walk parses every entry it publishes, not just the first read', async () => {
@@ -176,14 +176,14 @@ describe('engine-absence — the seam is parsed, not asserted', () => {
     // and its date was a string nothing declared.
     await expect(
       staff.invoke<Page<AbsenceEntry>>('absence/list-entries', { subject: subj.ref }),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*effective_date/s);
+    ).rejects.toThrow(/does not match the shape this module publishes.*effective_date/s);
     await expect(h.run((ctx) => listEntries(ctx, { subject: subj.ref }), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     // The cross-subject window read is the payroll composition, and refuses too.
     await expect(
       h.run((ctx) => entriesInWindow(ctx, { from: '2026-01-01', to: '2026-12-31' }), ALL),
-    ).rejects.toThrow(/does not match the shape this engine publishes/);
+    ).rejects.toThrow(/does not match the shape this module publishes/);
   });
 
   it('the computed availability walk is published through the same seam', async () => {
@@ -199,7 +199,7 @@ describe('engine-absence — the seam is parsed, not asserted', () => {
         (ctx) => availability(ctx, { subject: subj.ref, from: '2026-07-01', to: '2026-07-31' }),
         ALL,
       ),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*start_date/s);
+    ).rejects.toThrow(/does not match the shape this module publishes.*start_date/s);
   });
 
   it('blames the engine, not the caller: a drifted row is `internal`', async () => {

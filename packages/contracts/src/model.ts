@@ -373,7 +373,7 @@ export function primaryKeyOf(name: string, entity: EntityDef): readonly string[]
   throw new Error(
     `model: ${name} has no 'id' field and declares no \`primaryKey\` — a table without a ` +
       'primary key accepts duplicate rows. Declare the columns that identify a row, e.g. ' +
-      "`primaryKey: ['workorder_id']` for a side table keyed by an engine's id",
+      "`primaryKey: ['workorder_id']` for a side table keyed by a published module's id",
   );
 }
 

@@ -46,7 +46,7 @@ describe('store driver registration isolation basis (D-65)', () => {
     const lifted = { driver: 'graph', isolationBasis: { kind: 'decisionRecord', decisionRecord: 'D-67' }, dumpPageMaxBytes: 1000 };
     const parsed = storeDriverRegistration.safeParse(lifted);
     expect(parsed.success).toBe(false);
-    expect(JSON.stringify(parsed.error?.issues)).toContain('names the verticals it serves');
+    expect(JSON.stringify(parsed.error?.issues)).toContain('names the apps it serves');
     expect(storeDriverRegistration.safeParse({ ...lifted, verticals: ['notes'] }).success).toBe(true);
     const inRepo = storeDriverRegistration.parse({ driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 1000 });
     expect(storeDriverServesVertical(inRepo, 'any')).toBe(true);

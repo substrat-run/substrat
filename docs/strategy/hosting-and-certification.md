@@ -30,7 +30,7 @@ architecture into something a procurement officer can price, and because decidin
 determines what hosting *is*: a delivery mode, or the product boundary.
 
 The claim in one line: **the parts the platform provides are the parts AI gets dangerously
-wrong, the parts a small vertical cannot certify alone, and the parts that only exist if
+wrong, the parts a small app cannot certify alone, and the parts that only exist if
 someone operates them.** Those three facts point at the same boundary.
 
 ### The precision the word "certify" hides
@@ -39,24 +39,24 @@ ISO 27001 certifies an **ISMS with a declared scope**; SOC 2 is an attestation o
 **service organization's controls**. Both attach to an organization operating a service,
 never to a codebase. So the mechanism is not "Substrat is certified, therefore your app
 is" — it is the **inherited-controls / shared-responsibility model**, as the hyperscalers
-use it: we get certified as an operator, a vertical inherits a documented subset, and the
-remainder sits in the vertical's own much smaller scope. SOC 2 already carries the honest
+use it: we get certified as an operator, an app inherits a documented subset, and the
+remainder sits in the app's own much smaller scope. SOC 2 already carries the honest
 half of this as **complementary user entity controls** — the formal "here is what you must
 still do." Writing that list truthfully is what makes the claim credible rather than
 marketing.
 
 | Inherits almost fully | Shared | Never transfers |
 |---|---|---|
-| Physical/infra security, availability, DR, encryption at rest and in transit, key management, backup and PITR, tenant isolation, audit-log integrity, migration governance, dependency and vulnerability management | Access control (we provide the mechanism, the vertical owns the grants), incident response (we detect platform, they own domain), DSAR fulfilment (we provide extraction, they define scope) | Lawful basis and processing purposes, retention decisions, staff vetting, support processes, domain correctness, **and the configuration** |
+| Physical/infra security, availability, DR, encryption at rest and in transit, key management, backup and PITR, tenant isolation, audit-log integrity, migration governance, dependency and vulnerability management | Access control (we provide the mechanism, the app owns the grants), incident response (we detect platform, they own domain), DSAR fulfilment (we provide extraction, they define scope) | Lawful basis and processing purposes, retention decisions, staff vetting, support processes, domain correctness, **and the configuration** |
 
 The last cell is the load-bearing one. **A perfectly certified platform, misconfigured, is
 still a breach** — which makes the certification story and the two human checkpoints (§4)
 the same mechanism seen from opposite ends. The permission diff exists precisely because
 the one thing that cannot be inherited is whether *this* tenant's grants are right.
 
-### Pushed vertical code: the current boundary
+### Pushed app code: the current boundary
 
-A pushed vertical has a top-level worker entry; its module operations run in a
+A pushed app has a top-level worker entry; its module operations run in a
 per-scope Durable Object, with permission checks at the kernel's doors and a
 host-wrapped `ctx.sql` that refuses writes to the platform spine.
 The upload checks declared resource bindings; the platform then supplies shared
@@ -87,7 +87,7 @@ holds the remaining design question.
 
 | # | Date | Decision | Rationale |
 |---|---|---|---|
-| 32 | 2026-07-18 | **Hosting is the monetization boundary; certification inheritance is the paid layer.** §5.7's Cloudflare-vs-pure-adapter split is a *portability* boundary and stays exactly as written; this decision names the *commercial* one, which sits elsewhere: inherited controls exist only where someone operates the controls, so the compliance product is purchasable only as an operated service. Consequences: (1) the AGPL build stays **fully functional and genuinely exitable** — no feature is withheld to create a paid tier, because the paid layer is not code; (2) the hosted service pursues **ISO 27001 + SOC 2 Type II first**, then GDPR Art. 28 processor-chain hygiene and EU Cloud CoC, then **EN 301 549/WCAG conformance in the app shell** (the most inheritable item on the list, since accessibility is a component-library property), with sector regimes (21 CFR Part 11, TISAX, C5, ENS, HITRUST) chased **on demand per segment, never speculatively**; (3) the auditor-facing evidence export becomes a product surface alongside §7.8's SIEM export; (4) self-hosters inherit **nothing** operationally and are served instead by a published **compliance pack** — control mapping plus evidence tooling — that gives their own auditor a running start; (5) **trajectory, not claim**: until an audit is complete the trust page publishes the roadmap and the architecture argument, never implied controls. Explicitly **not** decided here: timeline, headcount, hosting-org legal home, or whether Substrat is processor or sub-processor per deployment shape | Certification is a **fixed cost with the same shape as the foundation build** — roughly identical whether the vertical has 50 seats or 50,000 — so §7.7's cost curve repeats one level up, and the substrate collapses it the same way it collapses the build: fixed cost becomes per-tenant fee. The ICP makes this binding rather than nice: small-N/high-ACV/compliance-touched buyers are *defined* by procurement gates, and a three-person vertical cannot economically carry an ISMS. It also answers a question the plan had left open — **how to monetize AGPL without crippling the open version.** Open-core withholds features, which makes the free product deliberately worse and turns §5.7's exit story into the same theatre §7.8 says buyers have been trained to disbelieve; compliance-as-the-paid-layer withholds nothing and **cannot be copied by forking, because it is not code**. Most of what an audit costs is evidence that controls *operated*, and the kernel emits that structurally (audit spine, permission model, migration journal, per-scope PITR) — so the defensible claim is not "you are certified" but "your evidence is continuous rather than a quarterly fire drill," which is both stronger and true. Pricing follows: what is bought is insurance-shaped (risk transferred, cost avoided, nothing consumed), which argues for §9's value-based platform fee over per-scope metering. Honest costs, all real: SOC 2 Type II requires an **observation window of controls operating in production with real tenants**, so this cannot be front-run — the hosting business must exist and be unremarkable before the clock starts, which fixes the sequence as owned verticals → host them (tenant zero) → certify → open the §6.3 licensing channel with certification as the headline; being an operator means on-call, incident management, access reviews, vendor and sub-processor management, continuity testing and a permanent ISMS, most of which is not engineering headcount; and hosting converts a kernel isolation bug from embarrassing into a **reportable breach across the fleet** — §4 already knew the stakes, this decision makes us the party who answers for them. Amends the framing of 25 (dual licensing) without changing its terms |
+| 32 | 2026-07-18 | **Hosting is the monetization boundary; certification inheritance is the paid layer.** §5.7's Cloudflare-vs-pure-adapter split is a *portability* boundary and stays exactly as written; this decision names the *commercial* one, which sits elsewhere: inherited controls exist only where someone operates the controls, so the compliance product is purchasable only as an operated service. Consequences: (1) the AGPL build stays **fully functional and genuinely exitable** — no feature is withheld to create a paid tier, because the paid layer is not code; (2) the hosted service pursues **ISO 27001 + SOC 2 Type II first**, then GDPR Art. 28 processor-chain hygiene and EU Cloud CoC, then **EN 301 549/WCAG conformance in the app shell** (the most inheritable item on the list, since accessibility is a component-library property), with sector regimes (21 CFR Part 11, TISAX, C5, ENS, HITRUST) chased **on demand per segment, never speculatively**; (3) the auditor-facing evidence export becomes a product surface alongside §7.8's SIEM export; (4) self-hosters inherit **nothing** operationally and are served instead by a published **compliance pack** — control mapping plus evidence tooling — that gives their own auditor a running start; (5) **trajectory, not claim**: until an audit is complete the trust page publishes the roadmap and the architecture argument, never implied controls. Explicitly **not** decided here: timeline, headcount, hosting-org legal home, or whether Substrat is processor or sub-processor per deployment shape | Certification is a **fixed cost with the same shape as the foundation build** — roughly identical whether the app has 50 seats or 50,000 — so §7.7's cost curve repeats one level up, and the substrate collapses it the same way it collapses the build: fixed cost becomes per-tenant fee. The ICP makes this binding rather than nice: small-N/high-ACV/compliance-touched buyers are *defined* by procurement gates, and a three-person app vendor cannot economically carry an ISMS. It also answers a question the plan had left open — **how to monetize AGPL without crippling the open version.** Open-core withholds features, which makes the free product deliberately worse and turns §5.7's exit story into the same theatre §7.8 says buyers have been trained to disbelieve; compliance-as-the-paid-layer withholds nothing and **cannot be copied by forking, because it is not code**. Most of what an audit costs is evidence that controls *operated*, and the kernel emits that structurally (audit spine, permission model, migration journal, per-scope PITR) — so the defensible claim is not "you are certified" but "your evidence is continuous rather than a quarterly fire drill," which is both stronger and true. Pricing follows: what is bought is insurance-shaped (risk transferred, cost avoided, nothing consumed), which argues for §9's value-based platform fee over per-scope metering. Honest costs, all real: SOC 2 Type II requires an **observation window of controls operating in production with real tenants**, so this cannot be front-run — the hosting business must exist and be unremarkable before the clock starts, which fixes the sequence as owned apps → host them (tenant zero) → certify → open the §6.3 licensing channel with certification as the headline; being an operator means on-call, incident management, access reviews, vendor and sub-processor management, continuity testing and a permanent ISMS, most of which is not engineering headcount; and hosting converts a kernel isolation bug from embarrassing into a **reportable breach across the fleet** — §4 already knew the stakes, this decision makes us the party who answers for them. Amends the framing of 25 (dual licensing) without changing its terms |
 
 ---
 
@@ -111,10 +111,10 @@ holds the remaining design question.
 > procurement officer prices immediately — *you inherit our controls and your audit
 > evidence generates itself* — which matters more than depth in early GTM. It also splits
 > cleanly by audience, and the split determines where to push it. To **buyers of
-> verticals** it is invisible plumbing: they never learn Substrat exists, they only notice
-> the vertical cleared procurement, so it is a win-rate lever and not a message. To
-> **builders of verticals** — the licensing quadrant, where the substrate business lives —
-> it is plausibly the strongest purchase driver available, because engines save them
+> apps** it is invisible plumbing: they never learn Substrat exists, they only notice
+> the app cleared procurement, so it is a win-rate lever and not a message. To
+> **builders of apps** — the licensing quadrant, where the substrate business lives —
+> it is plausibly the strongest purchase driver available, because published modules save them
 > months of build while certification saves them a market entry they might never manage
 > alone. That completes the convergence answer: Lovable and Supabase can converge on
 > capability, and neither converges on being an audited operator of someone else's
