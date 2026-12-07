@@ -3460,6 +3460,19 @@ export interface HostAdmin {
     recording: PeerRecording | null,
   ): Promise<{ changed: boolean; had: boolean }>;
   /**
+   * Pair a named environment's peer calls to `target` with `target`'s environment `pair`, whatever its
+   * name, or pair them by name again with `null` (D-83, #3530, kernel `setEnvironmentPeerPairIn`): a
+   * choice a person makes per environment. `prod` and a name that is no environment are `not_found`;
+   * `prod` as the pair is `validation_failed`, since nothing but production calls production. Audited when
+   * it changed; `changed: false` writes nothing. Every peer resolution applies it at once.
+   */
+  setEnvironmentPeerPair(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    pair: string | null,
+  ): Promise<{ changed: boolean; before: string | null }>;
+  /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given
    * connections of its own, `none` for everything else, a scope not on record or of another tenant

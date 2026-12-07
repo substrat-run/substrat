@@ -273,6 +273,10 @@ describe.each([
       await session('k67-v1', 'app'),
       await session('k67-v1', person),
     ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+    // A platform erasure naming the person's actor drops the session bound to it, and no other (K-67).
+    const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
+    expect((result(erased) as { erased: number }).erased).toBe(1);
+    expect([await session('k67-person', other), await session('k67-v1', other)]).toEqual(['bind', '403 session.other_actor']);
   });
 
   it.skipIf(vendored)('with the envelope minimum bound, refuses a validly signed version 1 call and admits version 2 (K-67)', { timeout: TIMEOUT_MS }, async () => {

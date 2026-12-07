@@ -80,6 +80,37 @@ export async function storePersonActor(key: string, issuer: string, sub: string)
   return actor;
 }
 
+/** The most actor keys a control plane holds at once: the newest, and the older ones a session may still be bound under. */
+export const STORE_ACTOR_KEYS_MAX = 8;
+
+/**
+ * The actor keys a control plane holds (K-67), newest first, from a comma-separated setting. The
+ * router signs with the newest alone; the control plane keeps every older key until no session bound
+ * under it remains, so an erasure still finds the actors made with it. Throws
+ * {@link StoreActorKeyError} on an empty list, a key that is not base64url of at least 32 bytes, two
+ * keys with one key id, or more than {@link STORE_ACTOR_KEYS_MAX}. The message never carries a key.
+ */
+export async function storeActorKeysFrom(setting: string): Promise<string[]> {
+  const keys = setting
+    .split(',')
+    .map((key) => key.trim())
+    .filter((key) => key.length > 0);
+  if (keys.length === 0) throw new StoreActorKeyError('the store actor key list is empty');
+  if (keys.length > STORE_ACTOR_KEYS_MAX) throw new StoreActorKeyError(`the store actor key list has more than ${STORE_ACTOR_KEYS_MAX} keys`);
+  const kids = await Promise.all(keys.map((key) => storeActorKeyId(key)));
+  if (new Set(kids).size !== kids.length) throw new StoreActorKeyError('the store actor key list names one key twice');
+  return keys;
+}
+
+/**
+ * The person `sub` at `issuer` under every key of `keys`, one actor per key, in key order: what an
+ * erasure looks for in a store, since a session bound under an older key still carries that key's
+ * actor. Throws as {@link storePersonActor} does.
+ */
+export async function storePersonActors(keys: readonly string[], issuer: string, sub: string): Promise<`person:${string}`[]> {
+  return Promise.all(keys.map((key) => storePersonActor(key, issuer, sub)));
+}
+
 /**
  * What a driver does with a session for a call's actor (K-67):
  *

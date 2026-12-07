@@ -1,5 +1,6 @@
 import {
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerPairIn,
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   environmentPreviewOfScopeIn,
@@ -43,8 +44,10 @@ export interface PeerCallTargetRow {
    * `tenantSlug`: the directory's slug for the caller's tenant (#2252), for the target's door.
    * `environment` (D-83, #3530 step 5): the named environment the caller is the scope of, absent for
    * an install. Present, the target is that environment's pair of the target app, or nothing.
+   * `pair`: the environment of the target app a person paired it with (`setEnvironmentPeerPair`), only
+   * when there is one; absent, the pair is the environment of its own name.
    */
-  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string };
+  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
@@ -183,9 +186,12 @@ export function readPeerCallTarget(
     : null;
   // The environment the caller is the scope of, whatever its status: a suspended one is refused as
   // inactive below, not as a preview.
-  const callerEnvironment = knownCaller && !isPrimaryScopeRow(caller)
-    ? (environmentPreviewOfScopeIn(readSql(sql), tenantId, callerScopeId)?.name ?? null)
+  const callerEnvironmentOf = knownCaller && !isPrimaryScopeRow(caller)
+    ? environmentPreviewOfScopeIn(readSql(sql), tenantId, callerScopeId)
     : null;
+  const callerEnvironment = callerEnvironmentOf?.name ?? null;
+  // D-83 (#3530): the environment of the target app it was paired with, when not its own name's.
+  const callerPair = callerEnvironmentOf ? environmentPeerPairIn(readSql(sql), tenant, callerEnvironmentOf, vertical) : null;
   const resolution = perEnvironment ?? resolvePeerInstanceFrom(
     candidates.map((r) => ({
       id: r.scope_id as ScopeId,
@@ -238,6 +244,7 @@ export function readPeerCallTarget(
         // The directory's own, for the tenant this call was authenticated in.
         tenantSlug: tenant.slug,
         ...(callerEnvironment !== null ? { environment: callerEnvironment } : {}),
+        ...(callerEnvironment !== null && callerPair !== null ? { pair: callerPair } : {}),
       },
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
