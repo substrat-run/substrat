@@ -53,7 +53,7 @@ async function choiceTarget(
 ): Promise<{ scope: Scope & { vertical: string }; connections: Connection[]; binder: ConnectionBinder | undefined }> {
   const scope = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!scope) throw new ConnectionRelayError('unknown scope', 404);
-  if (!scope.vertical) throw new ConnectionRelayError('scope has no vertical bound', 404);
+  if (!scope.vertical) throw new ConnectionRelayError('scope has no app bound', 404);
   if (!isPrimaryScope(scope)) throw new ConnectionRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
   const connections = (
     await host.admin.listConnections(actor, { tenantId: input.tenantId, vertical: scope.vertical, provider: input.provider, ownerScopeId: null })

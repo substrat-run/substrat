@@ -757,7 +757,7 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
   const driver = registration.driver;
   const holder = ulid();
   if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: ROLLOUT_HOLD_TTL_MS }))) {
-    throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or a vertical declaring it is being pushed; try again shortly`);
+    throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or an app declaring it is being pushed; try again shortly`);
   }
   try {
     // Written on every rollout's and rollback's audit rows, so the attestation gate can tell which
@@ -852,7 +852,7 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
         seq: row.seq,
         holder,
         state: 'paused',
-        detail: `this request walked ${reached.length} and moved ${moved.length}; ${remaining} vertical(s) not walked yet: post the same ${deps.action} again`,
+        detail: `this request walked ${reached.length} and moved ${moved.length}; ${remaining} app(s) not walked yet: post the same ${deps.action} again`,
         walked: reached,
         registrationDigest,
       });
@@ -867,8 +867,8 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
 /** The verticals an attempt reached, for a refusal: earlier requests' count, then this one's names. */
 const reachedText = (before: number, reached: readonly StoreDriverRolloutTarget[]) => {
   const names = reached.map((t) => t.vertical).join(', ');
-  if (before === 0) return names || 'no vertical';
-  return `${before} vertical(s) earlier requests of this attempt walked${names ? ` and ${names}` : ''}`;
+  if (before === 0) return names || 'no app';
+  return `${before} app(s) earlier requests of this attempt walked${names ? ` and ${names}` : ''}`;
 };
 
 /**
@@ -887,7 +887,7 @@ async function restore(
 ): Promise<{ state: 'failed' | 'diverged'; text: string }> {
   const from = row.fromSha256;
   const all = reachedText(before, reached);
-  if (before + reached.length === 0) return { state: 'failed', text: 'No vertical moved.' };
+  if (before + reached.length === 0) return { state: 'failed', text: 'No app moved.' };
   if (from === null) {
     return { state: 'diverged', text: `There is no earlier release to return to; ${all} may run ${deps.sha256}.` };
   }
@@ -909,7 +909,7 @@ async function restore(
   if (before + reached.length > max) {
     return {
       state: 'diverged',
-      text: `The attempt reached ${before + reached.length} verticals, more than one request returns (${max}), so none was returned and they may run ${deps.sha256}: post a rollback, which converges every script on ${from} over as many requests as it takes.`,
+      text: `The attempt reached ${before + reached.length} apps, more than one request returns (${max}), so none was returned and they may run ${deps.sha256}: post a rollback, which converges every script on ${from} over as many requests as it takes.`,
     };
   }
   const earlier = before === 0 ? [] : (await deps.admin.storeDriverRolloutWalked(deps.actor, { driver: row.driver, seq: row.seq, limit: max })).verticals;

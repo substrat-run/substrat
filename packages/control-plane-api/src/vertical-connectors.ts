@@ -207,16 +207,16 @@ async function openFor(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connectio
     row.externalAccountRef ?? undefined,
     row.ownerScopeId ?? undefined,
   );
-  if (!open) throw new Error(`no live '${row.provider}' connection for tenant ${row.tenantId} / vertical '${row.vertical}'`);
+  if (!open) throw new Error(`no live '${row.provider}' connection for tenant ${row.tenantId} / app '${row.vertical}'`);
   if (open.id !== row.id) {
     throw new Error(
-      `connection ${row.id} is not the live '${row.provider}' connection for tenant ${row.tenantId} / vertical ` +
+      `connection ${row.id} is not the live '${row.provider}' connection for tenant ${row.tenantId} / app ` +
         `'${row.vertical}' (that is ${open.id}): the credential sent and the connection recorded must be the same`,
     );
   }
   for (const [key, value] of Object.entries(open.secret as Record<string, unknown>)) {
     if (typeof value !== 'string') {
-      throw new Error(`the stored credential of connection ${row.id} holds a non-string value under '${key}'; a vertical-defined connector is handed strings only`);
+      throw new Error(`the stored credential of connection ${row.id} holds a non-string value under '${key}'; an app-defined connector is handed strings only`);
     }
   }
   return connectorCallConnection.parse({
@@ -313,11 +313,11 @@ async function answerOf(
   try {
     answer = await (held === undefined ? deps.call(target, request) : answeredBy(deps, () => deps.call(target, request), held.callBy));
   } catch (e) {
-    return unanswered(`the call into the vertical's connector did not complete: ${message(e)}`);
+    return unanswered(`the call into the app's connector did not complete: ${message(e)}`);
   }
-  if (answer.status !== 200) return unanswered(`the vertical's connector answered HTTP ${answer.status}`);
+  if (answer.status !== 200) return unanswered(`the app's connector answered HTTP ${answer.status}`);
   const parsed = connectorCallResponse.safeParse(answer.body);
-  if (!parsed.success) return unanswered("the vertical's connector answered something that is not a connector-call response");
+  if (!parsed.success) return unanswered("the app's connector answered something that is not a connector-call response");
   const response = parsed.data;
   // The uses happened whatever becomes of the state, so every outcome records them.
   const recordUses = async () => {
@@ -684,7 +684,7 @@ type BindTarget = { tenantId: string; scopeId: string; vertical: string; operati
 async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connection: Connection, target: BindTarget): Promise<VerticalConnectorBinding> {
   const { tenantId, scopeId: rawScope, vertical, operation, permission, ...raw } = target;
   if (tenantId !== connection.tenantId || vertical !== connection.vertical) {
-    throw new Error(`connection ${connection.id} belongs to tenant ${connection.tenantId} / vertical '${connection.vertical}', not to the scope's`);
+    throw new Error(`connection ${connection.id} belongs to tenant ${connection.tenantId} / app '${connection.vertical}', not to the scope's`);
   }
   const scopeId = scopeIdSchema.parse(rawScope);
   const grants = await host.connectionGrantsInScope(connection.tenantId, scopeId);
@@ -827,11 +827,11 @@ export function verticalConnectorInspector(
       try {
         answer = await deps.call(resolved.target, { role: 'probe-candidate', provider, secret });
       } catch (e) {
-        return probeFailure(`the call into the vertical's connector did not complete: ${message(e)}`);
+        return probeFailure(`the call into the app's connector did not complete: ${message(e)}`);
       }
-      if (answer.status !== 200) return probeFailure(`the vertical's connector answered HTTP ${answer.status}`);
+      if (answer.status !== 200) return probeFailure(`the app's connector answered HTTP ${answer.status}`);
       const parsed = connectorCallResponse.safeParse(answer.body);
-      if (!parsed.success) return probeFailure("the vertical's connector answered something that is not a connector-call response");
+      if (!parsed.success) return probeFailure("the app's connector answered something that is not a connector-call response");
       const r = parsed.data;
       return probeOf(r.ok ? { ok: true, result: r.result } : { ok: false, refused: r.refused, error: r.error });
     },
@@ -881,8 +881,8 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     if (rows.length !== 1) {
       throw new Error(
         rows.length === 0
-          ? `no live '${provider}' connection for tenant ${ctx.tenantId} / vertical '${ctx.vertical}'`
-          : `tenant ${ctx.tenantId} holds ${rows.length} live '${provider}' connections for vertical '${ctx.vertical}'; a routed event names none of them`,
+          ? `no live '${provider}' connection for tenant ${ctx.tenantId} / app '${ctx.vertical}'`
+          : `tenant ${ctx.tenantId} holds ${rows.length} live '${provider}' connections for app '${ctx.vertical}'; a routed event names none of them`,
       );
     }
     const row = rows[0]!;

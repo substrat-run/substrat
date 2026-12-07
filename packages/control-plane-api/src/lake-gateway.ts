@@ -87,7 +87,7 @@ const COLUMNS = [
 /** A row the engine handed back for a tenant other than the one asked about. */
 export class LakeTenantMismatchError extends Error {
   constructor(readonly expected: TenantId) {
-    super(`lake gateway: the engine returned a row outside tenant ${expected}; the read is refused whole`);
+    super(`lake gateway: the published module returned a row outside tenant ${expected}; the read is refused whole`);
     this.name = 'LakeTenantMismatchError';
   }
 }
@@ -357,7 +357,7 @@ const DELIVERY_STEPS = ['retry', 'dead-letter', 'pause-start', 'pause-end'] as c
 /** A delivery event the engine handed back for a trace or app other than the ones asked about. */
 export class LakeDeliveryOutsideError extends Error {
   constructor() {
-    super('lake gateway: the engine returned a delivery event outside the trace or apps asked about; the read is refused whole');
+    super('lake gateway: the published module returned a delivery event outside the trace or apps asked about; the read is refused whole');
     this.name = 'LakeDeliveryOutsideError';
   }
 }

@@ -927,7 +927,7 @@ async function provisionScopeBeside(
   );
   const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
   if (!vertical) {
-    return { ok: false, status: 501, error: `no deployment is bound for vertical '${parent.vertical}'` };
+    return { ok: false, status: 501, error: `no deployment is bound for app '${parent.vertical}'` };
   }
   const entitlements = await admin.listEntitlements(actor, input.tenantId);
   // #301: a sibling's provision callback carries the tenant's store handles like a first
@@ -1321,7 +1321,7 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
     if (resolution.outcome === 'not-installed') {
       return peerRefused(
         'not_found',
-        environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `vertical '${payload.vertical}' is not installed in this tenant`,
+        environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `app '${payload.vertical}' is not installed in this tenant`,
       );
     }
     if (resolution.outcome === 'ambiguous') {
@@ -1473,7 +1473,7 @@ interface ManagedSignIn {
 const NOT_A_TEAM_ISSUER: { refusal: PlatformRequestOutcome } = {
   refusal: {
     status: 'failed',
-    error: "instance.signIn.issuer is not an active team auth-server of this vertical's tenant",
+    error: "instance.signIn.issuer is not an active team auth-server of this app's tenant",
     failure: { origin: 'platform', code: 'permission_denied', permission: null },
   },
 };
@@ -1547,8 +1547,8 @@ async function admitManager(
     // vertical author makes alone; the latter is a request already on the console's
     // review surface, waiting for the staff grant.
     const error = registered?.provisions?.length
-      ? `vertical '${ctx.vertical}' declares provisions [${registered.provisions.join(', ')}] but the tenant-provisioner capability has not been granted — staff approves the request in the console (setVerticalTenantProvisioner)`
-      : `vertical '${ctx.vertical}' does not hold the tenant-provisioner capability and its manifest declares no \`provisions\` — declare the target verticals it provisions (package.json \`substrat.provisions\`) and push, then staff grants the capability in the console`;
+      ? `app '${ctx.vertical}' declares provisions [${registered.provisions.join(', ')}] but the tenant-provisioner capability has not been granted — staff approves the request in the console (setVerticalTenantProvisioner)`
+      : `app '${ctx.vertical}' does not hold the tenant-provisioner capability and its manifest declares no \`provisions\` — declare the target apps it provisions (package.json \`substrat.provisions\`) and push, then staff grants the capability in the console`;
     return { refusal: { status: 'failed', error } };
   }
   // Target bound (#412 invariant 4): only when the manager declares — an undeclared
@@ -1557,7 +1557,7 @@ async function admitManager(
     return {
       refusal: {
         status: 'failed',
-        error: `vertical '${ctx.vertical}' declares provisions [${registered.provisions.join(', ')}], which does not include the payload's vertical '${targetVertical}'`,
+        error: `app '${ctx.vertical}' declares provisions [${registered.provisions.join(', ')}], which does not include the payload's app '${targetVertical}'`,
       },
     };
   }
@@ -1596,7 +1596,7 @@ async function refuseUnmanagedTenant(
   if (tenant?.provisionedByTenant === ctx.tenantId) return undefined;
   return {
     status: 'failed',
-    error: "the payload's tenant was not provisioned by this vertical's tenant",
+    error: "the payload's tenant was not provisioned by this app's tenant",
     failure: { origin: 'platform', code: 'permission_denied', permission: null },
   };
 }
@@ -1714,7 +1714,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         return {
           status: 'failed',
           result: { tenantId, scopeId },
-          error: `no deployment is bound for vertical '${payload.instance.vertical}'`,
+          error: `no deployment is bound for app '${payload.instance.vertical}'`,
         };
       }
       step = 'collecting its stores';

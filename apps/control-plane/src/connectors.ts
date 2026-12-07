@@ -1243,7 +1243,7 @@ const BOLAGSVERKET: ConnectorRegistration = {
     ...placedProbes(env, bolagsverketSpec(env)),
     credential: async (h, row) => {
       const open = await h.admin.openConnection(tenantId.parse(row.tenantId), row.vertical, BOLAGSVERKET_PROVIDER);
-      if (!open) throw new Error(`no live 'bolagsverket' connection for tenant ${row.tenantId} / vertical '${row.vertical}'`);
+      if (!open) throw new Error(`no live 'bolagsverket' connection for tenant ${row.tenantId} / app '${row.vertical}'`);
       return bolagsverketCredentialSummary(open.secret);
     },
     bindScope: async (h, row, target) => {

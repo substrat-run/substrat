@@ -427,7 +427,7 @@ export const ScopeDO = defineScopeDO([], {});
  */
 export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
   run: (env, producer) => runCrossVerticalPass(env, producer),
-  onError: (err) => console.error('cross-vertical kick: the pass failed; the sweep is the backstop', err),
+  onError: (err) => console.error('cross-app kick: the pass failed; the sweep is the backstop', err),
 });
 
 /**
@@ -733,7 +733,7 @@ async function runCrossVerticalPass(env: Env, producer: { tenantId: TenantId; sc
     producer,
   );
   await Promise.allSettled(recorded);
-  if (out.errors.length > 0) console.log('cross-vertical kick', { scopeId: producer.scopeId, errors: out.errors });
+  if (out.errors.length > 0) console.log('cross-app kick', { scopeId: producer.scopeId, errors: out.errors });
 }
 
 /**
@@ -761,7 +761,7 @@ export async function kickCrossVertical(
     const stub = ns.get(ns.idFromName(kickCoalescerName(producer.tenantId, producer.scopeId))) as unknown as KickCoalescerDo;
     return await stub.kick(producer.tenantId, producer.scopeId);
   } catch (err) {
-    console.warn('cross-vertical kick lost; the sweep is the backstop', { scopeId: producer.scopeId, err });
+    console.warn('cross-app kick lost; the sweep is the backstop', { scopeId: producer.scopeId, err });
     return 'lost';
   }
 }
@@ -2411,12 +2411,12 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
     const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
     if (!rec?.vertical) {
-      throw new Error(`scope ${scopeId} has no vertical — cannot delegate a connector call`);
+      throw new Error(`scope ${scopeId} has no app — cannot delegate a connector call`);
     }
     const client = await resolveVerticalForScopeFor(env)(rec);
     if (!client) {
       throw new Error(
-        `no deployment serving scope ${scopeId} (vertical '${rec.vertical}') — cannot deliver the connector call`,
+        `no deployment serving scope ${scopeId} (app '${rec.vertical}') — cannot deliver the connector call`,
       );
     }
     return client;
@@ -2530,7 +2530,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot switch its schedules ${a.to}`,
         );
       }
@@ -2542,7 +2542,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot read its schedule switches`,
         );
       }
@@ -2562,7 +2562,7 @@ async function switchFenceOf(env: Env, a: { tenantId: TenantId; scopeId: ScopeId
   const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
   if (!client) {
     throw new Error(
-      `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — cannot switch ${what}`,
+      `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — cannot switch ${what}`,
     );
   }
   return client.switchFence({ scopeId: a.scopeId });
@@ -2600,7 +2600,7 @@ export function lifecycleDelegationOver(
       const client = rec?.vertical ? await clientFor(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot deliver its lifecycle`,
         );
       }
@@ -2628,7 +2628,7 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot switch peer '${a.vertical}' ${a.to}`,
         );
       }
@@ -2640,7 +2640,7 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot read which peers may call it`,
         );
       }
@@ -2665,7 +2665,7 @@ function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `the watermark was not moved`,
         );
       }
@@ -2848,7 +2848,7 @@ export function capabilityDelegationOver(
       if (!client) {
         throw new ControlPlaneError(
           501,
-          `no deployment serving scope ${a.scopeId} (vertical '${a.served.vertical}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${a.served.vertical}') — ` +
             `capability ${a.capabilityId} was not revoked`,
         );
       }
@@ -2885,7 +2885,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
     const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
     const client = rec ? await resolveVerticalForScopeFor(env)(rec) : undefined;
     if (!rec || !client) {
-      throw new Error(`no deployment serving scope ${scopeId} (vertical '${vertical}') — cannot drain its events`);
+      throw new Error(`no deployment serving scope ${scopeId} (app '${vertical}') — cannot drain its events`);
     }
     return { client, rec };
   };
@@ -3220,7 +3220,7 @@ function deploymentSizeReaderFor<C>(
   return async (scope) => {
     if (!scope.vertical) return null;
     const client = await resolve(scope);
-    if (!client) throw new Error(`no deployment resolves for vertical '${scope.vertical}'`);
+    if (!client) throw new Error(`no deployment resolves for app '${scope.vertical}'`);
     try {
       return await read(client, scope.id);
     } catch (err) {
@@ -3229,7 +3229,7 @@ function deploymentSizeReaderFor<C>(
       // or a ROUTE MISS (no route at all). Standing until it is redeployed, so not a digest
       // entry. Any other 404 is a real failure that reaches the digest.
       if (err instanceof ControlPlaneError && (err.status === 501 || isRouteMiss(err))) {
-        throw new StorageReadUnsupported(`vertical '${scope.vertical}' cannot read ${what} (${err.status}); redeploy it`);
+        throw new StorageReadUnsupported(`app '${scope.vertical}' cannot read ${what} (${err.status}); redeploy it`);
       }
       throw err;
     }
@@ -3252,7 +3252,7 @@ export function storeStorageReaderFor(
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 501 || isRouteMiss(err))) {
         throw new StorageReadUnsupported(
-          `vertical '${scope.vertical}' cannot read scope store sizes (${err.status}); redeploy it`,
+          `app '${scope.vertical}' cannot read scope store sizes (${err.status}); redeploy it`,
         );
       }
       throw err;
@@ -3956,10 +3956,10 @@ async function reconcileOneScope(
    * cannot serve a request either), so saying so once per pass is a diagnosis rather
    * than noise.
    */
-  if (!rec?.vertical) throw new Error(`scope ${s} is bound to no vertical — nothing to reconcile`);
+  if (!rec?.vertical) throw new Error(`scope ${s} is bound to no app — nothing to reconcile`);
   const reached = await deploymentForScopeFor(env)(rec);
   if (!reached) {
-    throw new Error(`no deployment is bound for vertical '${rec.vertical}' — cannot reconcile`);
+    throw new Error(`no deployment is bound for app '${rec.vertical}' — cannot reconcile`);
   }
   // #1653: the sweep records `expected` when this resolves, so it must be the version of
   // the deployment actually reached — refused BEFORE the call, so the wrong code's hook
@@ -5855,7 +5855,7 @@ export default {
       }
       const host = hostFor(c.env);
       const rec = await host.admin.getScopeRecord(SWEEP_ACTOR, t, s);
-      if (!rec?.vertical) return refuse('not_found', 'scope has no vertical bound');
+      if (!rec?.vertical) return refuse('not_found', 'scope has no app bound');
       // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent. The one
       // exception (#3530 step 6): with `ENVIRONMENT_OWN_MAIL` on, a named environment given connections of
       // its own sends, on a call proven to come from its own scope, through a mail connection it owns.
@@ -5877,7 +5877,7 @@ export default {
       if (!registered?.emailSender) {
         return refuse(
           'forbidden',
-          `vertical '${rec.vertical}' does not hold the email-sender capability — enable it in the owning team’s dashboard under Settings → Permissions`,
+          `app '${rec.vertical}' does not hold the email-sender capability — enable it in the owning team’s dashboard under Settings → Permissions`,
         );
       }
       if (!from) {
@@ -5896,7 +5896,7 @@ export default {
       if (!caller.proven) {
         return refuse(
           'forbidden',
-          'sending as a tenant address needs a proven caller — call the relay from the vertical\'s worker, not from inside a Durable Object',
+          'sending as a tenant address needs a proven caller — call the relay from the app\'s worker, not from inside a Durable Object',
         );
       }
       try {
@@ -6239,7 +6239,7 @@ export default {
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
-        return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the vertical's worker, not from inside a Durable Object");
+        return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
       }
       const parsed = mailInRelayRequest.safeParse(body);
       if (!parsed.success) {
