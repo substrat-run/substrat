@@ -525,7 +525,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
             ...(storeActorKeys ? { storeActorKeys } : {}),
           });
           const send = (body: unknown) =>
-            api.request(`/tenants/${t}/scopes/${scope.s}/subjects/${scope.subject}/shred`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+            api.request(`/tenants/${t}/scopes/${scope.s}/subjects/${scope.subject}/shred`, { method: 'POST', headers: auth, body: typeof body === 'string' ? body : JSON.stringify(body) });
           return { ...scope, driver, send };
         };
 
@@ -544,6 +544,8 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           ['a sign-in whose issuer is not a URL', async () => [KEY], { signIns: [{ issuer: 'not a url', sub: 'user-1' }] }, 400],
           ['an empty sign-in list', async () => [KEY], { signIns: [] }, 400],
           ['a field it does not take', async () => [KEY], { signIns, subjects: [] }, 400],
+          ['a body that is not JSON (a sign-in list cut short)', async () => [KEY], `{"signIns":[{"issuer":"${signIns[0]!.issuer}","sub":"${signIns[0]!.sub}"}]`, 400],
+          ['a body of whitespace alone', async () => [KEY], ' \n', 400],
         ])('refuses %s before anything is erased, and the key is kept', async (_name, keys, body, status) => {
           const { keyKept, driver, send } = await erasure(keys);
           expect((await send(body)).status).toBe(status);

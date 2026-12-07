@@ -9275,18 +9275,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // K-67: the person's sign-ins, when the request names them, become the actor each held key makes
     // of them, and every store is asked to erase those beside the subject. Worked out before anything
     // is erased, so a control plane that holds no usable key refuses with the subject key kept.
-    const named = subjectErasureBody.safeParse(await c.req.json().catch(() => ({})));
-    if (!named.success) {
+    // Only a zero-length body is "no body" (`readJsonBody`): one that does not parse, a sign-in list
+    // cut short on the wire among them, is refused rather than read as an erasure naming no sign-in.
+    let named: z.output<typeof subjectErasureBody>;
+    try {
+      named = await readJsonBody(c, subjectErasureBody);
+    } catch (err) {
+      if (!(err instanceof ControlPlaneError) && !(err instanceof z.ZodError)) throw err;
       return refuse(c, 'validation_failed', `an erasure takes { signIns?: [{ issuer, sub }] }, at most ${SUBJECT_SIGN_INS_MAX} sign-ins`);
     }
     let actors: string[] | undefined;
-    if (named.data.signIns) {
+    if (named.signIns) {
       const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
       if (keys === null) return refuse(c, 'unavailable', 'the store actor keys this control plane holds are not usable; nothing was erased');
       if (!keys || keys.length === 0) {
         return refuse(c, 'unavailable', 'this control plane holds no store actor key, so it cannot find the person in a scope store; nothing was erased');
       }
-      actors = [...new Set((await Promise.all(named.data.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
+      actors = [...new Set((await Promise.all(named.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
     }
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
