@@ -141,6 +141,7 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     const parent = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: slug });
     await host.admin.activateScope(staff, t, parent);
+    await host.admin.bindScopeVersion(staff, t, parent, v100);
     expect(await scope(parent)).toMatchObject({ servingRef: stem, verticalVersionId: v100 });
     storeOf(stem).set(parent, rows('p'));
     // Major 2 serves new installs from its own script; the parent stays on major 1.
