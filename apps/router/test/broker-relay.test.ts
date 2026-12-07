@@ -23,6 +23,8 @@ interface DirectoryShape {
   outcome?: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** D-83 (#3530 step 5): the named environment the caller is the scope of. */
   environment?: string;
+  /** D-83 (#3530): the environment of the target app it was paired with, when not its own name's. */
+  pair?: string;
 }
 
 /** A control-plane namespace answering `peerCallTarget`, recording what it was asked. */
@@ -35,7 +37,11 @@ function directory(shape: DirectoryShape = {}) {
       peerCallTarget: async (tenantId: string, callerScopeId: string, callerVertical: string, vertical: string) => {
         asked.push({ tenantId, callerScopeId, callerVertical, vertical });
         return {
-          caller: { state: shape.callerState ?? 'ok', status: 'active', ...(shape.environment ? { environment: shape.environment } : {}) },
+          caller: {
+            state: shape.callerState ?? 'ok', status: 'active',
+            ...(shape.environment ? { environment: shape.environment } : {}),
+            ...(shape.pair ? { pair: shape.pair } : {}),
+          },
           outcome,
           count: 0,
           target:
@@ -51,11 +57,11 @@ function directory(shape: DirectoryShape = {}) {
 
 /** A dispatch namespace answering every call with `status` and `body`, recording what it was sent. */
 function dispatch(status = 200, body: unknown = { outcome: 'accepted', duplicate: false }) {
-  const seen: { name: string; request: Request; text: string }[] = [];
+  const seen: { name: string; request: Request; text: string; options: unknown }[] = [];
   const ns = {
-    get: (name: string) => ({
+    get: (name: string, _args?: unknown, options?: unknown) => ({
       fetch: async (request: Request) => {
-        seen.push({ name, request, text: await request.text() });
+        seen.push({ name, request, text: await request.text(), options });
         return new Response(status === 404 ? 'Not Found' : JSON.stringify(body), { status });
       },
     }),
@@ -138,11 +144,33 @@ describe('the broker relay (K-74, #3469)', () => {
     }
   });
 
-  it('refuses a named environment\'s scope though its peer call has a pair: a relay between environments is not built (D-83)', async () => {
+  it('refuses a named environment\'s scope though its peer call has a pair, while the router is not switched to relay between environments (D-83)', async () => {
     const d = dispatch();
     const out = await relay({ CONTROL_PLANE: directory({ environment: 'staging' }), DISPATCH: d as never }, caller(), handoff());
     expect(out).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining('preview') } });
     expect(d.seen()).toHaveLength(0);
+  });
+
+  it('switched on, relays a named environment\'s message to its pair\'s broker, as no install, naming the pair\'s environment (D-83, #3530)', async () => {
+    const on = { ENVIRONMENT_BROKER_RELAY: 'on' };
+    for (const [shape, environment] of [[{ environment: 'staging' }, 'staging'], [{ environment: 'qa', pair: 'staging' }, 'staging']] as const) {
+      const d = dispatch();
+      expect(await relay({ ...on, CONTROL_PLANE: directory(shape), DISPATCH: d as never }, caller(), handoff())).toEqual({
+        ok: true, answer: { outcome: 'accepted', duplicate: false },
+      });
+      const [sent] = d.seen();
+      expect(JSON.parse(sent!.text).target).toEqual({ app: 'billing', scopeId: TARGET_SCOPE, environment });
+      expect(sent!.options).toMatchObject({ outbound: { OUTBOUND_POLICY: { scope: TARGET_SCOPE, primary: false } } });
+    }
+    // Production's install still relays to production's, unchanged; a named environment with no pair is refused.
+    const d = dispatch();
+    await relay({ ...on, CONTROL_PLANE: directory(), DISPATCH: d as never }, caller(), handoff());
+    expect(JSON.parse(d.seen()[0]!.text).target).toEqual({ app: 'billing', scopeId: TARGET_SCOPE });
+    expect(d.seen()[0]!.options).toMatchObject({ outbound: { OUTBOUND_POLICY: { primary: true } } });
+    const unpaired = dispatch();
+    expect(await relay({ ...on, CONTROL_PLANE: directory({ environment: 'qa', outcome: 'not-installed' }), DISPATCH: unpaired as never }, caller(), handoff()))
+      .toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden' } });
+    expect(unpaired.seen()).toHaveLength(0);
   });
 
   it('holds a request to the outgoing calls the caller declared, and an event not', async () => {

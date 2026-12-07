@@ -220,6 +220,11 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_LEASE_TOO_SHORT_NOTE',
   // D-85 (#3752): declared jobs and ctx.jobs.start; both adapters build the verb, arm the alarm and fail an unplaced run.
   'JOB_NOT_PLACED_NOTE',
+  // D-85: the pass record — the statements both adapters' job stores run, and the read's row mapping.
+  'JOB_PASS_CLOSE_SQL',
+  'JOB_PASS_LIST_SQL',
+  'JOB_PASS_OPEN_SQL',
+  'JOB_PASS_STAMP_SQL',
   'JOB_RUN_BEGIN_SQL',
   'JOB_RUN_CLAIM_SQL',
   'JOB_RUN_DDL',
@@ -288,6 +293,9 @@ export const INDEX_VALUE_EXPORTS = [
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   'PARENT_SCOPE_META_KEY',
+  // D-85: the pass-record switch — the uploader binds it, the scope object reads it.
+  'PASS_RECORDS_BINDING',
+  'PASS_RECORDS_ON',
   'PEER_BINDINGS_DDL',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
@@ -297,6 +305,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
   'PROCESS_APPROVAL_DENIED_NOTE',
+  'PROCESS_APPROVER_REFUSED_NOTE',
   'PROCESS_COMPENSATION_FAILED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
@@ -496,6 +505,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertNoSecret',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
+  // Track C: both adapters re-check a process's approval in the scope's invoke.
+  'assertProcessApproval',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
   'assertRebindReviewCurrent',
@@ -855,6 +866,8 @@ export const INDEX_VALUE_EXPORTS = [
   'isWireNonceWrite',
   'isWriteStatement',
   'issueExemplarOwner',
+  'jobPassOf',
+  'jobPassPageArgs',
   'jobRunDueAt',
   // D-85: the run-end event a declared run writes with its outcome; both adapters' job stores call it.
   'jobRunEndedOutbox',

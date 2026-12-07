@@ -24,6 +24,7 @@ import {
   compileLakeCausedEvents,
   compileLakeTraceDeliveries,
   compileLakeTraceEvents,
+  compileLakeTraceIdEvents,
   queryLakeTraceDeliveries,
   queryLakeTraceEvents,
   LakeDeliveryOutsideError,
@@ -216,6 +217,29 @@ describe('the lake half (#3628)', () => {
     expect(() => compileLakeCausedEvents(A, ["x' OR '1'='1"], window)).toThrow(/lake alphabet/);
     const leaking: LakeQueryEngine = { async query() { return db.prepare(`SELECT * FROM kernel.events WHERE tenant_id = ?`).all(B) as Record<string, unknown>[]; } };
     await expect(queryLakeTraceEvents(leaking, A, [call], window)).rejects.toBeInstanceOf(LakeTenantMismatchError);
+  });
+
+  it("finds a trace's events by the trace id they carry, with no line to seed it, and follows their causes (§11)", async () => {
+    const tracedCall = ulid(T0 + 590);
+    const traced = ulid(T0 + 600);
+    const consumer = ulid(T0 + 610);
+    const elsewhere = ulid(T0 + 601);
+    insert(A, traced, tracedCall);
+    insert(A, consumer, ulid(T0 + 605), traced, scopePeer); // caused by it, in another app, with no trace of its own
+    insert(B, elsewhere, ulid(T0 + 591)); // another tenant's event under the same trace id
+    const stamp = db.prepare('UPDATE kernel.events SET trace_id = ? WHERE id = ?');
+    stamp.run(TRACE, traced);
+    stamp.run(TRACE, elsewhere);
+    asked.length = 0;
+    const read = await queryLakeTraceEvents(engine, A, [], window, { traceId: TRACE });
+    expect(read.events.map((e) => e.id)).toEqual([traced, consumer]);
+    expect({ more: read.more, caused: read.caused, byTrace: read.byTrace }).toEqual({ more: false, caused: 1, byTrace: 1 });
+    expect(asked[0]).toMatch(new RegExp(`WHERE tenant_id = '${A}' AND trace_id = '${TRACE}' AND occurred_at >= `));
+    // Seeded by a line's invocation as well, an event both reads find is kept once.
+    const both = await queryLakeTraceEvents(engine, A, [tracedCall], window, { traceId: TRACE });
+    expect(both.events.map((e) => e.id)).toEqual([traced, consumer]);
+    expect(both.byTrace).toBe(0);
+    expect(() => compileLakeTraceIdEvents(A, "x' OR '1'='1", window)).toThrow(/lake alphabet/);
   });
 });
 
@@ -485,7 +509,7 @@ describe("GET /observability/trace with the lake's delivery events (#3472, targe
       return sql.includes('kernel.broker_deliveries') ? rows : [];
     },
   });
-  const apiWith = (o: { lakeQuery?: LakeQueryEngine; traceDeliveries?: 'lake' }) =>
+  const apiWith = (o: { lakeQuery?: LakeQueryEngine; traceDeliveries?: 'lake'; traceEvents?: 'lake' }) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -549,6 +573,21 @@ describe("GET /observability/trace with the lake's delivery events (#3472, targe
     const records = await traceRecords();
     expect(records.length).toBe(before + 1);
     expect(JSON.parse(records.at(-1)!.params!)).toMatchObject({ source: 'trace-deliveries', traceId: TRACE });
+  });
+
+  it('reads the event lake by the trace id when the host turns it on, so an expired trace still asks it (§11)', async () => {
+    asked.length = 0;
+    const lakeReads = async () =>
+      (await host.admin.accessLog(staff, { method: 'lakeEvents' })).filter((r) => JSON.parse(r.params ?? '{}').source === 'trace').length;
+    const before = await lakeReads();
+    const old = new Date(Date.now() - 8 * 86_400_000);
+    const view = await get(apiWith({ lakeQuery: lakeWith([]), traceEvents: 'lake' }), `tenantId=${A}&traceId=${TRACE}&at=${old.toISOString()}&events=lake`, asTenant);
+    // Off (the test above), the lake says expired with its lines; on, it is read by the trace id alone,
+    // and says which events that cannot find.
+    expect(view.sources).toMatchObject({ logs: { state: 'expired' }, lake: { state: 'read' } });
+    expect(view.sources.lake.detail).toMatch(/before the lake carried trace ids/);
+    expect(asked).toEqual([expect.stringContaining(`tenant_id = '${A}' AND trace_id = '${TRACE}'`)]);
+    expect(await lakeReads()).toBe(before + 1);
   });
 
   it('fails only its own source when the tenant\'s scopes cannot be listed, and records nothing it never asked the lake', async () => {

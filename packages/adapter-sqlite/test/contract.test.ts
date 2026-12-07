@@ -835,7 +835,12 @@ systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door.
 containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-container-pass-'));
-  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), containerPasses });
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    containerPasses,
+    passRecords: true,
+  });
   return {
     host,
     cleanup: async () => {

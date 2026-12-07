@@ -227,14 +227,16 @@ Here is what **is not built**, stated where you would otherwise assume it was:
   against the real lake, and the dashboard has no screen for it yet. Until it is switched on,
   the lake is queried, as before, by whoever holds read credentials for the bucket, which
   means operators.
-- **Erasure reaches the lake only for sealed rows.** With the control plane's
-  `LAKE_PAYLOAD_SEAL` switch on, the drain seals each payload that carries personal data under
+- **Erasure reaches the lake only for sealed rows.** Unless the control plane's
+  `LAKE_PAYLOAD_SEAL` switch is `off`, the drain seals each payload that carries personal data under
   its subject's own key on the way out, the way a backup is sealed. The key lives in the
   directory and an erasure destroys it, so the lake's copy can no longer be opened. An event
-  about a subject who is already erased ships with no payload. The switch is off by default,
-  and rows shipped before it was turned on hold their payloads unsealed: **an erased subject's
-  payloads in those rows survive in Tier 2**, and a deployment that drains to a lake has to
-  account for that. Only the payload is sealed; `subject_id` and the other ids stay readable.
+  about a subject who is already erased ships with no payload. Sealing is the default, and a
+  control plane without its wrapping key holds its lake back rather than ship in the clear. Rows
+  shipped in the clear, before sealing was set or with the switch `off`, hold their payloads
+  unsealed: **an erased subject's payloads in those rows survive in Tier 2**, and a deployment
+  that drains to a lake has to account for that. So does an event classified as carrying no
+  personal data, which ships as it is. Only the payload is sealed; `subject_id` and the other ids stay readable.
 - **No lake retention policy** is configured. Snapshot expiry and compaction are the catalog's
   defaults.
 

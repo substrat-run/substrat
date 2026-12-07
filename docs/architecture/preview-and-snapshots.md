@@ -413,8 +413,12 @@ then looks for that environment in place of the one of its own name, on every pa
 production; `prod` is refused as a pair. Making a pairing is off unless the control plane is switched to
 (`ENVIRONMENT_PAIRED_PEER_CALLS`, the API's `environmentPeerPairs`), and taking one away never is. A
 preview no environment names, a fork, a snapshot, and an environment's scope that is suspended, archived
-or expiring still call nothing. Not built either: the relay between two environments' brokers (refused
-as before), and cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
+or expiring still call nothing. The relay between two environments' brokers (K-74) is carried behind
+a router switch that is off by default (`ENVIRONMENT_BROKER_RELAY`): on, a named environment's broker
+relays to its pair's broker, resolved by the same rule, dispatched as no install, with the pair's
+environment named on the envelope (`relayEnvelope.target.environment`) so the receiving relay door hands
+it to that environment's broker; off, it is refused as before. A scope supervisor refuses a relay naming
+an environment, and the local relay router reaches none. Not built either: cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
 on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the

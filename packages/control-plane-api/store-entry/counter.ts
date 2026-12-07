@@ -13,7 +13,8 @@ import {
  * counts the calls this instance has had (in memory, so a driver built per call answers 1), `actor`
  * the actor header the entry handed it, or null (K-67). `session` opens or resumes the session its
  * input names, tied to the actor on first use, and refuses another actor on it (K-67): what a driver
- * that keeps sessions does, by contracts' `storeSessionActorVerdict`.
+ * that keeps sessions does, by contracts' `storeSessionActorVerdict`. `substrat.erase` drops the
+ * sessions bound to the actors it is handed, and counts them.
  * `refuse` answers a 404 refusal in the envelope, `fail` a 500 one carrying a traceback, and
  * `garble` a 500 that is not the envelope. The reserved operations a suite calls answer the way a
  * driver's must, from the counter.
@@ -24,7 +25,7 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
   override async fetch(request: Request): Promise<Response> {
     this.#seen += 1;
     const raw = await request.text();
-    const body = JSON.parse(raw) as { operation?: string; input?: { by?: number; abort?: boolean; session?: string } };
+    const body = JSON.parse(raw) as { operation?: string; input?: { by?: number; abort?: boolean; session?: string; actors?: string[] } };
     const current = (await this.ctx.storage.get<number>('n')) ?? 0;
     switch (body.operation) {
       case 'read':
@@ -86,6 +87,14 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
         return Response.json({ result: {} });
       case 'substrat.stage-page':
         return Response.json({ result: { staged: true } });
+      case 'substrat.erase': {
+        // K-67: a session bound to one of the erased person's actors goes, and is counted.
+        const actors = new Set(body.input?.actors ?? []);
+        const bound = await this.ctx.storage.list<string>({ prefix: 'session:' });
+        const gone = [...bound].filter(([, actor]) => actors.has(actor)).map(([key]) => key);
+        await this.ctx.storage.delete(gone);
+        return Response.json({ result: { erased: gone.length } });
+      }
       default: {
         const next = current + (body.input?.by ?? 1);
         await this.ctx.storage.put('n', next);

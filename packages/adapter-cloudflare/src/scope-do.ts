@@ -122,6 +122,15 @@ import {
   admissionMissOutcome,
   JOB_LEASE_EXPIRED_NOTE,
   JOB_STEP_RECORD_SQL,
+  JOB_PASS_OPEN_SQL,
+  JOB_PASS_STAMP_SQL,
+  JOB_PASS_CLOSE_SQL,
+  JOB_PASS_LIST_SQL,
+  jobPassPageArgs,
+  PASS_RECORDS_ON,
+  type JobPassOpen,
+  type JobPassPage,
+  type JobPassRow,
   DELIVERY_ERROR_REDACTION_SQL,
   REDACTED_DELIVERY_NOTE,
   type PlatformRequestRedactionCandidate,
@@ -490,6 +499,7 @@ import {
   createJobVerbs,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
+  assertProcessApproval,
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
@@ -714,6 +724,12 @@ export interface ScopeDoEnv {
    * control plane's `VERTICAL_PURGE_DUE` (`PURGE_DUE_BINDING`).
    */
   SUBSTRAT_PURGE_DUE?: string;
+  /**
+   * D-85: `on` records each container pass of this scope's job runs (`jobPassOpen`): what it ran on,
+   * from when to when, and how it ended. Unset (the default), no pass record is written. The uploader
+   * binds it from the control plane's `VERTICAL_PASS_RECORDS` (`PASS_RECORDS_BINDING`).
+   */
+  SUBSTRAT_PASS_RECORDS?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
   SWEEPER?: DurableObjectNamespace;
 }
@@ -3790,6 +3806,24 @@ function scopeClass(
       return this.revokeTuple(subject, relation, object, at);
     }
 
+    /** The coordinator uses this name so an older deployment refuses before running the operation. */
+    async invokeApprovedProcess(
+      operation: string,
+      input: unknown,
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      approvalPass: ProcessPass & { approval: string },
+      requiredEntitlement?: string,
+      invokeOptions?: InvokeOptions,
+    ) {
+      if (typeof approvalPass?.approval !== 'string') throw substratError('forbidden', 'approved process invoke requires a named approval');
+      return this.invoke(
+        operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
+        invokeOptions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, approvalPass,
+      );
+    }
+
     async invoke(
       operation: string,
       input: unknown,
@@ -4325,6 +4359,17 @@ function scopeClass(
                 return;
               }
             }
+            if (processPass?.approval !== undefined) {
+              await assertProcessApproval(
+                doSpineSql(this.sql), processPass,
+                idempotencySubjectRef.kind === 'principal' ? idempotencySubjectRef.id : undefined,
+                (job, moduleId) => {
+                  const declared = this.declaredJobs.get(job);
+                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
+                },
+                ctx.check,
+              );
+            }
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the
             // permission check lives inside the handler and must answer first — a
@@ -4849,6 +4894,7 @@ function scopeClass(
         broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
         ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
         ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+        ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
         sweeper: env.SWEEPER !== undefined,
         wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
       };
@@ -8462,6 +8508,8 @@ function scopeClass(
       // sends none, and patches the unleased rows it drives.
       return this.withJobRunEnd(scope, (announce) => {
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
+        // D-85: a pass's end that is not a commit is its failure (`failOutcome`).
+        this.closePassRecord(id, owner, 'failed');
         if (patch.status !== 'running') announce(id);
         return true;
       });
@@ -8580,9 +8628,14 @@ function scopeClass(
       leaseMs: number,
     ): Promise<{ held: boolean; row: JobStepRow | null }> {
       // #2042 r4: renewed to this object's now plus the lease.
-      const until = new Date(Date.now() + leaseMs).toISOString();
-      if (this.sql.exec(JOB_RUN_RENEW_SQL, until, runId, owner).rowsWritten === 0) return { held: false, row: null };
-      return { held: true, row: this.stepRow(runId, step) };
+      const stamp = Date.now();
+      const until = new Date(stamp + leaseMs).toISOString();
+      return this.revision.transactionSync(() => {
+        if (this.sql.exec(JOB_RUN_RENEW_SQL, until, runId, owner).rowsWritten === 0) return { held: false, row: null };
+        // D-85: the renewal stamps an open pass record.
+        this.sql.exec(JOB_PASS_STAMP_SQL, new Date(stamp).toISOString(), runId, owner);
+        return { held: true, row: this.stepRow(runId, step) };
+      });
     }
 
     /**
@@ -8621,10 +8674,12 @@ function scopeClass(
       // transaction; see `JOB_STEP_RECORD_SQL`. A coordinator from before leases sends neither,
       // holds no lease, and renews nothing.
       return this.revision.transactionSync(() => {
-        const until = leaseMs === undefined ? null : new Date(Date.now() + leaseMs).toISOString();
+        const stamp = Date.now();
+        const until = leaseMs === undefined ? null : new Date(stamp + leaseMs).toISOString();
         if (until !== null && this.sql.exec(JOB_RUN_RENEW_SQL, until, runId, owner ?? null).rowsWritten === 0) {
           return false;
         }
+        if (until !== null) this.sql.exec(JOB_PASS_STAMP_SQL, new Date(stamp).toISOString(), runId, owner ?? null);
         this.sql.exec(JOB_STEP_RECORD_SQL, runId, step, result, attempts, lastError, at, runId, owner ?? null);
         return true;
       });
@@ -8650,9 +8705,34 @@ function scopeClass(
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         this.sql.exec('DELETE FROM _substrat_job_steps WHERE run_id = ?', id);
+        this.closePassRecord(id, owner, 'committed');
         if (patch.status !== 'running') announce(id);
         return true;
       });
+    }
+
+    /** D-85: close the run's open pass record, if `owner`'s pass has one. Inside the caller's transaction. */
+    private closePassRecord(runId: string, owner: string | undefined, outcome: 'committed' | 'failed'): void {
+      const at = new Date().toISOString();
+      this.sql.exec(JOB_PASS_CLOSE_SQL, at, at, outcome, runId, owner ?? null);
+    }
+
+    /**
+     * D-85: open a container pass's record under its lease (`JOB_PASS_OPEN_SQL`), before its container
+     * starts. True = start it; false = the pass lost its run. With the switch off
+     * (`SUBSTRAT_PASS_RECORDS`), nothing is written and the pass starts.
+     */
+    async jobPassOpen(open: JobPassOpen): Promise<boolean> {
+      if (this.platformSwitches().passRecords !== PASS_RECORDS_ON) return true;
+      const at = new Date().toISOString();
+      return (
+        this.sql.exec(JOB_PASS_OPEN_SQL, open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).rowsWritten > 0
+      );
+    }
+
+    /** D-85: a page of this scope's pass records (`JOB_PASS_LIST_SQL`). */
+    async jobPassList(page: JobPassPage): Promise<JobPassRow[]> {
+      return this.sql.exec(JOB_PASS_LIST_SQL, ...jobPassPageArgs(page)).toArray() as unknown as JobPassRow[];
     }
 
     // -- guards (K-17) --------------------------------------------------------
