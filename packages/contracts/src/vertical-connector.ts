@@ -43,8 +43,9 @@ export const verticalConnectorProvider = connectionProvider.refine(
  * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
  * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
  * bearer token, or alone in one named header. Absent: the field is never injected. Only a secret
- * field that names its hosts may declare it (`credentialBindingProblems` refuses it at push
- * otherwise), so where an injected value may go is always the field's own `sentTo`.
+ * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
+ * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
+ * own `sentTo`.
  */
 export const verticalConnectorField = z
   .object({
@@ -61,11 +62,11 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
 
 /**
  * How a field's value is injected, or `null` when it is not: a field that is not secret, names no
- * host, or declares no `injectAs` is never injected, whatever a version stored before the push check
- * holds.
+ * host or is bound to none (`hosts: []`), or declares no `injectAs` is never injected, whatever a
+ * version stored before the push check holds.
  */
 export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
-  return field.secret && field.sentTo && field.injectAs ? field.injectAs : null;
+  return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs ? field.injectAs : null;
 }
 
 /**
