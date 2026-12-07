@@ -437,6 +437,9 @@ describe('an answer that lands (#3377)', () => {
     expect(connectorCallResponse.safeParse({ ...ok, land: Array.from({ length: CONNECTOR_CALL_MAX_LANDINGS + 1 }, () => landing) }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...ok, land: [{ ...landing, input: 'x'.repeat(CONNECTOR_CALL_STATE_MAX_BYTES) }] }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: '', input: null }] }).success).toBe(false);
+    // Named as a binding names it: any `module/operation` a binding admits, however long.
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: `shop/${'a'.repeat(300)}`, input: null }] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...ok, holds: [{ key: 'k', expected: 1 }, { key: 'k', expected: 2 }] }).success).toBe(false);
     // A failed answer lands nothing.
     expect(connectorCallResponse.safeParse({ ok: false, refused: false, error: 'failed', uses: [], land: [landing] }).success).toBe(false);

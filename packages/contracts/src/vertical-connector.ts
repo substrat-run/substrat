@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
-import { connectionLandingOptions } from './connection-landing.js';
+import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
@@ -252,7 +252,9 @@ export const CONNECTOR_CALL_MAX_LANDINGS = 16;
  * answer that carries one, since a landing dropped is a payment outcome lost; no other role answers one.
  */
 export const connectorCallLandings = z
-  .array(z.object({ operation: z.string().min(1).max(200), input: z.unknown() }).strict())
+  // The binding's own rule, uncapped as it is: what a landing names is what a binding admitted. The
+  // answer's bytes are bounded below.
+  .array(z.object({ operation: connectionLandingOperation, input: z.unknown() }).strict())
   .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a reconcile answers at most ${CONNECTOR_CALL_MAX_LANDINGS} landings` })
   .superRefine((entries, ctx) => {
     const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
@@ -299,7 +301,7 @@ export type ConnectionUseOutcomeWire = z.infer<typeof connectionUseOutcome>;
 export const verticalConnectorBinding = z
   .object({
     scopeId,
-    operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/, 'operation is `module/operation`'),
+    operation: connectionLandingOperation,
     permission: permissionKey,
     /** The options the connector sees: what its `bind` hook normalised them to. */
     options: connectionLandingOptions,
