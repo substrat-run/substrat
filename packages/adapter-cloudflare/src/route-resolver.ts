@@ -405,6 +405,11 @@ export type PeerCallDecision =
        * `primary: false` (#2005): it causes no outbound effects, as every preview does.
        */
       environment: string | null;
+      /**
+       * D-83 (#3530): the named environment the TARGET is the scope of: the caller's own name, or the
+       * one a person paired it with. Null exactly when `environment` is.
+       */
+      targetEnvironment: string | null;
     }
   | {
       /**
@@ -783,6 +788,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     calls: jsonList(row.target.calls_json),
     depth: caller.depth + 1,
     environment,
+    targetEnvironment: environment === null ? null : (row.caller.pair ?? environment),
   };
 }
 

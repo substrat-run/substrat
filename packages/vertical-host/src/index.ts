@@ -1596,9 +1596,9 @@ export interface PlatformSurfaceDeps<Env> {
    * the door answers 404, which the router reads as `no-broker`: the sender settles it and the
    * existing path still carries the message. No vertical passes one yet.
    *
-   * #3639 (D-83): `environment` names a named environment's broker for the dead-letter doors; absent
-   * is production's, which is the only one the relay door reaches (edges per environment are #3530
-   * step 5).
+   * #3639 (D-83): `environment` names a named environment's broker, for the dead-letter doors and for
+   * a relay between two environments' brokers (#3530), which the router carries only while switched
+   * to; absent is production's.
    */
   deliveryBroker?: (env: Env, tenantId: string, environment?: string) => DeploymentBroker | null;
 
@@ -2898,7 +2898,12 @@ export function mountPlatformSurface<Env extends object>(
       console.warn(JSON.stringify({ host: 'broker-relay-signed-caller-refused', tenantId: envelope.tenantId, caller: envelope.caller.app }));
       throw substratError('forbidden', SIGNED_CALLER_REFUSED);
     }
-    const broker = deps.deliveryBroker?.(c.env, envelope.tenantId) ?? null;
+    // D-83 (#3530): a relay between two environments' brokers names the receiving environment, whose
+    // broker takes it; none names production's, as before.
+    const environment = envelope.target.environment;
+    const broker = (environment === undefined
+      ? deps.deliveryBroker?.(c.env, envelope.tenantId)
+      : deps.deliveryBroker?.(c.env, envelope.tenantId, environment)) ?? null;
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     return externalJson(c, relayAnswer.parse(await broker.acceptRelayed(envelope)));
   });

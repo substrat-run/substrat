@@ -995,7 +995,7 @@ export function defineScopeSupervisorDO(
         proof,
         keys: await supervisorRouterKeys(this.env.SUBSTRAT_WIRE_ROUTER_KEYS),
         audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
-        // Production's: the envelope names no environment, and the router relays between installs only.
+        // Production's: this supervisor takes production's relays alone, and refuses one naming an environment.
         serves: { tenantId, app: this.#app(), scopeId, environment: null },
         nonces: this.#nonces(),
         nowSeconds: now(),
