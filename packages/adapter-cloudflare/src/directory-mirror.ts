@@ -816,29 +816,49 @@ export class DirectoryMirror {
     for (const { owner } of due) {
       if (failed.has(owner)) continue;
       try {
-        let empty = false;
-        for (let page = 0; page < MIRROR_CLAIM_PAGES_PER_OWNER; page++) {
-          const work = await sender.claimWork(owner);
-          if (work.crossings.length === 0 && work.releases.length === 0) {
-            empty = true;
-            break;
-          }
-          const c = await sender.settleClaims([{ owner, claims: work }]);
-          out.claims.claimed += c.claimed;
-          out.claims.refused += c.refused;
-          out.claims.released += c.released;
-          out.claims.errors += c.errors;
-          if (c.errors > 0 || c.claimed + c.refused + c.released === 0) {
-            throw new Error(`registry claim work of ${owner} made no progress (${c.errors} error(s))`);
-          }
-        }
-        // Drained, or more pages than one flush gives an owner: those stay due for the next flush.
-        if (empty) out.rowsWrittenDirectory += this.sql.exec(`DELETE FROM ${CLAIMS_DUE} WHERE owner = ?`, owner).rowsWritten;
+        await this.claimsOf(owner, out);
       } catch (err) {
         console.error('directory mirror: registry claims failed, retried from the alarm', err);
         failed.set(owner, err);
       }
     }
+  }
+
+  /**
+   * One owner's claim work, page by page (`drainClaims`): answers whether the owner has none left, and
+   * throws when a round makes no progress.
+   */
+  private async claimsOf(owner: string, out: MirrorFlush): Promise<boolean> {
+    const sender = this.options.sender;
+    if (!sender.settleClaims || !sender.claimWork) return true;
+    let empty = false;
+    for (let page = 0; page < MIRROR_CLAIM_PAGES_PER_OWNER; page++) {
+      const work = await sender.claimWork(owner);
+      if (work.crossings.length === 0 && work.releases.length === 0) {
+        empty = true;
+        break;
+      }
+      const c = await sender.settleClaims([{ owner, claims: work }]);
+      out.claims.claimed += c.claimed;
+      out.claims.refused += c.refused;
+      out.claims.released += c.released;
+      out.claims.errors += c.errors;
+      if (c.errors > 0 || c.claimed + c.refused + c.released === 0) {
+        throw new Error(`registry claim work of ${owner} made no progress (${c.errors} error(s))`);
+      }
+    }
+    // Drained, or more pages than one flush gives an owner: those stay due for the next flush.
+    if (empty) out.rowsWrittenDirectory += this.sql.exec(`DELETE FROM ${CLAIMS_DUE} WHERE owner = ?`, owner).rowsWritten;
+    return empty;
+  }
+
+  /**
+   * Settle one owner's claim work now, in the flush's turn, ahead of the order `drainClaims` keeps
+   * (`since`). A name the owner released is free in the registry before another owner's claim of it is
+   * settled, which that order cannot promise. Answers whether the owner has none left.
+   */
+  async settleClaimsOf(owner: string): Promise<boolean> {
+    return this.own(() => this.claimsOf(owner, emptyFlush()));
   }
 
   /**

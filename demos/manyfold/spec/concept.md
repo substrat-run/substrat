@@ -161,3 +161,5 @@ stateDiagram-v2
   on every change to the model or to a permission.
 - 2026-10-18: PERMISSIONS.md re-emitted with its new Operations section, which names the key each
   operation declares it checks and what that check narrows to. No operation, key or role changed.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.

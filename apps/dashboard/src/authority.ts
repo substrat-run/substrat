@@ -1756,6 +1756,25 @@ export class TenantNarrowedControlPlane {
     }));
   }
 
+  /** D-86: public reads per app and host for the pinned tenant. The plane applies the tenant predicate. */
+  async publicReads(input: { hours: number; since?: string; until?: string }): Promise<Array<{
+    app: string; host: string; reads: number; bytes: number; capped: number; overBudget: number;
+  }>> {
+    const q = new URLSearchParams({ hours: String(input.hours) });
+    if (input.since !== undefined) q.set('since', input.since);
+    if (input.until !== undefined) q.set('until', input.until);
+    const response = await this.call<{ rows: Array<Record<string, unknown>> }>(`/tenants/${this.tenantId}/public-reads?${q}`);
+    const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    return response.rows.map((r) => ({
+      app: String(r['app'] ?? ''),
+      host: String(r['host'] ?? ''),
+      reads: num(r['reads']),
+      bytes: num(r['bytes']),
+      capped: num(r['capped']),
+      overBudget: num(r['overBudget']),
+    }));
+  }
+
   /**
    * MY requests (#1746) — the request record's histogram, facet counts and list, same grain
    * and narrowing as `tenantLogs`. `params` are passed on as they arrived: the plane parses

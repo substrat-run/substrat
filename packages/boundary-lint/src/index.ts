@@ -902,8 +902,8 @@ function checkEngineCatch(rel: string, source: string, out: Violation[]): void {
       line: lineAt(source, call.offset),
       rule: 'R7',
       message:
-        `engine error caught outside ctx.atomic — '${call.name}' is called in a try whose ` +
-        `catch (line ${lineAt(source, after)}) swallows it, leaving the engine's partial writes ` +
+        `published-module error caught outside ctx.atomic — '${call.name}' is called in a try whose ` +
+        `catch (line ${lineAt(source, after)}) swallows it, leaving the module's partial writes ` +
         `to commit. Wrap the call: await ctx.atomic(() => ${call.name}(…))`,
     });
   }
@@ -991,8 +991,8 @@ function checkSelectStar(rel: string, source: string, out: Violation[]): void {
       line,
       rule: 'R8',
       message:
-        `star read in an engine — '${m[0].replace(/\s+/g, ' ')}' publishes whatever columns the ` +
-        `table currently holds, so a moved column reaches a vertical as wrong data rather than a ` +
+        `star read in a published module — '${m[0].replace(/\s+/g, ' ')}' publishes whatever columns the ` +
+        `table currently holds, so a moved column reaches an app as wrong data rather than a ` +
         `throw. Name the columns (columnsOf(schema)) and return through returns(schema, …)`,
     });
   }
@@ -1019,8 +1019,8 @@ function checkLocalBroker(file: string, rel: string, inPkg: string, out: Violati
     file: rel,
     rule: 'R9',
     message:
-      `local peer broker — '${LOCAL_PEER_BROKER}' asserts the calling vertical in-process, which is ` +
-      'sound only in a test, server.ts or seed.ts. A deployed entry reaches another vertical through ' +
+      `local peer broker — '${LOCAL_PEER_BROKER}' asserts the calling app in-process, which is ` +
+      'sound only in a test, server.ts or seed.ts. A deployed entry reaches another app through ' +
       'the platform, which says who is calling (#1706)',
   });
 }
@@ -1669,7 +1669,7 @@ function checkModuleFile(
 
   for (const spec of importsOf(source)) {
     if (pkg.engine && spec.startsWith('@substrat-run/engine-') && spec !== pkg.name) {
-      out.push({ file: rel, rule: 'R1', message: `star topology — engine imports sibling engine '${spec}'` });
+      out.push({ file: rel, rule: 'R1', message: `star topology — published module imports sibling module '${spec}'` });
     }
     const bare = spec.startsWith('node:') ? spec.slice(5) : spec;
     if ([...TEST_SEAMS].some((seam) => spec === seam || spec.startsWith(`${seam}/`))) {
@@ -1852,7 +1852,7 @@ function discoverStandalone(root: string, harness: string[]): PackageSpec[] {
   if (!existsSync(srcDir)) return [];
   return [
     {
-      name: packageNameOf(root, 'the vertical'),
+      name: packageNameOf(root, 'the app'),
       dir: srcDir,
       lint: true,
       engine: false,
@@ -1927,7 +1927,7 @@ export function resolvePackages(root: string, config?: BoundaryLintConfig): Pack
       }))
     : [...discoverMonorepo(root, harness), ...discoverStandalone(root, harness)].filter(
         // A monorepo root with its own src/ would double-count; monorepo wins.
-        (p, _i, all) => !(all.length > 1 && p.name === 'the vertical'),
+        (p, _i, all) => !(all.length > 1 && p.name === 'the app'),
       );
 
   const externals = discoverExternals(root, config?.externals);
@@ -2053,7 +2053,7 @@ export function invocationLogOffence(source: string): string | null {
     const why = handed ? ' (a call handed `app` can register routes on it)' : '';
     return /invocationLog[<(]/.test(masked)
       ? `invocationLog() is mounted, but AFTER \`${line}\`${why} — Hono will not wrap the routes above it`
-      : `no \`app.use('*', invocationLog({ routerSecret }))\` — the first registration is \`${line}\`${why}, so this vertical writes no tenant stamp and its dashboard logs stay empty`;
+      : `no \`app.use('*', invocationLog({ routerSecret }))\` — the first registration is \`${line}\`${why}, so this app writes no tenant stamp and its dashboard logs stay empty`;
   }
   if (!VERIFIES.test(head)) {
     return 'invocationLog() is mounted first but passes no `routerSecret` — it can verify nothing, so it writes nothing';

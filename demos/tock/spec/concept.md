@@ -1013,3 +1013,5 @@ _No lifecycle is declared: nothing here moves through stages._
   (`final_measurement_count`, migration 0010), written with the final, and
   `tock/measurement-report` reading them over a range of days on `report:read` (#3712). The
   producer's records may name `showId` and `campaignId`. No permission key or role changed.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.

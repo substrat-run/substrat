@@ -339,7 +339,7 @@ export const protocolManifest = moduleManifest.parse({
   permissions: [
     { key: 'protocol:create', description: 'Define protocol templates and start protocol instances on entities' },
     { key: 'protocol:fill', description: 'Record responses on an open checklist protocol (append-only)' },
-    { key: 'protocol:bind', description: 'Bind vertical-owned document content (ref + hash) to an open document protocol' },
+    { key: 'protocol:bind', description: 'Bind app-owned document content (ref + hash) to an open document protocol' },
     { key: 'protocol:request-signature', description: 'Freeze a protocol and request signatures from named parties (external signing flows); also cancels a pending request set' },
     { key: 'protocol:record-signature', description: 'Record a signature reported by an external signing provider — held by connector ingress, never by a human role' },
     { key: 'protocol:sign', description: 'Sign a protocol in-app — freezes it forever (separate from fill: the technician fills, the arbetsledare signs)' },

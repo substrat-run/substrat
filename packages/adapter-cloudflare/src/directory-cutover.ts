@@ -1258,6 +1258,20 @@ export class DirectoryCutover {
     throw substratError('unavailable', `tenant ${tenantId}'s directory object holds scope writes not yet applied here; try again`);
   }
 
+  /**
+   * Settle the tenant's registry claim work now (`DirectoryMirror.settleClaimsOf`), ahead of every other
+   * owner's: a name it released is free in the registry before another tenant's claim of it is settled,
+   * which the order a flush keeps cannot promise (an older entry due for the claimant runs first, and its
+   * refusal is final). Refused, to be tried again, when it cannot be.
+   */
+  async settleClaimsOf(tenantId: string): Promise<void> {
+    const mirror = this.options.mirror;
+    if (!mirror) return;
+    if (await mirror.settleClaimsOf(tenantOwnerOf(tenantId)).catch(() => false)) return;
+    await this.armDrain();
+    throw substratError('unavailable', `tenant ${tenantId}'s release of a name has not reached the registry yet; try again`);
+  }
+
   /** Arm the alarm to drain what the objects owe, soon. */
   async armDrain(): Promise<void> {
     await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);

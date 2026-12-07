@@ -46,7 +46,7 @@ import { API_DOCUMENT } from './api.js';
 import { WORLD } from './world.js';
 import { mountRoutes } from './export-routes.js';
 
-/** The scope class: the kernel, the engines and this vertical, on one database per scope. */
+/** The scope class: the kernel, the published modules and this app, on one database per scope. */
 export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
 
 /** The tenant's identity directory. Re-exported: workerd reads a class from the entry's exports. */
@@ -77,7 +77,7 @@ interface Node {
   scopeId: ScopeId;
 }
 
-/** What the routes this vertical declares are handed (#3523): the same door the declared operations go through. */
+/** What the routes this app declares are handed (#3523): the same door the declared operations go through. */
 export interface EntryRoutes {
   /** Sign-in and the caller: their scope, their files, the scope's settings, a call to another app as them. */
   readonly door: typeof door;
@@ -138,7 +138,7 @@ function stub(c: Context<{ Bindings: Env }>): Promise<ScopeStub> {
   return door.scope(c, { ...kickFlags((name, value) => c.header(name, value)) });
 }
 
-/** The provision module's declaration, read as the type every vertical's satisfies. */
+/** The provision module's declaration, read as the type every app's satisfies. */
 const DECLARED: PermissionsInput = permissions;
 
 /**
@@ -172,7 +172,7 @@ app.use(
 door.mount(app);
 
 app.onError((err, c) => problemResponse(c, err));
-// The vertical's own routes: behind the door, ahead of the declared operations and the catch-alls.
+// The app's own routes: behind the door, ahead of the declared operations and the catch-alls.
 mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
 mountOperations(app, todoOperations, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });
 

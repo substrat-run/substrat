@@ -588,7 +588,7 @@ export function renderClient(
       fail(
         `${vertical}: '${clash}' and '${operation}' both name the client method \`${method}\`.\n` +
           `  Two methods with one name is a call site that silently reaches the wrong\n` +
-          `  endpoint. A composed engine's prefix is kept precisely to avoid this, so a\n` +
+          `  endpoint. A composed module's prefix is kept precisely to avoid this, so a\n` +
           `  collision here means two operations of the SAME module share a name.\n` +
           `  Remedy: rename one of them.`,
       );
@@ -923,7 +923,7 @@ ${impls.join('\n')}${anyGuarded ? '\n    versions,' : ''}${
       [...used].sort().map((k) => `${k.slice(vertical.length + 1)} → ${overrides.get(k)}`),
     ),
     entityBlocks.join('\n\n'),
-    `/** Every operation this vertical binds to HTTP, one method each. */\nexport interface ${config.name}Client {\n${methods.join('\n\n')}\n${versionsSignature}${followSignature}}`,
+    `/** Every operation this app binds to HTTP, one method each. */\nexport interface ${config.name}Client {\n${methods.join('\n\n')}\n${versionsSignature}${followSignature}}`,
     runtime.trimStart(),
   ].join('\n\n');
 }
