@@ -165,7 +165,7 @@ export function isVerticalConnectors(value: unknown): value is VerticalConnector
 export function defineConnectors(defs: Record<string, ConnectorDefinition>): VerticalConnectors {
   for (const [provider, def] of Object.entries(defs)) {
     if (!verticalConnectorProvider.safeParse(provider).success) {
-      throw new Error(`defineConnectors: '${provider}' is not a vertical-defined provider — name it <namespace>.<name>, e.g. 'acme.docbox'`);
+      throw new Error(`defineConnectors: '${provider}' is not a namespaced provider — name it <namespace>.<name>, e.g. 'acme.docbox'`);
     }
     if (typeof def.probeCandidate !== 'function' || typeof def.probe !== 'function') {
       throw new Error(`defineConnectors: ${provider} must define probeCandidate and probe — a connection a tenant cannot test is a door that 501s`);
@@ -350,13 +350,13 @@ async function runRole(
   if (req.role === 'probe') return probeAnswer(await def.probe(base));
   // #3377: the console's provider-reaching activity read. A first-party connector answers it; a
   // vertical-defined connector declares no such read, and the platform asks it none.
-  if (req.role === 'activity') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no activity read`);
+  if (req.role === 'activity') throw new ConnectorRefusal(`${req.provider}: a namespaced connector answers no activity read`);
   // #3377: a return path landing where the connector's own records say. A vertical-defined connector
   // lands through its bindings alone, and the platform asks it no reconcile.
-  if (req.role === 'reconcile') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no reconcile call`);
+  if (req.role === 'reconcile') throw new ConnectorRefusal(`${req.provider}: a namespaced connector answers no reconcile call`);
   // #3377: a message sent as the connection, through the platform's email relay. A vertical sends
   // through the relay, and the platform asks a vertical-defined connector to send none.
-  if (req.role === 'send') throw new ConnectorRefusal(`${req.provider}: a vertical-defined connector answers no send call`);
+  if (req.role === 'send') throw new ConnectorRefusal(`${req.provider}: a namespaced connector answers no send call`);
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({
@@ -481,7 +481,7 @@ export function heldToOutbound(fetch: FetchLike, hold: OutboundHold): FetchLike 
     const hostname = new URL(input).hostname.toLowerCase();
     if (matchesOutboundHost(hostname, hold.hosts)) return fetch(input, init);
     const detail =
-      `'${hostname}' is not in this vertical's declared outbound surface. ` +
+      `'${hostname}' is not in this app's declared outbound surface. ` +
       `Add it to package.json substrat.outbound (e.g. ["${hostname}"]); hosted, the egress worker ` +
       'refuses this request the same way (self-serve-deploy.md §4.2, #303).';
     const body = { ...toProblem(substratError('forbidden', detail)), error: 'outbound refused', host: hostname, vertical: hold.slug };

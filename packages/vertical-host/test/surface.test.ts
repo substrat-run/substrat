@@ -181,7 +181,7 @@ describe('a restore judges the role set its repair defines before it imports any
       });
       const res = await post(refusing, path, body);
       expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toMatch(/the vertical's roles cannot be defined here: role 'staff'.*Nothing was restored/);
+      expect(((await res.json()) as { error: string }).error).toMatch(/the app's roles cannot be defined here: role 'staff'.*Nothing was restored/);
       expect(refusing.calls).not.toContain(restorer);
       expect(refusing.calls).not.toContain('projectRolesLocal');
       const admitting = fakeHost({
@@ -202,7 +202,7 @@ describe('a restore judges the role set its repair defines before it imports any
     const res = await post(refusing, '/internal/restore', { tenantId: TENANT, scopeId: SCOPE, sourceScopeId: SOURCE, tables: [] });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toBe(
-      `scope ${SCOPE}: the vertical's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
+      `scope ${SCOPE}: the app's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
         `from before holders were recorded (#2480)). The roles and seats it was judged against are those of scope ${SOURCE}, ` +
         `whose data this restore would load into scope ${SCOPE}: a seat it speaks of is held in scope ${SOURCE}, not in scope ` +
         `${SCOPE}. Nothing was restored.`,

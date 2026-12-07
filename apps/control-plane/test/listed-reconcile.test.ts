@@ -223,7 +223,7 @@ describe('reconcileOrUnsupported (#1653)', () => {
 
   it('is unsupported for either 501 a vertical gives today', async () => {
     await expect(
-      reconcileOrUnsupported(call(clientAnswering(answer(501, 'this vertical keeps no owner-of-record to reconcile from')))),
+      reconcileOrUnsupported(call(clientAnswering(answer(501, 'this app keeps no owner-of-record to reconcile from')))),
     ).resolves.toBe('unsupported');
     await expect(
       reconcileOrUnsupported(call(clientAnswering(answer(501, 'auth-server does not implement POST /internal/reconcile')))),

@@ -418,7 +418,12 @@ a router switch that is off by default (`ENVIRONMENT_BROKER_RELAY`): on, a named
 relays to its pair's broker, resolved by the same rule, dispatched as no install, with the pair's
 environment named on the envelope (`relayEnvelope.target.environment`) so the receiving relay door hands
 it to that environment's broker; off, it is refused as before. A scope supervisor refuses a relay naming
-an environment, and the local relay router reaches none. Not built either: cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
+an environment, and the local relay router reaches none. Cross-app events go per environment behind
+the same switch: the directory answers a named environment's broker which apps subscribe to a type it
+exports, with the apps whose pair of that environment runs a version that imports it, never a production
+install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. The
+sending side is the supervisor transport, which the router still holds (#3491); #1705's sweep, which the
+broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
 on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the
