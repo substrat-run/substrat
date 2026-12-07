@@ -6079,7 +6079,9 @@ export class ControlPlaneDO extends DurableObject {
    * first (`setScopeSignInIn`, through `scopeFirst`), in one scope step with the hold's judgement here.
    * The hold is settled only once the object has written: a write that fails lapses the hold instead
    * (`abandonScopeSignIn`), so the next delivery opens a taint window and records null, since this one
-   * may have reached the instance. A write without a hold taints every hold first, whatever comes of it.
+   * may have reached the instance. A write without a hold taints every hold first, before anything that
+   * can fail (the step's catch-up, the object's read), whatever comes of it: that delivery has already
+   * replaced what a held one in flight delivered.
    */
   recordScopeSignIn(
     tenantId: string,
@@ -6089,6 +6091,7 @@ export class ControlPlaneDO extends DurableObject {
     hold?: string,
   ): boolean | Promise<boolean> {
     if (this.scopesCutOver(tenantId)) {
+      if (hold === undefined) this.taintSignInHolds(tenantId, scopeId);
       return this.scopeStep(tenantId, async () => {
         const { next, settle } = this.signInRecordOf(tenantId, scopeId, signIn, hold);
         const before = await this.recordedSignInFirst(tenantId, scopeId);
@@ -6096,6 +6099,7 @@ export class ControlPlaneDO extends DurableObject {
           settle();
           return before !== undefined;
         }
+        // Unheld: tainted once more, as the delivery's record is made, for a hold taken since the first.
         if (hold === undefined) settle();
         let written: boolean;
         try {
@@ -6145,7 +6149,7 @@ export class ControlPlaneDO extends DurableObject {
     const next = hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0) ? signIn : null;
     const settle = () => {
       if (hold === undefined) {
-        this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
+        this.taintSignInHolds(tenantId, scopeId);
         return;
       }
       // Released past its time: the window opens, as a takeover would have opened it.
@@ -6160,6 +6164,11 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
     };
     return { next, settle };
+  }
+
+  /** K-67: a delivery made without a hold may have replaced what any held one delivered: every hold of the scope is tainted. */
+  private taintSignInHolds(tenantId: string, scopeId: string): void {
+    this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
   }
 
   /**

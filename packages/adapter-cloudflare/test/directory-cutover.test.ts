@@ -1473,6 +1473,28 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await recorded(tenantObject(t))).toEqual(none);
     expect(await recorded(directory)).toEqual(none);
   });
+
+  it('taints a held delivery in flight before anything that can fail, for a cut-over tenant’s record made without a hold (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
+    expect(await directory.beginScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toMatchObject({ hold: expect.any(String) });
+    expect(await holds()).toEqual([{ tainted: 0 }]);
+    // The unheld delivery already replaced the held one's at the instance; its read of the object then fails.
+    await runInDurableObject(directory, async (instance) => {
+      const own = instance as unknown as { scopeRead: unknown; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
+      const scopeRead = own.scopeRead;
+      own.scopeRead = () => Promise.reject(new Error('the object did not answer'));
+      try {
+        await expect(() => own.recordScopeSignIn(t, world.scope, { ...a, clientId: 'client-b' }, entry(t, 'recordScopeSignIn'))).rejects.toThrow(/did not answer/);
+      } finally {
+        own.scopeRead = scopeRead;
+      }
+    });
+    expect(await holds()).toEqual([{ tainted: 1 }]);
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------
