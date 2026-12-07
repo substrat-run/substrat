@@ -51,11 +51,22 @@ beforeAll(async () => {
     callerPublicKeys: [caller.publicKey],
     platformPublicKeys: [platform.publicKey],
   });
-  const modules = uploaded.modules.map((path: string) => ({
-    type: 'ESModule' as const,
-    path: basename(path),
-    contents: readFileSync(path),
-  }));
+  const modulesOf = (paths: string[]) =>
+    paths.map((path: string) => ({
+      type: 'ESModule' as const,
+      path: basename(path),
+      contents: readFileSync(path),
+    }));
+  const modules = modulesOf(uploaded.modules);
+  // K-67: the one script the control plane's setting names is uploaded with the envelope minimum.
+  const minimum = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+    driverMain: 'store-entry/counter.ts',
+    className: 'CounterStore',
+    script: SCRIPT,
+    callerPublicKeys: [caller.publicKey],
+    platformPublicKeys: [platform.publicKey],
+    envelopeMin: 2,
+  });
   mf = new Miniflare({
     workers: [
       {
@@ -103,12 +114,12 @@ beforeAll(async () => {
         durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
       },
       {
-        // The same upload with the envelope minimum the control plane's setting binds (K-67).
+        // The same script uploaded with the envelope minimum the control plane's setting names (K-67).
         name: 'minimum',
-        modules,
+        modules: modulesOf(minimum.modules),
         compatibilityDate,
-        compatibilityFlags: uploaded.compatibilityFlags,
-        bindings: { ...uploaded.text, SUBSTRAT_STORE_ENVELOPE_MIN: '2' },
+        compatibilityFlags: minimum.compatibilityFlags,
+        bindings: minimum.text,
         durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
       },
       {

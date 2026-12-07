@@ -59,8 +59,10 @@ export const STORE_CALLER_KEYS_VAR = 'SUBSTRAT_STORE_CALLER_KEYS';
 export const STORE_PLATFORM_KEYS_VAR = 'SUBSTRAT_STORE_PLATFORM_KEYS';
 
 /**
- * The lowest envelope version the entry admits (K-67). Bound as `2` only when the control plane's
- * setting asks for it; unbound, version 1 and version 2 are both admitted, as before.
+ * The lowest envelope version the entry admits (K-67). Bound as `2` only on the one script the
+ * control plane's setting names, whose upload alone carries the entry's minimum check
+ * (`withStoreEntry`'s `envelopeMin`). Every other script is uploaded with the entry exactly as
+ * before, and admits version 1 and version 2.
  */
 export const STORE_ENVELOPE_MIN_VAR = 'SUBSTRAT_STORE_ENVELOPE_MIN';
 
