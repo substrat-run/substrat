@@ -72,6 +72,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { reconcileThenReassert } from './reconcile.js';
+import { CarriedStateBusy } from './carried-connector-state.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 
@@ -2052,6 +2053,10 @@ export function connectorDispatchHandler(deps: ConnectorDispatchDeps): PlatformR
         deps.timeoutMs === undefined ? undefined : { timeoutMs: deps.timeoutMs },
       );
     } catch (e) {
+      // #3377: another call holds the state this delivery's connector call carries (a reconcile of the same
+      // signing instance, say). Nothing was read, sent or written, so it is no attempt: deferred, it runs on
+      // a later pass once the lease clears, and never spends the attempt that would settle it failed.
+      if (e instanceof CarriedStateBusy) return { status: 'deferred' };
       // An environment's refusal (a connection not its own) is final: no later pass makes the tenant's
       // its own. Production's keeps the path below unchanged.
       if (own && isConnectorRefusal(e)) {

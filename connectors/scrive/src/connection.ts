@@ -11,10 +11,12 @@ import type { ScriveReconcileResult } from './index.js';
  * call needs. The platform builds them; the connector only names their shape, so it depends on
  * the kernel's types and on no host.
  *
- * `state` is live: Scrive's dispatch ledger is read and written as a call runs, and a write made
- * by one call (a withdrawal settling a row, say) is re-read by another before it writes. A call
- * carried over a hop would hold a snapshot instead, which this connector's ledger does not survive,
- * so every Scrive call that touches the ledger runs in the control plane's process.
+ * `state` is the ledger, handed one of two ways (#3377, D-73). Live, it is read and written as a call
+ * runs, and a write made by one call (a withdrawal settling a row, say) is re-read by another before
+ * it writes. Carried in the call, it is the rows `scriveCallState` names, a snapshot, and the call's
+ * writes are answered for the platform to apply; the platform serializes the calls on one signing
+ * instance, so nothing another call writes can land between the snapshot and the writes. The live
+ * door is the default; the carried one is what a call over a hop would be handed.
  */
 
 /**

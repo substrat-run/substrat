@@ -32,6 +32,7 @@ import {
   runScriveCall,
   scriveCallbackPath,
   scriveCallConfig,
+  scriveCallState,
   scriveConnectionActivity,
   scriveCredentialSummary,
   scriveCredentialHosts,
@@ -184,7 +185,16 @@ import {
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
 import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
-import { placedActivity, placedBind, placedDispatch, placedProbes, placedSend, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
+import {
+  carriesState,
+  placedActivity,
+  placedBind,
+  placedDispatch,
+  placedProbes,
+  placedSend,
+  type ConnectorScriptEnv,
+  type ConnectorScriptSpec,
+} from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
@@ -521,9 +531,11 @@ function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
 /**
  * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
  * plane makes into `runScriveCall`, in this process, and its code is handed one connection per call
- * and never the platform. A dispatch is handed two things no hop carries, so it runs here whatever
- * `REMOTE_CONNECTORS` says: the connection's ledger, live, and the delivery's doors (a party's sealed
- * address, the bound document's bytes). Scrive has no script.
+ * and never the platform. A dispatch is handed the delivery's doors (a party's sealed address, the
+ * bound document's bytes), which no hop carries, so it runs here whatever `REMOTE_CONNECTORS` says.
+ * Its ledger is handed live, or, with `scrive` in `CONNECTOR_STATE_IN_CALL` (unset everywhere), carried
+ * in the call as `scriveCallState` names it, with the writes answered and applied here: the state a
+ * hop would carry. Scrive has no script.
  */
 function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -537,6 +549,7 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     config: () => scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
     guard: guardFor(env, 'scrive'),
+    carriedState: scriveCallState,
   };
 }
 
@@ -545,7 +558,12 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * its scope owns. A missing provider base refuses it before anything is opened, as it always did.
  */
 function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
-  const placed = placedDispatch(scriveSpec(env), { delivery: true, quietWithout: SCRIVE_WITHDRAWAL_EVENTS, ...(opts?.own ? { own: true as const } : {}) });
+  const placed = placedDispatch(scriveSpec(env), {
+    delivery: true,
+    quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    ...(opts?.own ? { own: true as const } : {}),
+    ...(carriesState(env, 'scrive') ? { carried: true as const } : {}),
+  });
   return async (ctx, event) => {
     required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
     await placed(ctx, event);
@@ -561,13 +579,14 @@ const SCRIVE_RETURN_ACTOR = platformActorId.parse('01JZ00000000000000000000SE');
  * before, or (#3530 step 6) the connection of the scope the row names, while that scope may still make
  * effects; a connection that cannot be opened there is refused before Scrive is asked. The call carries
  * the credential, the row, its scope and the provider base, and is handed the ledger live and doors into
- * that one scope beside it. The connector is handed no opener and no host.
+ * that one scope beside it; with `scrive` in `CONNECTOR_STATE_IN_CALL`, the call carries its row instead
+ * and the writes it answers are applied here. The connector is handed no opener and no host.
  */
 function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: FetchLike): ScriveReturnDoor {
   return firstPartyReturnDoor<ScriveReconcileResult>(
     environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
     'scrive',
-    scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
+    scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) }),
   );
 }
 
@@ -589,7 +608,12 @@ const SCRIVE: ConnectorRegistration = {
       const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
       const ledger = () => scriveConnectionActivity({ state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state }, { baseUrl });
       if (opts.source !== 'provider' && !opts.live) return ledger();
-      return placedActivity(scriveSpec(env), { timeoutMs: 15_000 })(h, row, opts, opts.source === 'provider' ? undefined : ledger);
+      return placedActivity(scriveSpec(env), { timeoutMs: 15_000, ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) })(
+        h,
+        row,
+        opts,
+        opts.source === 'provider' ? undefined : ledger,
+      );
     },
     credential: async (h, row) =>
       scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'scrive') })).secret),
