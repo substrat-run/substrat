@@ -479,7 +479,7 @@ export function mountOperations(
     if (known && !known.has(name)) {
       throw new Error(
         `mountOperations: '${name}' is bound to ${op.http.method} ${op.http.path} but no ` +
-          'registered module provides it — check the name against the engine that owns it',
+          'registered module provides it — check the name against the module that owns it',
       );
     }
   }

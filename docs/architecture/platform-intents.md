@@ -418,12 +418,50 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. Minting a mailed connect link (`/internal/connections/connect-links`): its URL carries a state
-the platform signs for the link's life, up to thirty days, so a result holding it would be a bearer
-credential at rest. Both stay on the relay, as the drain prompts do, until the owner decides their
-replacement.
+scope. It stays on the relay, as the drain prompts do. Minting a mailed connect link is not a relay
+write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
+result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
 The relay routes stay accepted until K-58 step 7, so a version not rebuilt keeps working.
+
+### 3g. A mailed connect link — the platform mints it and mails it (#3374, decision (b))
+
+`mintConnectLink` (`@substrat-run/vertical-host`) called `/internal/connections/connect-links` up with
+the shared credential and got the link's URL back, which the vertical mailed itself. Decision (b): the
+vertical writes a request, and the platform mints the link and owns it. Because the URL is a bearer
+capability, the platform also **mails** it, so the URL never reaches the scope:
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectLink` | `connect-link-send` | `/internal/connections/connect-links` | `connect-link.sent`, `connect-link.send-refused` |
+
+The payload is the relay's body without the caller's identity, plus the mail: `provider`, `to`,
+`subject`, `message` (plain text), and optionally `fromName`, `returnUrl`, `subjectRef`, `ttlSeconds`
+(7 days by default, 30 at most) and `subjectId`. The control plane's handler (`connectLinkSendHandler`,
+`control-plane-api`):
+
+- **Mints** the link with the relay's own core (`mintConnectLinkUrl`): the vertical from the directory,
+  a preview or fork refused, the `returnUrl` held to the hostname map. The link's `createdBy` is the
+  kernel's `requestedBy` stamp, so the requester must be a person acting as themselves: a schedule, a
+  consumer or an impersonated principal is refused.
+- **Mails** it through the platform's own sender, as `send-email` does with no `from`, and only for a
+  vertical holding the email-sender capability. The message is the vertical's words, escaped for the
+  HTML part; the platform appends the link and its expiry.
+- **Settles** `done` with `{ linkId, expiresAt, messageId }` and writes `connect-link.sent`, whose
+  payload names the link by id. That id is all the list (the proven-caller read) and the revoke
+  (`connect-link-revoke`, §3f) take. No row, result, retry state or event holds the URL or the state.
+
+**Retries.** A refusal of the mint (a 4xx) is final. A mail the sender refused for good is final too,
+and the handler revokes the link it minted, so nothing nobody holds stays openable. A transient failure
+waits (`Retry-After` when given, else a doubling wait from 30 s capped at 30 minutes) and is deferred
+between. The minted link's id rides in the retry state, so a retry signs and mails the **same** link
+rather than minting another; a link revoked, used or expired meanwhile ends the request refused. At 10
+attempts the handler revokes the link and gives up with `gaveUp: true`. A mail accepted whose settle is
+then lost is mailed again for the same link: the row still opens once.
+
+**Off by default.** The control plane runs it only while `CONNECT_LINK_SEND` is `on`. Otherwise each
+request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
+unchanged either way, and stays accepted until K-58 step 7.
 
 ### 4. The router kick
 
