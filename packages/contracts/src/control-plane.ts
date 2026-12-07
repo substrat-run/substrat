@@ -155,6 +155,7 @@ export const adminAction = z.enum([
   'importScope', // preview-and-snapshots.md §3 — provision a scope + load a dump (fork)
   'restoreScope', // §8's write half — load a dump into an EXISTING scope in place (backup restore / backout)
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
+  'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2
