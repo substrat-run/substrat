@@ -184,6 +184,29 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused' });
   });
 
+  it('keeps a refusal the registry did not take and sends it again, without asking the gate again, after a restart', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    let asked = 0;
+    let sends = 0;
+    const reshape = (base: CutoverSender): Partial<CutoverSender> => ({
+      // Refused the first time it is asked; the gate clears after that.
+      parked: async () => (asked++ === 0 ? 1 : 0),
+      // The registry is unreachable for the first settle.
+      settleWant: async (...args) => (sends++ === 0 ? Promise.reject(new Error('the registry did not answer')) : base.settleWant(...args)),
+    });
+    await expect(() => withSender(directory, reshape, (cutover) => cutover.cutOver(t, 'on', 'staff:test'))).rejects.toThrow(/parked change/);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'pending' });
+
+    // A new instance (the directory restarted) adopts the pending want from its alarm: it sends the
+    // refusal it kept, and asks the gate nothing, though the gate would now let the flip through.
+    await withSender(directory, reshape, (cutover) => cutover.retry());
+    expect(asked).toBe(1);
+    expect(await flagsOf(directory, t)).toEqual([]);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused', refusal: expect.stringContaining('parked change') });
+    expect(await runInDurableObject(directory, (_i, s) => s.storage.sql.exec(`SELECT * FROM directory_mirror_cutover_verdicts`).toArray())).toEqual([]);
+  });
+
   it("arms its alarm before the registry records a want, so a want whose reply was lost is adopted by the alarm's pass", async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);

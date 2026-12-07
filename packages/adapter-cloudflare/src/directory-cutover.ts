@@ -729,6 +729,7 @@ const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
 const WANT_CURSOR = 'directory_mirror_cutover_want_cursor';
+const VERDICTS = 'directory_mirror_cutover_verdicts';
 
 /**
  * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
@@ -784,6 +785,10 @@ const DIRECTORY_DDL = [
   // `DIRECTORY_CUTOVER_AUTHORITY=registry`: where the alarm's walk over the registry's pending wants
   // stands, kept across passes and restarts, so a page of wants that keep failing cannot hide the rest.
   `CREATE TABLE IF NOT EXISTS ${WANT_CURSOR} (id INTEGER PRIMARY KEY CHECK (id = 1), wanted_at TEXT NOT NULL, tenant_id TEXT NOT NULL)`,
+  // `DIRECTORY_CUTOVER_AUTHORITY=registry`: a verdict on a tenant's want the registry has not taken yet,
+  // kept before it is sent and deleted once the registry has it, so a lost reply or a restart re-sends the
+  // verdict rather than deciding the want again. One row per tenant at most, and only while one is owed.
+  `CREATE TABLE IF NOT EXISTS ${VERDICTS} (tenant_id TEXT PRIMARY KEY, wanted_at TEXT NOT NULL, seq INTEGER NOT NULL, refusal TEXT)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
@@ -965,10 +970,10 @@ export class DirectoryCutover {
    */
   private readonly newestWant = new Map<string, { at: string; seq: number }>();
   /**
-   * The newest want of each tenant this directory settled in the registry, and its verdict: a copy of it
-   * still queued (the alarm read it pending while the staff call was deciding it) keeps that verdict
-   * rather than deciding again. Recorded once the registry has the settle, so a settle that failed leaves
-   * the want for the alarm, pending as the registry still holds it.
+   * The newest want of each tenant this directory decided, and its verdict: a copy of it still queued
+   * (the alarm read it pending while the staff call was deciding it) keeps that verdict rather than
+   * deciding again. Recorded BEFORE the registry is told; a verdict the registry has not taken yet is
+   * also kept in `directory_mirror_cutover_verdicts`, so it outlives the instance and is sent again.
    */
   private readonly settledWant = new Map<string, { at: string; seq: number; refusal: string | null }>();
 
@@ -1156,10 +1161,15 @@ export class DirectoryCutover {
   }
 
   private async adoptNow(want: CutoverWant): Promise<CutoverRow> {
-    // Settled while this copy of it waited in the queue: the verdict stands. A refusal answers as it did.
-    const settled = this.settledWant.get(want.tenantId);
+    // Decided already (while this copy of it waited in the queue, or before the registry's reply was
+    // lost): the verdict stands, is sent again if the registry has not taken it, and a refusal answers
+    // as it did. The gate is not asked again: what it says now is not what it said then.
+    const settled = this.verdictOf(want.tenantId);
     if (settled && compareWants(settled, want) >= 0) {
-      if (compareWants(settled, want) === 0 && settled.refusal !== null) throw conflict(settled.refusal);
+      if (compareWants(settled, want) === 0) {
+        if (settled.owed) await this.settle(want, settled.refusal);
+        if (settled.refusal !== null) throw conflict(settled.refusal);
+      }
       const flag = this.flag(want.tenantId);
       return flag ? rowOf(flag) : this.offRow(want.tenantId);
     }
@@ -1180,16 +1190,43 @@ export class DirectoryCutover {
     return row;
   }
 
-  /** Settle a want in the registry; one not settled stays pending, and the alarm adopts it again. */
+  /**
+   * Settle a want in the registry. The verdict is kept first, here and in `directory_mirror_cutover_verdicts`:
+   * a want the registry still holds pending (its reply lost, or the call failed) is not decided again
+   * when the alarm reads it, only its verdict sent again.
+   */
   private async settle(want: CutoverWant, refusal: string | null): Promise<void> {
+    const prior = this.verdictOf(want.tenantId);
+    if (prior && compareWants(prior, want) > 0) return;
+    this.settledWant.set(want.tenantId, { at: want.at, seq: want.seq, refusal });
+    this.options.transaction(() =>
+      this.sql.exec(
+        `INSERT INTO ${VERDICTS} (tenant_id, wanted_at, seq, refusal) VALUES (?, ?, ?, ?)
+         ON CONFLICT (tenant_id) DO UPDATE SET wanted_at = excluded.wanted_at, seq = excluded.seq, refusal = excluded.refusal`,
+        want.tenantId, want.at, want.seq, refusal,
+      ),
+    );
     try {
       await this.options.sender.settleWant(want.tenantId, want.seq, want.at, refusal);
-      const prior = this.settledWant.get(want.tenantId);
-      if (!prior || compareWants(prior, want) <= 0) this.settledWant.set(want.tenantId, { at: want.at, seq: want.seq, refusal });
+      this.options.transaction(() =>
+        this.sql.exec(`DELETE FROM ${VERDICTS} WHERE tenant_id = ? AND wanted_at = ? AND seq = ?`, want.tenantId, want.at, want.seq),
+      );
     } catch (err) {
-      console.error(`directory cutover: settling ${want.tenantId}'s want ${want.seq} in the registry failed; the alarm adopts it again`, err);
+      console.error(`directory cutover: settling ${want.tenantId}'s want ${want.seq} in the registry failed; the alarm sends its verdict again`, err);
       await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
     }
+  }
+
+  /** The newest verdict this directory reached on a tenant's want; `owed` while the registry has not taken it. */
+  private verdictOf(tenantId: string): { at: string; seq: number; refusal: string | null; owed: boolean } | null {
+    const row = this.sql.exec(`SELECT wanted_at, seq, refusal FROM ${VERDICTS} WHERE tenant_id = ?`, tenantId).toArray()[0] as
+      | { wanted_at: string; seq: number; refusal: string | null }
+      | undefined;
+    const owed = row ? { at: row.wanted_at, seq: row.seq, refusal: row.refusal, owed: true } : null;
+    const known = this.settledWant.get(tenantId);
+    if (!known) return owed;
+    if (!owed || compareWants(known, owed) > 0) return { ...known, owed: false };
+    return owed;
   }
 
   /**
