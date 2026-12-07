@@ -1,7 +1,7 @@
 ---
 status: built
 layer: kernel
-description: Turning an occasion a vertical names into email — preferences, templates, tracked deliveries.
+description: Turning an occasion an app names into email — preferences, templates, tracked deliveries.
 ---
 
 # `engine-notifications` — an occasion, turned into email
@@ -12,7 +12,7 @@ Status: **built** — composed by the Handlebar demo and configured for public n
 > Implementation of [#118](https://github.com/substrat-run/substrat/issues/118). The package's
 > own README (`engines/notifications/README.md`) is the composing guide.
 
-The engine is composed **by call**. A vertical decides when a notification is due, usually
+The module is composed **by call**. An app decides when a notification is due, usually
 in its own consumer of a domain event, and calls `notify(ctx, { topic, description,
 recipients, template, vars, dedupeKey, about, required? })` in its own transaction. For each recipient,
 `notify`:
@@ -27,23 +27,23 @@ A topic is recorded on first use and follows its latest caller, which is coheren
 **one topic, one declaration**: every call site for a topic passes the same `description` and
 `required`.
 
-The engine's only consumers are the three `email.*` outcome events. They settle the deliveries
+The module's only consumers are the three `email.*` outcome events. They settle the deliveries
 when the platform's drain writes the outcome back.
 
 **Digests.** A person can take a topic as a `daily-digest` instead of `immediate`, unless the
 topic is required. `notify` then records the occasion `skipped` with reason `digest` and holds
 the rendered message.
 
-The engine's manifest declares a schedule, `notifications/send-digests`, **due by an event**
+The module's manifest declares a schedule, `notifications/send-digests`, **due by an event**
 (`due: 'event'`, #3540): holding a message makes it due when that message is a day old, and each
 run makes it due again for the earliest person it left, so a scope holding nothing has nothing to
 wake for. Where the platform does not run due work from the scope's own alarm, it runs every 15
-minutes instead, which is its declared cadence. It runs as the engine's system principal under `notifications:send-digests`, a key the manifest
+minutes instead, which is its declared cadence. It runs as the module's system principal under `notifications:send-digests`, a key the manifest
 declares `holder: 'system'`, which reserves it to system principals. A person is due once their oldest held message is a day old. Nothing waits
 much longer than that, and a person with no more than 50 held gets one digest a day.
 
 > **Target architecture — the target removes the limit the paragraph below works around.** The
-> backlog of 32 pending sends refuses today, and this engine is written against it. A broker owns
+> backlog of 32 pending sends refuses today, and this module is written against it. A broker owns
 > delivery after commit, and the cap stops being a refusal once every tenant is switched
 > ([target §5](../target-architecture.md#5-delivery-the-broker)).
 
@@ -97,17 +97,17 @@ What it holds:
 
 A person reads their own history with `notifications/my-deliveries`, under `notifications:self`: the
 delivery list with their principal pinned in, no `principal` input, and a narrower row (no
-idempotency key, no send-intent id, and a `reason` only where the engine wrote it, on a
+idempotency key, no send-intent id, and a `reason` only where the module wrote it, on a
 `skipped` row). Digests show as they are: the occasion `skipped`/`digest`, settled once its
 digest is written, and the digest under `@digest`.
 
-A vertical composing it needs the `emailSender` grant: without it the platform refuses
+An app composing it needs the `emailSender` grant: without it the platform refuses
 every send, and each delivery settles `refused` with reason `permission_denied`.
 
 The send intent carries the recipient as its `subjectId`, so a subject erasure cancels a send
 that is still held.
 
-Not built, in the order a vertical is expected to ask for them:
+Not built, in the order an app is expected to ask for them:
 
 - channels beyond email;
 - tenant-edited and per-locale templates, a digest's own wording among them;
