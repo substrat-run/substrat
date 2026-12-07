@@ -65,6 +65,7 @@ import {
   processApprovalStep,
   processApprovalTarget,
   processCompensatedStep,
+  processDeadlineOf,
   totalChanges,
   type HoldTerms,
   type ProcessAnswerTally,
@@ -264,6 +265,11 @@ export interface JobVerbDeps {
    */
   answers?: ProcessAnswerTally;
   /**
+   * Process v1 (`process.ts` rule 11), the host's resume switch: a process that holds nothing records
+   * its deadline when it starts. Off (the default), it has none, as in v0.
+   */
+  processResume?: boolean;
+  /**
    * §6 row 30: the W3C trace id of the call, recorded on a run it starts, so the events the run's end
    * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
    */
@@ -448,6 +454,12 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       }
       const startedBy = process ? String(deps.subject.id) : null;
       const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
+      // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written
+      // into its terms as it starts, so the run keeps the terms it started under.
+      const terms: HoldTerms | null =
+        hold?.terms ?? (process && hold === null && deps.processResume === true
+          ? { also: [], admits: [], deadline: processDeadlineOf(deps.now, process) }
+          : null);
       if (!process && input.holdFor !== undefined) {
         throw substratError('validation_failed', `${VERB}: '${job}' is not a process, so it holds nothing`, { reason: 'job_not_a_process' });
       }
@@ -466,7 +478,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         [
           runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
           startedBy, hold?.entity?.entityType ?? null, hold?.entity?.entityId ?? null, hold?.until ?? null,
-          hold?.terms ? JSON.stringify(hold.terms) : null, deps.traceId ?? null,
+          terms ? JSON.stringify(terms) : null, deps.traceId ?? null,
           moduleId, job, instance,
         ],
       );

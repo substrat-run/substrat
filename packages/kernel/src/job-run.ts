@@ -7,6 +7,9 @@ import {
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_UNDO_NOT_APPLIED_NOTE,
+  PROCESS_ENTITY_CHANGED,
+  PROCESS_ENTITY_CHANGED_NOTE,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
@@ -19,6 +22,8 @@ import {
   holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
+  processCompensationSkippedStep,
+  processDueBy,
   type ProcessApproval,
   type ProcessPassHooks,
   type ProcessStepOptions,
@@ -1668,6 +1673,12 @@ export async function runJobPass(options: {
           if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
             throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
           }
+          // Process v1 (rule 10): the scope found the entity changed under the hold inside this
+          // invoke's transaction, so nothing ran. The process takes its failure path.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_ENTITY_CHANGED) {
+            const said = message(err);
+            throw stop(new ProcessStepRefused(said.startsWith(PROCESS_ENTITY_CHANGED_NOTE) ? said : PROCESS_ENTITY_CHANGED_NOTE));
+          }
           throw err;
         }
       },
@@ -1680,11 +1691,11 @@ export async function runJobPass(options: {
     const note = options.stepRefusal ? await options.stepRefusal() : null;
     if (note !== null) throw stop(new ProcessStepRefused(note));
   };
-  /** Process: park the run until an answer lands, or its next re-check — never past its hold. */
+  /** Process: park the run until an answer lands, or its next re-check — never past its hold or deadline. */
   const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
     const at = now();
     const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
-    const holdUntil = run.hold_until ?? null;
+    const holdUntil = processDueBy(run);
     const patched = await settle(store, run, owner, at, {
       status: 'running',
       attempts: run.attempts,
@@ -1728,14 +1739,35 @@ export async function runJobPass(options: {
       // `reason`, even when what stopped the process has cleared in between.
       held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
       const door = await proc.openCompensation(passToken);
+      /** Process v1 (rule 10): undos not applied, for a person — `step: operation on entity, changed by`. */
+      const notApplied: string[] = [];
+      const entity = run.hold_entity_type && run.hold_entity_id ? `${run.hold_entity_type}:${run.hold_entity_id}` : null;
       for (const c of [...compensations].reverse()) {
         // One already done is on the record, and is not run again however long the cleanup took.
         const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
         held(done.held);
         if (done.row?.result != null) continue;
-        await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        try {
+          await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        } catch (err) {
+          // Process v1 (rule 10): a write the hold admitted changed the entity this undo writes, read
+          // in its own transaction, so it did not run: applying it could replace that write. It is
+          // recorded for a person, and the rest of the undoing goes on.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_ENTITY_CHANGED) {
+            const changedBy = /'([^']*)'$/.exec(message(err))?.[1] ?? null;
+            const pending = JSON.stringify({ needsAction: true, operation: c.operation, input: c.input, entity, changedBy });
+            held(await store.recordStep(run.id, processCompensationSkippedStep(c.step), pending, 1, null, now(), owner, leaseMs));
+            notApplied.push(`step '${c.step}': ${c.operation} on ${entity ?? 'an entity it names'}, changed by '${changedBy ?? 'an admitted write'}'`);
+            continue;
+          }
+          throw err;
+        }
         const record = JSON.stringify({ operation: c.operation, as: `system:${run.module_id}`, onBehalfOf: run.started_by ?? null });
         held(await store.recordStep(run.id, processCompensatedStep(c.step), record, 1, null, now(), owner, leaseMs));
+      }
+      if (notApplied.length > 0) {
+        const note = `${reason}; ${PROCESS_NEEDS_ACTION_NOTE}: ${PROCESS_UNDO_NOT_APPLIED_NOTE} (${notApplied.join('; ')})`;
+        return await failOutcome(store, run, owner, note, PROCESS_REFUSAL_POLICY, undefined, now);
       }
       return null;
     } catch (err) {
