@@ -328,6 +328,7 @@ import {
   type ConnectionReach,
   environmentEffects as environmentEffectsSchema,
   connectionReach as connectionReachSchema,
+  type PeerRecording,
   verticalSlug,
   entityObjectRef,
   type Coverage,
@@ -410,6 +411,7 @@ import {
   type ChildScopeCaller,
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
+  ownerRoleOfScopeType,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -1150,6 +1152,10 @@ export interface ControlPlaneStub {
   setEnvironmentEffectsAndAudit(
     input: { tenantId: string; vertical: string; name: string }, effects: EnvironmentEffects, audit: AdminEntry,
   ): Promise<{ changed: boolean; before: EnvironmentEffects }>;
+  /** D-83 (#3530): an environment's recording for an app with no pair; called through `reply`. */
+  setEnvironmentPeerRecordingAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, target: string, recording: PeerRecording | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; had: boolean }>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -10178,6 +10184,14 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('setEnvironmentEffectsAndAudit', { ...input, vertical }, environmentEffectsSchema.parse(effects),
           this.adminEntry(actor, 'setEnvironmentEffects', { tenantId: input.tenantId, vertical }, null, null));
       },
+      // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
+      setEnvironmentPeerRecording: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        target: string, recording: PeerRecording | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Judged in the directory's write (kernel `setEnvironmentPeerRecordingIn`), in the pure host's words.
+        return this.directory('setEnvironmentPeerRecordingAndAudit', { ...input, vertical }, target, recording,
+          this.adminEntry(actor, 'setEnvironmentPeerRecording', { tenantId: input.tenantId, vertical }, null, null));
+      },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
       resolveHostname: async (raw: string) =>
@@ -14393,7 +14407,10 @@ export class CloudflareScopeHost implements ScopeHost {
     owner: PrincipalId;
     /** The vertical's role definitions (projected so the local checker can expand them). */
     roles: RoleDefinition[];
-    /** Which role the owner is assigned, at SCOPE level. */
+    /**
+     * Which role the owner is assigned, at SCOPE level: the app's one owner role. A scope type that
+     * declares its own `ownerRole` (#3962) is seated in that instead.
+     */
     ownerRoleKey: string;
     /** The tenant's entitlements, passed by the platform at provision (#304) — projected so
      *  the scope's per-operation gate + `ctx.entitlement` read them locally. Absent ⇒ none
@@ -14466,9 +14483,11 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
-    // #3962: the platform still supplies one owner role per app. When its role belongs to another
-    // type, carry on with the projections and omit that seat. Existing seats stay in place.
-    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(input.ownerRoleKey) === true;
+    // #3962: the owner is seated in the role the scope's type declares for its owner, or else the
+    // app's one owner role. When that one belongs to another type, carry on with the projections and
+    // omit the seat. Existing seats stay in place.
+    const ownerRoleKey = ownerRoleOfScopeType(this.scopeTypePlan, scopeType, input.ownerRoleKey);
+    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
     const parentScopeId = input.parentScopeId === undefined
@@ -14480,7 +14499,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // the person's door — are judged before anything is written. A refusal fails the provision and
     // writes nothing, so a seat a reconcile would have re-asserted is left exactly as it is.
     const reserved = await this.refuseReservedRoleSet(input.roles, input.tenantId, input.scopeId);
-    const ownerRole = input.roles.find((r) => r.key === input.ownerRoleKey);
+    const ownerRole = input.roles.find((r) => r.key === ownerRoleKey);
     const ownerRefusal = ownerRoleApplies && ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
@@ -14521,7 +14540,7 @@ export class CloudflareScopeHost implements ScopeHost {
       [
         ...(ownerRoleApplies ? [{
           subject: `principal:${input.owner}`,
-          relation: `role:${input.ownerRoleKey}`,
+          relation: `role:${ownerRoleKey}`,
           object: `scope:${input.scopeId}`,
           expires_at: null,
           lockout_reseat: true,
@@ -14565,7 +14584,7 @@ export class CloudflareScopeHost implements ScopeHost {
         tenantId: input.tenantId,
         scopeId: input.scopeId,
         scopeType,
-        role: input.ownerRoleKey,
+        role: ownerRoleKey,
       }));
     }
     return {
@@ -15001,6 +15020,16 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async scopeRoleRefusal(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null> {
     return this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
+  }
+
+  /**
+   * #3962: the role the owner of `scopeId` is seated in: its type's declared `ownerRole`, or
+   * `fallback`, the app's one owner role. The owner hand-over seats and revokes this one, so it moves
+   * the seat provisioning made. A host that declares no types asks the scope nothing.
+   */
+  async ownerRoleOf(scopeId: ScopeId, fallback: string): Promise<string> {
+    if (!this.scopeTypePlan.declared) return fallback;
+    return ownerRoleOfScopeType(this.scopeTypePlan, await this.scopeTypeAt(scopeId), fallback);
   }
 
   /**

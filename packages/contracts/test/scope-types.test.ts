@@ -31,6 +31,7 @@ describe('scopeTypesOf', () => {
         stores: null,
         children: [],
         accepts: ['direct'],
+        ownerRole: null,
         implicit: true,
       },
     ]);
@@ -38,9 +39,11 @@ describe('scopeTypesOf', () => {
 
   it('resolves a declaration with its defaults, home first', () => {
     expect(scopeTypesOf(surface([...TYPES].reverse()))).toEqual([
-      { name: 'home', modules: ['clinic'], roles: ['administrator', 'staff'], stores: [], children: ['record'], accepts: ['direct'], implicit: false },
-      { name: 'record', modules: ['record'], roles: ['clinician', 'patient'], stores: ['GRAPH'], children: [], accepts: ['direct', 'parent'], implicit: false },
+      { name: 'home', modules: ['clinic'], roles: ['administrator', 'staff'], stores: [], children: ['record'], accepts: ['direct'], ownerRole: null, implicit: false },
+      { name: 'record', modules: ['record'], roles: ['clinician', 'patient'], stores: ['GRAPH'], children: [], accepts: ['direct', 'parent'], ownerRole: null, implicit: false },
     ]);
+    // #3962: a declared owner role is carried as written.
+    expect(scopeTypesOf(surface([{ ...TYPES[0]!, ownerRole: 'administrator' }, TYPES[1]!]))[0]).toMatchObject({ ownerRole: 'administrator' });
   });
 });
 
@@ -66,6 +69,8 @@ describe('scopeTypeOffences', () => {
     ['a list naming one thing twice', [{ ...home, modules: ['clinic', 'clinic'] }, record], /lists module 'clinic' twice/],
     // #2995: children are one level deep, so a child type, its own kind included, holds none.
     ['a child type holding children', [home, { ...record, children: ['record'] }], /'record' is a child type and declares children of its own/],
+    // #3962: the owner is seated in a role the type holds, never one of another type's.
+    ['an owner role the type does not hold', [{ ...home, ownerRole: 'clinician' }, record], /seats its owner in role 'clinician', which it does not hold/],
   ])('refuses %s', (_, types, offence) => {
     expect(scopeTypeOffences(surface(types))).toContainEqual(expect.stringMatching(offence));
   });

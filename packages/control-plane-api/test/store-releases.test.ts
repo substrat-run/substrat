@@ -888,7 +888,7 @@ describe('a rollout canaries, then moves every vertical that declared the driver
     expect((await run(f, sha('2'), { perRequestWalks: 2 })).rollout.state).toBe('paused');
     f.fail.add('vc:2');
     expect(await refusal(run(f, sha('2'), { perRequestWalks: 2 }))).toMatchObject({
-      message: expect.stringMatching(/stopped at vc.*reached 3 verticals, more than one request returns \(2\), so none was returned.*post a rollback/),
+      message: expect.stringMatching(/stopped at vc.*reached 3 apps, more than one request returns \(2\), so none was returned.*post a rollback/),
     });
     // Nothing was moved back.
     expect(f.events).toEqual(['canary:2', 'va:2', 'vb:2', 'canary:2', 'vc:2']);

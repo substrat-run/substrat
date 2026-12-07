@@ -237,7 +237,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     }
     const refused = {
       status: 'failed',
-      lastError: "the payload's tenant was not provisioned by this vertical's tenant",
+      lastError: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     };
     expect(await provision(stranger)).toMatchObject(refused);

@@ -51,7 +51,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
-import { wireEntryEnvelopeOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireEntry, type WireUploadSettings } from './wire-upload.js';
+import { wireEntryEnvelopeOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
 export const WIRE_WALK_LIMIT_DEFAULT = 25;
@@ -125,6 +125,8 @@ export interface WireWalkScript {
   readonly more?: number;
   /** Whether the pass left the script held. */
   readonly held?: true;
+  /** Why it was given `dual` though the pass gave `signed-only` (follow-on 7): what its bundle cannot serve. */
+  readonly signedOnlyHeld?: readonly string[];
   /** Whether it was held and a person released it for this pass. */
   readonly released?: true;
 }
@@ -136,12 +138,23 @@ export interface WireWalkPass {
   /** Where the next pass starts, or `null` when this one reached the end of the fleet. */
   readonly next: string | null;
   readonly scripts: readonly WireWalkScript[];
+  /**
+   * The flip (follow-on 7), as the pass judged it once as it began: what `WIRE_DOWN_CHANNEL` asks for,
+   * whether an earlier applied pass admitted it, what this pass gave, and why not `signed-only` when
+   * that was asked. Set by the route, which records `give` in the pass's row.
+   */
+  readonly downChannel?: { readonly asked: 'dual' | 'signed-only' | 'refused'; readonly admitted: boolean; readonly give: 'dual' | 'signed-only'; readonly held: readonly string[] };
 }
 
 export interface WireWalkDeps {
   readonly admin: HostAdmin;
   readonly actor: PlatformActorId;
   readonly settings: WireUploadSettings | undefined;
+  /**
+   * The flip's verdict for this pass (`wireDownChannelFor`, judged once as the pass begins): absent or
+   * `dual`, every script is given `dual`; `signed-only`, each script whose bundle can serve it is.
+   */
+  readonly downChannel?: WireDownChannelVerdict;
   readonly api: WireSettingsApi;
   /** Reads a script's modules back, to learn whether a script with no record carries the platform's entry. */
   readonly fetchModules?: FetchVerticalModulesFn;
@@ -372,6 +385,7 @@ export async function runWireWalk(
             envelope: stored.record.envelope,
             entrySkipped: stored.record.entrySkipped,
             ...(stored.record.streamMarker ? { streamMarker: stored.record.streamMarker } : {}),
+            ...(stored.record.nonceStore ? { nonceStore: stored.record.nonceStore } : {}),
             ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}),
             ...(stored.record.perDeployment ? { perDeployment: stored.record.perDeployment } : {}),
           }
@@ -388,7 +402,8 @@ export async function runWireWalk(
         if (read === 'no-entry') return { ...base, action: 'skipped', reason: 'no-entry' };
         entry = read;
       }
-      const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry });
+      const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry }, deps.downChannel);
+      const heldNote = given.signedOnlyHeld ? { signedOnlyHeld: given.signedOnlyHeld } : {};
       // Refused settings give nothing, and nothing is not a withdrawal to write: the route refuses such a
       // pass before it starts, and a script never acts on one here either.
       // The route refuses a pass under refused settings before it starts, so what is refused here is
@@ -399,7 +414,7 @@ export async function runWireWalk(
       if (entry.perDeployment && given.record.withheld !== null) {
         return failed('per-deployment', 'it holds per-deployment values, and withdrawing its lists would refuse every request it serves: upload it again with the shared credentials first');
       }
-      if (!input.confirm && stored && !stored.record.walkHold && carriesAlready(stored.record, given.record)) return { ...base, action: 'current' };
+      if (!input.confirm && stored && !stored.record.walkHold && carriesAlready(stored.record, given.record)) return { ...base, action: 'current', ...heldNote };
 
       let outcome: WireSettingsOutcome;
       try {
@@ -423,7 +438,7 @@ export async function runWireWalk(
       }
       switch (outcome.outcome) {
         case 'would-change':
-          return { ...base, action: 'would-change', changes: outcome.changes };
+          return { ...base, action: 'would-change', changes: outcome.changes, ...heldNote };
         case 'unchanged':
         case 'updated': {
           if (input.apply) {
@@ -433,7 +448,7 @@ export async function runWireWalk(
               return failed('record', 'its settings are current, but its record was not written');
             }
           }
-          return outcome.outcome === 'updated' ? { ...base, action: 'updated', changes: outcome.changes } : { ...base, action: 'unchanged' };
+          return outcome.outcome === 'updated' ? { ...base, action: 'updated', changes: outcome.changes, ...heldNote } : { ...base, action: 'unchanged', ...heldNote };
         }
         case 'concurrent-change':
           return failed('concurrent-change', `its bindings changed between reads ${CONCURRENT_RETRIES} times; nothing was written`);
