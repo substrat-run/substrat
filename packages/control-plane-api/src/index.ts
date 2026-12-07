@@ -706,6 +706,7 @@ export {
   type FirstPartyConnectorRegistration,
   type FirstPartyScopeBinding,
   type FirstPartyScopeSweep,
+  type FirstPartyAnsweredReturnIo,
   type FirstPartyCarriedReturnIo,
   type FirstPartyCheckoutAsk,
   type FirstPartyReturnIo,

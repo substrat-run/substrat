@@ -79,10 +79,14 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
   });
 
   // D-73's state half: each call carries its checkout row and its scope's binding, and its write of the row
-  // comes back as a compare-and-swap over what it was carried, which the platform applies.
-  it('carries each reconcile its rows and applies the row it answers as a swap, so a later sweep lands nothing again', async () => {
+  // comes back as a compare-and-swap over what it was carried, which the platform applies. Answered, the
+  // call is handed no door into its scope and the platform lands what it answers too.
+  it.each([
+    ['carries each reconcile its rows', { carried: true }],
+    ['lands what each carried reconcile answers', { answered: true }],
+  ] as const)('%s and applies the row it answers as a swap, so a later sweep lands nothing again', async (_, mode) => {
     const mock = new StripeMock();
-    w = await world(mock, { carried: true });
+    w = await world(mock, mode);
     await w.bind();
     const { checkoutId } = await w.checkout({ reference: 'order-1' });
     mock.pay(checkoutId);
@@ -94,9 +98,13 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     expect(w.landed).toHaveLength(1);
   });
 
-  it('refuses a carried landing whose scope was unbound while Stripe was read: nothing lands and its row is not swapped', async () => {
+  it.each([
+    ['carried', { carried: true }, /binding changed while checkout/],
+    // Answered, the platform holds the rows the call was carried, and the binding is one of them.
+    ['answered', { answered: true }, /stripe:binding:.* moved while the call ran/],
+  ] as const)('refuses a %s landing whose scope was unbound while Stripe was read: nothing lands and its row is not swapped', async (_, mode, refusal) => {
     const mock = new StripeMock();
-    w = await world(mock, { carried: true });
+    w = await world(mock, mode);
     await w.bind();
     const { checkoutId } = await w.checkout({ reference: 'order-1' });
     mock.pay(checkoutId);
@@ -114,7 +122,7 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
 
     const swept = await w.sweep();
     expect(swept.landed).toBe(0);
-    expect(swept.failed).toEqual([expect.objectContaining({ scopeId: w.scopeId, error: expect.stringMatching(/binding changed while checkout/) })]);
+    expect(swept.failed).toEqual([expect.objectContaining({ scopeId: w.scopeId, error: expect.stringMatching(refusal) })]);
     expect(w.landed).toEqual([]);
     expect(await ledger.get(`stripe:checkout:${checkoutId}`)).toEqual(before);
   });

@@ -10,6 +10,7 @@ import {
   scopeId,
   tenantId,
   type ConnectionId,
+  type ConnectorScriptCallRequest,
   type PaymentChange,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -24,7 +25,14 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { connectionStateOf, firstPartyCheckout, firstPartyConnectionDoor, firstPartyPassReturnDoor, keyedInspection } from '@substrat-run/control-plane-api';
+import {
+  connectionStateOf,
+  firstPartyCheckout,
+  firstPartyConnectionDoor,
+  firstPartyPassReturnDoor,
+  keyedInspection,
+  type FirstPartyAnsweredReturnIo,
+} from '@substrat-run/control-plane-api';
 import {
   createStripeCheckout,
   handleStripeCallback,
@@ -58,7 +66,7 @@ interface Row {
  * plane's registration builds them (`apps/control-plane/src/connectors.ts`), so a suite exercises the
  * connector and the wiring together. The connector itself is never handed the host.
  */
-function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions, { byCall, carried }: { byCall?: true; carried?: true } = {}) {
+function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions, { byCall, carried, answered }: { byCall?: true; carried?: true; answered?: true } = {}) {
   /** Each call the platform made of the connector over the contract, as it was made. */
   const served: { role: string; scopeId?: string; record?: string; config?: Record<string, string> }[] = [];
   const inspection = keyedInspection({ provider: 'stripe', serve: (request, io) => runStripeCall(request, { ...io, options }) }, { fetch });
@@ -93,9 +101,10 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
     /** As the control plane sweeps: each checkout row one `reconcile` call over the connection the pass opened. */
     sweep: (id: ConnectionId) => {
       const pass = stripeSweepPass(options);
-      // Carried, as the control plane sweeps with `stripe` in CONNECTOR_STATE_IN_CALL.
+      // Carried, as the control plane sweeps with `stripe` in CONNECTOR_STATE_IN_CALL; answered, with it in
+      // CONNECTOR_LANDING_IN_ANSWER too.
       const opened = firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 });
-      const calls = stripeReturnCalls(pass, carried ? { carried, live: opened.state } : {});
+      const calls = stripeReturnCalls(pass, answered ? { carried: true, answered } : carried ? { carried, live: opened.state } : {});
       const door = firstPartyPassReturnDoor(opened, 'stripe', {
         config: calls.config,
         ...(calls.carriedState ? { carriedState: calls.carriedState } : {}),
@@ -103,6 +112,14 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
           served.push({ role: request.role, ...('scopeId' in request ? { scopeId: request.scopeId } : {}), ...('record' in request ? { record: request.record } : {}) });
           return calls.serve(request, io);
         },
+        ...(calls.serveAnswered
+          ? {
+              serveAnswered: (request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo) => {
+                served.push({ role: request.role, ...('scopeId' in request ? { scopeId: request.scopeId } : {}), ...('record' in request ? { record: request.record } : {}) });
+                return calls.serveAnswered!(request, io);
+              },
+            }
+          : {}),
       });
       return sweepStripe(door, pass);
     },
@@ -137,6 +154,8 @@ export async function world(
     byCall?: true;
     /** #3377: each sweep call carries its rows and answers its write as a swap, as with `stripe` in CONNECTOR_STATE_IN_CALL. */
     carried?: true;
+    /** #3377: carried, and each sweep call answers what it lands too, as with `stripe` in CONNECTOR_LANDING_IN_ANSWER. */
+    answered?: true;
   } = {},
 ) {
   // D-81: every call the suite makes is held to the host the connector declares for its key, so a
@@ -194,6 +213,7 @@ export async function world(
   const via = doors(host, (input, init) => options.fetch(input, init), options, {
     ...(opts.byCall ? { byCall: true as const } : {}),
     ...(opts.carried ? { carried: true as const } : {}),
+    ...(opts.answered ? { answered: true as const } : {}),
   });
   const order = (over: Record<string, unknown> = {}) =>
     connectionCheckoutRequest.parse({

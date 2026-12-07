@@ -156,6 +156,108 @@ describe('connector state carried in the call (#3377)', () => {
     expect(stored.get(LEASE) ?? null).toBeNull();
   });
 
+  // Stripe's reconcile handed no door into its scope (#3377): the call answers what it lands, and the rows it decided it against.
+  const ROW = 'stripe:checkout:c1';
+  const BINDING = 'stripe:binding:s1';
+  const landedRows = () => ({ [ROW]: { landed: null }, [BINDING]: { operation: 'shop/record-payment' } });
+  const landingAnswer = (over: Record<string, unknown> = {}): ConnectorCallResponse =>
+    ({
+      ...answer([], 'done'),
+      swaps: [{ key: ROW, expected: { landed: null }, value: { landed: 'paid' } }],
+      land: [
+        { operation: 'shop/record-payment', input: { status: 'paid' } },
+        { operation: 'shop/notify', input: { n: 1 } },
+      ],
+      holds: [
+        { key: ROW, expected: { landed: null } },
+        { key: BINDING, expected: { operation: 'shop/record-payment' } },
+      ],
+      ...over,
+    }) as ConnectorCallResponse;
+  const landingDoor = (log: string[], fail?: string) => ({
+    scope: async () => ({
+      invoke: async (operation: string) => {
+        log.push(operation);
+        if (operation === fail) throw new Error(`${operation} refused`);
+        return { ok: true };
+      },
+    }),
+  });
+
+  it('checks the rows an answer holds, lands what it answers in order as the connection, then applies its swaps', async () => {
+    const { state, stored } = connectionState(landedRows());
+    const log: string[] = [];
+    const logged: FirstPartyConnectionState = {
+      ...state,
+      swap: async (key, expected, value) => {
+        log.push(`swap ${key}`);
+        return state.swap(key, expected, value);
+      },
+    };
+    const response = await withCarriedState(logged, { keys: [ROW, BINDING] }, async () => landingAnswer(), { landing: landingDoor(log) });
+    // Landed and taken off the answer: the caller is handed nothing to land again.
+    expect(response).toEqual(answer([], 'done'));
+    expect(log).toEqual(['shop/record-payment', 'shop/notify', `swap ${ROW}`]);
+    expect(stored.get(ROW)).toEqual({ landed: 'paid' });
+  });
+
+  it.each([
+    ['a held row that moved while the call ran', {}, (stored: Map<string, unknown>) => void stored.set(BINDING, null), true, /stripe:binding:s1' moved while the call ran/, []],
+    ['a landing answered to a call handed no door to land it', {}, () => {}, false, /lands nothing; nothing was landed or written/, []],
+    ['a hold on a row the call did not carry', { holds: [{ key: 'stripe:binding:s2', expected: null }] }, () => {}, true, /did not carry/, []],
+    ['a landing that fails, stopping the rest', {}, () => {}, 'shop/record-payment', /record-payment refused/, ['shop/record-payment']],
+  ] as const)('refuses %s, writing nothing', async (_, over, during, door, error, invoked) => {
+    const { state, stored } = connectionState(landedRows());
+    const log: string[] = [];
+    const io = door === false ? {} : { landing: landingDoor(log, door === true ? undefined : door) };
+    const call = async () => {
+      during(stored);
+      return landingAnswer(over);
+    };
+    await expect(withCarriedState(state, { keys: [ROW, BINDING] }, call, io)).rejects.toThrow(error);
+    expect(log).toEqual(invoked);
+    expect(stored.get(ROW)).toEqual({ landed: null });
+  });
+
+  it('lands through a bound operation named past 200 characters, as the binding admitted it', async () => {
+    const long = `shop/${'record_payment_'.repeat(16)}`;
+    expect(long.length).toBeGreaterThan(200);
+    const { state, stored } = connectionState({ [ROW]: { landed: null }, [BINDING]: { operation: long } });
+    const log: string[] = [];
+    const answered = landingAnswer({
+      land: [{ operation: long, input: { status: 'paid' } }],
+      holds: [
+        { key: ROW, expected: { landed: null } },
+        { key: BINDING, expected: { operation: long } },
+      ],
+    });
+    await withCarriedState(state, { keys: [ROW, BINDING] }, async () => answered, { landing: landingDoor(log) });
+    expect(log).toEqual([long]);
+    expect(stored.get(ROW)).toEqual({ landed: 'paid' });
+  });
+
+  it('checks the rows held again once the scope is open, just before each landing', async () => {
+    const { state, stored } = connectionState(landedRows());
+    const log: string[] = [];
+    const door = landingDoor(log);
+    // Unbound while the scope was being opened, after the first check passed.
+    const opening = {
+      scope: async () => {
+        stored.set(BINDING, null);
+        return door.scope();
+      },
+    };
+    await expect(withCarriedState(state, { keys: [ROW, BINDING] }, async () => landingAnswer(), { landing: opening })).rejects.toThrow(/moved while the call ran/);
+    expect(log).toEqual([]);
+    expect(stored.get(ROW)).toEqual({ landed: null });
+  });
+
+  it('refuses a landing answered to a projected read', async () => {
+    const { state } = connectionState(landedRows());
+    const projected = { prefix: 'stripe:', project: (_key: string, value: unknown) => value };
+    await expect(withCarriedState(state, projected, async () => landingAnswer({ swaps: [] }), { landing: landingDoor([]) })).rejects.toThrow(/projected read lands nothing/);
+  });
+
   it('carries a read projected, and fails one that does not fit a call before calling', async () => {
     const { state } = connectionState({ 'scrive:dispatch:inst-1': { documentId: 'doc-1', webhookToken: 'secret-token' } });
     let carried: unknown;

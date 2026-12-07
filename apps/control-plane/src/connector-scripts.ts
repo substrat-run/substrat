@@ -103,6 +103,14 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * comma-separated (`stripe`). Still in this process either way. Unset in every environment.
    */
   CONNECTOR_CHECKOUT_CALL?: string;
+  /**
+   * #3377 (D-73's landing half): providers whose `reconcile` is handed no door into its scope and answers
+   * what it lands (`land`, with the rows it was decided against, `holds`), which this process lands in the
+   * call's one scope, as the connection, once those rows still hold, before applying its writes,
+   * comma-separated (`stripe`). Only where the provider is in `CONNECTOR_STATE_IN_CALL` too; otherwise the
+   * scope's door is handed as before. Unset in every environment.
+   */
+  CONNECTOR_LANDING_IN_ANSWER?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
 
@@ -131,6 +139,14 @@ export function opensDelivery(env: ConnectorScriptEnv, provider: string): boolea
 /** Whether `provider`'s checkout is a call of the contract's `checkout` role in this environment (`CONNECTOR_CHECKOUT_CALL`). */
 export function checksOutByCall(env: ConnectorScriptEnv, provider: string): boolean {
   return listed(env.CONNECTOR_CHECKOUT_CALL, provider);
+}
+
+/**
+ * Whether `provider`'s `reconcile` answers what it lands in this environment, for the platform to land
+ * (`CONNECTOR_LANDING_IN_ANSWER`): only where its calls carry their state too (`CONNECTOR_STATE_IN_CALL`).
+ */
+export function landsByAnswer(env: ConnectorScriptEnv, provider: string): boolean {
+  return carriesState(env, provider) && listed(env.CONNECTOR_LANDING_IN_ANSWER, provider);
 }
 
 /** The two probes, as a registration hands them over. */
