@@ -964,6 +964,13 @@ export class DirectoryCutover {
    * the alarm read before a newer one was asked can still be queued behind it.
    */
   private readonly newestWant = new Map<string, { at: string; seq: number }>();
+  /**
+   * The newest want of each tenant this directory settled in the registry, and its verdict: a copy of it
+   * still queued (the alarm read it pending while the staff call was deciding it) keeps that verdict
+   * rather than deciding again. Recorded once the registry has the settle, so a settle that failed leaves
+   * the want for the alarm, pending as the registry still holds it.
+   */
+  private readonly settledWant = new Map<string, { at: string; seq: number; refusal: string | null }>();
 
   constructor(readonly options: DirectoryCutoverOptions) {
     this.sql = options.sql;
@@ -1149,6 +1156,13 @@ export class DirectoryCutover {
   }
 
   private async adoptNow(want: CutoverWant): Promise<CutoverRow> {
+    // Settled while this copy of it waited in the queue: the verdict stands. A refusal answers as it did.
+    const settled = this.settledWant.get(want.tenantId);
+    if (settled && compareWants(settled, want) >= 0) {
+      if (compareWants(settled, want) === 0 && settled.refusal !== null) throw conflict(settled.refusal);
+      const flag = this.flag(want.tenantId);
+      return flag ? rowOf(flag) : this.offRow(want.tenantId);
+    }
     let row: CutoverRow;
     try {
       // The want is checked again where the flip is written (`apply`): a newer want of the tenant, asked
@@ -1170,6 +1184,8 @@ export class DirectoryCutover {
   private async settle(want: CutoverWant, refusal: string | null): Promise<void> {
     try {
       await this.options.sender.settleWant(want.tenantId, want.seq, want.at, refusal);
+      const prior = this.settledWant.get(want.tenantId);
+      if (!prior || compareWants(prior, want) <= 0) this.settledWant.set(want.tenantId, { at: want.at, seq: want.seq, refusal });
     } catch (err) {
       console.error(`directory cutover: settling ${want.tenantId}'s want ${want.seq} in the registry failed; the alarm adopts it again`, err);
       await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
@@ -1393,7 +1409,9 @@ export class DirectoryCutover {
     // The registry decides: adopt what it wants that this directory has not adopted or refused yet.
     if (this.authority === 'registry') {
       // A page after where the last pass stopped: a full page saves its last want and reads the next one
-      // a second later; a short one is the end, and the walk starts from the oldest want again.
+      // a second later; a short one is the end, and the walk starts from the oldest want again. A walk
+      // that ends after a cursor arms one more pass from the start: a want that failed on an earlier page
+      // had its own retry swallowed by the earlier continuation, and is tried again there.
       const page = this.options.wantPage ?? CUTOVER_ALARM_TENANTS;
       const after = this.sql.exec(`SELECT wanted_at, tenant_id FROM ${WANT_CURSOR} WHERE id = 1`).toArray()[0] as { wanted_at: string; tenant_id: string } | undefined;
       let wants: CutoverWant[] = [];
@@ -1409,6 +1427,7 @@ export class DirectoryCutover {
           } else this.sql.exec(`DELETE FROM ${WANT_CURSOR}`);
         });
         if (wants.length >= page) await this.options.armRetry(this.now() + CUTOVER_CONTINUE_MS);
+        else if (after) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
       } catch (err) {
         console.error(`directory cutover: reading the registry's pending wants failed; the alarm tries again`, err);
         await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);

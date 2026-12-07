@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { DirectoryCutover, type CutoverSender } from '../src/directory-cutover.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
@@ -12,7 +12,12 @@ import { seed } from './directory-split-fixture.js';
  * registry. `REGISTRY_CUTOVER_CONTROL_PLANE` is `BACKFILL_CONTROL_PLANE` with that setting.
  */
 const registry = () => registryStub(env.DIRECTORY_REGISTRY);
-const decidingDirectory = () => env.REGISTRY_CUTOVER_CONTROL_PLANE.get(env.REGISTRY_CUTOVER_CONTROL_PLANE.idFromName(`authority-${ulid()}`));
+const made: ReturnType<typeof env.REGISTRY_CUTOVER_CONTROL_PLANE.get>[] = [];
+const decidingDirectory = () => {
+  const directory = env.REGISTRY_CUTOVER_CONTROL_PLANE.get(env.REGISTRY_CUTOVER_CONTROL_PLANE.idFromName(`authority-${ulid()}`));
+  made.push(directory);
+  return directory;
+};
 type Directory = ReturnType<typeof decidingDirectory>;
 const AT = '2026-12-07T00:00:00.000Z';
 
@@ -44,16 +49,22 @@ const flagsOf = async (directory: Directory, t: string) => ((await directory.dir
 const withSender = <T>(
   directory: Directory,
   reshape: (base: CutoverSender) => Partial<CutoverSender>,
-  fn: (cutover: DirectoryCutover) => Promise<T>,
+  fn: (cutover: DirectoryCutover, state: DurableObjectState) => Promise<T>,
   options: { wantPage?: number } = {},
 ): Promise<T> =>
-  runInDurableObject(directory, async (instance) => {
+  runInDurableObject(directory, async (instance, state) => {
     const own = (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover;
     const base = durableCutoverSender(env)!;
-    return fn(new DirectoryCutover({ ...own.options, ...options, sender: { ...base, ...reshape(base) } }));
+    return fn(new DirectoryCutover({ ...own.options, ...options, sender: { ...base, ...reshape(base) } }), state);
   });
 
 describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
+  // A flip asked of the registry arms its directory's alarm, whose pass reads EVERY tenant's pending wants
+  // from the one registry: left armed, it would settle a later test's wants under it.
+  afterEach(async () => {
+    for (const directory of made.splice(0)) await runInDurableObject(directory, (_i, s) => s.storage.deleteAlarm());
+  });
+
   it('asks the registry first and adopts its want, on and then off, the two agreeing after each', async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);
@@ -135,6 +146,44 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', by: 'staff:b', outcome: 'adopted' });
   });
 
+  it('keeps the verdict of a want the staff call settled while the alarm held a copy of it queued', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    let entered!: () => void;
+    const inObject = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let read!: () => void;
+    const alarmRead = new Promise<void>((resolve) => (read = resolve));
+    let asked = 0;
+    const [staff] = await withSender(
+      directory,
+      (base) => ({
+        // The first answer holds a parked change (after the alarm has read the want); later ones hold none.
+        parked: async () => (asked++ === 0 ? (entered(), await held, 1) : 0),
+        pendingWants: async (limit, after) => {
+          const wants = await base.pendingWants(limit, after);
+          read();
+          return wants;
+        },
+      }),
+      async (cutover) => {
+        const staff = cutover.cutOver(t, 'on', 'staff:test').then(() => 'flipped', (err: Error) => err.message);
+        await inObject;
+        const alarm = cutover.retry();
+        await alarmRead;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        release();
+        return Promise.all([staff, alarm]);
+      },
+    );
+    // Refused once, and only once: the alarm's copy, which would now pass the gate, keeps that verdict.
+    expect(staff).toContain('parked change');
+    expect(asked).toBe(1);
+    expect(await flagsOf(directory, t)).toEqual([]);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused' });
+  });
+
   it("arms its alarm before the registry records a want, so a want whose reply was lost is adopted by the alarm's pass", async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);
@@ -166,6 +215,27 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
 
     expect(await directory.cutOverTenantDirectory(t, 'off', 'staff:after-rewind')).toMatchObject({ row: { state: 'off' } });
     expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', by: 'staff:after-rewind', outcome: 'adopted' });
+  });
+
+  it('arms one more pass from the start when a paged walk ends, so a want that failed on an earlier page is tried again', async () => {
+    const directory = decidingDirectory();
+    const stuck = [`${ulid()}-a`, `${ulid()}-b`];
+    for (const [i, id] of stuck.entries()) await registry().wantTenantCutover({ tenantId: id, to: 'on', at: `2000-01-01T00:00:0${i}.000Z`, by: 'staff:test' });
+    let failing = true;
+    await withSender(
+      directory,
+      (base) => ({ parked: async (owner) => (failing ? Promise.reject(new Error('the object did not answer')) : base.parked(owner)) }),
+      async (cutover, state) => {
+        await cutover.retry(); // a full page, both failing: a cursor, and a continuation armed
+        await state.storage.deleteAlarm(); // the continuation fired
+        await cutover.retry(); // nothing after the cursor: the walk ends
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        failing = false;
+        await cutover.retry(); // the pass that alarm runs, from the start
+      },
+      { wantPage: 2 },
+    );
+    for (const id of stuck) expect((await wantOf(id))?.outcome).not.toBe('pending');
   });
 
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {
