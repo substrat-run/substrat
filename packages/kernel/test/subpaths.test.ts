@@ -78,7 +78,7 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the thirteen', () => {
+  it('the kernel has the two the platform entry reaches, contracts the fourteen', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
@@ -86,6 +86,8 @@ describe('zero-import subpaths (#1998)', () => {
     expect(CONTRACTS.map(([path]) => path).sort()).toEqual([
       './auth-diagnostics',
       './connector-attachment-limits',
+      // #3476: the platform's egress deny list, which a gate bundles without the rest of contracts.
+      './egress-deny',
       // #3476 M3: the egress gate the emitter packages, and the zod-free matcher it imports.
       './egress-gate',
       './invocation-record',
