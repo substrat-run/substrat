@@ -27,6 +27,14 @@ export const STORE_ENTRY_MODULE = "substrat-store-entry.js";
 export const STORE_ENTRY_PYTHON_MODULE = "substrat_store_entry.py";
 
 /**
+ * The lowest envelope version the entry admits (K-67). Bound as `2` only on the one script the
+ * control plane's setting names, whose upload alone carries the entry's minimum check
+ * (`withStoreEntry`'s `envelopeMin`). Every other script is uploaded with the entry exactly as
+ * before, and admits version 1 and version 2.
+ */
+export const STORE_ENVELOPE_MIN_VAR = "SUBSTRAT_STORE_ENVELOPE_MIN";
+
+/**
  * The storage key of a fenced object's tombstone (D-71), the entry's and never a driver's. It is
  * the store's counterpart of the scope object's `_substrat_reaped`: written after the wipe as well
  * as before, since a driver's wipe may `deleteAll()`, and never cleared.

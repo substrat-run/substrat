@@ -129,6 +129,12 @@ export interface Env {
    */
   ENVIRONMENT_RECORDED_PEER_CALLS?: string;
   /**
+   * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
+   * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
+   * else, refuses it, as every scope that is not an install was refused before. Set in no environment.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
+  /**
    * Shared secret presented to every vertical as `x-substrat-router`.
    *
    * The real trust boundary is that vertical workers have no public route (K-26).
@@ -1008,7 +1014,7 @@ async function answerRecordedPeerCall(
       ok: false, status: 404, code: 'not_found',
       message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
         `from a recording, and the recording holds no call to '${request.operation}' with this input. Nothing was sent to ` +
-        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.environment}'.`,
+        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.pair}'.`,
     };
   }
   return { ok: true, result: answer.result };
@@ -1267,16 +1273,22 @@ export async function carryRelay(
     if (decision.code === 'unavailable') return { ok: false, status: 503, message: decision.message };
     return refusedRelay(decision.message);
   }
-  // D-83 (#3530 step 5) pairs a named environment's synchronous peer call alone. A relay between two
-  // environments' brokers is not built, so an environment's scope is refused here as every scope that
-  // is not an install was before: its broker relays to no other app. A recording answers calls, never
-  // a relayed message.
-  if (decision.outcome === 'recorded' || decision.environment !== null) return refusedRelay(previewCallerMessage(caller.vertical));
+  // A recording answers calls, never a relayed message.
+  if (decision.outcome === 'recorded') return refusedRelay(previewCallerMessage(caller.vertical));
+  // D-83 (#3530): a named environment's broker relays to the broker of its pair, by the peer call's one
+  // rule, only while this router is switched to (`ENVIRONMENT_BROKER_RELAY`). Off, it is refused as every
+  // scope that is not an install was before: its broker relays to no other app.
+  if (decision.environment !== null && env.ENVIRONMENT_BROKER_RELAY !== 'on') return refusedRelay(previewCallerMessage(caller.vertical));
   if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
   const envelope = relayEnvelope.parse({
     tenantId: decision.tenantId,
     caller: { app: caller.vertical, scopeId: handoff.message.scopeId, actor: 'app' },
-    target: { app: decision.vertical, scopeId: decision.scopeId },
+    target: {
+      app: decision.vertical,
+      scopeId: decision.scopeId,
+      // The pair's environment, so the receiving deployment hands it to that environment's broker.
+      ...(decision.targetEnvironment !== undefined ? { environment: decision.targetEnvironment } : {}),
+    },
     message: handoff.message,
   });
   const policy: OutboundPolicy = {
@@ -1287,7 +1299,8 @@ export async function carryRelay(
     calls: decision.calls,
     stores: null,
     depth: decision.depth,
-    primary: true,
+    // A pair in a named environment is no install (#2005): what it does in turn causes no outside effects.
+    primary: decision.environment === null,
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(envelope);

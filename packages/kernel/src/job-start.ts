@@ -57,6 +57,7 @@ import {
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_STARTED,
   processApprovalStep,
+  processApprovalTarget,
   totalChanges,
   type HoldTerms,
   type ProcessAnswerTally,
@@ -339,11 +340,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       if (run.started_by === by) {
         throw substratError('forbidden', `${verb}: the person who started a process does not approve it`, { reason: 'process_self_approval' });
       }
-      const held: EntityRef | undefined =
-        run.hold_entity_type !== null && run.hold_entity_id !== null
-          ? { entityType: run.hold_entity_type, entityId: run.hold_entity_id }
-          : undefined;
-      assertAllowed(await deps.check(approval.permission, held));
+      assertAllowed(await deps.check(approval.permission, processApprovalTarget(run)));
       const step = processApprovalStep(name as string);
       const answered = deps.sql.query(`SELECT 1 FROM _substrat_job_steps WHERE run_id = ? AND step = ? AND result IS NOT NULL`, [run.id, step]);
       if (answered.length > 0) {

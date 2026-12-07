@@ -1,6 +1,6 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -213,7 +213,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -397,6 +397,31 @@ function problem(c: Context, answer: ApiError, carried?: Readonly<Record<string,
     'content-type': PROBLEM_CONTENT_TYPE,
   });
 }
+
+/** The most sign-ins one subject erasure may name (K-67): each is one actor per held key, in every store. */
+const SUBJECT_SIGN_INS_MAX = 8;
+
+/**
+ * A subject erasure's optional body (K-67): the person's sign-ins, each the issuer and the `sub` the
+ * person signs in with at the app, so the stores can be asked to erase the actor the router signed
+ * for them. No body, or one naming none, is the erasure as it was.
+ */
+const subjectErasureBody = z
+  .object({
+    signIns: z
+      .array(
+        z
+          .object({
+            issuer: z.string().url().max(2048).refine((issuer) => !issuer.includes('\n')),
+            sub: z.string().min(1).max(1024),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(SUBJECT_SIGN_INS_MAX)
+      .optional(),
+  })
+  .strict();
 
 /** A refusal this route decided, by its code (#113): the status follows from the catalog. */
 function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<Record<string, unknown>>): Response {
@@ -781,6 +806,14 @@ export interface ControlPlaneApiOptions {
    */
   storeDrivers?: readonly StoreDriverRegistration[];
   /**
+   * K-67: the store actor keys this control plane holds, newest first (`storeActorKeysFrom`), so a
+   * subject erasure that names the person's sign-ins (`signIns`) finds the actor each key made of them
+   * and hands it to every store's `substrat.erase`. Undefined, or answering none, when it holds none:
+   * an erasure naming a sign-in is then refused (503) before anything is erased, and one naming none
+   * is unchanged. It throws on a key list it cannot use, which refuses the same way.
+   */
+  storeActorKeys?: () => Promise<readonly string[] | undefined>;
+  /**
    * #3476 M2: every upload this plane makes (a push's version script, a channel's serving script on
    * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
    * uploaded version's declared outbound hosts from its stored manifest, beside
@@ -858,6 +891,13 @@ export interface ControlPlaneApiOptions {
    * accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * D-83 (#3530): let a person pair a named environment with an environment of another name of a target
+   * app (`PUT /verticals/:slug/environments/:name/peer-pairs/:target`). Absent ⇒ off: the `PUT` is
+   * refused and every environment stays paired by name. Taking a pairing away (`DELETE`) is never refused,
+   * so one made while it was on can always be undone.
+   */
+  environmentPeerPairs?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
@@ -1094,6 +1134,14 @@ export interface ControlPlaneApiOptions {
    * lake's events and is not a builder credential.
    */
   traceDeliveries?: 'lake';
+  /**
+   * Target architecture §11: `'lake'` has a trace read take the trace's events from the lake by the
+   * `trace_id` each carries (`sources.lake`), beside the invocations its log lines name, and without
+   * them where they are gone or were not read. Only against an events table provisioned with that
+   * column, so the control plane sets it with `LAKE_EVENTS_TRACE_ID=on`, the setting that has the
+   * drain write the column. Off, the lake is read through the lines' invocations alone, as before.
+   */
+  traceEvents?: 'lake';
   /**
    * Per-provider connection **inspectors** (#605), keyed by provider slug — what makes
    * an integration something an operator can interrogate rather than trust.
@@ -9239,6 +9287,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // K-67: the person's sign-ins, when the request names them, become the actor each held key makes
+    // of them, and every store is asked to erase those beside the subject. Worked out before anything
+    // is erased, so a control plane that holds no usable key refuses with the subject key kept.
+    // Only a zero-length body is "no body" (`readJsonBody`): one that does not parse, a sign-in list
+    // cut short on the wire among them, is refused rather than read as an erasure naming no sign-in.
+    let named: z.output<typeof subjectErasureBody>;
+    try {
+      named = await readJsonBody(c, subjectErasureBody);
+    } catch (err) {
+      if (!(err instanceof ControlPlaneError) && !(err instanceof z.ZodError)) throw err;
+      return refuse(c, 'validation_failed', `an erasure takes { signIns?: [{ issuer, sub }] }, at most ${SUBJECT_SIGN_INS_MAX} sign-ins`);
+    }
+    let actors: string[] | undefined;
+    if (named.signIns) {
+      const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
+      if (keys === null) return refuse(c, 'unavailable', 'the store actor keys this control plane holds are not usable; nothing was erased');
+      if (!keys || keys.length === 0) {
+        return refuse(c, 'unavailable', 'this control plane holds no store actor key, so it cannot find the person in a scope store; nothing was erased');
+      }
+      actors = [...new Set((await Promise.all(named.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
+    }
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
@@ -9307,7 +9376,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Not asked is `undefined`, not `[]` (#2242): with no platform path the host's own stores
     // (the pure adapter's co-located runners) are erased in its shred or its finalize.
     const eraseStores = async (): Promise<StoreErasure[] | undefined> =>
-      reach ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores }) : undefined;
+      reach
+        ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores, ...(actors ? { actors } : {}) })
+        : undefined;
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
       const storeErasures = await eraseStores();
@@ -14702,9 +14773,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // own; a read that never reached the lake records nothing.
   //
   // The lake read follows `caused_by` from the invocations' own events (`queryLakeTraceEvents`),
-  // which reaches a consumer's emission in another of the tenant's apps that no line names. It is
-  // seeded by the lines, so a trace whose window is past Workers Logs' retention says `expired` for
-  // both rather than reading as a trace with nothing in it.
+  // which reaches a consumer's emission in another of the tenant's apps that no line names. Without
+  // `traceEvents: 'lake'` it is seeded by the lines alone, so a trace whose window is past Workers
+  // Logs' retention says `expired` for both rather than reading as a trace with nothing in it. With
+  // it (target §11), the events carrying the trace id are read too, so the lake answers a trace whose
+  // lines are gone, and says which events that cannot find.
   app.get('/observability/trace', async (c) => {
     const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
     if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
@@ -14752,28 +14825,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
 
     let lakeEvents: LakeEvent[] | null = null;
+    const byTraceId = options.traceEvents === 'lake';
     let lake: TraceSource = !options.lakeQuery
       ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
       : input.events !== 'lake' || c.get('principal').kind === 'builder'
         ? { state: 'not-permitted', detail: 'the lake\'s events were not asked for, or this credential may not read them' }
+        : byTraceId
+          ? {
+              state: 'read',
+              detail:
+                lines === null
+                  ? 'found by the trace id each event carries; an event recorded before the lake carried trace ids is found only through a log line, and none were read'
+                  : null,
+            }
         : logs.state === 'expired'
           ? { state: 'expired', detail: 'the lake keeps the events, but finds them through the invocations the log lines name, and those lines are gone' }
           : lines === null
             ? { state: 'failed', detail: 'the lake is read by the invocations the log lines name, and those were not read' }
             : { state: 'read', detail: null };
     let scopeApps: Map<string, string> | undefined;
-    if (lake.state === 'read' && lines !== null) {
-      const ids = invocationIdsOf(lines);
+    if (lake.state === 'read' && (lines !== null || byTraceId)) {
+      const ids = lines === null ? [] : invocationIdsOf(lines);
       try {
-        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window);
-        if (read.caused > 0) {
-          // An event reached through `caused_by` may be in a scope no line named: its app is the
-          // tenant's own scope's, never a name the lake row could supply.
+        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window, byTraceId ? { traceId: input.traceId } : {});
+        if (read.caused > 0 || read.byTrace > 0) {
+          // An event reached through `caused_by` or its trace id may be in a scope no line named: its
+          // app is the tenant's own scope's, never a name the lake row could supply.
           scopeApps = new Map((await tenantScopes()).flatMap((s) => (s.vertical ? [[s.id, s.vertical] as [string, string]] : [])));
         }
         lakeEvents = read.events;
         if (read.more) linesIncomplete = true;
-        if (ids.length > 0) {
+        if (ids.length > 0 || byTraceId) {
           await c.var.admin.recordDelegatedRead(c.get('actor'), {
             method: 'lakeEvents',
             tenantId: input.tenantId,
@@ -17095,6 +17177,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const target = c.req.param('target');
     const out = await c.var.admin.setEnvironmentPeerRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
     return c.json({ name, target, recorded: false, changed: out.changed });
+  });
+
+  // D-83 (#3530): pair a named environment's calls to `target` with `target`'s environment of another
+  // name, or by name again. A choice the app's owner makes per environment, audited
+  // (`setEnvironmentPeerPair`), and every peer resolution applies it at once. Never production at either
+  // end. Making one is off unless this control plane is switched on (`environmentPeerPairs`); taking one
+  // away is not.
+  app.put('/verticals/:slug/environments/:name/peer-pairs/:target{.+}', async (c) => {
+    if (options.environmentPeerPairs !== true) {
+      return refuseStatus(c, 422, 'this control plane does not pair environments of different names yet: an environment is paired by its name');
+    }
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentPeerPairBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerPair(
+      c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, parsed.data.environment);
+    return c.json({ name, target, pair: parsed.data.environment, changed: out.changed, before: out.before });
+  });
+  app.delete('/verticals/:slug/environments/:name/peer-pairs/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerPair(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
+    return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
