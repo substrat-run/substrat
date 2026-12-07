@@ -873,9 +873,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUBSTRAT_OUTBOX_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
-   * #3464: `on` seals each drained event's personal data under its subject's own key before it
+   * #3464: seals each drained event's personal data under its subject's own key before it
    * reaches `SUBSTRAT_OUTBOX_STREAM`, so an erasure reaches the lake copy (`lake-seal.ts`). Unset,
-   * the default, ships payloads as before. Read by the pass and by a scope's kicked drain.
+   * the default, seals; `off` ships payloads in the clear as before. With no wrapping key a batch
+   * carrying personal data ships nothing, rather than clear. Read by the pass and by a scope's
+   * kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
   /**
