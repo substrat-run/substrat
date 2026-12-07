@@ -30,7 +30,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
+import { PROCESS_LATE_MS, PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
 
 /**
  * Track C process v0 (`packages/kernel/src/process.ts`), against both adapters: a process job's run
@@ -70,6 +70,8 @@ export function processContractSuite(
     let sends = 0;
     const losePublishResult = new Set<ScopeId>();
     const catchHaltAfterDraft = new Set<ScopeId>();
+    /** The scopes whose `proc-unheld-late` step body ran: its re-check had let it through. */
+    const lateStepRan = new Set<ScopeId>();
 
     const newScope = async (): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
@@ -120,6 +122,19 @@ export function processContractSuite(
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-pair', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-unheld-brief', rename);
+      // Rule 11: the step's re-check has passed when its body runs; it waits out the deadline, then invokes.
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-unheld-late', async (pass) => {
+        const { docId, title: next } = pass.payload as { docId: string; title: string };
+        await pass.step('rename', async () => {
+          const door = await pass.scope();
+          lateStepRan.add(door.scopeId);
+          const run = (await host.jobRuns(t, door.scopeId)).find((r) => r.job === 'proc-unheld-late')!;
+          const deadline = Date.parse(run.startedAt) + PROCESS_LATE_MS;
+          while (Date.now() <= deadline) await new Promise((r) => setTimeout(r, 25));
+          return door.invoke('proc/rename-doc', { docId, title: next });
+        });
+        return { done: true };
+      });
       // The step's re-check has passed when its body runs; an admitted retitle commits before its invoke.
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-raced', async (pass) => {
         const { docId, title: next } = pass.payload as { docId: string; title: string };
@@ -330,6 +345,32 @@ export function processContractSuite(
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
       const brief = (await host.jobRuns(t, s)).find((r) => r.job === 'proc-unheld-brief');
       expect(brief).toMatchObject({ status: 'failed', lastError: PROCESS_DEADLINE_NOTE });
+    });
+
+    it('counts only the writes an operation kept: one a rolled-back ctx.atomic undid is neither refused by a hold nor taken for a change', async () => {
+      // Rule 9: the hold watches an operation that addresses the held document, and a write it rolled
+      // back itself is not a write to it.
+      const held = await newScope();
+      await start(held, {});
+      await call(held, other, 'proc/touch-undone', { docId: 'd1', title: 'X' });
+      expect(await title(held)).toBe('A');
+      // Rule 10: the same call admitted by the lifecycle marks nothing, so the process goes on.
+      const admitted = await newScope();
+      await start(admitted, { job: 'proc-pair', noteId: 'n1' });
+      await call(admitted, other, 'proc/touch-undone', { docId: 'd1', title: 'X' });
+      expect(await host.runDueJobs(t, admitted)).toMatchObject({ completed: 1 });
+      expect(await title(admitted)).toBe('B');
+    });
+
+    it('refuses a step its re-check let through once the deadline passed before its invoke, and writes nothing', async () => {
+      // Waits out PROCESS_LATE_MS (500 ms) by design: the deadline is the platform's clock, read in the
+      // invoke's own transaction, which a host option cannot move on the Durable Object.
+      const s = await newScope();
+      await start(s, { job: 'proc-unheld-late', holdless: true });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(lateStepRan.has(s)).toBe(true);
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: PROCESS_DEADLINE_NOTE });
+      expect(await title(s)).toBe('A');
     });
 
     it('takes a hold only for someone who may write the entity, once per entity, and never joins another person’s process', async () => {

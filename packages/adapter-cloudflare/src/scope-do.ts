@@ -505,6 +505,7 @@ import {
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  totalChanges,
   type ProcessPass,
   declaredJobsOf,
   jobRunDueAt,
@@ -4379,7 +4380,7 @@ function scopeClass(
               );
             }
             // Process v1 (rule 10): the pure adapter's in-transaction re-read of the change mark.
-            if (processPass && this.processResume()) assertProcessUnchanged(doSpineSql(this.sql), processPass, target, parsed);
+            if (processPass && this.processResume()) assertProcessUnchanged(doSpineSql(this.sql), processPass, ctx.now(), target, parsed);
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the
             // permission check lives inside the handler and must answer first — a
@@ -7816,6 +7817,15 @@ function scopeClass(
           )).allowed,
         resume,
       );
+    }
+
+    /**
+     * Process v1: whether this scope runs under `SUBSTRAT_PROCESS_RESUME`. The coordinator asks when a
+     * run parks with a recorded deadline and no hold (`processDueBy`), so a deadline written while the
+     * switch was on is not what a parked run waits for once it is off.
+     */
+    async processResumeHere(): Promise<boolean> {
+      return this.processResume();
     }
 
     async principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null> {
@@ -12454,7 +12464,9 @@ function scopeClass(
           const r = delegatedRevokeSql(principal, permission, `${entity.entityType}:${entity.entityId}`, at);
           sql.exec(r.sql, ...r.params);
         },
-        atomic: createAtomic(runSub, { passed, signals }),
+        // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
+        // discarded, so a held entity's watch counts only what the operation kept.
+        atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(doSpineSql(this.sql)) } } : {}) }),
         noteTransition: noteTransitionInto(signals),
         // #3540: the schedule named is due no later than `due`, written in this operation's transaction.
         scheduleDue: (operation: string, due: Instant) => noteScheduleDue(doSpineSql(sql), this.dueSchedules, operation, due),

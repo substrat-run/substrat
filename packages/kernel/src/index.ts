@@ -1376,6 +1376,7 @@ export {
   PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_DEADLINE_NOTE,
+  PROCESS_DEADLINE_PASSED,
   PROCESS_ENTITY_CHANGED,
   PROCESS_ENTITY_CHANGED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
@@ -1400,6 +1401,7 @@ export {
   processPassHolds,
   processStepRefusal,
   refuseHeldEntity,
+  totalChanges,
   watchHeldTarget,
 } from './process.js';
 export type {

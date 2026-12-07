@@ -308,6 +308,7 @@ export const INDEX_VALUE_EXPORTS = [
   'PROCESS_APPROVER_REFUSED_NOTE',
   'PROCESS_COMPENSATION_FAILED_NOTE',
   'PROCESS_DEADLINE_NOTE',
+  'PROCESS_DEADLINE_PASSED',
   'PROCESS_ENTITY_CHANGED',
   'PROCESS_ENTITY_CHANGED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
@@ -1413,6 +1414,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tooManyResultColumns',
   'tooManyTableColumns',
   'topUpEntityGrantShapes',
+  'totalChanges',
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',

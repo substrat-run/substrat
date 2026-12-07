@@ -87,8 +87,10 @@
  *    run when it starts, so a run keeps the terms it started under.
  * 9. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
  *    addresses a held entity by its declared target, and changes any row while it runs, is refused
- *    like an event would be, even when it emitted nothing. A read changes no row and passes, and the
- *    rows the kernel writes answering a process (`approve`, `resolve`) are not counted. What is
+ *    like an event would be, even when it emitted nothing. A row it changed inside a `ctx.atomic` that
+ *    rolled back is not counted (`survivingChanges`): the operation does not keep it. A read changes
+ *    no row and passes, and the rows the kernel writes answering a process (`approve`, `resolve`) are
+ *    not counted. What is
  *    still not seen: a write through an operation that addresses no held entity, and announces
  *    nothing — the kernel knows no table for an entity, only the target an operation declares.
  *
@@ -250,6 +252,13 @@ export interface ProcessPassHooks {
   openAs(principal: string, pass: object, approval?: string): Promise<ScopeStub>;
   /** The run module's system door, marked with this pass: where compensations run. */
   openCompensation(pass: object): Promise<ScopeStub>;
+  /**
+   * Process v1: whether the scope runs under the resume switch (`PROCESS_RESUME_BINDING`), as the
+   * scope itself reads it. Asked only when a run parks with a recorded deadline and no hold, so a
+   * deadline written while the switch was on is not what a parked run waits for once it is off.
+   * Absent: off.
+   */
+  resume?(): Promise<boolean>;
 }
 
 /** The longest hold a process may declare: a week, the longest an approval is asked to wait. */
@@ -313,6 +322,13 @@ export const PROCESS_DEADLINE_NOTE = 'this process holds nothing, and its deadli
 
 /** The refusal's reason when a process invoke finds its entity changed under the hold (rule 10). */
 export const PROCESS_ENTITY_CHANGED = 'process_entity_changed';
+
+/**
+ * The refusal's reason when a forward step of a process that holds nothing is invoked past its
+ * deadline (rule 11), read in the invoke's own transaction: the driver fails the run with
+ * `PROCESS_DEADLINE_NOTE` and undoes its steps. A compensation is never refused by it.
+ */
+export const PROCESS_DEADLINE_PASSED = 'process_deadline_passed';
 
 /**
  * Rule 10: an undo that was not applied, because a write the hold admitted changed the entity it
@@ -590,11 +606,27 @@ export interface HeldTargetWatch {
  */
 export interface ProcessAnswerTally {
   rows: number;
+  /**
+   * Rows changed inside a `ctx.atomic` that rolled back: `total_changes()` counts a row when its
+   * statement completes, and a rollback does not take it back. `createAtomic` adds them here as it
+   * rolls back (and restores `rows` to what it was), so `survivingChanges` counts only what the
+   * operation still holds. Absent: none.
+   */
+  discarded?: number;
 }
 
 /** The connection's changed-row count, which `watchHeldTarget` and the answer tally both read. */
 export function totalChanges(sql: ScopedSql): number {
   return Number(sql.query<{ n: number }>('SELECT total_changes() AS n')[0]?.n ?? 0);
+}
+
+/**
+ * The connection's changed rows, less those a rolled-back `ctx.atomic` discarded during this
+ * invocation (`tally.discarded`): what a held entity's watch compares, so a write the operation
+ * undid itself neither refuses it (rule 9) nor marks the run changed (rule 10).
+ */
+export function survivingChanges(sql: ScopedSql, tally?: ProcessAnswerTally): number {
+  return totalChanges(sql) - (tally?.discarded ?? 0);
 }
 
 /**
@@ -627,12 +659,12 @@ export function watchHeldTarget(
   // recorded on the runs it passed rather than refused, even when it announced nothing.
   const admitting = holder === null && resume === true ? admittingRunsOf(sql, entity, now, own, operation) : [];
   if (holder === null && admitting.length === 0) return null;
-  const before = totalChanges(sql);
+  const before = survivingChanges(sql, answers);
   const answeredBefore = answers?.rows ?? 0;
   return {
     assertUnchanged() {
       const answered = (answers?.rows ?? 0) - answeredBefore;
-      if (totalChanges(sql) - before === answered) return;
+      if (survivingChanges(sql, answers) - before === answered) return;
       if (holder !== null) throw heldConflict(entity, holder);
       noteHoldChange(sql, admitting, operation, now);
     },
@@ -650,21 +682,30 @@ export function watchHeldTarget(
  * as an undo not applied (`PROCESS_UNDO_NOT_APPLIED_NOTE`). One addressing another entity runs, and
  * is refused the same way if it announces a write to the changed entity (`refuseHeldEntity`); a write
  * to it that announces nothing is past what the kernel can see from a declared target.
+ *
+ * Rule 11, in the same read: a forward step of a process that holds nothing is refused once its
+ * deadline has passed at `now`, the invocation's own instant (`PROCESS_DEADLINE_PASSED`). The re-check
+ * before each step reads its clock before the starter's check waits in the scope's queue, and the
+ * invoke queues again after it, so a step that check let through could still start past the deadline.
+ * A compensation is not refused by it: past the deadline the process fails and undoes its steps.
  * Called under the resume switch.
  */
-export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass, target?: OperationTarget, input?: unknown): void {
-  const [run] = sql.query<{ hold_terms: string | null; hold_entity_type: string | null; hold_entity_id: string | null }>(
-    `SELECT hold_terms, hold_entity_type, hold_entity_id FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`,
+export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass, now: string, target?: OperationTarget, input?: unknown): void {
+  const [run] = sql.query<{ hold_terms: string | null; hold_entity_type: string | null; hold_entity_id: string | null; hold_until: string | null }>(
+    `SELECT hold_terms, hold_entity_type, hold_entity_id, hold_until FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`,
     [pass.runId, pass.owner],
   );
-  const changed = holdTermsOf(run?.hold_terms).changed;
-  if (!changed) return;
-  if (pass.compensation && target) {
-    const id = (input as Record<string, unknown> | null | undefined)?.[target.idFrom];
-    const addressesChanged = target.entity === run?.hold_entity_type && id === run?.hold_entity_id;
-    if (typeof id === 'string' && !addressesChanged) return;
+  if (!run) return;
+  const terms = holdTermsOf(run.hold_terms);
+  const changed = terms.changed;
+  if (changed) {
+    const id = pass.compensation && target ? (input as Record<string, unknown> | null | undefined)?.[target.idFrom] : undefined;
+    const addressesChanged = target?.entity === run.hold_entity_type && id === run.hold_entity_id;
+    if (!(pass.compensation && target && typeof id === 'string' && !addressesChanged)) throw entityChangedConflict(changed);
   }
-  throw entityChangedConflict(changed);
+  if (!pass.compensation && !run.hold_until && terms.deadline !== undefined && terms.deadline <= now) {
+    throw substratError('conflict', PROCESS_DEADLINE_NOTE, { reason: PROCESS_DEADLINE_PASSED });
+  }
 }
 
 /**
@@ -678,10 +719,13 @@ export function processDeadlineOf(startedAt: string, declaration: Pick<ProcessDe
 
 /**
  * When a parked process run is due again at the latest: its hold's expiry, or, for a run that holds
- * nothing, the deadline its start recorded (rule 11). Null when it has neither.
+ * nothing, the deadline its start recorded (rule 11) while the scope runs under the resume switch
+ * (`resume`, as the scope reads it). With the switch off the step re-check ignores a deadline, so a
+ * parked run waiting for one already past would be due again at once, every drive: it waits for its
+ * next re-check instead. Null when it has neither.
  */
-export function processDueBy(run: { readonly hold_until?: string | null; readonly hold_terms?: string | null }): string | null {
-  return run.hold_until ?? holdTermsOf(run.hold_terms).deadline ?? null;
+export function processDueBy(run: { readonly hold_until?: string | null; readonly hold_terms?: string | null }, resume: boolean): string | null {
+  return run.hold_until ?? (resume ? holdTermsOf(run.hold_terms).deadline : undefined) ?? null;
 }
 
 /**
