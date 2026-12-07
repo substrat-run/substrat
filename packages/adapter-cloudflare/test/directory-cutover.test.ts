@@ -1375,6 +1375,27 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const claimed = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT reap_claimed_at FROM scopes WHERE scope_id = ?`, world.scope).toArray());
     expect(claimed).toEqual([{ reap_claimed_at: expect.any(String) }]);
   });
+
+  it('a full queue of tenants marked behind leaves the alarm pass room to finish a flip off (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    // Draining back with no marker, behind a full batch of tenants marked behind before it.
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`UPDATE directory_mirror_cutover SET state = 'draining' WHERE tenant_id = ?`, t);
+      for (let i = 0; i < 50; i++) {
+        const other = ulid();
+        sql.exec(
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by, recorded_version, tables) VALUES (?, 'on', 1, ?, 'staff:test', 1, '[]')`,
+          other, '2000-01-01T00:00:00.000Z',
+        );
+        sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, other, '2000-01-01T00:00:00.000Z');
+      }
+    });
+    await directory.settleDirectoryCutover();
+    expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'off' }] });
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------

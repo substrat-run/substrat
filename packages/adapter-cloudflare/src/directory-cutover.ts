@@ -1271,18 +1271,28 @@ export class DirectoryCutover {
    * The alarm's pass: drain every tenant not off (a write whose fallback failed), complete the flips
    * off it can, drain back every tenant on while the switch is off, and record what the registry lacks.
    *
-   * A tenant marked behind comes first, its oldest marker first (#4122): its scope writes are refused
-   * until it is drained, and a copy backfill or a tenant un-delete answers `unavailable` meanwhile, so it
-   * cannot wait behind healthy tenants that fill the batch. One whose drain does not finish goes to the
-   * back of that queue, and a batch that behind tenants filled arms the next pass, so every one is reached.
+   * Two queues share a pass (#4122). Tenants marked behind, oldest marker first, take at most half of it:
+   * their scope writes are refused until they are drained, and a copy backfill or a tenant un-delete
+   * answers `unavailable` meanwhile, so they cannot wait behind healthy tenants. One whose drain does not
+   * finish goes to the back of that queue. The rest of the pass, and whatever share the behind queue left,
+   * takes the other tenants, those with work first (draining back, or a flip the registry lacks), so
+   * behind tenants whose drains keep failing cannot hold a flip off back for good. A queue that filled its
+   * share with work arms the next pass, so every tenant in it is reached.
    */
   async retry(): Promise<void> {
-    const rows = this.sql.exec(
-      `SELECT f.*, b.tenant_id IS NOT NULL AS behind FROM ${FLAGS} f LEFT JOIN ${BEHIND} b ON b.tenant_id = f.tenant_id
-       WHERE b.tenant_id IS NOT NULL OR f.state <> 'off' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version
-       ORDER BY b.tenant_id IS NULL, b.since, f.changed_at LIMIT ?`,
-      CUTOVER_ALARM_TENANTS,
-    ).toArray() as unknown as (FlagRow & { behind: number })[];
+    const share = Math.ceil(CUTOVER_ALARM_TENANTS / 2);
+    const behindRows = this.sql.exec(
+      `SELECT f.*, 1 AS behind, 1 AS work FROM ${FLAGS} f JOIN ${BEHIND} b ON b.tenant_id = f.tenant_id ORDER BY b.since LIMIT ?`,
+      share,
+    ).toArray() as unknown as (FlagRow & { behind: number; work: number })[];
+    const otherRows = this.sql.exec(
+      `SELECT f.*, 0 AS behind, (f.state = 'draining' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version) AS work FROM ${FLAGS} f
+       WHERE f.tenant_id NOT IN (SELECT tenant_id FROM ${BEHIND})
+         AND (f.state <> 'off' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version)
+       ORDER BY work DESC, f.changed_at LIMIT ?`,
+      CUTOVER_ALARM_TENANTS - behindRows.length,
+    ).toArray() as unknown as (FlagRow & { behind: number; work: number })[];
+    const rows = [...behindRows, ...otherRows];
     for (const r of rows) {
       try {
         if (r.state === 'on' && !this.options.switchedOn) {
@@ -1305,10 +1315,9 @@ export class DirectoryCutover {
         }
       }
     }
-    // Behind tenants filled the batch: there may be more of them, so the next pass comes soon.
-    if (rows.length === CUTOVER_ALARM_TENANTS && Number(rows.at(-1)!.behind) === 1) {
-      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
-    }
+    // A queue that filled its share with work may hold more of it: the next pass comes soon.
+    const filled = behindRows.length === share || (otherRows.length === CUTOVER_ALARM_TENANTS - behindRows.length && Number(otherRows.at(-1)?.work ?? 0) === 1);
+    if (filled) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
   }
 
   status(query: { tenantId?: string; after?: string; limit?: number } = {}): CutoverStatus {
