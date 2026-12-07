@@ -20,8 +20,8 @@
  * An export counts as done only once every configured destination took it, so a failed outside copy is
  * retried, as a new export, rather than forgotten.
  *
- * Residency (K-36): a tenant object in a jurisdiction (`eu`, `us`) is NOT exported, and its state row
- * records why, because the one bucket configured here is not placed in a jurisdiction. A bucket per
+ * Residency (K-36): a tenant object in a jurisdiction (`eu`, `us`) is NOT exported, its writes do not
+ * arm its alarm, and a skip already armed records why and arms nothing, because the one bucket configured here is not placed in a jurisdiction. A bucket per
  * jurisdiction is a configuration the owner adds; until then the daily directory copy (which already holds
  * every tenant) is what covers them.
  *
@@ -221,6 +221,14 @@ export interface DirectoryObjectIdentity {
   jurisdiction: Jurisdiction;
 }
 
+/**
+ * Whether this object has anywhere to export to: the registry, and a tenant object bound in the `global`
+ * jurisdiction. A write to any other does not arm its alarm, so it is never woken for an export it
+ * would only skip. An unbound tenant object has nothing to export yet.
+ */
+export const exportsFrom = (id: DirectoryObjectIdentity): boolean =>
+  id.kind === 'registry' || (id.tenantId !== null && id.jurisdiction === 'global');
+
 export type DirectoryObjectExportOutcome =
   | { exported: { key: string; changeSeq: number; bytes: number; outside: boolean } }
   | { skipped: 'unchanged' | 'not-due' | 'unbound' | 'jurisdiction' }
@@ -287,9 +295,9 @@ export async function runDirectoryObjectExport(
   }
   if (id.kind === 'tenant' && id.tenantId === null) return { skipped: 'unbound' };
   if (id.jurisdiction !== 'global') {
+    // Not re-armed: nothing changes for it until a destination is configured, and a write does not arm
+    // it either (`exportsFrom`), so an object at rest is never woken for a skip (D-79).
     sql.exec(`UPDATE ${STATE_TABLE} SET last_error = ? WHERE id = 1`, `not exported: no destination is configured for jurisdiction ${id.jurisdiction}`);
-    // Armed an interval on, so the object's writes do not wake it for a skip each time.
-    arm(storage, nowMs + config.intervalMs);
     return { skipped: 'jurisdiction' };
   }
 

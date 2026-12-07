@@ -82,6 +82,7 @@ import type { RoleDefinition } from '@substrat-run/contracts';
 import {
   armDirectoryObjectExport,
   directoryObjectExportConfigOf,
+  exportsFrom,
   ensureDirectoryObjectExport,
   readDirectoryObjectExportState,
   runDirectoryObjectExport,
@@ -159,8 +160,18 @@ abstract class DirectoryObjectBase extends DurableObject {
    */
   protected tx<T>(fn: () => T): T {
     const result = this.ctx.storage.transactionSync(fn);
-    if (this.exportConfig) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
+    if (this.exportConfig && this.exportsHere()) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
     return result;
+  }
+
+  /** Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, so it is read once. */
+  private exportsFromHere: boolean | null = null;
+  private exportsHere(): boolean {
+    if (this.exportsFromHere !== null) return this.exportsFromHere;
+    const id = this.exportIdentity();
+    // An unbound tenant object answers false without caching: the write that binds it decides.
+    if (id.kind === 'tenant' && id.tenantId === null) return false;
+    return (this.exportsFromHere = exportsFrom(id));
   }
 
   /** D-78: the object's alarm runs its export, the only work the alarm has. */

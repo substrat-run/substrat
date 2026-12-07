@@ -103,12 +103,26 @@ describe('directory object export (D-78)', () => {
       expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ failures: 0, lastError: null, outside: true });
       expect(inAccount.puts).toHaveLength(3);
 
-      // A tenant in a jurisdiction has no destination configured: nothing is written, and it waits an interval.
+      // A tenant in a jurisdiction has no destination configured: nothing is written, and nothing is re-armed.
       instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
       expect(await runDirectoryObjectExport(storage, { ...id, jurisdiction: 'eu' }, config(null), t0 + 50 * HOUR)).toEqual({ skipped: 'jurisdiction' });
       expect(inAccount.puts).toHaveLength(3);
-      expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0 + 74 * HOUR).toISOString());
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ dueAt: null, lastError: 'not exported: no destination is configured for jurisdiction eu' });
       await storage.deleteAlarm();
+    });
+  });
+
+  it('a write to an object in a jurisdiction arms nothing, so it is never woken for an export it would skip', async () => {
+    const tenantId = `t-${ulid()}`;
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, state) => {
+      ensureDirectoryObjectExport(state.storage.sql);
+      Object.assign(instance, { exportConfig: { intervalMs: 24 * HOUR, retryMs: HOUR, inAccount: memorySink(), outside: null } satisfies DirectoryObjectExportConfig });
+      // The first write binds the object to its owner in `eu`; neither it nor a later one arms the export.
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'eu', crossingOf(tenantId));
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'eu', crossingOf(tenantId));
+      expect(await state.storage.getAlarm()).toBeNull();
+      expect(readDirectoryObjectExportState(state.storage.sql)).toMatchObject({ dueAt: null, exportedAt: null });
     });
   });
 
