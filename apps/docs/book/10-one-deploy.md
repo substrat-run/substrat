@@ -186,7 +186,7 @@ production's script. The checkpoints are judged against what *that environment* 
 against production. A serve that changes its permission or migration digest is refused before
 anything is uploaded, and the refusal prints the diffs and a review token. It goes through once
 that environment's review is acknowledged: run the serve again with `--ack-permissions`,
-`--ack-migrations` or both, and `--review <token>`.
+`--ack-migrations` or both, and `--review <token>`. Production's acknowledgement does not count.
 
 **An environment causes no outside effects unless you give it some.** It never inherits
 production's connections. `substrat environment effects <name> own-connections` lets it connect
@@ -194,10 +194,12 @@ accounts of its own; `none` keeps it inert. Most of what an environment then doe
 connections, its own mail, its queued calls into the same environment of another app, its own
 lake, is built behind switches that are off.
 
-`substrat environment rm <name>` takes the name off and leaves the preview behind it.
-`substrat environment rm <name> --delete-data` deletes the preview and its data first, whether
-or not the environment serves from a script of its own, and then deletes that script too, past a
-guard that keeps it while anything still needs it. Neither half can be undone.
+`substrat environment rm <name>` takes the name off and leaves the preview behind it, except for
+an environment that serves from a script of its own: that one keeps its name, since taking it off
+would leave the preview on a script nothing names. `substrat environment rm <name> --delete-data`
+deletes the preview and its data first, whether or not the environment has a script of its own,
+and then deletes that script too. A script something else still needs is kept, and the command
+says so. None of it can be undone.
 
 Everything an app does today is unchanged: `substrat push`, `push --promote prod`, `promote` and
 `preview create` take the flags they took before, and a call that names no environment means
