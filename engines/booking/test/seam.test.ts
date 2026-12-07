@@ -106,7 +106,7 @@ describe('engine-booking — the seam is parsed, not asserted', () => {
     await drift(`UPDATE booking_reservations SET quantity = 'two'`);
 
     await expect(h.run((ctx) => getReservation(ctx, r.id, NOW))).rejects.toThrow(
-      /does not match the shape this engine publishes.*quantity/s,
+      /does not match the shape this module publishes.*quantity/s,
     );
   });
 
@@ -115,16 +115,16 @@ describe('engine-booking — the seam is parsed, not asserted', () => {
     await drift(`UPDATE booking_resources SET capacity = 'four'`);
 
     await expect(h.run((ctx) => listResources(ctx))).rejects.toThrow(
-      /does not match the shape this engine publishes.*capacity/s,
+      /does not match the shape this module publishes.*capacity/s,
     );
     await expect(staff.invoke('booking/list-resources')).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     // The computed fold is published through the same seam: a text capacity would
     // otherwise become NaN arithmetic and an availability of nothing, silently.
     await expect(
       h.run((ctx) => availability(ctx, { resourceId: c.id, from: T17, to: T20, now: NOW })),
-    ).rejects.toThrow(/does not match the shape this engine publishes/);
+    ).rejects.toThrow(/does not match the shape this module publishes/);
   });
 
   it('a retyped `active` is caught BEFORE it is normalised to a boolean', async () => {
@@ -136,12 +136,12 @@ describe('engine-booking — the seam is parsed, not asserted', () => {
     await drift(`UPDATE booking_resources SET active = 'yes'`);
 
     await expect(h.run((ctx) => listResources(ctx))).rejects.toThrow(
-      /resource row .* does not match the shape this engine publishes.*active/s,
+      /resource row .* does not match the shape this module publishes.*active/s,
     );
     await expect(
       h.run((ctx) => availability(ctx, { resourceId: c.id, from: T17, to: T20, now: NOW })),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*active/s);
-    await expect(hold(c.id)).rejects.toThrow(/does not match the shape this engine publishes/);
+    ).rejects.toThrow(/does not match the shape this module publishes.*active/s);
+    await expect(hold(c.id)).rejects.toThrow(/does not match the shape this module publishes/);
   });
 
   it('the page walk parses every entry it publishes, not just the first read', async () => {
@@ -153,7 +153,7 @@ describe('engine-booking — the seam is parsed, not asserted', () => {
     // Wrong data on page one is the failure this closes: the entry rendered fine
     // and its quantity was a string nobody declared.
     await expect(staff.invoke<Page<Reservation>>('booking/list')).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
   });
 
@@ -173,7 +173,7 @@ describe('engine-booking — the seam is parsed, not asserted', () => {
     await drift(`UPDATE booking_participants SET share_amount = 'tolv kronor'`);
 
     await expect(h.run((ctx) => getReservation(ctx, r.id, NOW))).rejects.toThrow(
-      /does not match the shape this engine publishes.*share/s,
+      /does not match the shape this module publishes.*share/s,
     );
     // The whole read refuses — a half-published roster would be the wrong-data
     // failure wearing an exception.

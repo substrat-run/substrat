@@ -851,7 +851,7 @@ export function verticalEventsContractSuite(
       expect(touches.filter((i) => i.withheld === 'cascade')).toHaveLength(1);
       // Cut where the operator of the receiving app will see it.
       const letters = await fx.consumer.admin.deadLetters(staff, t, c, {});
-      expect(letters.entries.some((l) => l.error.includes('vertical boundaries'))).toBe(true);
+      expect(letters.entries.some((l) => l.error.includes('app boundaries'))).toBe(true);
     });
 
     it('a peer switched off on the PRODUCER pauses the edge, and nothing is lost when it is switched back on', async () => {

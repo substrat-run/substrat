@@ -737,8 +737,8 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
       outcome: 'refused',
       code: 'forbidden',
       message:
-        `'${caller.vertical}' may not call other verticals from a ${row.caller.status ?? 'non-active'} ` +
-        'scope — only a live primary instance acts as its vertical',
+        `'${caller.vertical}' may not call other apps from a ${row.caller.status ?? 'non-active'} ` +
+        'scope — only a live primary instance acts as its app',
     };
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
@@ -773,7 +773,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     return {
       outcome: 'refused',
       code: 'not_found',
-      message: `vertical '${target}' is not installed in this tenant`,
+      message: `app '${target}' is not installed in this tenant`,
     };
   }
   // A pinned caller's bare slug resolves to itself (#2252); a peer call names ANOTHER vertical.
@@ -784,7 +784,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     return {
       outcome: 'refused',
       code: 'unavailable',
-      message: `vertical '${target}' has no deployed version in this tenant`,
+      message: `app '${target}' has no deployed version in this tenant`,
     };
   }
   return {

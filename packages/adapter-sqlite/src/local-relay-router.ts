@@ -99,7 +99,7 @@ export function createLocalRelayRouter(hosts: Readonly<Record<string, SqliteScop
             throw err;
           }
           const targetHost = hostOf(handoff.to);
-          if (!targetHost) return refused(`vertical '${handoff.to}' is not installed in this tenant`);
+          if (!targetHost) return refused(`app '${handoff.to}' is not installed in this tenant`);
           const resolution = resolvePeerInstanceFrom(
             await targetHost.admin.listScopes(LOCAL_BROKER_ACTOR, { tenantId, vertical: handoff.to }),
             { id: tenantId, slug: null },
@@ -107,12 +107,12 @@ export function createLocalRelayRouter(hosts: Readonly<Record<string, SqliteScop
             null,
             false,
           );
-          if (resolution.outcome === 'not-installed') return refused(`vertical '${handoff.to}' is not installed in this tenant`);
+          if (resolution.outcome === 'not-installed') return refused(`app '${handoff.to}' is not installed in this tenant`);
           if (resolution.outcome === 'ambiguous') {
             return refused(`this tenant runs ${resolution.count} instances of '${handoff.to}' — a relay cannot pick one`);
           }
           // No binding is passed, so `bound-unavailable` cannot come back; the narrowing says so.
-          if (resolution.outcome !== 'resolved') return refused(`vertical '${handoff.to}' cannot be reached`);
+          if (resolution.outcome !== 'resolved') return refused(`app '${handoff.to}' cannot be reached`);
           const accept = accepts.get(handoff.to);
           if (!accept) return { outcome: 'no-broker' };
           // K-66's lines, written from what was checked above, as the router writes them.

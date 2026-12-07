@@ -47,7 +47,7 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
     kind: 'append-only',
     why:
       "A version's migration rows, written once when it is stored or split. They are deleted only with " +
-      'their vertical, or replaced when a version is split again; either during a copy refuses it.',
+      'their app, or replaced when a version is split again; either during a copy refuses it.',
   },
   _substrat_access_log: {
     kind: 'log',

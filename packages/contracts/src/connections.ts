@@ -29,7 +29,7 @@ export const connectionProvider = z
   .max(64)
   .regex(
     /^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)?$/,
-    'provider is a lowercase slug, or `<namespace>.<name>` for a vertical-defined one',
+    'provider is a lowercase slug, or `<namespace>.<name>` for a namespaced one',
   );
 
 export const connectionStatus = z.enum([

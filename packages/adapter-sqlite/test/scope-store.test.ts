@@ -175,7 +175,7 @@ describe('scope store door (pure adapter, #2209)', () => {
         (err: unknown) => err,
       );
       expect(errorCodeOf(refusal)).toBe('forbidden');
-      expect((refusal as Error).message).toMatch(/serves vertical 'docs'/);
+      expect((refusal as Error).message).toMatch(/serves app 'docs'/);
       const sizes = await host.admin.scopeStoreSizes(staff, t, s).then(
         () => undefined,
         (err: unknown) => err,

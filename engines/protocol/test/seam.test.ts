@@ -143,21 +143,21 @@ describe('engine-protocol — the seam is parsed, not asserted', () => {
     await drift(`UPDATE protocol_instances SET template_version = 'two' WHERE id = '${inst.id}'`);
 
     await expect(h.run((ctx) => getProtocol(ctx, inst.id))).rejects.toThrow(
-      /does not match the shape this engine publishes.*template_version/s,
+      /does not match the shape this module publishes.*template_version/s,
     );
     await expect(staff.invoke('protocol/get', { instanceId: inst.id })).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     // The page walk parses every entry it publishes, not just the first read.
     await expect(h.run((ctx) => listProtocolsForEntity(ctx, ORDER, {}))).rejects.toThrow(
-      /does not match the shape this engine publishes.*template_version/s,
+      /does not match the shape this module publishes.*template_version/s,
     );
     await expect(
       staff.invoke<Page<ProtocolSummary>>('protocol/list-for-entity', {
         entityType: ORDER.entityType,
         entityId: ORDER.entityId,
       }),
-    ).rejects.toThrow(/does not match the shape this engine publishes/);
+    ).rejects.toThrow(/does not match the shape this module publishes/);
   });
 
   it('a template whose row drifted throws at the seam, before an instance pins it', async () => {
@@ -168,10 +168,10 @@ describe('engine-protocol — the seam is parsed, not asserted', () => {
     await drift(`UPDATE protocol_templates SET version = 'two'`);
 
     await expect(instantiate()).rejects.toThrow(
-      /does not match the shape this engine publishes.*version/s,
+      /does not match the shape this module publishes.*version/s,
     );
     await expect(h.run((ctx) => listTemplates(ctx, {}))).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
   });
 

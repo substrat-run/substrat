@@ -218,7 +218,7 @@ function seatedRefusal(key: string, stored: RoleShape | undefined): string {
   const takeBack = `Take that seat back first, wherever it is held (a scope, or the tenant; a host principal's seat can be given again after)`;
   if (stored && stored.holder === undefined) {
     return (
-      `${head}: its seats were made while the role recorded no holder, so a host principal the vertical seats itself and a ` +
+      `${head}: its seats were made while the role recorded no holder, so a host principal the app seats itself and a ` +
       `person are stored alike, and the platform does not decide which one holds a seat or relabel it. ${takeBack}, ` +
       `or define the system-held role under a new key and leave this one granting nothing (K-55)`
     );

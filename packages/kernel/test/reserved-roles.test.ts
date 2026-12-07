@@ -245,7 +245,7 @@ describe('reservedRoleDefinitionRefusal against the stored row of the same key (
     expect(refusal).toMatch(/Take that seat back first, wherever it is held \(a scope, or the tenant;/);
     // #3721: it says why the platform refuses rather than guessing, and offers only the remedies that
     // fit a legacy row: a dropped system-held role's "keep it defined" is not one of them.
-    expect(refusal).toMatch(/a host principal the vertical seats itself and a person are stored alike, and the platform does not decide/);
+    expect(refusal).toMatch(/a host principal the app seats itself and a person are stored alike, and the platform does not decide/);
     expect(refusal).toMatch(/define the system-held role under a new key and leave this one granting nothing \(K-55\)$/);
     expect(refusal).not.toMatch(/keep the role defined across releases/);
     // Twin: a row stored as a person's keeps its wording, that remedy included.

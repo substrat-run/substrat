@@ -142,13 +142,13 @@ describe('engine-invoicing — the seam is parsed, not asserted', () => {
     await drift(`UPDATE invoicing_underlag SET number = 'ett'`);
 
     await expect(exporter.invoke('invoicing/get', { underlagId: id })).rejects.toThrow(
-      /does not match the shape this engine publishes.*number/s,
+      /does not match the shape this module publishes.*number/s,
     );
     await expect(exporter.invoke('invoicing/list')).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     await expect(exporter.invoke('invoicing/export', { underlagId: id })).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
 
     // And the export did NOT happen: the refusal is before the state change, so
@@ -167,10 +167,10 @@ describe('engine-invoicing — the seam is parsed, not asserted', () => {
     await drift(`UPDATE invoicing_lines SET line_total_amount = 'hundra kronor'`);
 
     await expect(exporter.invoke('invoicing/get', { underlagId: id })).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     await expect(exporter.invoke('invoicing/export', { underlagId: id })).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     // Named, so the message says which value refused rather than reporting an
     // `amount` that appears in no column of this engine.
@@ -210,7 +210,7 @@ describe('engine-invoicing — the seam is parsed, not asserted', () => {
     const err = await exporter
       .invoke<{ lines: UnderlagLine[] }>('invoicing/get', { underlagId: id })
       .catch((e: unknown) => e);
-    expect(String(err)).toMatch(/does not match the shape this engine publishes.*qty/s);
+    expect(String(err)).toMatch(/does not match the shape this module publishes.*qty/s);
   });
 
   it('blames the engine, not the caller: a drifted row is `internal`', async () => {
