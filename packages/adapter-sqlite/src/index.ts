@@ -1005,7 +1005,10 @@ import {
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   refuseHeldEntity,
+  watchHeldTarget,
+  type ProcessAnswerTally,
   type ProcessPass,
+  type ProcessPassHooks,
   type DeclaredJob,
   type JobDeclarations,
   type JobDriveReport,
@@ -1075,6 +1078,7 @@ import {
   callScopeStore,
   observeStoreCall,
   proofCheckedStoreInvoke,
+  storeOnBehalfUnverifiable,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -5782,6 +5786,8 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    // K-67: no router stands in front of an in-process runner to verify a person's token.
+    if (options?.onBehalf) throw storeOnBehalfUnverifiable('the SQLite host');
     if (this.scopeStoreRunners.size === 0) {
       throw substratError('unavailable', `no scope-store runner is configured for binding '${binding}'`);
     }
@@ -6165,6 +6171,8 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     purge: boolean,
     options?: ScopeStubOptions,
+    /** Process: a compensation's stub (`processHooks`), marked with its pass, never handed on. */
+    processPass?: ProcessPass,
   ): Promise<ScopeStub> {
     // The scheduler's door (#383) — mirror of getConnectorScope. The module must be
     // registered on this host (a schedule can only invoke its own vertical's ops),
@@ -6183,7 +6191,7 @@ export class SqliteScopeHost implements ScopeHost {
     if (refusal) throw substratError('conflict', refusal, { reason: SCOPE_GATE_REASONS.notActive });
     const rt = this.runtime(tenantId, scopeId);
     await this.applyPendingMigrations(rt);
-    return this.buildStub(tenantId, scopeId, rt, { kind: 'system', id: moduleId }, options, undefined, purge);
+    return this.buildStub(tenantId, scopeId, rt, { kind: 'system', id: moduleId }, options, undefined, purge, null, undefined, processPass);
   }
 
   /**
@@ -8098,9 +8106,10 @@ export class SqliteScopeHost implements ScopeHost {
               : undefined;
           trace?.head({ operation, tenantId, scopeId, principalKind: subject.kind, principal: actorOf(subject) });
           const checks: CheckTally = { calls: 0 };
+          const answers: ProcessAnswerTally = { rows: 0 };
           const ctx = this.operationContext(
             rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, ceiling,
-            delegation, processPass,
+            delegation, processPass, answers,
           );
           const clonedInput = structuredClone(input);
           // #893: parse, don't trust — at the scope door, from the operation's own
@@ -8205,11 +8214,15 @@ export class SqliteScopeHost implements ScopeHost {
             // #2387: the handler's own checks only. A guard that asked a key is not the handler
             // asking, so the tally starts here.
             checks.calls = 0;
+            // Process holds: an operation addressing a held entity is watched, so a write that
+            // changes rows and announces nothing is refused like one that emits (`process.ts`).
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
+            heldWatch?.assertUnchanged();
             // #119: the purge gate's AUTHORITATIVE read. Lifecycle, primacy and tenant live in the
             // directory, which this transaction does not cover and whose writers (a suspend, a
             // tenant status, a reclassification) do not take the scope's actor — so a hold could
@@ -8701,18 +8714,37 @@ export class SqliteScopeHost implements ScopeHost {
    * Process v0: the starter's door for one process pass — the person's own door (`personDoor`, so
    * every lifecycle gate a request meets), marked with the pass so its writes may touch the entity
    * the run holds. A run with no starter has no door; its step refusal fails it before any invoke.
+   * `as` is an approver's, for the step they approved (`pass.approval(name).scope()`).
    */
-  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeStub> {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     const row = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
     // The person door's gates, then the same stub it builds, with the pass on it.
-    const starter = run.started_by as PrincipalId;
-    await this.personDoor(starter, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
+    const person = as ?? (run.started_by as PrincipalId);
+    await this.personDoor(person, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
     const rt = this.runtime(tenantId, scopeId);
-    return this.buildStub(tenantId, scopeId, rt, asPrincipal(starter), undefined, undefined, false, null, undefined, {
+    return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, undefined, {
       runId: run.id,
       owner: run.lease_owner,
     });
+  }
+
+  /**
+   * Process: what a process pass needs beyond its starter's door — the approvals its job declares, an
+   * approver's door, and the module's system door for compensations, each marked with the pass.
+   */
+  private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
+    return {
+      approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      openAs: (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openCompensation: async () => {
+        if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+        return this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false, undefined, {
+          runId: run.id,
+          owner: run.lease_owner,
+        });
+      },
+    };
   }
 
   /** Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's expiry. */
@@ -9056,6 +9088,7 @@ export class SqliteScopeHost implements ScopeHost {
       openScope: (run) =>
         this.isProcessRun(run) ? this.processDoor(run, tenantId, scopeId) : this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => this.processStepRefusalOf(rt, run) : undefined),
+      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId) : undefined),
       openSystemScope: (run) => this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
       // #3443: the run's module's files, through the same gate `getSystemAttachments` opens.
       openAttachments: (run) => this.getSystemAttachments(run.module_id as ModuleId, tenantId, scopeId),
@@ -16721,6 +16754,8 @@ export class SqliteScopeHost implements ScopeHost {
      * its run holds. Only a process pass's stub passes one, and the scope verifies its lease.
      */
     processPass?: ProcessPass,
+    /** Process holds: where this invocation's answers to a process count their rows (`watchHeldTarget`). */
+    answers?: ProcessAnswerTally,
   ): OperationContext {
     // For a connection, system, capability or peer-vertical subject this carries THAT id so
     // the type holds — it is not a person, and the event actor below says what it is instead.
@@ -16894,8 +16929,8 @@ export class SqliteScopeHost implements ScopeHost {
       // #1672: the COMPLETE parsed event — entity id, type and subject as well as payload.
       assertNoSecret('ctx.emit', input, minted);
       // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
-      // that process's own step.
-      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass);
+      // that process's own step or an operation the holding run admits.
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -17250,6 +17285,7 @@ export class SqliteScopeHost implements ScopeHost {
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
         ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
         minted,
+        ...(answers ? { answers } : {}),
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
@@ -17835,6 +17871,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_entity_type', 'hold_entity_type TEXT');
     this.ensureColumn(db, '_substrat_job_runs', 'hold_entity_id', 'hold_entity_id TEXT');
     this.ensureColumn(db, '_substrat_job_runs', 'hold_until', 'hold_until TEXT');
+    // process.ts: what a hold covers beyond its first entity. NULL = nothing more, right for every run there.
+    this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');

@@ -56,8 +56,11 @@ export interface EntryDeclaration {
   people?: { resolve?: string; profile?: string };
   /** A master's half (#3161): keep each session's refresh token, so a route can `door.peerAs`. */
   refreshTokens?: boolean;
-  /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
-  signUp?: { role?: string; record?: string };
+  /**
+   * Open sign-up (#3378): the role a newcomer is given, the operation making their record, and the
+   * declared setting each install opens or closes it with.
+   */
+  signUp?: { role?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
@@ -370,9 +373,9 @@ export async function emitEntry(
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; record?: string } | undefined;
+  let signUp: { role: string; record?: string; setting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, record } = decl.signUp ?? {};
+    const { role, record, setting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) throw new CannotRun(`substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) throw new CannotRun(`substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) throw new CannotRun(`substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -386,7 +389,11 @@ export async function emitEntry(
       const keys = Object.keys(op.input?.shape ?? {});
       if (keys.length > 0) throw new CannotRun(`'${record}' takes { ${keys.join(', ')} }; the door runs a sign-up's record operation with no input`);
     }
-    signUp = { role, ...(record !== undefined ? { record } : {}) };
+    if (setting !== undefined) {
+      const why = signUpSettingRefusal(setting, provision.envSpec, s.permissions!);
+      if (why) throw new CannotRun(why);
+    }
+    signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
@@ -461,6 +468,13 @@ export async function emitEntry(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.\n  Remedy: upgrade it to a release that opens sign-up.`,
     );
   }
+  // And one that ignores the setting would deploy sign-up open on an install that closed it. The
+  // property itself is looked for, since the key alone may also be a role's or the services record's.
+  if (signUp?.setting !== undefined && !content.includes(`setting: '${signUp.setting}'`) && !content.includes(`"setting":${q(signUp.setting)}`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.setting.\n  Remedy: upgrade it to a release that lets each install close sign-up.`,
+    );
+  }
 
   // An older emitter ignores the field and renders the scope class as an object: the app would
   // deploy unsupervised while its declaration says otherwise.
@@ -518,6 +532,26 @@ export function servesScopesSupervised(dirArg: string): boolean {
  * scope supervisor's pins and loads its facet through the same Worker Loader, so it is refused, before
  * anything is rendered or bound, unless `scopes: "supervised"` is declared beside it.
  */
+/**
+ * Why `substrat.entry.signUp.setting` cannot be the setting each install opens or closes sign-up
+ * with (#3378), or null: it must be a key the provision module's `envSpec` declares, and no secret.
+ */
+export function signUpSettingRefusal(setting: unknown, envSpec: unknown, provision: string): string | null {
+  if (typeof setting !== 'string' || !setting) {
+    return 'substrat.entry.signUp.setting names the declared setting each install opens or closes sign-up with, or is absent';
+  }
+  const specs = Array.isArray(envSpec) ? (envSpec as Array<{ key?: unknown; secret?: unknown }>) : [];
+  const declared = specs.find((spec) => spec?.key === setting);
+  if (!declared) {
+    return (
+      `substrat.entry.signUp.setting names '${setting}', which no envSpec in ${provision} declares.\n` +
+      `  Remedy: declare it, e.g. { key: '${setting}', description: 'Open sign-up', default: 'open' }.`
+    );
+  }
+  if (declared.secret === true) return `substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`;
+  return null;
+}
+
 export function supervisedBrokerDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.broker === undefined) return null;
   if (decl.broker !== 'supervised') return 'substrat.entry.broker is "supervised" or absent';

@@ -499,7 +499,7 @@ import {
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
-import { unboundConnectorVersions } from './credential-binding-reads.js';
+import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
@@ -938,6 +938,16 @@ export interface ControlPlaneApiOptions {
    * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
    */
   bundleAdmission?: 'enforce';
+  /**
+   * D-81: whether a serve refuses a version whose stored connectors hold a secret field naming no
+   * host (`sentTo`). A push has refused one since #3633; a version pushed before that is named by
+   * `GET /connectors/unbound-credentials` and, with this `'refuse'`, refused at a promote before
+   * anything moves, at its in-place upload on a promote (a backout or rollback is one, and so is an
+   * earlier major's release) and at an environment's serve, as a `conflict` with reason
+   * `credential_unbound`. A staff re-wrap is not refused: it re-serves the version that already runs.
+   * Absent ⇒ nothing is refused on this account (the default): what already runs keeps running.
+   */
+  unboundCredentialServe?: 'refuse';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -5120,7 +5130,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   /**
    * The running versions whose vertical-defined connectors bind a secret field to no host (D-81,
-   * #3640): pushed before a push refused one, still running, and refused nothing. One page of the
+   * #3640): pushed before a push refused one and still running; served again only while
+   * `unboundCredentialServe` is off. One page of the
    * registry's verticals per call (`?cursor=<slug>`), each read for the versions that run: its
    * serving script's, its earlier majors', and every channel's.
    */
@@ -12673,6 +12684,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    // D-81: a version whose connector binds a credential to no host is refused before it is uploaded.
+    // Not on a re-wrap (the one caller handing its own values): it re-serves the version that already
+    // runs, to replace that script's credentials, and puts nothing into service.
+    const unbound = options.unboundCredentialServe === 'refuse' && !opts.ownLegacyValues ? unboundCredentialRefusal(versionId, manifest) : null;
+    if (unbound) throw unbound;
     // #1902: the classes this upload DEPLOYS — the manifest's, plus the platform's sweeper when
     // the version's recorded decision supplies it. The upload, the migration delta and the
     // serving record below all read this one set; the manifest's own `doClasses` would leave
@@ -12986,6 +13002,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again to serve in place`);
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    // D-81: as a production serve, a version whose connector binds a credential to no host is refused.
+    const unbound = options.unboundCredentialServe === 'refuse' ? unboundCredentialRefusal(versionId, manifest) : null;
+    if (unbound) throw unbound;
     // D-83 with K-65 (owner decision 2026-12-06): a listed app's environment serves a newer major from a
     // fresh script of its own, as production does; a private app's serves every version in place.
     const newMajor = prior ? await environmentNewMajorOf(admin, actor, slug, prior.versionId, version) : null;
@@ -13563,6 +13582,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const incoming = await c.var.admin.getVersion(c.get('actor'), versionId, slug);
     const undigested = incoming && await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, incoming);
     if (undigested) throw undigested;
+    // D-81: a version whose connector binds a credential to no host is refused before anything moves;
+    // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback.
+    if (options.unboundCredentialServe === 'refuse') {
+      const json = await c.var.admin.versionManifest(c.get('actor'), slug, versionId);
+      const unbound = json ? unboundCredentialRefusal(versionId, storedDeployManifest.parse(JSON.parse(json))) : null;
+      if (unbound) throw unbound;
+    }
     // #2351: a version whose bundle was never read is read now, before anything moves.
     const bundleRefusal = await bundleMigrationsRefusal(c.var.admin, c.get('actor'), slug, versionId);
     if (bundleRefusal) return refuseStatus(c, 422, bundleRefusal);

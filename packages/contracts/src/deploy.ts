@@ -890,6 +890,9 @@ export const PLATFORM_STORE_CODE = {
   tooLarge: 'substrat.too_large',
   // #2996 (K-64): a call that carries no proof an operation minted. Refused before anything is signed.
   proofRequired: 'substrat.proof_required',
+  // K-67: a call carrying a person's token the router could not verify, or could not sign as that
+  // person. Refused, never made as the app instead.
+  personRefused: 'substrat.person_refused',
 } as const;
 
 /** Whether `code` is reserved to the platform. See {@link PLATFORM_STORE_CODE}. */

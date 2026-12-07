@@ -53,6 +53,8 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type CredentialResolution,
+  type CredentialResolver,
   CONNECT_PROVIDER_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
@@ -89,6 +91,8 @@ import {
   runCrossVerticalFrom,
   isPrimaryScope,
   StorageReadUnsupported,
+  takeScopeStorageReading,
+  type StorageGaugeOwner,
   ConnectorRevokeUnsupported,
   webCryptoSecretBox,
   globalFetch,
@@ -246,6 +250,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  resolveInjectedCredential,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -395,6 +400,7 @@ import { boxCanaryOf } from './box-canary.js';
 import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
+  GAUGE_HANDOFF_FRESH_MS,
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -1101,6 +1107,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_SWEEP_OWNER?: string;
   /**
+   * Track D (#3476): `on` lets `CredentialResolverCalls` open a connection's credential for the
+   * egress worker to inject. Unset, the default in every environment, it refuses every call, and no
+   * environment binds the egress worker's `CREDENTIALS` to it yet.
+   */
+  CREDENTIAL_RESOLVER?: string;
+  /**
    * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
    * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
    * connection at the write that stores it, and read the index's overdue connections first on every
@@ -1204,12 +1216,21 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   HOSTNAME_HEAL_OWNER?: string;
   /**
-   * K-69 (#3540): 'tenant' moves the retry of a failed lifecycle delivery (#1713, #3119), and a
-   * scope's first delivery after a directory restore, from the scheduled pass's heal to the tenant's
-   * alarm. The heal keeps the holds and the tenant-record asks (#2016). Needs the delivery's own
-   * reach (DISPATCH, PLATFORM_SECRET).
+   * K-69 (#3540): 'tenant' moves every delivery the scheduled pass's lifecycle heal makes to the
+   * tenant's alarm: the retry of a failed delivery (#1713, #3119), a scope's first delivery after a
+   * directory restore, a hold not acknowledged yet or acknowledged where the scope is no longer
+   * served, the tenant-record asks (#2016) and a live delivery that never ran. The heal then delivers
+   * nothing: it finds those scopes and hands them over. Needs the delivery's own reach (DISPATCH,
+   * PLATFORM_SECRET).
    */
   LIFECYCLE_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' moves the storage gauge's readings (#1524) from the scheduled pass to the
+   * tenant's alarm. The pass still selects the scopes due (those its drain just woke, and the resting
+   * ones) and hands each over due now; the alarm reads and records it. The prune stays in the pass.
+   * Needs the deployment's reach (DISPATCH, PLATFORM_SECRET), as the reading does.
+   */
+  STORAGE_GAUGE_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -1390,6 +1411,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * upload from an archive script logs what it found, and nothing is refused on this account.
    */
   BUNDLE_ADMISSION?: string;
+  /**
+   * D-81: `refuse` refuses a serve of a version whose vertical-defined connector holds a secret field
+   * naming no host, pushed before a push refused one (`unboundCredentialServe` in control-plane-api).
+   * Unset, such a version is named by `GET /connectors/unbound-credentials` and served as before.
+   */
+  UNBOUND_CREDENTIAL_SERVE?: string;
   /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
@@ -2232,6 +2259,9 @@ const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
 const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR');
+// The actor the credential resolver reads the directory and registry as (Track D, #3476): its
+// reads land in the access log under this id, apart from the connector calls it mirrors.
+const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -3303,6 +3333,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'gauge') return env.STORAGE_GAUGE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   return env.REAP_OWNER === 'tenant';
 }
 
@@ -3324,6 +3355,49 @@ function lifecycleRetryOwnerFor(env: Env): LifecycleRetryOwner {
       const failures = await handOverTenantDueWork(env, 'lifecycle', byTenant, (tenant, err) =>
         console.error('lifecycle alarm check failed', { tenantId: tenant, err }));
       if (failures) throw new Error(`could not arm lifecycle alarms for ${failures} tenants`);
+    },
+  };
+}
+
+/**
+ * The storage gauge's three readers (#1524, #2212, #2501), for the pass's phase and for a tenant's
+ * alarm reading a scope it was handed (K-69, #3540), so the two read through the same deployment
+ * rules. The database and attachment reads share one deployment per scope; built per pass or per
+ * alarm run, so a later one sees a redeploy.
+ */
+function storageGaugeReadersFor(env: Env, admin: HostAdmin) {
+  const deployment = oncePerScope(resolveVerticalForScopeFor(env));
+  const recordNow = scopeRecordNowIn(admin, SWEEP_ACTOR);
+  return {
+    read: storageReaderFor(deployment, recordNow),
+    readStores: storeStorageReaderFor((scope) => declaredStoreSizes(env, admin, scope)),
+    // #2501: attachment bytes beside the database, through the same deployment, found once.
+    readAttachments: attachmentReaderFor(deployment, recordNow),
+  };
+}
+
+/**
+ * K-69 (#3540): the scopes the storage-gauge phase selects, made due now on their tenant's alarm.
+ * Grouped by tenant; a tenant whose object cannot be reached is logged and answered as failed after
+ * the rest are handed over. Its scopes record no attempt, so they are due again on the next pass that
+ * reaches them, and the phase fills their slots with other tenants' scopes meanwhile.
+ */
+function storageGaugeOwnerFor(env: Env): StorageGaugeOwner {
+  return {
+    async handOver(scopes) {
+      const byTenant = new Map<string, TenantDueItem[]>();
+      const dueAt = Date.now();
+      for (const scope of scopes) {
+        const due = byTenant.get(scope.tenantId) ?? [];
+        due.push({ kind: 'gauge', unit: scope.id, dueAt });
+        byTenant.set(scope.tenantId, due);
+      }
+      const failedTenants: string[] = [];
+      await handOverTenantDueWork(env, 'gauge', byTenant, (tenant, err) => {
+        failedTenants.push(tenant);
+        console.error('storage gauge alarm check failed', { tenantId: tenant, err });
+      });
+      return { failedTenants };
     },
   };
 }
@@ -3647,6 +3721,16 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // the deployment that serves it now; the directory's back-off says when the next is.
       const next = await host.retryLifecycle(SWEEP_ACTOR, t, scopeId.parse(row.unit));
       return next === null ? 'done' : { at: next };
+    }
+    if (row.kind === 'gauge') {
+      // One scope's storage reading, handed over by the pass right after its drain woke the scope.
+      if (nowMs - row.dueAt > GAUGE_HANDOFF_FRESH_MS) return 'done';
+      const record = await admin.getScopeRecord(SWEEP_ACTOR, t, scopeId.parse(row.unit));
+      if (!record) return 'done';
+      const taken = await takeScopeStorageReading(admin, SWEEP_ACTOR, storageGaugeReadersFor(env, admin), record);
+      // Recorded as its attempt either way, as in the pass; the error is the line the pass's digest entry was.
+      if (taken?.error !== undefined) console.error('storage gauge reading failed', { tenantId: t, scopeId: record.id, error: taken.error });
+      return 'done';
     }
     if (row.kind === 'hostname-heal') {
       // The pass heals only under a CF-for-SaaS zone; so does the alarm, which `owned` already asks.
@@ -4122,6 +4206,31 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
     const kicked = await kickPlatformDrain(this.env, { tenantId: t.data, scopeId: s.data }, ['intents', BROKER_KICK]);
     if (kicked === 'lost' || kicked === 'unwired') throw new Error('the issuer mail drain could not take the broker kick');
     return 'driven';
+  }
+}
+
+/**
+ * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
+ * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
+ * connection, of a vertical-defined connector its running version declares, and answers the value
+ * with the field's D-81 binding and the scheme the field declares (`injectAs`), or a refusal naming
+ * no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ */
+export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
+  async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
+    if (this.env.CREDENTIAL_RESOLVER !== 'on') {
+      return { ok: false, status: 503, reason: 'credential injection is not available in this environment (#3476)' };
+    }
+    const host = hostFor(this.env);
+    return resolveInjectedCredential(
+      {
+        reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
+        open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        now: () => new Date().toISOString(),
+      },
+      caller,
+      ref,
+    );
   }
 }
 
@@ -4822,8 +4931,7 @@ export default {
       const scopeObjects = scopeObjectsFor(resolveRef);
       const cloudflareCosts = cloudflareCostsFor(env);
       // #2501: the storage gauge's database and attachment reads go through one deployment per scope.
-      const gaugeDeployment = oncePerScope(resolveVerticalForScopeFor(env));
-      const recordNow = scopeRecordNowIn(host.admin, SWEEP_ACTOR);
+      const gaugeReaders = storageGaugeReadersFor(env, host.admin);
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
       // when the phase reached no scope at all.
       const passStartedAt = new Date();
@@ -4901,11 +5009,10 @@ export default {
         drainPlatformRequestsFn: platformDrain.drain,
         // #1524: the stored storage gauge. The kernel reads only scopes the drain above just
         // reached, so a reading lands on a DO that is already awake and never wakes an idle one.
+        // K-69 (#3540): with STORAGE_GAUGE_OWNER=tenant it hands them to their tenant's alarm instead.
         storageGauge: {
-          read: storageReaderFor(gaugeDeployment, recordNow),
-          readStores: storeStorageReaderFor((scope) => declaredStoreSizes(env, host.admin, scope)),
-          // #2501: attachment bytes beside the database, through the same deployment, found once.
-          readAttachments: attachmentReaderFor(gaugeDeployment, recordNow),
+          ...gaugeReaders,
+          ...(tenantOwnsDueWork(env, 'gauge') ? { owner: storageGaugeOwnerFor(env) } : {}),
         },
         // #1172 — a push repairs its own installs. `onProvision` runs once per scope, at
         // install, so a scope serving code whose provision hook never ran against it is
@@ -6449,6 +6556,7 @@ export default {
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
+        ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

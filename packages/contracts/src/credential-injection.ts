@@ -115,12 +115,17 @@ export const credentialResolutionCaller = z
   .strict();
 export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
 
-/** No control character: a value that could end a header line is never sent. */
+/**
+ * No control character, so a value that could end a header line is never sent; and no leading or
+ * trailing space, which a header's value loses on the way (`Headers.set` strips it), so the value
+ * sent would not be the value stored. Refused, never trimmed.
+ */
 const injectableValue = z
   .string()
   .min(1)
   .max(8192)
-  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character');
+  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character')
+  .refine((v) => !v.startsWith(' ') && !v.endsWith(' '), 'a credential to inject has no leading or trailing space, which a header would drop');
 
 /**
  * The resolver's answer. `ok`: the value, the field's D-81 binding and how to inject it. Otherwise

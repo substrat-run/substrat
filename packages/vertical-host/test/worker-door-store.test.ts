@@ -122,7 +122,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
    * answers a problem. The mint, the binding and the operation are the route's own, as route code
    * writes them; the request names none of them.
    */
-  const request = async (call: { operation: string; mintFor?: string }) => {
+  const request = async (call: { operation: string; mintFor?: string; token?: string }) => {
     const door = workerDoor<Env>({
       directory: () => ({ resolvePrincipal: async () => ada }) as never,
       nodeFor: () => node,
@@ -147,6 +147,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
           binding: 'GRAPH',
           operation: call.operation,
           input: { at: 'node-1' },
+          ...(call.token ? { onBehalf: { token: call.token } } : {}),
         })) as object,
       ),
     );
@@ -185,6 +186,15 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       .then(() => undefined, (e: unknown) => e);
     expect((replay as { extensions?: { reason?: unknown } }).extensions?.reason).toBe('store_proof_refused');
     expect(reached).toHaveLength(1);
+  });
+
+  it("a route's person token reaches the door as its options, and a host with no verifier refuses it unreached (K-67)", async () => {
+    const store = vi.spyOn(host, 'getScopeStore');
+    const res = await request({ operation: 'read', token: 'a.person.token' });
+    expect(res.status).toBe(403);
+    expect(res.body).not.toContain('a.person.token');
+    expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH', { onBehalf: { token: 'a.person.token' } }]]);
+    expect(reached).toEqual([]);
   });
 
   it('a caller without the key is refused at the mint, and the store is never reached', async () => {
