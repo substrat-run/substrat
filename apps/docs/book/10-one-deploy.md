@@ -154,9 +154,16 @@ different set needs a new one. The review shows each pending migration's declare
 discards with their reasons, so the person is reading declarations rather than version
 numbers, and for an app with several scope types it names the types each migration runs on. A
 deploy from CI can read the same review without promoting, with `substrat promote
---review-only`, which prints the diffs and the exact command line a promote needs. A promote
-that renames the entitlement key its installs were granted under is refused outright while it
-would strand one, because every operation of those installs would answer `404` afterwards.
+--review-only`, which prints the diffs and the exact command line a promote needs.
+
+**An entitlement rename.** A version that renames the entitlement key its installs were granted
+under would strand every install whose tenant holds only the old key: each of its operations
+would answer `not_found` after the promote. So by default that promote is refused before anything
+moves, and the refusal names the grants that clear it (`substrat entitlements grant <key> --tenant
+<id>`, then `substrat scope provision` for each install). Since a builder cannot grant another
+tenant's key, `substrat promote … --ack-entitlement-change` promotes anyway. That is a deliberate
+choice to strand those installs until the new key is granted to them, and it is recorded with the
+promote's other acknowledgements.
 
 **Channel history.** Every promotion appends a row: what went live, what it replaced, who
 did it, exactly when. That history is the dashboard's rollback picker, and each timestamp is

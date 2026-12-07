@@ -197,7 +197,8 @@ for fourteen days (chapter 5).
 
 **"The promote was refused and nothing looks wrong."** Read the refusal; three are new. A listed
 app's change ranked breaking needs a new major (chapter 10). A version that renames the
-entitlement key its installs hold would strand them. And a named environment's serve is judged
+entitlement key its installs hold would strand them: grant the new key first, or promote with
+`--ack-entitlement-change` and accept that they answer `not_found` until it is granted. And a named environment's serve is judged
 against what *that environment* serves, not production.
 
 **"A preview fork is refused as too large."** Either the copy would move more rows than
