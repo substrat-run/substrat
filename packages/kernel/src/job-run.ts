@@ -1,7 +1,9 @@
-import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId } from '@substrat-run/contracts';
+import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId, type SubstratError } from '@substrat-run/contracts';
 import { backoffAt, resolveRetryPolicy, type ExecutorRetryPolicy } from './connector-transport.js';
 import {
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED,
+  PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
@@ -13,6 +15,7 @@ import {
   PROCESS_STEP_STARTED,
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
+  approvalOf,
   holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
@@ -21,7 +24,7 @@ import {
   type ProcessStepOptions,
 } from './process.js';
 import { assertRowLimit } from './retention.js';
-import type { ScopeAttachments, ScopeStub } from './scope-host.js';
+import type { InvokeOptions, ScopeAttachments, ScopeStub } from './scope-host.js';
 import { ulid } from './ulid.js';
 
 /**
@@ -1309,18 +1312,6 @@ function compensatingReason(raw: string | null): string | null {
   return PROCESS_COMPENSATION_FAILED_NOTE;
 }
 
-/** An approval's answer as `ctx.jobs.approve` wrote it, or null when there is none to read. */
-function approvalOf(raw: string | null): { by: string; approved: boolean } | null {
-  if (raw === null) return null;
-  try {
-    const v = JSON.parse(raw) as { by?: unknown; approved?: unknown };
-    if (typeof v.by === 'string' && typeof v.approved === 'boolean') return { by: v.by, approved: v.approved };
-  } catch {
-    // An erased answer: the erasure fails the run, so there is nothing to wait for either.
-  }
-  return null;
-}
-
 class LeaseLost extends Error {
   constructor(readonly pass: object) {
     super('this pass no longer holds the run: its lease was taken over or the run was settled');
@@ -1469,6 +1460,29 @@ export async function runJobPass(options: {
   const inert = <T extends object>(): T =>
     new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
   const opened = <T extends object>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.resolve(inert<T>()) : open());
+  // A handler may already hold a door when the pass stops. Re-check at each call through it.
+  const guardedScope = async (opening: Promise<ScopeStub>, approval?: string): Promise<ScopeStub> => {
+    const stub = await opening;
+    if (!proc) return stub;
+    return {
+      tenantId: stub.tenantId,
+      scopeId: stub.scopeId,
+      subjectKind: stub.subjectKind,
+      heldPermissions: stub.heldPermissions?.bind(stub),
+      invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+        if (halt.by) throw halt.by;
+        try {
+          return await stub.invoke<O, I>(operation, input, options);
+        } catch (err) {
+          if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
+            throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
+          }
+          throw err;
+        }
+      },
+    };
+  };
+  const openStarter = () => (scope ??= guardedScope(openScope(passToken)));
   const approverDoors = new Map<string, Promise<ScopeStub>>();
   /** Process: the starter and the hold, re-checked before a step acts. */
   const refuseStep = async (): Promise<void> => {
@@ -1579,10 +1593,10 @@ export async function runJobPass(options: {
       count: (name, by = 1) => {
         counters[name] = (counters[name] ?? 0) + by;
       },
-      scope: () => opened(() => (scope ??= openScope(passToken))),
+      scope: () => opened(openStarter),
       systemScope: () =>
         opened(() =>
-          options.openSystemScope ? (systemScope ??= options.openSystemScope(passToken)) : (scope ??= openScope(passToken)),
+          options.openSystemScope ? (systemScope ??= guardedScope(options.openSystemScope(passToken))) : openStarter(),
         ),
       attachments: () =>
         opened(() => (files ??= options.openAttachments
@@ -1612,10 +1626,10 @@ export async function runJobPass(options: {
           by,
           scope: () =>
             opened(() => {
-              let door = approverDoors.get(by);
+              let door = approverDoors.get(name);
               if (!door) {
-                door = proc.openAs(by, passToken);
-                approverDoors.set(by, door);
+                door = guardedScope(proc.openAs(by, passToken, name), name);
+                approverDoors.set(name, door);
               }
               return door;
             }),
@@ -1713,6 +1727,7 @@ export async function runJobPass(options: {
         try {
           value = await fn();
         } catch (err) {
+          if (halt.by) throw halt.by;
           // #1834: the door's "not now" is not this step's failure, so it is not one of its attempts.
           const wait = deferral(err);
           if (wait) {
@@ -1743,6 +1758,8 @@ export async function runJobPass(options: {
         }
         const at = now();
         held(await store.recordStep(run.id, name, stored, attempts, null, at, owner, leaseMs));
+        // A callback that caught a halt may already have committed work. Keep its compensation.
+        if (halt.by) throw halt.by;
         // RETURNED THROUGH THE STORED FORM, not as the raw value. The resume path
         // returns `JSON.parse(row.result)`, so returning `value` here would hand the
         // handler a `Date` on the first pass and the string `"2026-01-01T…"` on the

@@ -297,6 +297,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
   'PROCESS_APPROVAL_DENIED_NOTE',
+  'PROCESS_APPROVER_REFUSED_NOTE',
   'PROCESS_COMPENSATION_FAILED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
@@ -496,6 +497,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertNoSecret',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
+  // Track C: both adapters re-check a process's approval in the scope's invoke.
+  'assertProcessApproval',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
   'assertRebindReviewCurrent',

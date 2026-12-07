@@ -276,7 +276,7 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
 
 /**
  * Where a forwarded `invoke` names what a peer call's check reads (`ScopeDO.invoke`'s positions):
