@@ -1117,6 +1117,9 @@ export class DirectoryCutover {
       // whose reply is lost, or a directory restarted before it adopts one, is still adopted by the
       // alarm's pass (`retry`), which nothing local would otherwise arm (`wanted` reads local flags only).
       await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+      // The registry's epoch as this directory knows it, taken before the want is written: a rewind of the
+      // registry while this call is out (the want may be gone with it) fences what this call goes on to do.
+      const epoch = this.walk().epoch;
       let want: CutoverWant;
       try {
         want = await this.options.sender.want({ tenantId, to, at: this.iso(), by: actor });
@@ -1125,9 +1128,9 @@ export class DirectoryCutover {
         await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
         throw err;
       }
-      return this.adopt(want);
+      return this.adopt(want, epoch);
     }
-    return this.apply(tenantId, to, null, actor);
+    return this.apply(tenantId, to, null, actor, 0);
   }
 
   private get authority(): CutoverAuthority {
@@ -1139,11 +1142,12 @@ export class DirectoryCutover {
    * the registry. A refusal settles it refused and is thrown on; an object that did not answer leaves it
    * pending, for the alarm. A want on while the tenant drains back stays pending until the drain is done.
    */
-  private adopt(want: CutoverWant): Promise<CutoverRow> {
-    this.noteWant(want);
+  private adopt(want: CutoverWant, epoch: number): Promise<CutoverRow> {
+    // A want read before a rewind of the registry orders nothing after it.
+    if (this.walk().epoch === epoch) this.noteWant(want);
     // One adoption at a time per tenant, the staff call's and the alarm's alike, in the order they came.
     const prior = this.adoptions.get(want.tenantId) ?? Promise.resolve();
-    const run = prior.then(() => this.adoptNow(want));
+    const run = prior.then(() => this.adoptNow(want, epoch));
     const tail = run.catch(() => undefined);
     this.adoptions.set(want.tenantId, tail);
     void tail.then(() => {
@@ -1184,7 +1188,22 @@ export class DirectoryCutover {
     this.newestWant.set(want.tenantId, { at: want.at, seq: want.seq });
   }
 
-  private async adoptNow(want: CutoverWant): Promise<CutoverRow> {
+  /**
+   * Whether `want`, read from the registry in `epoch`, may still change anything: the registry has not
+   * been rewound since (its want may be gone with the rewind, and the registry's view now decides), and
+   * no newer want of the tenant is known. Asked in the transaction that writes the flag.
+   */
+  private isCurrent(want: CutoverWant, epoch: number): boolean {
+    return this.walk().epoch === epoch && this.isNewest(want);
+  }
+
+  private async adoptNow(want: CutoverWant, epoch: number): Promise<CutoverRow> {
+    // Read before a rewind of the registry: the reconcile after the rewind decides on the registry's view,
+    // and this changes nothing, delivers nothing, and answers the tenant as it stands.
+    if (this.walk().epoch !== epoch) {
+      const flag = this.flag(want.tenantId);
+      return flag ? rowOf(flag) : this.offRow(want.tenantId);
+    }
     // Decided already (a copy of it was queued while it was decided, its delivery failed or its reply was
     // lost, or the registry was rewound to it still pending): its verdict is delivered again and answers
     // as it did. The gate is not asked again: what it says now is not what it said then.
@@ -1199,15 +1218,15 @@ export class DirectoryCutover {
     try {
       // The want is checked again where the flip is written (`apply`): a newer want of the tenant, asked
       // while this one waited on its object, is the one applied, and this one changes nothing.
-      row = await this.apply(want.tenantId, want.to, want, want.by);
+      row = await this.apply(want.tenantId, want.to, want, want.by, epoch);
     } catch (err) {
       // A refusal `apply` recorded is delivered; anything else leaves the want pending, for the alarm.
       if (isRefusal(err) && this.kept(want)) await this.deliver(want);
       else if (!isRefusal(err)) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       throw err;
     }
-    // Superseded: the newer want settles itself (a settle of this one would be ignored in any case).
-    if (!this.isNewest(want)) return row;
+    // Superseded, or the registry rewound since it was read: the newer want, or the reconcile, settles.
+    if (!this.isCurrent(want, epoch)) return row;
     // A want on while the tenant drains back is not decided yet: it stays pending until the drain is done.
     if (want.to === 'on' && row.state !== 'on') {
       await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
@@ -1286,9 +1305,9 @@ export class DirectoryCutover {
    * newest is asked in the transaction that writes the flag, so a superseded want writes nothing, and the
    * verdict on it is recorded in that same transaction (adopted, or refused with the reason).
    */
-  private async apply(tenantId: string, to: 'on' | 'off', want: CutoverWant | null, actor: string): Promise<CutoverRow> {
+  private async apply(tenantId: string, to: 'on' | 'off', want: CutoverWant | null, actor: string, epoch: number): Promise<CutoverRow> {
     const owner = tenantOwnerOf(tenantId);
-    const current = (): boolean => want === null || this.isNewest(want);
+    const current = (): boolean => want === null || this.isCurrent(want, epoch);
     if (to === 'on') {
       const held = this.flag(tenantId);
       if (held && held.state !== 'off') return rowOf(held);
@@ -1543,7 +1562,7 @@ export class DirectoryCutover {
       }
       for (const want of wants) {
         try {
-          await this.adopt(want);
+          await this.adopt(want, at.epoch);
         } catch (err) {
           if (!isRefusal(err)) console.error(`directory cutover: adopting ${want.tenantId}'s want ${want.seq} failed; the alarm tries again`, err);
         }

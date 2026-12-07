@@ -333,6 +333,34 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await directory.directoryTenantCutoverParity(t)).toMatchObject({ standing: 'parity', verdict: 'agrees' });
   });
 
+  it('flips nothing for a want still in flight when the registry is rewound to before it, and leaves nothing pending', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    let entered!: () => void;
+    const inObject = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const row = await withSender(
+      directory,
+      (base) => ({ parked: async (owner) => (entered(), await held, base.parked(owner)) }),
+      async (cutover) => {
+        const on = cutover.cutOver(t, 'on', 'staff:test');
+        await inObject;
+        // While the on waits on its object, the registry goes back to before the want was written.
+        await runInDurableObject(registry(), (_i, s) => s.storage.sql.exec(`DELETE FROM directory_tenant_cutover WHERE tenant_id = ?`, t));
+        await cutover.registryRewound();
+        release();
+        const row = await on;
+        await cutover.retry(); // the reconcile pass: the registry holds no want of this tenant
+        return row;
+      },
+    );
+    expect(row.state).toBe('off');
+    expect(await flagsOf(directory, t)).toEqual([]);
+    expect(await wantOf(t)).toBeNull();
+    expect(await adoptionOf(directory, t)).toEqual([]);
+  });
+
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);
