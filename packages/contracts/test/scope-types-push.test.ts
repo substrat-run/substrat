@@ -100,6 +100,16 @@ describe('the permission diff, made per type', () => {
     expect(diffRegistries(registryOf(), registryOf(TYPES)).scopeTypeChanges.map((t) => [t.name, t.isNew])).toEqual([['home', true], ['record', true]]);
   });
 
+  it('itemises an owner role per type moving, and keeps the registry of a type that names none as it was (#3962)', () => {
+    expect(registryOf(TYPES).scopeTypes!.some((t) => 'ownerRole' in t)).toBe(false);
+    const owned: ScopeTypeDeclaration[] = [{ ...TYPES[0]!, ownerRole: 'patient' }, TYPES[1]!];
+    expect(registryOf(owned).scopeTypes!.find((t) => t.name === 'record')).toMatchObject({ ownerRole: 'patient' });
+    const diff = diffRegistries(registryOf(TYPES), registryOf(owned));
+    expect(diff.scopeTypeChanges).toMatchObject([{ name: 'record', ownerRole: { from: null, to: 'patient' } }]);
+    expect(scopeTypeNote(diff.scopeTypeChanges[0]!)).toBe("scope type 'record': seats its owner in patient (was the app's owner role)");
+    expect(unitemisedRegistryChanges(registryOf(TYPES), registryOf(owned), diff)).toEqual([]);
+  });
+
   it('names the types whose scopes run a migration, and nothing for a vertical without types', () => {
     const types = registryOf(TYPES).scopeTypes;
     expect(scopeTypesRunning(types, 'record')).toEqual(['record']);

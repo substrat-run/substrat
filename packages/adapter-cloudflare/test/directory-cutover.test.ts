@@ -306,7 +306,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links', '_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -913,5 +913,150 @@ describe('directory cut-over, connect links (K-68 step 3e)', () => {
     await directory.settleDirectoryMirror();
     const copied = new Map((await linksIn(tenantObject(t), t)).map((r) => [r['id'], r['status']]));
     expect(copied).toEqual(new Map([[L.a, 'used'], [L.b, 'outstanding'], [L.fresh, 'outstanding']]));
+  });
+});
+
+// -- the seventh family: a connection's record, sealed credential, sealing keys and connector state ---
+
+const CONNECTION_TABLES = ['_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state'];
+const C = { fresh: `conn-${ulid()}`, twin: `conn-${ulid()}` };
+/** Every row of the tenant's connections, family table by table, as one store holds them. */
+const connectionRowsIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) => {
+    const sql = state.storage.sql;
+    const ids = `SELECT id FROM _substrat_connections WHERE tenant_id = ?`;
+    return {
+      connections: sql.exec(`SELECT * FROM _substrat_connections WHERE tenant_id = ? ORDER BY id`, tenantId).toArray(),
+      secrets: sql.exec(`SELECT * FROM _substrat_connection_secrets WHERE connection_id IN (${ids}) ORDER BY connection_id`, tenantId).toArray(),
+      keys: sql.exec(`SELECT * FROM _substrat_connection_keys WHERE connection_id IN (${ids}) ORDER BY connection_id, key_id`, tenantId).toArray(),
+      state: sql.exec(`SELECT * FROM _substrat_connector_state WHERE connection_id IN (${ids}) ORDER BY connection_id, state_key`, tenantId).toArray(),
+    };
+  });
+const connRow = (w: World, id: string) => ({
+  id, tenantId: w.t, vertical: 'meridian', provider: 'fortnox', label: 'Fortnox', externalAccountRef: null, scopes: '[]', expiresAt: null,
+  createdBy: 'p-a', createdAt: NOW, keyId: 'k1', ciphertext: 'sealed-1', ownerScopeId: null,
+});
+const scopeGrant = (w: World, connectionId: string) => ({
+  connectionId, tenantId: w.t, permission: 'tickets:read', scopeId: w.scope, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW,
+});
+/** The tenant's scope runs the vertical its new connection is for, so a scope grant can name it. */
+const withMeridianScope = (sql: SqlStorage, w: World): void => {
+  sql.exec(`UPDATE scopes SET vertical = 'meridian' WHERE scope_id = ?`, w.scope);
+};
+
+describe('directory cut-over, connections (K-68 step 3e)', () => {
+  it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
+    const { directory, world } = await verified(withMeridianScope);
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toEqual(expect.arrayContaining(CONNECTION_TABLES));
+
+    // Created first in the object with its sealed credential; the directory gets both with the admin row.
+    const created = entry(t, 'connect');
+    await directory.insertConnection(connRow(world, C.fresh), created as never);
+    expect(await adminIds(directory, [created.id])).toEqual([created.id]);
+    // A second live one for the same account is refused in the object, as the directory refuses it, and routes nowhere.
+    await expect(() => directory.insertConnection(connRow(world, C.twin), entry(t, 'connect') as never)).rejects.toThrow(/already has a live 'fortnox' connection/);
+    expect(await directory.readConnection(C.twin)).toBeUndefined();
+
+    // Its sealing key is minted once, and a racing second mint adopts it (#687).
+    const key = { connectionId: C.fresh, keyId: 'sk-1', publicKey: 'pub-1', wrappedKeyId: 'w', wrappedPrivate: 'wp-1', createdAt: NOW };
+    expect(await directory.insertConnectionKey(key)).toEqual({ key_id: 'sk-1', public_key: 'pub-1' });
+    expect(await directory.insertConnectionKey({ ...key, keyId: 'sk-2', publicKey: 'pub-2' })).toEqual({ key_id: 'sk-1', public_key: 'pub-1' });
+
+    // Re-sealed, used, and its state kept: each first in the object.
+    const resealed = entry(t, 'reconnect');
+    await directory.updateConnectionSecret(C.fresh, 'k2', 'sealed-2', FAR, NOW, resealed as never);
+    expect(await directory.recordConnectionUse(C.fresh, 'boom', NOW)).toEqual({ tenantId: t, vertical: 'meridian', provider: 'fortnox' });
+    await directory.putConnectorState(C.fresh, 'cursor', '"a"', NOW);
+    expect(await directory.swapConnectorState(C.fresh, 'cursor', '"stale"', '"b"', NOW)).toBe(false);
+    expect(await directory.swapConnectorState(C.fresh, 'cursor', '"a"', '"b"', NOW)).toBe(true);
+    expect(await directory.putConnectorStateFenced(C.fresh, 'cursor', '"b"', [{ key: 'page', value: '2' }], NOW)).toBe(true);
+    expect(await directory.putConnectorStateFenced(C.fresh, 'cursor', '"a"', [{ key: 'page', value: '3' }], NOW)).toBe(false);
+    expect(await adminIds(directory, [resealed.id])).toEqual([resealed.id]);
+    expect(await connectionRowsIn(directory, t)).toEqual(await connectionRowsIn(tenantObject(t), t));
+    // A directory path that would write a cut-over connection's rows first, its state's included, is refused.
+    await expect(
+      runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE _substrat_connector_state SET value = 'x' WHERE connection_id = ?`, C.fresh)),
+    ).rejects.toThrow(/directory cut-over/);
+
+    // The reads are the object's: a drift planted in the directory's copy is not what they answer, but the fleet's read is the copy's.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_connections SET label = 'drift' WHERE id = ?`, C.fresh));
+    expect(await directory.readConnection(C.fresh)).toMatchObject({ label: 'Fortnox', status: 'error', last_error: 'boom', expires_at: FAR });
+    expect((await directory.listConnections({ tenantId: t })).find((c) => c.id === C.fresh)?.label).toBe('Fortnox');
+    expect((await directory.listConnections({})).find((c) => c.id === C.fresh)?.label).toBe('drift');
+    expect(await directory.readLiveConnection(t, 'meridian', 'fortnox')).toMatchObject({ id: C.fresh, label: 'Fortnox', key_id: 'k2', ciphertext: 'sealed-2' });
+    expect(await directory.readConnectionKeys(C.fresh)).toEqual([{ key_id: 'sk-1', public_key: 'pub-1', wrapped_key_id: 'w', wrapped_private: 'wp-1', retired_at: null }]);
+    expect(await directory.getConnectorState(C.fresh, 'cursor')).toBe('"b"');
+    expect(await directory.listConnectorState(C.fresh)).toEqual([{ key: 'cursor', value: '"b"' }, { key: 'page', value: '2' }]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_connections SET label = 'Fortnox' WHERE id = ?`, C.fresh));
+
+    // A scope's grant: the connection judged in the object, the record (this directory's) written here.
+    expect(await directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
+
+    // Revoked first in the object, its credential and state with it; its grant record tombstones with the fallback.
+    const revokedAt = '2026-11-30T00:00:00.000Z';
+    const revoked = entry(t, 'revokeConnection');
+    const again = entry(t, 'revokeConnection');
+    expect(await directory.revokeConnection(C.fresh, revokedAt, revoked as never)).toBe(true);
+    expect(await directory.revokeConnection(C.fresh, revokedAt, again as never)).toBe(false);
+    expect(await adminIds(directory, [revoked.id, again.id])).toEqual([revoked.id]);
+    const grants = await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`SELECT scope_id, revoked_at FROM _substrat_connection_grants WHERE connection_id = ?`, C.fresh).toArray(),
+    );
+    expect(grants).toEqual([{ scope_id: world.scope, revoked_at: revokedAt }]);
+    expect(await directory.readLiveConnection(t, 'meridian', 'fortnox')).toBeUndefined();
+    await expect(() => directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).rejects.toThrow(/is revoked/);
+
+    const fromObject = await connectionRowsIn(tenantObject(t), t);
+    expect(fromObject.secrets).toEqual([]);
+    expect(await connectionRowsIn(directory, t)).toEqual(fromObject);
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', recorded: true });
+    expect(await directory.readConnection(C.fresh)).toMatchObject({ status: 'revoked', revoked_at: revokedAt });
+    expect(await directory.listConnectorState(world.connection)).toEqual([{ key: 'cursor', value: 'v1' }]);
+  });
+
+  it('a connection the object created whose fallback never landed is routed to it at once, and the next first write drains it before the flip off', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // The directory routed the id and the object committed; the directory never heard back (an eviction between the two).
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_connections (connection_id, tenant_id, at) VALUES (?, ?, ?)`, C.fresh, t, NOW),
+    );
+    const audit = entry(t, 'connect');
+    const { result, seq } = await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'connection', op: { kind: 'insertConnection', row: connRow(world, C.fresh), audit } },
+    });
+    expect(result).toEqual({ connection: { inserted: true } });
+    expect(seq).toBe(1);
+    // A call naming it reaches the object at once.
+    expect(await directory.readConnection(C.fresh)).toMatchObject({ id: C.fresh, tenant_id: t });
+    // A first write drains what is owed before it: the directory's copy then holds the connection, and its route goes.
+    await directory.putConnectorState(C.fresh, 'cursor', '"x"', NOW);
+    const routes = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT connection_id FROM directory_mirror_cutover_connections`).toArray());
+    expect(routes).toEqual([]);
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', appliedSeq: 2 });
+    expect(await directory.readConnection(C.fresh)).toMatchObject({ id: C.fresh, label: 'Fortnox' });
+    expect(await directory.getConnectorState(C.fresh, 'cursor')).toBe('"x"');
+    expect(await adminIds(directory, [audit.id])).toEqual([audit.id]);
+  });
+
+  it('a tenant flipped before connections moved keeps them in the directory, and the object owes nothing for them', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(
+        `UPDATE directory_mirror_cutover SET tables = '|_substrat_roles|_substrat_tenant_tuples|_substrat_membership_fences|orgs|_substrat_entitlements|_substrat_identities|_substrat_connect_links|' WHERE tenant_id = ?`,
+        t,
+      ),
+    );
+    await directory.insertConnection(connRow(world, C.fresh), entry(t, 'connect') as never);
+    await directory.putConnectorState(world.connection, 'cursor', 'v2', NOW);
+    expect(await directory.revokeConnection(world.connection, NOW)).toBe(true);
+    expect(await tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).toEqual([]);
+    // The dual-write copies all of it to the object, unflagged: its rows were never the object's to drop.
+    await directory.settleDirectoryMirror();
+    expect(await connectionRowsIn(tenantObject(t), t)).toEqual(await connectionRowsIn(directory, t));
   });
 });

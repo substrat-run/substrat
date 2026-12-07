@@ -10,7 +10,7 @@
  * the caller's tenant (§5), so a builder never types their own prefix. Auth is the same
  * tenant-scoped push token CI already carries.
  */
-import { oidcCallbackUrl, type AppEnvironmentView, type PreviewAuth } from '@substrat-run/contracts';
+import { oidcCallbackUrl, type AppEnvironmentView, type PeerRecording, type PreviewAuth } from '@substrat-run/contracts';
 import { ControlPlaneUsageError, type ControlPlaneBuilderClient } from '@substrat-run/control-plane-client';
 import { parseJsonBody } from './http.js';
 import { planeFor } from './plane.js';
@@ -577,6 +577,30 @@ export async function setEnvironmentEffects(opts: {
   );
 }
 
+/**
+ * Give the environment a scrubbed recording to answer its calls to `target` from while that app has
+ * no environment of its name, or take it away with `null` (D-83, #3530).
+ */
+export async function setEnvironmentPeerRecording(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  target: string;
+  recording: PeerRecording | null;
+}): Promise<{ name: string; target: string; recorded: boolean; changed: boolean }> {
+  // The target may be `<tenant>/<app>`: its slash stays a path separator, which the route takes whole.
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/peer-recordings/` +
+    opts.target.split('/').map(encodeURIComponent).join('/');
+  return request<{ name: string; target: string; recorded: boolean; changed: boolean }>(
+    'environment record failed',
+    previewPlane(opts),
+    path,
+    opts.recording === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ recording: opts.recording }) },
+    { retry: 'idempotent' },
+  );
+}
+
 /** Render environments as an aligned table (the `substrat environment ls` output). Production first. */
 export function formatEnvironments(rows: AppEnvironmentView[]): string {
   const width = Math.max(...rows.map((r) => r.name.length), 4);
@@ -588,7 +612,8 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
           ? `production · ${r.scopeIds.length} install${r.scopeIds.length === 1 ? '' : 's'}`
           : r.scopeIds.length === 0
             ? '(its preview is being replaced)'
-            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}`,
+            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}` +
+              `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}`,
       ].join('  '),
     )
     .join('\n');

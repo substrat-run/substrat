@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  ENVIRONMENT_CHECKPOINT_REASON, platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId,
+  ENVIRONMENT_CHECKPOINT_REASON, platformActorId, principalId, scopeId, scrubPeerRecording, tenantId, type PlatformActorId, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { previewScopeSlug, promoteReviewDigest, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { fixtureVersion } from './fixture-version.js';
@@ -414,6 +414,54 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
 
       await host.admin.removeEnvironment(staff, input);
       for (const s of [twin, snapshot, sandbox]) await host.deleteSnapshot(staff, t, s);
+    });
+
+    it('holds a scrubbed recording per environment and target app, audits the target and never the recording, and production none (D-83, #3530)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const input = { tenantId: t, vertical: app, name: 'recorded' };
+      const target = 'env-target/ledger';
+      const recording = await scrubPeerRecording({
+        version: 1, scrubbed: false,
+        calls: [{ operation: 'invoice/list', input: { customer: 'ada@example.com' }, result: { invoices: [{ id: 'i1', to: 'ada@example.com' }] } }],
+      });
+      const list = async () => (await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'recorded');
+      const rec = await preview('recorded');
+      await host.admin.defineEnvironment(staff, input);
+      expect(await list()).not.toHaveProperty('peerRecordings');
+
+      // Refused: a raw recording, a name that is no app, production and a name that is no environment.
+      await expect(host.admin.setEnvironmentPeerRecording(staff, input, target, { ...recording, scrubbed: false }))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerRecording(staff, input, 'Not An App', recording)).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerRecording(staff, { ...input, name: 'prod' }, target, recording)).rejects.toMatchObject({ code: 'not_found' });
+      await expect(host.admin.setEnvironmentPeerRecording(staff, { ...input, name: 'nowhere' }, target, recording)).rejects.toMatchObject({ code: 'not_found' });
+
+      // Given once, a repeat writes nothing, and the environment lists the app it holds one for.
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: true, had: false });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: false, had: true });
+      expect((await list())?.peerRecordings).toEqual([target]);
+      expect((await host.admin.listEnvironments(staff, t, app))[0]).not.toHaveProperty('peerRecordings');
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentPeerRecording'], since })).filter((r) => r.scopeId === rec);
+      expect(rows.map((r) => [r.tenantId, r.vertical, r.before, r.after])).toEqual([[t, app, { recorded: false }, { vertical: app, scopeId: rec, target, recorded: true }]]);
+      expect(JSON.stringify(rows)).not.toContain('invoice');
+
+      // Taken away, and taking away what is not there writes nothing.
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: true, had: true });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: false, had: false });
+      expect(await list()).not.toHaveProperty('peerRecordings');
+
+      // Raw data marked scrubbed is not taken on its word: the directory scrubs it, so it is stored as the
+      // scrub writes it, and giving the scrubbed copy afterwards changes nothing.
+      const lying = {
+        version: 1 as const, scrubbed: true,
+        calls: [{ operation: 'invoice/list', input: { customer: 'ada@example.com' }, result: { invoices: [{ id: 'i1', to: 'ada@example.com' }] } }],
+      };
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, lying)).toEqual({ changed: true, had: false });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: false, had: true });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: true, had: true });
+
+      await host.admin.removeEnvironment(staff, input);
+      await host.deleteSnapshot(staff, t, rec);
     });
   });
 }

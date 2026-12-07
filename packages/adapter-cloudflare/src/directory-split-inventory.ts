@@ -50,9 +50,10 @@ const ROUTING = 'Routing read model';
 const MIRROR = 'Dual-write (step 3b)';
 
 /**
- * `transactionSync` and `storage.transaction` sites: 55 in code (the rfc's 48, plus the routing read
+ * `transactionSync` and `storage.transaction` sites: 56 in code (the rfc's 48, plus the routing read
  * model's two, #3395, the dual-write's one, step 3b, the paged restore's stage, #3494, the archive
- * of a scope with its children, #2995, and the cut-over's one, step 3e).
+ * of a scope with its children, #2995, the cut-over's one, step 3e, and a cut-over tenant's
+ * connection grant written here after its connection was judged in the tenant's object, step 3e).
  */
 export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('alarm', SCHEMA, 'registry', 'none',
@@ -89,6 +90,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),
   row('audited', TENANT, 'tenant', 'none', 'Findings. Callers: `AUDITED_CALLERS`.'),
   row('grantConnectionInDirectory', TENANT, 'tenant'),
+  row('grantConnectionFirst', TENANT, 'tenant', 'none',
+    'K-68 step 3e: a cut-over tenant’s grant, its connection judged in the tenant’s object first; the record is the tenant’s (D).'),
   row('revokeConnectionGrantInDirectory', TENANT, 'tenant'),
   row('writeSwitchIntent', TENANT, 'tenant'),
   row('restoreSwitchRecord', TENANT, 'tenant'),
@@ -147,7 +150,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity', 'writeImpersonation', 'endImpersonation'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit', 'claimEnvironmentServe',
-    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit'].map((m) =>
+    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit'].map((m) =>
     row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),

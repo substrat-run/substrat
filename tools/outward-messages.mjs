@@ -178,8 +178,9 @@ export function messagesIn(source, path = 'source.ts') {
 export const PENDING = [
   // The kernel, its contracts and both adapters. The adapters' HostAdmin sentences are one
   // contract the shared suites hold on both, so they move together.
-  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 12 },
+  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 10 },
   { path: 'packages/adapter-cloudflare/src/directory-copy-reference.ts', literals: 1 },
+  { path: 'packages/adapter-cloudflare/src/directory-tenant-connections.ts', literals: 2 },
   { path: 'packages/adapter-cloudflare/src/directory-split-inventory.ts', literals: 2 },
   { path: 'packages/adapter-cloudflare/src/host.ts', literals: 43 },
   { path: 'packages/adapter-cloudflare/src/route-resolver.ts', literals: 4 },
@@ -204,10 +205,8 @@ export const PENDING = [
   { path: 'packages/contracts/src/seam.ts', literals: 1 },
   { path: 'packages/contracts/src/vertical-connector.ts', literals: 1 },
   { path: 'packages/kernel/src/attachment-sweep.ts', literals: 1 },
-  { path: 'packages/kernel/src/connect-links.ts', literals: 1 },
   { path: 'packages/kernel/src/connector-revoke.ts', literals: 2 },
   { path: 'packages/kernel/src/delivery-contract.ts', literals: 1 },
-  { path: 'packages/kernel/src/findings.ts', literals: 1 },
   { path: 'packages/kernel/src/install-receipts.ts', literals: 2 },
   { path: 'packages/kernel/src/live-read.ts', literals: 1 },
   { path: 'packages/kernel/src/peer.ts', literals: 4 },
