@@ -459,7 +459,8 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
         await cutover.retry();
         expect(await state.storage.getAlarm()).not.toBeNull();
         await expect(cutover.cutOver(t, 'on', 'staff:during')).rejects.toThrow(/has not restarted yet/);
-        expect(await flagsOf(directory, t)).toEqual([]);
+        // Read in the directory's own storage: its stub, made outside, does no I/O from inside the object.
+        expect(state.storage.sql.exec(`SELECT state FROM directory_mirror_cutover WHERE tenant_id = ?`, t).toArray()).toEqual([]);
         expect(await wantOf(t)).toMatchObject({ outcome: 'pending' });
 
         restarted = true;
