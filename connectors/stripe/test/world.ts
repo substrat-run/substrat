@@ -24,12 +24,13 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { connectionStateOf, firstPartyConnectionDoor, firstPartyPassReturnDoor, keyedInspection } from '@substrat-run/control-plane-api';
+import { connectionStateOf, firstPartyCheckout, firstPartyConnectionDoor, firstPartyPassReturnDoor, keyedInspection } from '@substrat-run/control-plane-api';
 import {
   createStripeCheckout,
   handleStripeCallback,
   prepareStripeCandidate,
   runStripeCall,
+  stripeCheckoutCalls,
   stripeConnectionActivity,
   stripeCredentialHosts,
   stripeReturnCalls,
@@ -57,9 +58,9 @@ interface Row {
  * plane's registration builds them (`apps/control-plane/src/connectors.ts`), so a suite exercises the
  * connector and the wiring together. The connector itself is never handed the host.
  */
-function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions) {
+function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions, byCall?: true) {
   /** Each call the platform made of the connector over the contract, as it was made. */
-  const served: { role: string; scopeId?: string; record?: string }[] = [];
+  const served: { role: string; scopeId?: string; record?: string; config?: Record<string, string> }[] = [];
   const inspection = keyedInspection({ provider: 'stripe', serve: (request, io) => runStripeCall(request, { ...io, options }) }, { fetch });
   const checkoutDoor = (row: Row): StripeConnectionDoor => {
     const door = firstPartyConnectionDoor(host, row.id, 'stripe', { fetch, timeoutMs: 20_000 });
@@ -70,7 +71,25 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
     /** Over the contract's `bind` role, as the control plane binds: opened by the account the row is keyed on. */
     bind: (row: Row, scope: string, options?: Record<string, unknown>) =>
       inspection.bind(host, { ...row, ownerScopeId: null }, { tenantId: row.tenantId, scopeId: scope, vertical: 'shop', operation: OPERATION, permission: RECORD }, options),
-    checkout: (row: Row, scope: string, request: Parameters<typeof createStripeCheckout>[2]) => createStripeCheckout(checkoutDoor(row), scope, request, options),
+    /**
+     * As the relay opens one: handed the connection's door, or (`byCall`, as with `stripe` in
+     * `CONNECTOR_CHECKOUT_CALL`) one call of the contract's `checkout` role over the opened connection.
+     */
+    checkout: (row: Row, scope: string, request: Parameters<typeof createStripeCheckout>[2]) => {
+      if (!byCall) return createStripeCheckout(checkoutDoor(row), scope, request, options);
+      const calls = stripeCheckoutCalls(options);
+      const { reference, currency, lines, successUrl, cancelUrl, customerEmail, expiresInMinutes } = request;
+      const checkout = { reference, currency, lines, successUrl, cancelUrl, ...(customerEmail !== undefined ? { customerEmail } : {}), ...(expiresInMinutes !== undefined ? { expiresInMinutes } : {}) };
+      const door = firstPartyConnectionDoor(host, row.id, 'stripe', { fetch, timeoutMs: 20_000 });
+      const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      return firstPartyCheckout({ connectionId: door.connectionId, open: () => door.open(at) }, 'stripe', { scopeId: scope, checkout }, {
+        config: calls.config,
+        serve: (call, io) => {
+          served.push({ role: call.role, ...('scopeId' in call ? { scopeId: call.scopeId } : {}), ...('config' in call && call.config ? { config: call.config } : {}) });
+          return calls.serve(call, io);
+        },
+      });
+    },
     /** As the control plane sweeps: each checkout row one `reconcile` call over the connection the pass opened. */
     sweep: (id: ConnectionId) => {
       const pass = stripeSweepPass(options);
@@ -111,6 +130,8 @@ export async function world(
     fetch?: FetchLike;
     /** #3211: keyed on its account, as the platform makes a Stripe connection; absent, one made before. */
     keyed?: true;
+    /** #3377: each checkout is one call of the contract's `checkout` role, as with `stripe` in `CONNECTOR_CHECKOUT_CALL`. */
+    byCall?: true;
   } = {},
 ) {
   // D-81: every call the suite makes is held to the host the connector declares for its key, so a
@@ -165,7 +186,7 @@ export async function world(
   const options: StripeConnectorOptions = { fetch, now: () => clock.ms, sleep: async () => {}, ...(callbackBase ? { callbackBase } : {}) };
   const connection: Row = { id: connId, tenantId: t, vertical: 'shop', externalAccountRef: keyedOn(mock) };
   // Read per call: a test swaps `options.fetch` to hold Stripe's answer mid-call.
-  const via = doors(host, (input, init) => options.fetch(input, init), options);
+  const via = doors(host, (input, init) => options.fetch(input, init), options, opts.byCall);
   const order = (over: Record<string, unknown> = {}) =>
     connectionCheckoutRequest.parse({
       tenantId: t,

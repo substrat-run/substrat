@@ -7,7 +7,7 @@ import { credentialBinding } from './credential-binding.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
-import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
+import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
 /**
  * Vertical-defined connectors (docs/architecture/vertical-connectors.md): the vocabulary a
@@ -526,13 +526,39 @@ export const connectorScriptConfig = z
  * configuration of its own.
  *
  * A dispatch may also carry what the platform opened for it (`opened`, #3377): see {@link connectorCallOpened}.
+ *
+ * A first-party call has one role a vertical's has not: `checkout` (#3377, Stripe first), see
+ * {@link connectorCheckoutCall}.
  */
-export const connectorScriptCallRequest = connectorCallRequestOf(
+const firstPartyCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
 );
+
+/**
+ * #3377 (D-73, Stripe first): a checkout opened inside a vertical's request. The vertical asks the
+ * platform to open a payment for one of its records (`connectionCheckoutRequest`, through the relay);
+ * the platform opens the connection the install pays through and makes this call, carrying the
+ * credential, the scope the payment lands in and the request (`checkout`: the vertical's reference, the
+ * lines, the return addresses). The answer's `result` is `connectionCheckoutResult`. Scoped, like a
+ * `reconcile`: reopening a reference may land the outcome of the checkout it replaces in that scope.
+ * `state` is the connection's. A first-party role only: a vertical-defined connector opens no checkout.
+ */
+export const connectorCheckoutCall = z
+  .object({
+    role: z.literal('checkout'),
+    provider: firstPartyConnectorProvider,
+    connection: connectorCallConnectionOf(firstPartyConnectorProvider),
+    scopeId,
+    checkout: connectionCheckoutRequest.omit({ tenantId: true, scopeId: true, provider: true }),
+    state: connectorCallState,
+    config: connectorScriptConfig.optional(),
+  })
+  .strict();
+
+export const connectorScriptCallRequest = z.discriminatedUnion('role', [...firstPartyCallRequest.options, connectorCheckoutCall]);
 export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallRequest>;
 
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);

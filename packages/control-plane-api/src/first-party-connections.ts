@@ -1,5 +1,6 @@
 import {
   CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS,
+  connectionCheckoutResult,
   connectionId as connectionIdSchema,
   connectorCallStateWrites,
   connectorScriptCallRequest,
@@ -7,6 +8,8 @@ import {
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   verticalConnectorBinding,
+  type ConnectionCheckoutRequest,
+  type ConnectionCheckoutResult,
   type ConnectionId,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
@@ -809,5 +812,62 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
       return reconcileOver<R>(await opened.conn, door.connectionId, provider, connector, record, scope, config);
     },
   };
+}
+
+/** What a vertical's checkout asks the provider for: the relay's request, less what the call carries elsewhere. */
+export type FirstPartyCheckoutAsk = Omit<ConnectionCheckoutRequest, 'tenantId' | 'scopeId' | 'provider'>;
+
+/**
+ * #3377 (D-73, Stripe first): a checkout opened inside a vertical's request, as one call of the
+ * contract's `checkout` role. The relay has proven the scope and chosen the connection; the platform
+ * opens it (`door.open`, which refuses any connection but this one), carries the credential, the scope
+ * the payment lands in, what the vertical asked for and the deployment's configuration in the call, and
+ * hands the connection's live state and a door into that one scope beside it, in process: a reference
+ * is claimed and its session published by compare and swap as the call runs, which no carried snapshot
+ * can do, and reopening a reference may land the outcome of the session it replaces.
+ *
+ * The answer is parsed as `connectionCheckoutResult`, for the connection the call was made over, so a
+ * connector answering another connection's checkout, or a page that is not a URL, is the platform's
+ * refusal rather than the vertical's surprise. What the connector throws reaches the caller as thrown,
+ * so the relay answers a provider's refusal with the status it carries.
+ */
+export async function firstPartyCheckout(
+  door: { connectionId: ConnectionId; open(): Promise<FirstPartyConnection> },
+  provider: string,
+  call: { scopeId: string; checkout: FirstPartyCheckoutAsk },
+  connector: {
+    /** The deployment's configuration, carried in the call. */
+    config(): Record<string, string>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+  },
+): Promise<ConnectionCheckoutResult> {
+  const scope = scopeIdSchema.parse(call.scopeId);
+  const config = connector.config();
+  const conn = await door.open();
+  const secret = callSecretOf(door.connectionId, conn.secret);
+  // Parsed here, so a request or a configuration past the contract's bounds is the platform's failure, before the connector runs.
+  const request = connectorScriptCallRequest.parse({
+    role: 'checkout',
+    provider,
+    connection: { ...conn.connection, secret },
+    scopeId: scope,
+    checkout: call.checkout,
+    state: [],
+    ...(Object.keys(config).length > 0 ? { config } : {}),
+  });
+  const response = await connector.serve(request, {
+    fetch: conn.fetch,
+    state: conn.state,
+    scope: () => conn.scope(scope),
+    attachments: () => conn.attachments(scope),
+    rethrow: true,
+  });
+  if (!response.ok) throw new ConnectorCallFailed(response);
+  if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
+  const result = connectionCheckoutResult.parse(response.result);
+  if (result.connectionId !== door.connectionId) {
+    throw new Error(`the ${provider} connector answered a checkout for connection ${result.connectionId}, and the call was made over ${door.connectionId}`);
+  }
+  return result;
 }
 

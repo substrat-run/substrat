@@ -95,6 +95,13 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * too; otherwise the doors are handed as before. Unset in every environment.
    */
   CONNECTOR_DELIVERY_IN_CALL?: string;
+  /**
+   * #3377 (D-73's checkout half): providers whose checkout, opened inside a vertical's request, is one
+   * call of the contract's `checkout` role, carrying the credential, the scope and the vertical's ask,
+   * with the live state and the scope's door beside it, rather than handed the connection's door,
+   * comma-separated (`stripe`). Still in this process either way. Unset in every environment.
+   */
+  CONNECTOR_CHECKOUT_CALL?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
 
@@ -118,6 +125,11 @@ export function carriesState(env: ConnectorScriptEnv, provider: string): boolean
  */
 export function opensDelivery(env: ConnectorScriptEnv, provider: string): boolean {
   return listed(env.CONNECTOR_DELIVERY_IN_CALL, provider);
+}
+
+/** Whether `provider`'s checkout is a call of the contract's `checkout` role in this environment (`CONNECTOR_CHECKOUT_CALL`). */
+export function checksOutByCall(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_CHECKOUT_CALL, provider);
 }
 
 /** The two probes, as a registration hands them over. */
