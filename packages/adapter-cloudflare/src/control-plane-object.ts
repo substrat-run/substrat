@@ -27,7 +27,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'kickDirectoryMirror', 'settleDirectoryMirror', 'directoryMirrorStatus', 'settleDirectoryBackfill',
   'directoryBackfillStatus', 'settleDirectoryVerify', 'directoryVerifyStatus', 'cutOverTenantDirectory',
   'directoryCutoverStatus', 'directoryCutoverPreflight', 'settleDirectoryCutover', 'directoryCutoverParity',
-  'directoryTenantCutoverParity', 'kickRouteReadModel', 'settleRouteReadModel', 'routeReadModelStatus',
+  'directoryTenantCutoverParity', 'directoryObjectBookmarks', 'rewindDirectoryObject', 'kickRouteReadModel', 'settleRouteReadModel', 'routeReadModelStatus',
   'publishRouteReadModel', 'reconcileRouteReadModel', 'alarm', 'exportDump', 'exportDumpPage', 'importDump',
   'stageRestorePage', 'commitStagedRestore', 'discardStagedRestore', 'createTenant', 'setTenantStatus',
   'reapTenant', 'setTenantName', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',

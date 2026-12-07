@@ -1,5 +1,53 @@
 # @substrat-run/builder
 
+## 0.16.21
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+- Updated dependencies [fe741d0]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/kernel@0.247.0
+  - @substrat-run/adapter-cloudflare@0.247.0
+  - @substrat-run/cli@0.81.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.21
+  - @substrat-run/model-providers@0.6.25
+  - @substrat-run/builder-generator@0.12.57
+
+## 0.16.20
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+- Updated dependencies [52c475d]
+- Updated dependencies [6c28cd1]
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/cli@0.80.1
+  - create-substrat@0.20.24
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.20
+  - @substrat-run/model-providers@0.6.24
+  - @substrat-run/builder-generator@0.12.56
+
 ## 0.16.19
 
 ### Patch Changes

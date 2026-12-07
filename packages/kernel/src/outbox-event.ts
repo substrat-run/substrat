@@ -52,6 +52,8 @@ export interface OutboxDrainRow extends OutboxEnvelopeRow {
   version?: string | null;
   caused_by?: string | null;
   invocation_id?: string | null;
+  /** §11: the call's W3C trace id. Optional, for a row read from a store that predates the column. */
+  trace_id?: string | null;
 }
 
 /** Contract field → the column a message should name, where the two differ. */
@@ -64,6 +66,7 @@ const COLUMN_OF: Record<string, string> = {
   subjectId: 'subject_id',
   causedBy: 'caused_by',
   invocationId: 'invocation_id',
+  traceId: 'trace_id',
 };
 
 /** The failures one decode has collected, and the columns already named in them. */
@@ -164,7 +167,7 @@ export function domainEventOf(row: OutboxEnvelopeRow): DomainEvent {
  * The stored row → the `DrainedEvent` the Tier-2 drain ships, or a throw (`domainEventOf`'s).
  *
  * The WHOLE event is parsed by the published `drainedEvent` schema — the envelope and the
- * columns lifted beside it (`operation`, `version`, `caused_by`, `invocation_id`), which the
+ * columns lifted beside it (`operation`, `version`, `caused_by`, `invocation_id`, `trace_id`), which the
  * envelope does not carry. They used to be copied onto an already-validated envelope as
  * stored, into a value merely TYPED as a `DrainedEvent` (#1641 review): a restored row with
  * `version: ''` or a `caused_by` that is not an event id reached the lake, append-only, and
@@ -188,6 +191,9 @@ export function drainedEventOf(row: OutboxDrainRow): DrainedEvent {
       // dropped the call could say what set an event off and never which request did
       // it, which is the grouping a trace is built on.
       invocationId: row.invocation_id ?? null,
+      // §11: and the trace the call ran under, which is what follows it past this scope:
+      // into another app's events and the broker's points, after Workers Logs have expired.
+      traceId: row.trace_id ?? null,
     },
     collected,
   );
