@@ -415,25 +415,42 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     }
     let bytes = 0;
     const max = props.maxBytes;
-    const ctx = this.ctx;
-    const capped = upstream.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          bytes += chunk.byteLength;
-          if (bytes > max) {
-            line('capped', { status: upstream.status, bytes });
-            ctx.waitUntil(count(bytes));
-            controller.error(new Error(`the public read passed its ${max}-byte maximum`));
-            return;
-          }
-          controller.enqueue(chunk);
-        },
-        async flush() {
+    const reader = upstream.body.getReader();
+    // Counted exactly once, on whichever end the body has: done, capped, errored or cancelled by the
+    // container. Each awaits the count, so the read is on the record before the container sees the end.
+    let ended = false;
+    const end = () => (ended ? Promise.resolve() : ((ended = true), count(bytes)));
+    const capped = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        let next: ReadableStreamReadResult<Uint8Array>;
+        try {
+          next = await reader.read();
+        } catch (err) {
+          await end();
+          controller.error(err);
+          return;
+        }
+        if (next.done) {
           line('public-read', { status: upstream.status, bytes });
-          await count(bytes);
-        },
-      }),
-    );
+          await end();
+          controller.close();
+          return;
+        }
+        bytes += next.value.byteLength;
+        if (bytes > max) {
+          line('capped', { status: upstream.status, bytes });
+          await end();
+          await reader.cancel().catch(() => {});
+          controller.error(new Error(`the public read passed its ${max}-byte maximum`));
+          return;
+        }
+        controller.enqueue(next.value);
+      },
+      async cancel(reason) {
+        await end();
+        await reader.cancel(reason).catch(() => {});
+      },
+    });
     return new Response(capped, { status: upstream.status, headers: out });
   }
 }

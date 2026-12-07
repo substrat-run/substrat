@@ -164,4 +164,19 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect((await exit('on', null).fetch(new Request('https://example.com/a'))).status).toBe(403);
     expect(counted).toEqual([]);
   });
+
+  it('counts a read whose body the container cancels, with the bytes it carried so far, once', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('header'));
+          },
+        }),
+      )) as typeof fetch;
+    const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
+    expect((await reader.read()).value?.byteLength).toBe(6);
+    await reader.cancel('read enough');
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 6 }]);
+  });
 });
