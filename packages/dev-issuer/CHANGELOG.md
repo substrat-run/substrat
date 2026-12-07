@@ -1,5 +1,101 @@
 # @substrat-run/dev-issuer
 
+## 0.13.1
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+  - @substrat-run/contracts@0.240.0
+
+## 0.13.0
+
+### Minor Changes
+
+- 1fd6619: Module code reads the platform's profile copy of a person (K-63) with `ctx.personProfile(principal)`, read-only and scoped to the operation's own scope, through a reader each host is handed (`personProfiles` on `SqliteScopeHost` and `defineScopeDO`); the generated entry wires it to the tenant's identity directory. The profile answer also carries the person's address, kept in the same copy and removed by the same erasure.
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [f23ca92]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/vertical-auth@0.44.0
+
+## 0.12.0
+
+### Minor Changes
+
+- 79bc39d: The person contract gains a profile question (K-63): a dependent's door asks the master what a person it let in is called, keeps the name as the platform's profile copy beside their login rows, and removes it when the master erases the person, counting it on the erasure's receipt (`profiles`). Declared with `substrat.entry.people.profile`.
+
+### Patch Changes
+
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/vertical-auth@0.43.0
+
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.11.0
+
+### Minor Changes
+
+- e15f2ae: The MCP surface says more about how its tools are used. `mountOperations`' `mcp.instructions` (and `mcp.code.instructions`) answers the handshake with the server's instructions, text or a per-request function, omitted when absent. An operation's `mcp: { destructive, idempotent }` hints what a write does that its method cannot say, so a `POST` that archives is marked destructive and the client decides whether to confirm it; `defineOperations` refuses one on a `GET` and `destructive: false` on a `DELETE`. A derived operation route now reads a field declared as an array from a repeated query parameter, as `mountRoutes` does (`?keys=a&keys=b` is `['a', 'b']`). The dev issuer registers clients dynamically (RFC 7591), serves RFC 8414 metadata and mints an access token for the `resource` a client names (RFC 8707), so an MCP client signs in to a vertical's local `/api/mcp` with the picker.
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
+## 0.10.16
+
+### Patch Changes
+
+- Updated dependencies [2f55e01]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [83f01d3]
+- Updated dependencies [009aec8]
+  - @substrat-run/contracts@0.235.0
+
+## 0.10.15
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [6330a09]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+
+## 0.10.14
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+
 ## 0.10.13
 
 ### Patch Changes

@@ -8,7 +8,7 @@ import { mcpDiscovery } from './mcp-discovery.js';
 
 /**
  * Standard OIDC as an `AuthProvider` — token-based, so it covers Supabase (now an OIDC
- * issuer), Auth0, AuthHero, Keycloak, Zitadel, … all the same way. Login happens at the
+ * issuer), Auth0, Keycloak, Zitadel, … all the same way. Login happens at the
  * issuer (the SPA redirects / uses the issuer's client and gets a token); the app just
  * VERIFIES the presented JWT against the issuer's JWKS and reads the subject. There are no
  * server-side auth endpoints to run, so `handle` is informational.

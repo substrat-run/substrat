@@ -23,7 +23,7 @@
  * `ambiguous` names a placement the RFC leaves open or does not cover, and what this PR assumed.
  * The PR lists every one of them for the owner.
  */
-import { APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
+import { APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
 import { DIRECTORY_DDL_PLAN } from './control-plane-do.js';
 
 export type DirectoryObjectKind = 'registry' | 'tenant';
@@ -74,6 +74,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   _substrat_identities: { to: 'tenant', rfc: 'D; the cross-tenant "which tenants does this person belong to" read to X' },
   _substrat_access_log: { to: 'both', rfc: 'written in the object read (D or G), shipped to L' },
   _substrat_subject_keys: { to: 'tenant', rfc: 'D (never beside the scope’s own data)' },
+  _substrat_secret_box_canary: {
+    to: 'registry',
+    rfc: 'not covered (#3464, after the RFC)',
+    ambiguous:
+      'One row per deployment: the canary proves the coordinator’s SecretBox holds the key every sealed row in the ' +
+      'directory was sealed under, and that key is one per deployment, not per tenant. Assumed: the registry, beside ' +
+      'nothing it decides; once sealed rows move to tenant objects, each seal still reads the one canary.',
+  },
   _substrat_admin_log: { to: 'both', rfc: 'written in the object that changes (D or G), shipped to L; recent window kept in the object' },
   _substrat_ops_failures: { to: 'both', rfc: 'L (+ recent window in D, platform-level rows in G)' },
   _substrat_issues: { to: 'registry', rfc: 'G (platform operations), fed from L' },
@@ -274,6 +282,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['vertical_versions', 'migration_digest_derived INTEGER'],
   ['vertical_versions', 'migrations_extracted TEXT'],
   ['vertical_versions', 'bundle_digest TEXT'],
+  ['vertical_versions', 'retires_at TEXT'],
   ['_substrat_entitlements', 'expires_at TEXT'],
   ['_substrat_entitlements', 'quota INTEGER'],
   ['_substrat_entitlements', 'plan TEXT'],
@@ -282,6 +291,9 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   // #3530 step 4: an environment's own serving script.
   ...APP_ENVIRONMENT_SERVING_COLUMNS.map((c) => ['app_environments', c] as const),
   ...APP_ENVIRONMENT_EFFECTS_COLUMNS.map((c) => ['app_environments', c] as const),
+  ...APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS.map((c) => ['app_environments', c] as const),
+  ...APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS.map((c) => ['app_environments', c] as const),
+  ...APP_ENVIRONMENT_PEER_PAIRS_COLUMNS.map((c) => ['app_environments', c] as const),
 ];
 /** Added by `buildDirectorySchema` after #1764's held-back statements, which create the first table. */
 const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [

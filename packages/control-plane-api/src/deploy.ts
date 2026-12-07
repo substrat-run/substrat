@@ -3,6 +3,10 @@ import {
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
+  RELAY_IMPORTS_BINDING,
+  relayImportsText,
+  SERVED_OUTBOUND_BINDING,
+  servedOutboundText,
   STORE_DRIVERS,
   storeNamesOfBindings,
   substratError,
@@ -107,6 +111,12 @@ export interface VerticalBundle {
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller
    *  that knows no version (a test fake) still deploys, and the script stamps NULL. */
   versionId?: string;
+  /**
+   * Q10 (#3374 decision (c)): values minted for this script alone, uploaded in place of the two shared
+   * legacy credentials the uploader injects into every script (`legacyCredentialNames`). Only the staff
+   * re-wrap sets them, and the upload's capability record keeps their digests, never them.
+   */
+  ownLegacyValues?: { readonly router: string; readonly platform: string };
   /** Static files served from the edge, with the routing config that decides how paths
    *  resolve against them (#340). Absent ⇒ the script serves no static assets.
    *  `recoverContent` is the re-serve's escape hatch (#578): the runtime's asset store
@@ -185,6 +195,15 @@ export function upstreamStatusOf(e: unknown): number | undefined {
 export type FetchVerticalModulesFn = (
   deploymentRef: string,
 ) => Promise<VerticalBundle['modules']>;
+
+/**
+ * Delete one script from the namespace, with every Durable Object class it defines and their
+ * storage (D-83, #3530). Host-injected like `DeployVerticalFn`. `deleted: false` when the namespace
+ * holds no such script, so a retry after a delete that landed answers the same. The caller is the
+ * guard: this deletes whatever it is named, so it is reached only through
+ * `environmentScriptDeleteRefusal`.
+ */
+export type DeleteVerticalScriptFn = (scriptName: string) => Promise<{ deleted: boolean }>;
 
 /**
  * Download one static file's bytes back from a script already in the namespace — the
@@ -294,6 +313,39 @@ export async function migrationsDigestBindings(
 ): Promise<{ type: 'plain_text'; name: string; text: string }[]> {
   if (migrations === null) return [];
   return [{ type: 'plain_text', name: MIGRATIONS_DIGEST_BINDING, text: await migrationSetDigest(migrations) }];
+}
+
+/**
+ * The platform binding that hands a script the outbound hosts of the version it deploys (#3476 M2,
+ * `SERVED_OUTBOUND_BINDING`), from that version's VALIDATED manifest: the one the push parsed and
+ * stores, or the one an in-place serve read back by version id and parsed, never the registry's
+ * serving pointer. None unless the control plane opts in (`servedOutboundBinding`), and none for a
+ * field that is not a valid list (a reader takes that as absent). `plain_text`, like
+ * `SUBSTRAT_VERSION_ID`, and so not in an in-place upload's `keep_bindings`: every serve replaces it
+ * with the served version's, or drops it.
+ */
+export function servedOutboundBindings(
+  manifest: { readonly outbound?: unknown } | null | undefined,
+  enabled: boolean | undefined,
+): { type: 'plain_text'; name: string; text: string }[] {
+  if (enabled !== true) return [];
+  const text = servedOutboundText(manifest);
+  return text === undefined ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text }];
+}
+
+/**
+ * The platform binding that tells a deployed version's delivery broker which events it imports and
+ * the receiver policy it declares for each (K-74, the receiver's half; contracts'
+ * `RELAY_IMPORTS_BINDING`), from that version's VALIDATED manifest, so it is fixed per version.
+ * `plain_text`, like `SUBSTRAT_VERSION_ID`, and so not in an in-place upload's `keep_bindings`: every
+ * serve replaces it with the served version's, or drops it. None for a version that imports nothing,
+ * whose imports cannot be read, or whose list does not fit a var (`relayImportsText`): its broker then
+ * takes every relayed event under the platform's policy. Nothing reads it until a broker is given a
+ * relay, which no deployment is yet.
+ */
+export function relayImportsBindings(manifest: object | null | undefined): { type: 'plain_text'; name: string; text: string }[] {
+  const text = relayImportsText(manifest === null || manifest === undefined ? null : JSON.stringify(manifest));
+  return text === undefined ? [] : [{ type: 'plain_text', name: RELAY_IMPORTS_BINDING, text }];
 }
 
 /**
@@ -452,6 +504,12 @@ export function majorServingRefFor(slug: string, major: number): string {
 export function environmentServingRefFor(slug: string, id: string): string {
   if (!/^[0-9a-hjkmnp-tv-z]{26}$/i.test(id)) throw new Error(`not a ulid: ${id}`);
   return `${verticalScriptStem(slug)}_e${id.toLowerCase()}`;
+}
+
+/** Whether `ref` has the shape `environmentServingRefFor` mints for `slug`: an environment's own script. */
+export function isEnvironmentServingRef(slug: string, ref: string): boolean {
+  const prefix = `${verticalScriptStem(slug)}_e`;
+  return ref.startsWith(prefix) && /^[0-9a-hjkmnp-tv-z]{26}$/.test(ref.slice(prefix.length));
 }
 
 /** Serving-script migration tags are `v1`, `v2`, … — bumped only when a version adds

@@ -91,6 +91,13 @@
 		// would answer questions about prod traffic with no error to notice. Unset ⇒ the
 		// tenant-metrics route 501s.
 		"ROUTER_ANALYTICS_DATASET": "substrat_router",
+		// #3628, target architecture §11: the delivery broker's Analytics Engine dataset. One name
+		// for two halves: the uploader binds it on every pushed app's script (at its next upload),
+		// and a trace read takes the broker's points from it. Its OWN dataset, never another
+		// writer's, and each environment its own (`pnpm lint:broker-dataset` holds both). Analytics
+		// Engine creates it at the first point written. Removing the var turns it off: the reader
+		// stops at once, and scripts keep writing until their next upload (observability.md).
+		"BROKER_ANALYTICS_DATASET": "substrat_broker",
 		// #3472: bind the dedicated delivery-events stream only to the pilot app.
 		"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@sha256:256d729837e2e1bf",
 		"BROKER_DELIVERY_LAKE_APPS": "t-5ra4yxscep/triangle",
@@ -123,7 +130,15 @@
 		// Production only: the environments share one Cloudflare account, so the account-wide
 		// Workers AI figure would be filed twice, and only one directory should own it. The staff read
 		// (GET /model-usage/reconciliation) works in both, and sets other directories' tenants aside.
-		"MODEL_RECONCILIATION": "on"
+		"MODEL_RECONCILIATION": "on",
+		// #3540 (K-69): the uploader binds SUBSTRAT_PURGE_DUE=event on every pushed script, so a
+		// scope whose vertical has a sweeper runs its purge schedules and its `due: 'event'` schedules
+		// from its own alarm, and its declared jobs too once a pass has reached one of its `due: 'event'`
+		// schedules. A scope with none keeps its jobs on the sweeper's pass (`runJobs`). The pass only
+		// re-arms the alarm for the work it left there; it still runs cadence schedules, executor
+		// retries and, with `runJobs`, job runs (`defineScopeSweeperDO`). Applies to a script at its
+		// next upload or serve, never to one already running. Roll back: remove it, deploy, re-push.
+		"VERTICAL_PURGE_DUE": "event"
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -133,9 +148,9 @@
 		// without `issuerConfig`. Off until a dashboard that mints with it is live; then:
 		//   "CONFIGURE_REQUIRE_ISSUER_CLAIM": "true"
 	},
-	// Staff sign-in is OIDC against AuthHero (jose + Web Crypto) — no Node built-ins.
+	// Staff sign-in uses OIDC (jose + Web Crypto) — no Node built-ins.
 	// OIDC config is entirely secrets, nothing checked in (locally: .dev.vars):
-	//   wrangler secret put OIDC_ISSUER          # e.g. https://auth.substrat.run
+	//   wrangler secret put OIDC_ISSUER          # e.g. https://auth.substrat.net
 	//   wrangler secret put OIDC_CLIENT_ID
 	//   wrangler secret put OIDC_CLIENT_SECRET
 	//   wrangler secret put SESSION_SECRET       # random 32+ bytes; signs the cookies
@@ -144,7 +159,7 @@
 	// issuer that does not send the claim, is a var; it logs a warning on every isolate and
 	// every address it admits while it is on:
 	//   "OIDC_ALLOW_UNVERIFIED_EMAIL": "true"
-	// The AuthHero client must allow the redirect URI  https://console.substrat.net/api/auth/callback
+	// The OIDC client must allow the redirect URI  https://console.substrat.net/api/auth/callback
 	// (and http://localhost:8787/api/auth/callback for dev).
 	// Serve the console + control-plane API on console.substrat.net. A Custom Domain
 	// (not a route): the worker fully owns this hostname, so wrangler provisions the
@@ -183,7 +198,10 @@
 			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
 			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
 			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
-			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" }
+			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
+			// K-69 (rfc/tenant-scale.md §7.5): one per vertical, where a promote's warm-up steps from its
+			// alarm. Bound and idle unless PROVISION_RECONCILE_WARMUP is `on`: nothing starts one otherwise.
+			{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" }
 		]
 	},
 	"migrations": [
@@ -239,6 +257,11 @@
 			// K-69's safety net (#3540): the tenant due index. Removing it later needs a `deleted_classes` migration.
 			"tag": "v11",
 			"new_sqlite_classes": ["TenantDueIndexDO"]
+		},
+		{
+			// K-69: the promote warm-up's object. Removing it later needs a `deleted_classes` migration.
+			"tag": "v12",
+			"new_sqlite_classes": ["ReconcileWarmupDO"]
 		}
 	],
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
@@ -299,7 +322,7 @@
 
 	// The staff roster's store (staff_actor, #42) — who has platform access and under
 	// which actor id, separate from the directory DO. No longer a credential store:
-	// identity is AuthHero now, this D1 holds only the roster. Apply migrations before
+	// identity is handled by the OIDC issuer, this D1 holds only the roster. Apply migrations before
 	// deploy (the deploy script gates on it). Production account's D1 (region WEUR).
 	"d1_databases": [
 		{
@@ -411,6 +434,10 @@
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",
+				// #3530 step 6: offer the loopback mail connector, a test-only fixture whose sends reach
+				// this worker's log alone (src/loopback-mail.ts). Production never sets it, and there
+				// every loopback credential is refused.
+				"LOOPBACK_MAIL": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -427,11 +454,15 @@
 				// The TEST router’s own dataset — see the prod entry for why this is stated and
 				// never defaulted.
 				"ROUTER_ANALYTICS_DATASET": "substrat_router_test", // differs
+				// #3628: TEST's own broker dataset — see the prod entry. Test points stay out of prod's.
+				"BROKER_ANALYTICS_DATASET": "substrat_broker_test", // differs
 				"SCOPE_WORK_DATASET": "substrat_scope_work_test", // differs: test counts stay out of prod's
 				// #1691: TEST's own connector-call dataset — see the prod entry.
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
 				// #3420: see the prod entry.
-				"DEV_MODEL_ACCESS": "on"
+				"DEV_MODEL_ACCESS": "on",
+				// #3540: see the prod entry.
+				"VERTICAL_PURGE_DUE": "event"
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
@@ -448,7 +479,8 @@
 					{ "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
 					{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
 					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
-					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" }
+					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
+					{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" }
 				]
 			},
 			"migrations": [
@@ -462,7 +494,8 @@
 				{ "tag": "v8", "new_sqlite_classes": ["DirectoryRegistryDO", "TenantDirectoryDO"] },
 				{ "tag": "v9", "new_sqlite_classes": ["ConnectionSweepDO"] },
 				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] },
-				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] }
+				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] },
+				{ "tag": "v12", "new_sqlite_classes": ["ReconcileWarmupDO"] }
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test

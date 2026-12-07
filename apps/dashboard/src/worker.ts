@@ -30,7 +30,7 @@ import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePla
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
-import { CATALOG, ensureCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
+import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
@@ -102,7 +102,7 @@ import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prRea
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
-import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveMemoFor, resolveNode, teamsOf, type ResolveMemo } from './account.js';
+import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveMemoFor, resolveNode, teamsOf } from './account.js';
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
   resolveConnectRound,
@@ -151,8 +151,8 @@ const STAFF = platformActorId.parse('01JZ000000000000000000DAS1');
 
 // The catalog (verticals a customer can instantiate + their provisioning specifics) and
 // its availability rules live in ./catalog.ts — kept free of Cloudflare imports so the
-// connected-mode gating is unit-testable. `CATALOG`/`ensureCatalog`/`availableCatalog`
-// are imported at the top of the file.
+// connected-mode gating is unit-testable. `CATALOG`/`readCatalog`/`availableCatalog`
+// are imported at the top of the file. The catalog is read, never written (#1343 phase 2).
 
 interface Env extends OidcEnv, EmailIdentityEnv {
   SCOPE: DurableObjectNamespace;
@@ -665,7 +665,6 @@ function hostFor(env: Env, opts: { membership?: boolean } = {}): CloudflareScope
   });
   for (const m of MODULES) host.registerModule(m);
   if (opts.membership) registerDashboardMembership(host);
-  hostMemo.set(host, resolveMemoFor(env.CONTROL_PLANE));
   return host;
 }
 
@@ -688,22 +687,6 @@ async function enrollTeamScope(env: Env, tenant: TenantId, scope: ScopeId): Prom
   if (!env.SWEEPER) return;
   const sweeper = env.SWEEPER.get(env.SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
   await sweeper.noteScope(tenant, scope).catch((err: unknown) => console.error('sweeper enroll failed', err));
-}
-
-/** The isolate's memo for the directory a per-request host was built over (`hostFor`). */
-const hostMemo = new WeakMap<ScopeHost, ResolveMemo>();
-
-/**
- * `ensureCatalog`, once per isolate. It re-registers every builtin — a directory write
- * apiece — and its input is `CATALOG`, a constant of the deployed code, so re-running
- * it on every catalog read bought nothing a new isolate does not already buy. Marked
- * only after it succeeds, so a failed seed is retried rather than skipped.
- */
-async function ensureCatalogOnce(host: ScopeHost): Promise<void> {
-  const memo = hostMemo.get(host);
-  if (memo?.catalog) return;
-  await ensureCatalog(host, STAFF);
-  if (memo) memo.catalog = true;
 }
 
 /** A globally-unique, URL-safe team slug from its name + the tenant id tail. */
@@ -1001,8 +984,7 @@ async function oidcProviderSlugsFor(
   host: ReturnType<typeof hostFor>,
   cp: TenantNarrowedControlPlane,
 ): Promise<Set<string>> {
-  await ensureCatalogOnce(host);
-  const local = await host.admin.listVerticals(STAFF);
+  const local = await readCatalog(host.admin, STAFF);
   const remote = await cp.listCatalog().catch(() => []);
   return oidcIssuerProviderSlugs(local, remote);
 }
@@ -1023,7 +1005,7 @@ app.use('*', dashboardRequestId());
 // for any non-asset, non-`/api` path so the client router can take over. This
 // worker owns only `/api/*` (below).
 
-// OIDC relying party (AuthHero): /api/auth/login → /callback → /logout.
+// OIDC relying party: /api/auth/login → /callback → /logout.
 mountOidcRoutes(app);
 
 /**
@@ -1037,8 +1019,7 @@ async function installSpecFor(
   slug: string,
   cp: TenantNarrowedControlPlane,
 ): Promise<{ entitlements: string[]; ownerGrants: PermissionKey[]; envSpec: EnvVarSpec[] }> {
-  await ensureCatalogOnce(host);
-  const registered = (await host.admin.listVerticals(STAFF)).find((v) => v.slug === slug);
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === slug);
   const cat = CATALOG[slug];
   if (registered || cat) {
     return {
@@ -1078,8 +1059,7 @@ interface PublicContext {
 // `dashboard/list-catalog`, under its path.
 async function publicCatalog({ c }: PublicContext) {
   const host = hostFor(c.env);
-  await ensureCatalogOnce(host);
-  const rows = availableCatalog(await host.admin.listVerticals(STAFF), { tenantId: null });
+  const rows = availableCatalog(await readCatalog(host.admin, STAFF), { tenantId: null });
   return rows.map((v) => ({ ...v, installable: v.source === 'builtin' }));
 }
 
@@ -1087,14 +1067,13 @@ async function publicCatalog({ c }: PublicContext) {
  * The New-app picker for the path's team — registry-driven (marketplace-publish.md §3): published
  * verticals plus the team's own. Pushed verticals live in the SHARED plane's registry, not this
  * deployment's own, so the plane's rows (published + this team's, tenant-narrowed) are merged in.
- * Local wins on a shared slug: the builtin seed here is refreshed each boot, the plane's copy may lag.
+ * Local wins on a shared slug: a builtin here reads from `CATALOG`, the deployed constant; the plane's copy may lag.
  */
 async function teamCatalogIn(ctx: TeamContext) {
   const host = hostFor(ctx.c.env);
-  await ensureCatalogOnce(host);
   const cp = teamPlane(ctx);
   // Two registries, two independent reads — asked together.
-  const [local, remote] = await Promise.all([host.admin.listVerticals(STAFF), cp.listCatalog()]);
+  const [local, remote] = await Promise.all([readCatalog(host.admin, STAFF), cp.listCatalog()]);
   const rows = availableCatalog(local, { tenantId: ctx.node.tenantId });
   for (const v of remote) {
     if (!rows.some((r) => r.slug === v.slug)) {
@@ -2338,8 +2317,7 @@ async function signInSetupsFor(
 ): Promise<Map<string, UnmetSetup>> {
   const active = apps.filter((a) => a.status === 'active' && a.vertical_slug !== 'auth-server');
   if (active.length === 0) return new Map();
-  await ensureCatalogOnce(host);
-  const registered = await host.admin.listVerticals(STAFF);
+  const registered = await readCatalog(host.admin, STAFF);
   let remote: Awaited<ReturnType<TenantNarrowedControlPlane['listCatalog']>> | null | undefined;
   const specs = new Map<string, EnvVarSpec[]>();
   for (const slug of new Set(active.map((a) => a.vertical_slug))) {
@@ -2698,7 +2676,10 @@ async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
   const { c, node } = ctx;
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   const notice = await controlPlaneFor(c.env, node.tenantId, node.principal).releaseNotice(scopeId.parse(appRow.app_scope_id));
-  return { running: notice?.running ?? null, update: notice?.update ?? null, newerMajor: notice?.newerMajor ?? null };
+  return {
+    running: notice?.running ?? null, update: notice?.update ?? null, newerMajor: notice?.newerMajor ?? null,
+    retirement: notice?.retirement ?? null,
+  };
 }
 
 /**
@@ -2855,8 +2836,7 @@ async function getAppEnvIn(ctx: TeamContext, appScopeId: string) {
   // pushed vertical registers on the SHARED plane, not this deployment's registry —
   // same lookup ladder as installSpecFor: local registry, the hardcoded catalog, then
   // the shared plane's catalog.
-  await ensureCatalogOnce(host);
-  const registered = (await host.admin.listVerticals(STAFF)).find((v) => v.slug === appRow.vertical_slug);
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === appRow.vertical_slug);
   let spec = registered?.envSpec ?? CATALOG[appRow.vertical_slug]?.envSpec;
   if (!spec) {
     const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
@@ -2987,8 +2967,7 @@ async function providerSpecsBySlug(
   tenantId: TenantId,
   slugs: string[],
 ): Promise<Map<string, ProviderSpec[]>> {
-  await ensureCatalogOnce(host);
-  const registered = await host.admin.listVerticals(STAFF);
+  const registered = await readCatalog(host.admin, STAFF);
   let remote: Array<{ slug: string; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }> | undefined;
   const out = new Map<string, ProviderSpec[]>();
   for (const slug of new Set(slugs)) {
@@ -4162,8 +4141,7 @@ async function listAppHostnamesIn(ctx: TeamContext, appScopeId: string) {
   syncAppIssuerIn(ctx, appRow.app_scope_id, { mcp: false });
   // Declared surfaces: local registry first, then the shared plane's catalog for a
   // vertical pushed there — the same lookup ladder the Env tab's spec uses.
-  await ensureCatalogOnce(host);
-  const registered = (await host.admin.listVerticals(STAFF)).find((v) => v.slug === appRow.vertical_slug);
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === appRow.vertical_slug);
   let surfaces = registered?.surfaces;
   if (!surfaces) {
     const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
@@ -4429,7 +4407,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // The install kill-switch, on this deployment's own registry — the plane enforces it
   // again on its instances route: a blocked vertical takes no new installs.
-  const registeredVertical = (await host.admin.listVerticals(STAFF)).find((v) => v.slug === body.verticalSlug);
+  const registeredVertical = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === body.verticalSlug);
   if (registeredVertical?.installsBlocked) {
     throw new HTTPException(403, { message: `new installs of '${body.verticalSlug}' are blocked` });
   }
@@ -6724,8 +6702,6 @@ async function setupGithubCiIn(
   if (!cp || !cpUrl) {
     throw new HTTPException(501, { message: 'one-click CI setup needs the shared control plane (CP_PUBLIC_URL) on this deployment' });
   }
-  const { token, tenantSlug } = await cp.mintPushToken();
-
   // A monorepo package deploys under ITS name, not the repo's — `acme/tools` with
   // path `apps/helpdesk` registers `helpdesk`, exactly what an in-package push claims.
   const path = packageDirOrThrow(body.path);
@@ -6733,11 +6709,17 @@ async function setupGithubCiIn(
   const workflowPath = DEPLOY_WORKFLOW_PATH;
   const link = repoLinkStub(c.env, body.repo);
   const stored = await link.getLink();
+  // One repo link still owns the shared Actions secret and preview webhooks (#2949).
+  if (stored && (stored.tenantId !== node.tenantId || stored.slug !== slug)) {
+    throw new HTTPException(409, { message: 'This repository is already linked to a different deployment. Configure an additional workflow and its credential manually.' });
+  }
+  const { token, tenantSlug } = await cp.mintPushToken();
   // The link's explicit choice only: a link stored before the mode existed re-commits on request.
   const previews = resolvePreviewMode({ requested: body.previews, stored: stored?.previews });
   const result = await setupRepoCi(cfg, installationId, {
     repoFullName: body.repo,
     branch: body.branch,
+    slug,
     workflowPath,
     workflowContent: deployWorkflowYaml({ branch: body.branch, slug, cpUrl, previews, ...(path ? { path } : {}) }),
     secretName: 'SUBSTRAT_SERVICE_TOKEN',
@@ -6747,6 +6729,9 @@ async function setupGithubCiIn(
   if ('needsPermissions' in result) {
     // Structured, not an HTTP error: the UI offers the re-approve link + manual path.
     return { ok: false as const, needsPermissions: true as const };
+  }
+  if ('workflowConflict' in result) {
+    throw new HTTPException(409, { message: `${workflowPath} on this branch already exists and could not be matched to this app. Keep it and configure the deploy workflow manually.` });
   }
   // The durable repo → app link: what lets the App's webhook stream route a PR
   // event back to this tenant's app (preview comment + reap). Idempotent; re-running

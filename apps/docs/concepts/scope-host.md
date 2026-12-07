@@ -35,7 +35,7 @@ store (`provisionTenantStore` / `openTenantStore`), scope import/restore/snapsho
 (`importScope`, `restoreScope`, `snapshotScope`), connector methods, and a scheduler seam
 (`getSystemScope` opens a stub whose authority is a module on a timer, and
 `registeredSchedules` / `runDueSchedules` let the [platform sweep](/concepts/platform#scheduled-work)
-run a vertical's [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
+run an app's [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
 runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments),
 and `serveContainerPass`, the door a [container pass](/concepts/platform#container-passes) reaches its run through),
 and child scopes under a parent (`getChildScope`, see
@@ -52,7 +52,7 @@ exchanged a shared link for ([Sharing by link](/concepts/permissions#sharing-by-
 `getVerticalScope` acts as another app of the same tenant, which the platform identified
 ([the peer door](/guide/architecture#calling-another-vertical-the-peer-door)). Each stamps its
 caller on what it emits, and `ctx.check` stays the one gate. `deliverToPeer` is the consumer
-half of [cross-vertical events](/guide/architecture#between-verticals-exports-and-imports):
+half of [cross-app events](/guide/architecture#between-verticals-exports-and-imports):
 it applies a batch another app exported, entering through the peer door.
 
 ### What the harness around a call can observe
@@ -65,7 +65,7 @@ rather than for the module. Its observers fire only after an invoke **commits**:
 - **`onExportedEvents(count)`** fires when the operation, or an in-scope consumer in its tail,
   committed an event of a type this deployment exports to another app.
 
-A hosted vertical turns each into a response header. The router reads it and asks the platform
+A hosted app turns each into a response header. The router reads it and asks the platform
 to act on that scope now, instead of at the next sweep. `kickFlags` (from
 `@substrat-run/vertical-host`) wires both with one call:
 
@@ -75,12 +75,12 @@ return host.getScope(principal, tenantId, scopeId, {
 });
 ```
 
-A vertical that leaves this out still works, and waits for the sweep. The flags carry no
+An app that leaves this out still works, and waits for the sweep. The flags carry no
 authority: the router strips every inbound `x-substrat-*` header, so only a response can raise
 one. The intent flag's value names the scope the intents went into, since a worker serving
 several scopes under one hostname picks the scope per request. The platform always drains the
 routed scope, and drains the named scope as well when both are live installs (active, not a
-preview or a fork) in the same tenant under the same vertical. The header holds one scope, so
+preview or a fork) in the same tenant under the same app. The header holds one scope, so
 when one request writes intents into several scopes that are not the routed one, only the last is
 drained at once and the sweep picks up the rest. The exports flag always acts on the routed scope.
 
@@ -208,12 +208,12 @@ interface OperationContext {
   transport's side is
   [A read-modify-write says what it is writing over](/concepts/api-design#_7b-a-read-modify-write-says-what-it-is-writing-over).
 - **`entitlement`** / **`entitlements`** read the tenant's currently-held
-  entitlements at request time — the sanctioned way a hosted vertical gates a feature
+  entitlements at request time — the sanctioned way a hosted app gates a feature
   or enforces its own quota *without* a control-plane binding. `entitlement(key)`
   returns the live `EntitlementView` (`key`, `plan`, `quota`, `expiresAt`) or `null`
   when the tenant does not hold the key; expiry is applied at read, so a non-null
-  result is always live. The kernel enforces presence + expiry; the vertical decides
-  what `quota` means. On a hosted vertical this reads a scope-local projection. See
+  result is always live. The kernel enforces presence + expiry; the app decides
+  what `quota` means. On a hosted app this reads a scope-local projection. See
   [The platform layer](/concepts/platform#entitlements-gate-modules-not-features).
 - **`link`** records a child→parent relation tuple (e.g. work order → facility) used by
   the permission evaluator's entity-edge rule. The relation must be declared in a
@@ -238,19 +238,19 @@ interface OperationContext {
 - **`requestPlatform`** / **`platformRequests`** enqueue a durable
   [platform intent](/concepts/platform#platform-intents) and read back what the platform did
   with it — the sandbox-clean way to ask for a privileged action, with no upward call and no
-  credential in vertical code.
+  credential in app code.
 - **`sealToConnection`** seals a value to a *connection's* public key so it can ride on an
   event that a connector opens at egress. The scope never holds the private half; the
   consumer still needs no cross-module read, it just cannot read that one field. It takes a
   provider name (`'scrive'`), never a connection id — connection identity is the host's
-  business, and an engine that learned it would be naming infrastructure it is not allowed to
+  business, and a published module that learned it would be naming infrastructure it is not allowed to
   see. It **fails closed and legibly**: no projected key for that provider throws, rather
   than emitting a request that silently reaches nobody. Await it *before* `ctx.emit`, which
   is what lets `emit` stay synchronous.
 - **`atomic`** runs a callback as a sub-transaction inside the operation's own. A throw
   inside discards everything the callback wrote — rows, events, links, grants, platform
   intents — while the operation's other writes survive, and it still commits once. This
-  is the **only** place module code may catch an engine error: an engine call composed
+  is the **only** place module code may catch an error from a published module: a call into a published module, composed
   inside your transaction has no boundary of its own, so a bare `catch` would commit its
   partial writes. `boundary-lint` R7 rejects the unprotected form. A succeeded `atomic` is
   still provisional — if the operation later throws, its writes go too — and sub-transactions
@@ -282,7 +282,7 @@ await otto.invoke('shop/add-to-cart', { … });
 ```
 
 No real time passes. `frozenClock(at)` is the simpler form when a test only needs one
-fixed instant. Both come from `@substrat-run/kernel`, so a vertical's own suite gets them
+fixed instant. Both come from `@substrat-run/kernel`, so an app's own suite gets them
 without depending on our test tooling.
 
 **Timestamps are stored as ISO 8601 text.** `ctx.now()` returns an `Instant` — an ISO
@@ -332,17 +332,17 @@ a restore never carries it, and module code never sees it.
 
 ## In-scope functions vs registered operations
 
-Engines expose their logic at two altitudes:
+Published modules expose their logic at two altitudes:
 
 - **Registered operations** (`'workorder/create'`) — the default bindings, each starting
   with its own permission check. Invoke these through a stub.
 - **In-scope functions** (plain exports like `createWorkOrder(ctx, input)`) — composable
-  building blocks a *vertical's own operation* can call in the same transaction, when it
-  needs to wrap engine behavior with domain logic (pricing, extra validation). The
+  building blocks an *app's own operation* can call in the same transaction, when it
+  needs to wrap published module behavior with domain logic (pricing, extra validation). The
   caller is then responsible for the permission check.
 
-This is how a vertical customizes without forking: write your own operation, call the
-engine's in-scope functions, keep everything inside one serialized, audited execution.
+This is how an app customizes without forking: write your own operation, call the
+published module's in-scope functions, keep everything inside one serialized, audited execution.
 
 ```ts
 host.defineOperation('acme/create-priced-workorder', async (ctx, input) => {
@@ -421,7 +421,7 @@ from `@substrat-run/kernel`. How they are counted:
 
 Only your module's `ctx.sql` is judged. The platform's own statements are the platform's
 responsibility, and they already run on a real Durable Object in this repository's suites.
-A vertical's tenant relational store (a declared `tenantStoreNeed`, D1 when hosted) is a
+An app's tenant relational store (a declared `tenantStoreNeed`, D1 when hosted) is a
 different database with its own limits and is not covered here.
 
 ## Event consumers
@@ -431,11 +431,11 @@ A module can subscribe to event types (declared in its manifest under
 actor**, with at-least-once delivery tracked in a kernel delivery journal — so handlers
 must be **idempotent**. Ordering is guaranteed only within one (scope, module) pair.
 
-The [invoicing engine](/engines/invoicing/) is the reference example: it consumes
+The [invoicing module](/engines/invoicing/) is the reference example: it consumes
 `workorder.completed` and rebuilds its own state from the event payload alone.
 
 A consumer can also take events from **another app of the same tenant**. It declares
 `consumes: [{ from, type, schemaVersion }]`, and its handlers go under the registration's
 `imports`, never `consumers`. Delivery keeps the same at-least-once journal, and the watermark
 lives in the consumer's own store. See
-[Between verticals: exports and imports](/guide/architecture#between-verticals-exports-and-imports).
+[Between apps: exports and imports](/guide/architecture#between-verticals-exports-and-imports).

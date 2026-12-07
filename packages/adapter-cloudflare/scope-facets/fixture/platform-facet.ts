@@ -3,12 +3,14 @@
  * facets and bins modules, bundled by the suite's config into one text module the platform
  * supervisor (`PlatformScopeDO`) loads inert. Its probes are the fixture's, never a vertical's:
  * `reach` reports what the facet holds of the platform, `misuse` is a hostile bundle asking its
- * supervisor for another tenant's or scope's work, and `wakeNow` / `backdate` move the scope's own
- * clocks so a test need not wait for them.
+ * supervisor for another tenant's or scope's work, `brokerAt` names a broker environment of its own
+ * choosing, and `wakeNow` / `backdate` / `handoffNow` move the scope's own clocks so a test need not
+ * wait for them.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet, PURGE_ALARM_KEY } from '../../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
+import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../../src/delivery-handoff.js';
 import { SCOPE_WAKE_KEY, type ScopeWakeState } from '../../src/scope-wake.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
@@ -74,6 +76,33 @@ export class ScopeFacet extends Base {
     ]);
   }
 
+  /**
+   * Read this scope's own marks from the broker of `environment` (null: production's), as a bundle
+   * naming its own environment could: what the supervisor refused, or null when it answered.
+   */
+  async brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    return (await refusal('broker marks', () => handle.broker(environment ?? undefined, 'marks', [tenantId, scopeId]))).error;
+  }
+
+  /**
+   * One broker call on this scope's own work, production's environment named, as the facet's own
+   * handoff makes it: what the supervisor answered, or what it refused. (An erasure is asked through
+   * the scope's own `redactSubject`: this probe is a method the deployment adds, so calling it clears
+   * the supervisor's broker guard.)
+   */
+  async brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    const args = method === 'marks' ? [tenantId, scopeId] : [[{ tenantId, scopeId, id: crypto.randomUUID(), kind: 'event' }], {}];
+    try {
+      return { value: await handle.broker(undefined, method, args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
   async wakeNow(): Promise<boolean> {
     const wake = await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY);
@@ -81,6 +110,20 @@ export class ScopeFacet extends Base {
     const due = Object.fromEntries(Object.keys(wake.due).map((phase) => [phase, Date.now() - 1]));
     await this.ctx.storage.put(SCOPE_WAKE_KEY, { ...wake, due });
     return true;
+  }
+
+  /**
+   * The delivery handoff's retry as stored (`DELIVERY_HANDOFF_KEY`), and the events the scope has
+   * committed; a retry waiting is brought due now, as its back-off would, for the supervisor's next
+   * alarm to run. Null when nothing was ever handed off.
+   */
+  async handoffNow(): Promise<{ state: HandoffState | null; events: number }> {
+    const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+    if (state?.due !== undefined) await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, { ...state, due: Date.now() - 1 });
+    const sql = this.ctx.storage.sql;
+    const outbox = sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_substrat_outbox'`).toArray().length > 0;
+    const events = outbox ? Number(sql.exec(`SELECT COUNT(*) AS n FROM _substrat_outbox`).one().n) : 0;
+    return { state, events };
   }
 
   /** The due alarm's record (`PURGE_ALARM_KEY`), or null when nothing is armed for it. */

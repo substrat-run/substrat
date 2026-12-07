@@ -1,5 +1,222 @@
 # @substrat-run/builder
 
+## 0.16.21
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+- Updated dependencies [fe741d0]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/kernel@0.247.0
+  - @substrat-run/adapter-cloudflare@0.247.0
+  - @substrat-run/cli@0.81.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.21
+  - @substrat-run/model-providers@0.6.25
+  - @substrat-run/builder-generator@0.12.57
+
+## 0.16.20
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+- Updated dependencies [52c475d]
+- Updated dependencies [6c28cd1]
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/cli@0.80.1
+  - create-substrat@0.20.24
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.20
+  - @substrat-run/model-providers@0.6.24
+  - @substrat-run/builder-generator@0.12.56
+
+## 0.16.19
+
+### Patch Changes
+
+- 82b9fa0: A hosted build of a vertical in a pnpm workspace builds the dependencies of every workspace member inside the vertical's directory, its app included, before the declared build runs. An app depending on a package the vertical itself does not (demos/todo's app and `@substrat-run/elements`) failed its type check with a 422.
+- Updated dependencies [f7f9233]
+- Updated dependencies [713e5a1]
+- Updated dependencies [1b03c43]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [b1b81e4]
+- Updated dependencies [ff595ca]
+- Updated dependencies [edebe33]
+- Updated dependencies [679a1a1]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/cli@0.80.0
+  - @substrat-run/adapter-cloudflare@0.245.0
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/control-plane-api@0.245.0
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.19
+  - @substrat-run/model-providers@0.6.23
+  - @substrat-run/builder-generator@0.12.55
+
+## 0.16.18
+
+### Patch Changes
+
+- 862dbdd: The studio's production-data preview can follow an accepted build too, behind `STUDIO_ASYNC_BUILD` (off by default): whether the person may copy the app's data is asked again once the build is published, and the copy is made as them.
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.18
+  - @substrat-run/cli@0.79.1
+  - @substrat-run/kernel@0.244.0
+  - @substrat-run/model-providers@0.6.22
+  - @substrat-run/builder-generator@0.12.54
+
+## 0.16.17
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+- Updated dependencies [b9b96c4]
+- Updated dependencies [895ab40]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/adapter-cloudflare@0.243.0
+  - @substrat-run/control-plane-api@0.243.0
+  - @substrat-run/cli@0.79.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.17
+  - @substrat-run/model-providers@0.6.21
+  - @substrat-run/builder-generator@0.12.53
+
+## 0.16.16
+
+### Patch Changes
+
+- fcd6361: The studio's **Build release** can ask for an accepted build and follow it to its version instead of holding a request open for the whole build, behind the builder's `STUDIO_ASYNC_BUILD` switch (off by default).
+- 060716f: The studio's Run can follow an accepted build too, behind the same `STUDIO_ASYNC_BUILD` switch (off by default): the studio binds the version a team-pinned read finds published, only one of the project's own vertical.
+- Updated dependencies [311de1a]
+- Updated dependencies [3fcc046]
+- Updated dependencies [6cb7bde]
+- Updated dependencies [b1b1bce]
+- Updated dependencies [4d2d21c]
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [f9ebf17]
+- Updated dependencies [2126960]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [09c58dd]
+- Updated dependencies [c13182e]
+- Updated dependencies [1cd187c]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+- Updated dependencies [5f53598]
+- Updated dependencies [b67a57d]
+- Updated dependencies [6c8586b]
+  - @substrat-run/cli@0.78.0
+  - @substrat-run/adapter-cloudflare@0.242.0
+  - @substrat-run/control-plane-api@0.242.0
+  - @substrat-run/contracts@0.235.0
+  - create-substrat@0.20.20
+  - @substrat-run/kernel@0.242.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.16
+  - @substrat-run/model-providers@0.6.20
+  - @substrat-run/builder-generator@0.12.52
+
+## 0.16.15
+
+### Patch Changes
+
+- Updated dependencies [dc779dc]
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [227a670]
+- Updated dependencies [b317e75]
+- Updated dependencies [7c081e4]
+- Updated dependencies [fe47c84]
+  - @substrat-run/cli@0.77.0
+  - @substrat-run/adapter-cloudflare@0.241.0
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/kernel@0.241.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.15
+  - @substrat-run/model-providers@0.6.19
+  - @substrat-run/builder-generator@0.12.51
+
+## 0.16.14
+
+### Patch Changes
+
+- Updated dependencies [5a824ef]
+  - @substrat-run/control-plane-api@0.240.0
+  - @substrat-run/adapter-cloudflare@0.240.0
+  - @substrat-run/kernel@0.240.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+
+## 0.16.13
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/cli@0.76.0
+  - @substrat-run/adapter-cloudflare@0.239.0
+  - @substrat-run/engine-assistant@0.2.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.14
+  - @substrat-run/control-plane-api@0.239.0
+  - @substrat-run/kernel@0.239.0
+  - @substrat-run/model-providers@0.6.18
+  - @substrat-run/builder-generator@0.12.50
+
 ## 0.16.12
 
 ### Patch Changes

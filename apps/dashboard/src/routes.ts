@@ -445,6 +445,8 @@ export const deploymentVersion = z.object({
   /** Where the push came from; null for a push from before origin tracking. */
   // A push origin this dashboard cannot read is shown as an unknown one, not a failed list.
   origin: orNull(versionOrigin, 'deployments.versions.origin'),
+  /** #3374 (c): when the platform stops serving this version (K-58 step 7); null when no date is set. */
+  retiresAt: z.string().nullable(),
   createdAt: z.string(),
 });
 
@@ -906,6 +908,9 @@ export const appReleaseNoticeView = z.object({
   // a plane that predates it.
   update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.string(), at: z.string().nullish() }).nullable(),
   newerMajor: noticeVersion.extend({ major: z.number().nullable(), endsAt: z.string() }).nullable(),
+  // #3374 (c): the version the app runs stops being served at `retiresAt` (K-58 step 7). Null when
+  // it has no date, and from a plane that predates it.
+  retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
 });
 
 /** The running version and an available update's, each with one document the plane holds for it. */
@@ -1065,7 +1070,9 @@ const openTraceSource = z.object({ state: z.string(), detail: z.string().nullabl
 const dashboardTraceView = traceView.extend({
   hops: z.array(traceHop.extend({ kind: z.string(), result: z.string() })),
   awaiting: z.array(traceAwaiting.extend({ kind: z.string() })),
-  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource }),
+  // `deliveries` (#3472) is the plane's optional fourth source, present only where the plane turns it
+  // on. Declared here so the route's output parse does not strip it; absent, the answer is as before.
+  sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource, deliveries: openTraceSource.optional() }),
 });
 
 export const dashboardRoutes = defineRoutes({
@@ -2241,6 +2248,7 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/setup-github-ci': {
     summary: "One-click deploy: commit the workflow to a repo and store a push credential for this team as its secret",
+    // A conflicting repo link or occupied workflow path returns 409 before GitHub writes.
     input: z.object({
       repo: githubRepo,
       branch: z.string().min(1).max(200),

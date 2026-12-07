@@ -6,5 +6,5 @@
     "types": ["node"]
   },
   "include": ["spec", "src", "test", "tools"],
-  "exclude": ["src/worker.generated.ts", "src/export-routes.ts", "test/workerd"]
+  "exclude": ["src/worker.generated.ts", "src/export-routes.ts", "test/workerd", "test/workerd-broker", "test/workerd-supervised-broker"]
 }

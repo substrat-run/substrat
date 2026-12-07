@@ -1,11 +1,11 @@
-# Deploying a vertical
+# Deploying an app
 
 [Running locally](/guide/running-locally) ends on a promise: the SQLite adapter you run on
 your laptop and the Cloudflare adapter you deploy on are the same kernel above
 [the scope-host contract](/concepts/scope-host) — *only the composition root changes*. This
 page is how you cross that gap. The tool is the **`substrat` CLI**, and the shape of the
 crossing is two ideas: a **push** uploads a version; a **promotion** points the `prod` channel at
-it and makes scopes serve it. For a vertical you own, both are yours.
+it and makes scopes serve it. For an app you own, both are yours.
 
 The model this page assumes — push vs deploy, admission, the one `prod` channel, in-place updates,
 previews, backout — is written up conceptually in [the deploy model](/concepts/deploying). For
@@ -17,7 +17,7 @@ non-production environments (test, canary, PR previews) see
 The single idea to hold onto:
 
 > A push uploads a version; it does not serve. A **promotion** points the `prod` channel at a
-> version and makes scopes run it. For a **private** vertical — one you own, not listed on the
+> version and makes scopes run it. For a **private** app — one you own, not listed on the
 > marketplace — a push lands **admitted** automatically and you promote `prod` yourself. So
 > `substrat push --promote prod` is a complete deploy, and merge-to-main can be the deploy.
 > (`prod` is the *only* channel — a test or preview environment is a
@@ -29,15 +29,15 @@ two different boundaries (decision D-36):
 - **"May this code run on our infrastructure?"** — answered **mechanically** by the
   [sandbox contract](https://github.com/substrat-run/substrat/blob/main/docs/architecture/self-serve-deploy.md):
   the declared bindings, Workers-for-Platforms isolation, and quotas. This is **admission**,
-  and for a private vertical the contract is the whole answer, so a push is admitted the
+  and for a private app the contract is the whole answer, so a push is admitted the
   moment it validates (an auto-admission note records that no human vouched).
 - **"May *other tenants* run this code against *their* data?"** — a human decision, and it
-  only arises when you **publish** a vertical to the marketplace. That is where the staff
+  only arises when you **publish** an app to the marketplace. That is where the staff
   gate lives now: `substrat publish` (the `setVerticalListed` decision) is a human vouch, and
-  from then on that vertical's pushes land **pending** and its prod promotion is a staff
+  from then on that app's pushes land **pending** and its prod promotion is a staff
   decision again.
 
-A private vertical has exactly one tenant exposed to its code — the workspace that wrote it —
+A private app has exactly one tenant exposed to its code — the workspace that wrote it —
 so there is no one to protect from an unvetted bundle but yourself, and you are the human at
 your own checkpoint. This is still the same [two-checkpoint
 discipline](/concepts/modules#two-human-checkpoints) that governs migrations and permissions:
@@ -68,7 +68,7 @@ substrat login
 
 The default is a **browser loopback login**: the CLI starts a one-shot server on `127.0.0.1`,
 opens your browser to the control plane's CLI broker (`{cp}/auth/cli`), which signs you in
-through [AuthHero](/concepts/identity) and redirects back with a PKCE-bound `code`. The CLI
+through [the platform Auth Server](/concepts/identity) and redirects back with a PKCE-bound `code`. The CLI
 exchanges the code for a session token and stores it in `~/.substrat/config.json`. The token
 never transits a URL — only the code does — and the loopback server accepts exactly one callback,
 then closes.
@@ -93,7 +93,7 @@ that ran it, never a hand-picked actor.
 
 ## Your workspace
 
-A vertical is owned by a **workspace** (a tenant), not a bare user — the same account you sign
+An app is owned by a **workspace** (a tenant), not a bare user — the same account you sign
 into the [dashboard](/platform/dashboard) with. On `login` the CLI resolves which workspaces you
 belong to and stores a default; `substrat whoami` prints them:
 
@@ -104,7 +104,7 @@ substrat whoami
 ```
 
 Which workspace a **push** acts for is pinned per project, not per machine: a
-`"substrat": { "tenant": "acme-co" }` block in the vertical's `package.json` (the first
+`"substrat": { "tenant": "acme-co" }` block in the app's `package.json` (the first
 interactive push offers to write it for you; `--tenant` / `SUBSTRAT_TENANT` override). The
 stored login default is deliberately *not* used for pushes — the first push of a slug claims it
 for a workspace, and a global default silently pointing at the wrong one would claim it for the
@@ -118,12 +118,12 @@ the CLI just works.
 cd my-vertical && substrat push
 ```
 
-Run it from the vertical's directory and it needs no flags: the **slug** and **name** come from
+Run it from the app's directory and it needs no flags: the **slug** and **name** come from
 a `"substrat": { "slug", "name" }` block in `package.json` (or are derived from the package
 name), and the **version** defaults to the registry's latest, patch-bumped — so you never
 hand-track it. Override any with `--slug`, `--name`, or `--version`.
 
-What you declare is **what your vertical needs from the runtime, in Substrat terms** — a
+What you declare is **what your app needs from the runtime, in Substrat terms** — a
 `runtimeNeeds` block in the same `substrat` section. You never write Cloudflare deploy config;
 the CLI derives it at push time:
 
@@ -148,12 +148,12 @@ the CLI derives it at push time:
 - `needsNodeCompat` — set it if you use Node built-ins at runtime (Better Auth does).
 - `build` — an optional command to run before bundling (an SPA build, asset generation).
 - `assets` — the built front end (`directory`, `notFoundHandling`, `runWorkerFirst`), uploaded
-  to the runtime's asset store as native assets. A vertical with an `app/index.html`, no
+  to the runtime's asset store as native assets. An app with an `app/index.html`, no
   `assets` block, and no inlined-assets module under `src/` (the `gen-assets.mjs` pattern
   above, which serves the app from the worker) is **refused at push**: the deploy would
   otherwise succeed and 404 on `/`. The full condition, the declaration it prints, and the
   `--allow-unserved-ui` override are in [the CLI reference](/reference/cli#push).
-- `stores` — your vertical's **own** durable state classes and the binding each is reached
+- `stores` — your app's **own** durable state classes and the binding each is reached
   through (`env.SCOPE`). This is the whole vocabulary on purpose: the sandbox contract refuses
   everything except your own stores anyway, so there is nothing else to say. The compatibility
   date is the **platform's** runtime baseline — you never pick it.
@@ -163,14 +163,14 @@ the CLI derives it at push time:
 exist, `runtimeNeeds` wins.)
 
 The same `substrat` block also carries your **install spec** — what the dashboard grants and
-renders when someone installs your vertical, no catalog edit needed:
+renders when someone installs your app, no catalog edit needed:
 
 - `entitlements` — the full entitlement set an install grants the installing tenant (your
-  own SKU flag plus any engine you compose, e.g. `["helpdesk", "workorder"]`). **Absent, the
+  own SKU flag plus any published module you compose, e.g. `["helpdesk", "workorder"]`). **Absent, the
   platform derives your slug.** Your module gates on `entitlementKey: '<slug>'` — the key is
-  your slug, plus the engines' keys. A push declaring any other key is refused; so is the
+  your slug, plus the published modules' keys. A push declaring any other key is refused; so is the
   platform's (`dashboard`, `builder`). A tenant-provisioner manager (one declaring `provisions`)
-  may also declare plan SKUs, as long as none is another vertical's slug.
+  may also declare plan SKUs, as long as none is another app's slug.
 - `ownerGrants` — the permissions the installing owner holds inside the fresh scope on day
   one.
 - `envSpec` / `surfaces` — the install form's config fields and your declared UI surfaces.
@@ -178,7 +178,7 @@ renders when someone installs your vertical, no catalog edit needed:
 The same block is also where you **request platform capabilities** — the things the sandbox
 deliberately won't let you bind for yourself:
 
-- `sendsEmail` — set it (`"sendsEmail": true`) if your vertical sends transactional mail
+- `sendsEmail` — set it (`"sendsEmail": true`) if your app sends transactional mail
   (password resets, verification, invites). You get **no** `send_email` binding: a dispatch
   script can't hold one, and the sandbox refuses it. Instead the platform sends on your behalf
   through a relay, and your code just uses the ordinary `EmailTransport` seam. The declaration is a **request**;
@@ -188,7 +188,7 @@ deliberately won't let you bind for yourself:
   `from.email`, through the tenant's connected mailbox that covers it, with any attachments named
   by id (`{ attachmentId }`). An address none of the tenant's connections covers is refused, never
   sent as the platform instead. Send from your worker, not from inside a Durable Object: sending
-  as a tenant address needs the platform to know which vertical is calling.
+  as a tenant address needs the platform to know which app is calling.
 
   **Mail that an operation sends belongs in the operation.** The relay call above happens
   outside your transaction: if the operation fails after it, the mail has still gone, and a
@@ -221,9 +221,9 @@ deliberately won't let you bind for yourself:
   (the scaffold's `src/server.ts` wires it) writes each queued mail to `.data/outbox/<request>.eml`,
   or to `MAIL_OUTBOX_DIR`, logs one line naming the file, and settles it with `email.sent`, so an
   invitation you send while testing is a file you can open. It does not check `sendsEmail`.
-- `provisions` — the verticals your manager app creates tenants of (the tenant-provisioner
+- `provisions` — the apps your manager app creates tenants of (the tenant-provisioner
   request), turned on the same way (`setVerticalTenantProvisioner`).
-- `usesModels` — set it (`"usesModels": true`) if your vertical answers with a language model.
+- `usesModels` — set it (`"usesModels": true`) if your app answers with a language model.
   This is the one request answered with a **binding** rather than a relay: the platform appends
   `env.AI` — its own model runtime, on its own AI account — to your script. You still hold no
   credential, and you still cannot bind `ai` yourself; the allowlist refuses that, and the
@@ -234,28 +234,28 @@ deliberately won't let you bind for yourself:
 
 A capability request is refreshed on every push and confers nothing by itself; what turns it on
 is a flag your push can never set or keep. For `sendsEmail` and `provisions` that flag is
-per-vertical, so shipping code can never quietly acquire outbound authority. `usesModels` is the
-one where the platform's switch is fleet-wide rather than per vertical: with models on, adding
+per-app, so shipping code can never quietly acquire outbound authority. `usesModels` is the
+one where the platform's switch is fleet-wide rather than per app: with models on, adding
 the declaration and pushing is enough to get `env.AI` — which is exactly why the declaration
 lives in the version rather than in a setting, so it shows up in the diff. This is the wiring
 model: **declare the request, get it granted, call what the platform hands over — never bind the
 raw resource.**
 
 One more field in the block is not a request but a statement about your deployment:
-`lifecycle`. Leave it out. A vertical built on `@substrat-run/vertical-host` receives each
+`lifecycle`. Leave it out. An app built on `@substrat-run/vertical-host` receives each
 scope's lifecycle (active, suspended, archived) and holds its own timers, retries and
 background work by it. `"lifecycle": "router"` is for a deployment that serves its own
 `/internal/*` surface and does no work a request did not start — the auth-server is the one
 in the repo. It says the router's refusal of a held scope's requests is the whole hold, so
-the platform delivers it no lifecycle. Declared on a vertical-host vertical, it would leave
-that vertical's timers running through a suspension.
+the platform delivers it no lifecycle. Declared on a vertical-host app, it would leave
+that app's timers running through a suspension.
 
-Entitlements are delivered to your vertical **with provisioning** and projected locally; your
+Entitlements are delivered to your app **with provisioning** and projected locally; your
 per-operation gate fails closed on anything the tenant doesn't hold. If a live install ever
 ends up missing one (granted later, or repaired), the control plane re-delivers through your
-`/internal/reconcile` route — part of the required `/internal` contract for hosted verticals
+`/internal/reconcile` route — part of the required `/internal` contract for hosted apps
 (`/internal/provision`, `/internal/reconcile`, `/internal/configure`, and the
-snapshot/export/restore family). A vertical without `/internal/reconcile` cannot be repaired
+snapshot/export/restore family). An app without `/internal/reconcile` cannot be repaired
 in place.
 
 Repair is also what makes **a promoted version reach the installs you already have**. Every
@@ -360,8 +360,8 @@ A push then:
 The endpoint validates your declared bindings against the sandbox contract — a customer bundle
 that tries to declare a `CONTROL_PLANE` binding or a platform secret is refused *before* it
 reaches the namespace — uploads to the `substrat-verticals` Workers-for-Platforms namespace under
-a `deploymentRef`, and records the version. For a **private** vertical that version lands
-**admitted** (the sandbox contract is the whole gate); a **listed** vertical's lands **pending**
+a `deploymentRef`, and records the version. For a **private** app that version lands
+**admitted** (the sandbox contract is the whole gate); a **listed** app's lands **pending**
 for staff admission. On success the CLI prints the version id, its admission state, and the
 `deploymentRef`:
 
@@ -378,14 +378,14 @@ substrat push --promote prod
 # ✓ acme-co/helpdesk → prod now points at 0.2.1
 ```
 
-That is the shape the generated merge-to-main workflow uses: a private vertical's push is
+That is the shape the generated merge-to-main workflow uses: a private app's push is
 already admitted, so `--promote prod` succeeds immediately and the merge *is* the deploy. (A
-listed vertical's push lands pending instead, and the `--promote prod` in the same run is
+listed app's push lands pending instead, and the `--promote prod` in the same run is
 refused, naming the staff gate.)
 
 ### The `<workspace>/` prefix
 
-You push a **bare** `--slug helpdesk`; the vertical's registry id is `acme-co/helpdesk` —
+You push a **bare** `--slug helpdesk`; the app's registry id is `acme-co/helpdesk` —
 your workspace slug, prepended by the control plane from your authenticated session. You never
 type it. The point is that the name is unique *by construction*: every workspace can own a
 `helpdesk` without a global land-grab, the same way project names are scoped to your account on
@@ -396,19 +396,19 @@ Ownership is claimed on first push and fixed there: a later push to `helpdesk` f
 workspace is *its own* `other-co/helpdesk`, and no one else can push versions of yours.
 
 The flip side: **the credential picks the lineage.** A workspace-prefixed `acme-co/helpdesk` and
-a bare, platform-registered `helpdesk` are different verticals, even if they build from the same
+a bare, platform-registered `helpdesk` are different apps, even if they build from the same
 repository — pushes to one never update the other. Builder credentials (your login session, a
 push token) always land in your workspace's namespace; only platform staff address bare slugs.
-If a vertical seems to exist twice, or a push "succeeds" but the version never shows up where
+If an app seems to exist twice, or a push "succeeds" but the version never shows up where
 you're looking, check which lineage each side is resolving before anything else.
 
 ## Serving in place — updates carry data forward
 
-A vertical serves **in place** from one stable serving script, and version updates carry the
+An app serves **in place** from one stable serving script, and version updates carry the
 scope's data **forward** (decision D-37). This is the part that makes "promote prod" safe to do
 from your laptop:
 
-- A prod promote **re-uploads** the promoted bundle onto the vertical's stable serving script.
+- A prod promote **re-uploads** the promoted bundle onto the app's stable serving script.
   The scope's Durable Object and its SQLite **stay put** — data does not move, so an update is
   not a rebind-to-empty-storage.
 - Because the data is still there, the kernel's append-only **migrations run against production
@@ -425,15 +425,15 @@ from your laptop:
 
 Legacy scopes that predate the stable serving script hop onto it once with
 `substrat scope adopt-serving <scopeId>` (export → restore → flip, data-first; idempotent, and
-`--vertical <slug>` backfills every scope of a vertical). Once the move is confirmed, the copy
+`--vertical <slug>` backfills every scope of an app). Once the move is confirmed, the copy
 left in the old script is deleted by the platform's scheduled sweep, the same for a
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
-`substrat scope rebind <scopeId> --to <vertical>` moves a scope onto another vertical's serving
-version, and that vertical's migration history is not the one the scope's data has been through.
+`substrat scope rebind <scopeId> --to <vertical>` moves a scope onto another app's serving
+version, and that app's migration history is not the one the scope's data has been through.
 When the two migration digests differ, the rebind is refused until you acknowledge what it would
 apply. The refusal prints it: each migration the target's serving version carries over the version
 the scope is bound to, with its SQL and declared moves and discards, and a `--review` token.
@@ -446,7 +446,7 @@ to acknowledge exactly what is shown above, re-run with --ack-migrations and --r
 
 The token names the version the scope was bound to when you read the review, and a digest of both
 sides' stored migrations, declarations and digests, the target's serving version included. The
-control plane recomputes it from its own rows. If a promote on either vertical has moved either side
+control plane recomputes it from its own rows. If a promote on either app has moved either side
 since, the rebind is refused as stale and nothing moves; `substrat scope rebind` prints the review
 as it stands now, with a new token. The route and the version pointer then move in one write, and
 only if neither side has moved since the review was checked, so a promote that lands while the data
@@ -454,11 +454,11 @@ is being copied refuses the rebind too: the scope keeps serving from where it wa
 are kept. A promote's token is not a rebind's, nor the reverse: the two reviews are digested apart.
 
 Who may read the review is exactly who may make the rebind: staff, and a workspace's own credential
-for a scope of its own when it can see both verticals, which means each is either its own or listed on
-the marketplace. Anything else, whether a vertical that does not exist, another workspace's private
-vertical, or a scope that runs one, is answered with the same `404`, by the read and by the rebind alike.
-The migration SQL is shown only to staff and to a workspace that owns both verticals. Anyone else who
-may rebind, for example onto a listed vertical, sees both versions, that their migration digests
+for a scope of its own when it can see both apps, which means each is either its own or listed on
+the marketplace. Anything else, whether an app that does not exist, another workspace's private
+app, or a scope that runs one, is answered with the same `404`, by the read and by the rebind alike.
+The migration SQL is shown only to staff and to a workspace that owns both apps. Anyone else who
+may rebind, for example onto a listed app, sees both versions, that their migration digests
 differ, and the token to acknowledge with, but not the SQL.
 
 The dashboard's and the console's Move dialogs read the same review before they ask, show the
@@ -487,7 +487,7 @@ channel points at the new version but the scopes still run the old one — as `p
 
 ## Promote to prod — `substrat promote` {#promote-to-prod}
 
-Once a version is **admitted** — which for your private verticals is immediately — you point
+Once a version is **admitted** — which for your private apps is immediately — you point
 `prod` at it yourself. `prod` is the only channel, so `--channel` defaults to it and you rarely
 type it:
 
@@ -496,9 +496,9 @@ substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c
 ```
 
 Promotion re-points the prod scope at a new version — a **rebind**: the same scope and data,
-serving new code. For a vertical you own privately you self-serve it (there are no *other* tenants
-to keep in lockstep — that concern, D-30, is a shared vertical's many tenants, which a private
-vertical cannot have). Every promotion appends to the vertical's channel history — what went live,
+serving new code. For an app you own privately you self-serve it (there are no *other* tenants
+to keep in lockstep — that concern, D-30, is a shared app's many tenants, which a private
+app cannot have). Every promotion appends to the app's channel history — what went live,
 what it replaced, who, and exactly when — which is what the dashboard's rollback picker reads and
 what a rewind anchors to.
 
@@ -564,7 +564,7 @@ waiting for a person, not broken: approve it in the Substrat pane (/substrat in 
 A promote your CI runs on merge is refused the same way, in a log nobody is reading. The last
 line says it waits on a person rather than failed: `substrat promote <slug> --review-only` reads the
 same review (both diffs and the token) without promoting, and the Substrat plugin's pane (`/substrat`)
-runs that check when a session starts in the vertical, so it shows with its button to approve.
+runs that check when a session starts in the app, so it shows with its button to approve.
 
 The control plane recomputes that digest from its own stored rows. If prod has moved, or the rows
 no longer give the digest, the promote is refused as stale and nothing changes; `substrat promote`
@@ -579,7 +579,7 @@ older than 0.45.0 that sends a bare acknowledgement is refused with an instructi
 read the current review, and retry with the token.
 
 The staff gate returns only when you **widen the audience**: `substrat publish <slug>` lists the
-vertical on the marketplace, and from then on its pushes land pending and its prod promotion is a
+app on the marketplace, and from then on its pushes land pending and its prod promotion is a
 staff decision again — because now *other* tenants can run your code against *their* data.
 
 ## Preview a pull request — `substrat preview` {#preview-a-pull-request}
@@ -595,7 +595,7 @@ substrat preview delete --tag pr-42            # reap it (idempotent)
 ```
 
 `create` pushes the working tree (so the version it binds is exactly the PR's code), forks
-your vertical's prod scope, binds the pushed version to the fork, and mints a non-canonical
+your app's prod scope, binds the pushed version to the fork, and mints a non-canonical
 `--<tag>` hostname alongside your prod URL. Re-running the same `--tag` (what a new push to
 the PR does) **rebinds the new version onto the same fork**. When routing moves between distinct
 version deployments on a host with a per-version resolver, it copies the fork's data before binding;
@@ -606,13 +606,13 @@ forward on the same data. A write made during a copy may be lost
 by default) so an abandoned one is garbage-collected even if it is never deleted.
 
 This is wired into the generated GitHub workflow for you: **opening or updating a PR creates
-or updates its preview and comments the URL; closing the PR reaps it.** If your vertical was
+or updates its preview and comments the URL; closing the PR reaps it.** If your app was
 set up before previews existed, re-run the dashboard's one-click CI setup (or copy the
 regenerated `.github/workflows/substrat-deploy.yml`) to pick up the PR jobs.
 
-A preview forks *your own tenant's* scope and serves no install, so you may preview a vertical you
+A preview forks *your own tenant's* scope and serves no install, so you may preview an app you
 own whether it is **private or listed** — publishing widens who may *install* your code, not who may
-preview their own pending version (#513). A vertical's *first* environment, before any prod scope
+preview their own pending version (#513). An app's *first* environment, before any prod scope
 exists to fork, is `substrat preview create --tag … --empty` — a clean-room scope, no source
 (#514). The one hard limit is jurisdiction: forking pins the copy's *execution*, so an `eu`/`us`
 source scope is refused until Regional Services, the same residency gate as `scope pull`. The fork
@@ -628,9 +628,9 @@ patterns, and the CI recipe that wires them, are [Environments & previews](/guid
 Your laptop authenticates with a browser login; a pipeline cannot. The CI credential is a
 **tenant-scoped push token** — a long-lived machine credential, recognizable by its `spt1.`
 prefix, that authenticates as a *builder for exactly one workspace*. It can do what you can do
-as a builder — push, promote your private verticals (prod included), manage previews — and
+as a builder — push, promote your private apps (prod included), manage previews — and
 nothing more: it never reaches another workspace's namespace, never admits a version, and never
-promotes a **listed** vertical to prod (those stay staff decisions). It rides the same
+promotes a **listed** app to prod (those stay staff decisions). It rides the same
 `SUBSTRAT_SERVICE_TOKEN` variable the CLI already reads, so the workflow needs nothing special.
 
 Two tokens deliberately do *not* fill this role: your login session is per-human and short-lived,
@@ -647,9 +647,9 @@ view has a **one-click CI setup**: connect the GitHub App, pick a repository and
 
 The committed workflow is the whole loop from this page: a push to the chosen branch installs
 dependencies with pnpm (the repo needs a `pnpm-lock.yaml`), builds the workspace packages the
-vertical imports when it lives in a monorepo (install only *links* a sibling; its `dist/` is
+app imports when it lives in a monorepo (install only *links* a sibling; its `dist/` is
 what the bundle resolves), gates the push (below), and runs
-`substrat push --promote prod` — for a private vertical, merge-to-main *is* the deploy; a PR
+`substrat push --promote prod` — for a private app, merge-to-main *is* the deploy; a PR
 gets its [preview](#preview-a-pull-request) and the URL commented, and closing the PR reaps it.
 Previews are **on request** unless you tick **Preview every PR** on the setup card: each PR's
 comment carries a **Build preview** button. A workflow committed before that default keeps
@@ -666,7 +666,7 @@ three a [scaffolded project](/guide/getting-started) ships with), from the packa
 non-zero exit fails the job, and nothing is uploaded.
 
 Only *your package's* scripts, never the repo root's, even in a monorepo: the build step ahead of
-it builds the vertical's dependency closure and nothing more, so a root script is free to need a
+it builds the app's dependency closure and nothing more, so a root script is free to need a
 tool this job never built.
 
 This is the *only* place those rules run for a project that is not developed inside the Substrat
@@ -689,7 +689,7 @@ projects that predate the gate — but the run says so, loudly.
 
 The platform builds every release from your source, so it can run those scripts too. That matters
 for a project with no workflow: one kept in the studio, or pushed with `substrat push` from a
-laptop. Ask for it in the vertical's package.json:
+laptop. Ask for it in the app's package.json:
 
 ```json
 {
@@ -737,7 +737,7 @@ imports are refused. The allowance stops applying if that dependency's source gu
 
 ### Declared outbound hosts
 
-A vertical may only call the third-party hosts it lists in `substrat.outbound`; any other call is
+An app may only call the third-party hosts it lists in `substrat.outbound`; any other call is
 refused at run time with `403 outbound refused`, which from the outside reads like an upstream
 error. `substrat push`, `substrat preview` and `substrat push --check` read the worker entry and
 the modules it imports for `https://host` literals (and `new URL('https://…')`) and name each one
@@ -773,15 +773,15 @@ drift. Two extras are opt-in through repository *variables* rather than a regene
 [per-build URL](/guide/environments-and-previews#sticky-per-pr-and-per-build-urls) to each PR
 comment alongside the sticky one. See [`substrat init`](/reference/cli#init).
 
-One thing to know while the first run is in flight: **a vertical registers on its first
+One thing to know while the first run is in flight: **an app registers on its first
 successful push**. Until then there is no version row in the dashboard to hang an error off —
 if nothing appears, the place to look is the repository's Actions tab, not the Deployments view.
 
 ## Watch it in the dashboard
 
 Everything above is mirrored in the [dashboard](/platform/dashboard)'s **Deployments** view: the
-verticals your workspace has pushed, each version's admission state, and where `prod` points — with
-self-serve prod promotion for a vertical you own, the channel history behind the rollback picker,
+apps your workspace has pushed, each version's admission state, and where `prod` points — with
+self-serve prod promotion for an app you own, the channel history behind the rollback picker,
 and a **Previews / Environments** surface for the non-prod work ([test env, PR previews,
 canary](/guide/environments-and-previews)). Push from the CLI, manage from either.
 
@@ -793,19 +793,19 @@ never holding a Cloudflare credential, data carried forward across every update:
 | Step | Who | Where |
 |---|---|---|
 | `push` a bare slug → `<workspace>/<slug>` version | you (the owner) | CLI |
-| admission — automatic for a private vertical (the sandbox contract *is* the gate) | the control plane | — |
+| admission — automatic for a private app (the sandbox contract *is* the gate) | the control plane | — |
 | promote `prod` (re-points your live scopes; the only channel) | you | CLI or dashboard |
-| serve in place — DOs/data stay put, migrations run forward | the vertical's serving script | — |
+| serve in place — DOs/data stay put, migrations run forward | the app's serving script | — |
 | backout — time-boxed PITR rewind, then `scope restore` | you | CLI / dashboard |
 | resolve hostname → scope → dispatch | the [router](/platform/router) | — |
 
-When you later `substrat publish` a vertical to the marketplace, the staff gate reappears at
+When you later `substrat publish` an app to the marketplace, the staff gate reappears at
 that boundary: its pushes land pending and prod promotion becomes a staff decision, because that
 is the point where *other* tenants run your code against their data.
 
 ## Where this is going
 
-Self-serve end to end for a vertical you own — push it, promote prod, serve in place with data
+Self-serve end to end for an app you own — push it, promote prod, serve in place with data
 carried forward — is what ships today. The remaining evolution is on the
 *publish* side: admitting an **untrusted, listed** builder's source safely — building a
 customer's code in a disposable sandbox so the digest checkpoints become verified rather than

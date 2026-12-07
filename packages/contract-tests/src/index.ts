@@ -52,6 +52,7 @@ export { brokerShadowContractSuite, type BrokerShadowFixture, type DriveHandler 
 // A6 (#3472): the lake as one subscriber of the broker.
 export { brokerLakeContractSuite, type BrokerLakeFixture, type LakeShipAsk, type LakeShipHandler } from './broker-lake-suite.js';
 export { lakeSealContractSuite, type LakeSealFixture } from './lake-seal-suite.js';
+export { secretBoxCanaryContractSuite, type SecretBoxCanaryDirectory, type SecretBoxCanaryFixture } from './secret-box-canary-suite.js';
 export {
   deliveryPolicyContractSuite,
   POLICY_SUITE_SUBSCRIPTIONS,
@@ -91,6 +92,12 @@ export {
 } from './broker-relay-scopes.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
+export {
+  personProfileContractSuite,
+  contractPersonProfiles,
+  PROFILED_PRINCIPAL,
+  MALFORMED_PROFILE_PRINCIPAL,
+} from './person-profile-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';
@@ -155,6 +162,7 @@ export { scheduleEntitlementContractSuite } from './schedule-entitlement-suite.j
 export { schedulePlatformRequestsContractSuite } from './schedule-platform-requests-suite.js';
 export { jobRunContractSuite } from './job-run-suite.js';
 export { jobStartContractSuite } from './job-start-suite.js';
+export { processContractSuite } from './process-suite.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
 export { containerPassContractSuite } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';

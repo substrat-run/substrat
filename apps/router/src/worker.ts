@@ -23,6 +23,7 @@ import {
   DIRECTORY_RESOLUTION,
   RouteMemoryCache,
   routeReadModelModeOf,
+  type PeerCallDecision,
   type PeerReadModelOptions,
   type RouteReadModelMode,
   type RouteResolution,
@@ -31,6 +32,7 @@ import {
 // #3708: the one read of `request.cf`, through its own subpath, which carries nothing but contracts.
 import { cloudflareRoutedGeo } from '@substrat-run/adapter-cloudflare/client-context';
 import {
+  answerFromPeerRecording,
   BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
@@ -81,7 +83,7 @@ import {
 } from '@substrat-run/contracts';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
-import { responseSizeOf, type ResponseSize } from './response-size.js';
+import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
 import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
 
@@ -119,6 +121,19 @@ export interface Env {
    * model in production: sharing theirs would move every peer call the moment this deployed.
    */
   PEER_READ_MODEL?: string;
+  /**
+   * D-83 (#3530): `on` answers a named environment's peer call to an app with no environment of its
+   * name from the recording a person gave that environment for the app, and refuses a call the
+   * recording does not hold. Unset (the default) or anything else, such a call is refused as before.
+   * Either way nothing but production calls production.
+   */
+  ENVIRONMENT_RECORDED_PEER_CALLS?: string;
+  /**
+   * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
+   * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
+   * else, refuses it, as every scope that is not an install was refused before. Set in no environment.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
   /**
    * Shared secret presented to every vertical as `x-substrat-router`.
    *
@@ -172,6 +187,10 @@ export interface Env {
   STORE_CALLER_KEY?: string;
   /** K-67: use envelope v2 with the app actor for this exact rebuilt store script. */
   STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
+  /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
+  STORE_ACTOR_KEY?: string;
+  /** K-67: JSON from `<tenant id>:<app slug>` to the `{ issuer, clientId }` recorded for it. Unset ⇒ none recorded. */
+  STORE_PERSON_ISSUERS?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
@@ -814,6 +833,35 @@ async function dispatch(
   }
 }
 
+/**
+ * The request as the vertical is handed it: the same request, with a body the router pumps itself.
+ *
+ * workerd neuters an incoming request's body once the response to it is sent. Handed on as it came,
+ * the body is pumped into the dispatch by the runtime, and a vertical that answers without reading it
+ * (a 404 for a path it does not serve, which is what a scanner's POST gets) leaves that pump still
+ * reading after the router's response has gone. The read fails, and the failure is reported on the
+ * router's own trace as an uncaught `TypeError: Can't read from request stream after response has
+ * been sent.`, on a request that went fine. Piped through a stream of the router's, the same end is
+ * a `pipeTo` the router holds in `waitUntil` and lets go of: once the response is sent the body can
+ * no longer be read by anyone, so a body the vertical did not read has nowhere left to go. A real
+ * failure while the vertical IS reading (a client gone mid-upload) still reaches it, as an error on
+ * the body it reads, since `pipeTo` aborts the stream it writes.
+ *
+ * `FixedLengthStream` keeps a declared `Content-Length` on the dispatch, as a body passed on whole
+ * kept it; a body without one goes through an `IdentityTransformStream`, unsized as it came. Both are
+ * native streams, so the pump moves no byte through JavaScript.
+ *
+ * Only with an execution context, since one is what holds the pump: the runtime always passes one.
+ */
+function withRouterBody(request: Request, ctx: Pick<ExecutionContext, 'waitUntil'> | undefined): Request {
+  if (!ctx || request.body === null) return request;
+  const length = lengthOf(request.headers.get('content-length'));
+  const { readable, writable } = length === null ? new IdentityTransformStream() : new FixedLengthStream(length);
+  ctx.waitUntil(request.body.pipeTo(writable).catch(() => undefined));
+  // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
+  return new Request(request, { body: readable, duplex: 'half' } as RequestInit);
+}
+
 export default {
   // `ctx` is optional only so tests can drive `fetch` without a mock context; the runtime
   // always provides one. Without it the kick simply doesn't fire — best-effort, and the
@@ -871,7 +919,7 @@ export default {
         size = responseSizeOf(request, limit.refused);
         return limit.refused;
       }
-      let response = await dispatch(env, request, target, hostname, fieldCoverageId, signing, trace);
+      let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace);
       status = response.status;
       threw = false;
       // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -928,6 +976,49 @@ export default {
   },
 };
 
+/** D-83 (#3530): whether this router answers an environment with no pair from its recording. Off unless `on`. */
+function recordedPeerCallsOf(env: Pick<Env, 'ENVIRONMENT_RECORDED_PEER_CALLS'>): { recorded?: boolean } {
+  return env.ENVIRONMENT_RECORDED_PEER_CALLS === 'on' ? { recorded: true } : {};
+}
+
+/**
+ * Answer ONE peer call from the recording a named environment was given for an app with no pair (D-83,
+ * #3530): the recorded result of the first entry with the call's operation and input, or a refusal that
+ * says the recording holds no such call. Nothing is dispatched, so no instance of the target app runs,
+ * and a call made for a person is refused: a recording answers as the app, and no one verified the
+ * person. One log line names the outcome, the environment and the operation, never an input or a result.
+ */
+async function answerRecordedPeerCall(
+  caller: PeerCaller,
+  request: { operation: string; input?: unknown; onBehalf?: unknown },
+  decision: Extract<PeerCallDecision, { outcome: 'recorded' }>,
+): Promise<PeerCallOutcome> {
+  const line = (answered: boolean): void =>
+    console.log(JSON.stringify({
+      router: 'peer-recorded', answered, tenantId: caller.tenantId, caller: caller.vertical, scopeId: caller.scopeId,
+      environment: decision.environment, target: decision.vertical, operation: request.operation,
+    }));
+  if (request.onBehalf !== undefined) {
+    line(false);
+    return {
+      ok: false, status: 403, code: 'forbidden',
+      message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
+        'from a recording: a call made for a person cannot be answered from one.',
+    };
+  }
+  const answer = await answerFromPeerRecording(decision.recording, request.operation, request.input);
+  line(answer.recorded);
+  if (!answer.recorded) {
+    return {
+      ok: false, status: 404, code: 'not_found',
+      message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
+        `from a recording, and the recording holds no call to '${request.operation}' with this input. Nothing was sent to ` +
+        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.pair}'.`,
+    };
+  }
+  return { ok: true, result: answer.result };
+}
+
 /**
  * Place ONE peer call (#1706) — the whole decision, as a pure function over the env.
  *
@@ -965,7 +1056,7 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(caller, request.vertical);
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(caller, request.vertical);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -974,6 +1065,7 @@ export async function handlePeerCall(
       message: decision.message,
     };
   }
+  if (decision.outcome === 'recorded') return answerRecordedPeerCall(caller, request, decision);
   if (!env.DISPATCH) {
     return { ok: false, status: 503, code: 'unavailable', message: 'this router cannot dispatch peer calls' };
   }
@@ -1166,7 +1258,8 @@ export async function carryRelay(
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but its caller is scope ${caller.scopeId}`);
   }
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(
+  // Asked as a peer call asks, so the two share one remembered answer per key; a recorded one is refused below.
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(
     {
       ...caller,
       // A request is an outgoing call and is held to `substrat.calls`. An event or a reply is not a
@@ -1179,15 +1272,22 @@ export async function carryRelay(
     if (decision.code === 'unavailable') return { ok: false, status: 503, message: decision.message };
     return refusedRelay(decision.message);
   }
-  // D-83 (#3530 step 5) pairs a named environment's synchronous peer call alone. A relay between two
-  // environments' brokers is not built, so an environment's scope is refused here as every scope that
-  // is not an install was before: its broker relays to no other app.
-  if (decision.environment !== null) return refusedRelay(previewCallerMessage(caller.vertical));
+  // A recording answers calls, never a relayed message.
+  if (decision.outcome === 'recorded') return refusedRelay(previewCallerMessage(caller.vertical));
+  // D-83 (#3530): a named environment's broker relays to the broker of its pair, by the peer call's one
+  // rule, only while this router is switched to (`ENVIRONMENT_BROKER_RELAY`). Off, it is refused as every
+  // scope that is not an install was before: its broker relays to no other app.
+  if (decision.environment !== null && env.ENVIRONMENT_BROKER_RELAY !== 'on') return refusedRelay(previewCallerMessage(caller.vertical));
   if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
   const envelope = relayEnvelope.parse({
     tenantId: decision.tenantId,
     caller: { app: caller.vertical, scopeId: handoff.message.scopeId, actor: 'app' },
-    target: { app: decision.vertical, scopeId: decision.scopeId },
+    target: {
+      app: decision.vertical,
+      scopeId: decision.scopeId,
+      // The pair's environment, so the receiving deployment hands it to that environment's broker.
+      ...(decision.targetEnvironment !== undefined ? { environment: decision.targetEnvironment } : {}),
+    },
     message: handoff.message,
   });
   const policy: OutboundPolicy = {
@@ -1198,7 +1298,8 @@ export async function carryRelay(
     calls: decision.calls,
     stores: null,
     depth: decision.depth,
-    primary: true,
+    // A pair in a named environment is no install (#2005): what it does in turn causes no outside effects.
+    primary: decision.environment === null,
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(envelope);

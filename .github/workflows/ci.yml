@@ -4,6 +4,26 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Every unit, every night, reusing no earlier pass (tools/ci-scope.mjs, "Passed units"). A push to
+  # main tests only what its inputs changed; this is the run that still tests everything, and so
+  # the net under what a key cannot see: an edge no package.json declares and READS does not list,
+  # and a test that depends on the date.
+  schedule:
+    - cron: '23 2 * * *'
+
+# A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
+# holding ~12 runners in a saturated queue. Only that case shares a group. Every other run
+# gets a group of its own, keyed on the run id and attempt, and nothing else is ever in
+# that group to cancel it or be cancelled by it:
+#   * a push to main, and so deploy-test, which runs only there;
+#   * the release PR (changeset-release/main, "Version packages"), the last gate before
+#     a publish;
+#   * a re-run (run_attempt > 1), which checks one exact head on purpose.
+# A cancelled run still runs the `test` aggregate below (`if: always()`), which fails on
+# the replaced commit. That is deliberate: a cancelled run must never read as a pass.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main' }}
 
 # Five jobs, one verdict. `checks` builds everything and runs every lint and the
 # typecheck — the lints import built output from all over the workspace, so their
@@ -17,11 +37,19 @@ on:
 #
 # Which packages a run covers is decided by tools/ci-scope.mjs, once per job, from the
 # same inputs — the merge commit and its first parent — so every job agrees without
-# having to hand the answer along. A push to main always covers everything.
+# having to hand the answer along. A push to main covers everything, less each test unit
+# that already passed with byte-identical inputs (ci-scope's "Passed units"); a PR skips
+# those too, the release PR and the nightly run never do. `mtls-wasm`, `woocommerce-live`
+# and `plugin-hooks` run only when checks says the run changed their files, or on main.
 jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      mtls_wasm: ${{ steps.corners.outputs.mtls_wasm }}
+      woocommerce_live: ${{ steps.corners.outputs.woocommerce_live }}
+      plugin_hooks: ${{ steps.corners.outputs.plugin_hooks }}
+      cold_app_build: ${{ steps.corners.outputs.cold_app_build }}
     steps:
       # Full history, not the default depth-1. Two checks read it: docs-drift
       # measures how far a page has fallen behind its source, and lint:changelog
@@ -31,6 +59,27 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Which of the four jobs that test one corner of the repo this run needs: mtls-wasm,
+      # woocommerce-live, plugin-hooks and cold-app-build, each run only when its own files changed, and all four
+      # on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
+      # no runner: each used to start on every PR to find out it had nothing to do, and so queued
+      # for a runner three times a run (in a queue of ~20 runners, often for half an hour). First in
+      # the job, so a red step later on still hands the answer on.
+      #
+      # On a pull_request the checkout is GitHub's merge commit, so HEAD^1 is the base exactly as it
+      # was merged against — the same diff tools/ci-scope.mjs reads.
+      - id: corners
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then changed=$(git diff --name-only --no-renames HEAD^1 HEAD); else changed='*'; fi
+          corner() {
+            if [ "$changed" = '*' ] || grep -qE "$2" <<< "$changed"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
+          }
+          corner mtls_wasm '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'
+          corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
+          corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
+          corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -69,10 +118,18 @@ jobs:
       - run: pnpm test:ci-scope
       # test:affected is the local half of the same rule; its own file→package mapping.
       - run: pnpm test:test-affected
+      # The runner the gates after the build run under (tools/ci-parallel.mjs): a red command
+      # fails the step without stopping the others, and an empty list is refused.
+      - run: pnpm test:ci-parallel
       # The override advisory check's own tests (#1601); the check itself runs in audit.yml.
       - run: pnpm test:override-advisories
       # The CF_API_TOKEN permission probes `secrets.mjs status` runs (#3814).
       - run: pnpm test:secrets-token-probes
+      # env-provision's --only-lake-read mints the lake's read token and nothing else (#3464).
+      - run: pnpm test:env-provision-lake-read
+      # A working deploy token in the env file is adopted, never minted over; a prod mint needs
+      # --mint-deploy-token; --only-token mints exactly one token.
+      - run: pnpm test:env-provision-tokens
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from
@@ -80,12 +137,6 @@ jobs:
       # .d.ts; permissions, api, model, conformance and client import engines and
       # verticals through their dist). The test shards are where the build is scoped.
       - run: pnpm -r build
-      # The judge that skips a deploy workflow's preview when a PR changes nothing the vertical
-      # uploads (meridian-deploy.yml, substrat-deploy.yml). After the build, because one test holds
-      # its closure rule to the CLI's own built `collectSourceSnapshot` on both verticals.
-      - run: pnpm test:preview-scope
-      # The deploy workflows' wait for the builder a release ships (#3503): what each answer means.
-      - run: pnpm test:builder-toolchain-wait
       # The layer rules run from packages/boundary-lint (published as
       # @substrat-run/boundary-lint), so they need the build above — the repo
       # lints itself with the same code a from-scratch vertical runs.
@@ -97,149 +148,398 @@ jobs:
       # it, which is how `create-substrat@0.7.1` shipped with `config-do.ts` missing
       # from DEFAULT_HARNESS and only the post-release job found out.
       - run: node tools/boundary-lint.mjs
-      - run: pnpm run lint:wrangler-config
-      # #3628: BROKER_ANALYTICS_DATASET, in each environment that sets it, is a name the
-      # control plane will bind and read (the same rule it applies at run time), is no other
-      # writer's dataset in any app's config, and is no other environment's. Unset passes.
-      - run: pnpm test:broker-dataset
-      - run: pnpm run lint:broker-dataset
-      # #3472: BROKER_DELIVERY_LAKE_STREAM, where set, is production's alone and names a stream with
-      # the schema identity this build ships, so a broker table change cannot leave a stale stream bound.
-      - run: pnpm test:broker-delivery-lake
-      - run: pnpm run lint:broker-delivery-lake
-      # #3472: the rules the broker-to-lake pilot is signed off against (scripts/lake-pilot-check.mjs).
-      - run: pnpm test:lake-pilot
-      - run: node --test tools/preflight-pipelines.test.mjs
-      # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
-      # platform worker's own Env interface for one it declares "must be set" and
-      # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
-      # shipped exactly this way: declared, read, documented, and absent from the map).
-      - run: pnpm run lint:secrets-coverage
-      # Every module a package references must be one it DECLARED
-      # (docs/architecture/dependency-policy.md). Needs the build above, because the
-      # sharp half of the check reads emitted `.d.ts`: TypeScript writes the
-      # ORIGINAL specifier into declarations however the source imported it, so
-      # a package's published types can require a module its package.json never
-      # mentions. contract-tests shipped 130 `import("zod")` that way. It also holds K-43's
-      # forbidden edges — the kernel and the adapters never depend on the attachment parsers —
-      # and the test first proves that rule still refuses.
-      - run: pnpm test:declared-deps
-      # `URL.pathname` is `/C:/...` on Windows and `path.relative` returns
-      # backslashes, so a gate rooted that way scans nothing and passes. The
-      # helper is what the tools use instead.
-      - run: pnpm test:repo-path
-      - run: node tools/declared-deps.mjs
-      # The package.json each public package SHIPS — out of the tarball `pnpm pack` writes,
-      # not the source file — resolves from npm (tools/publish-manifests.mjs says why). Test
-      # first, so a check that stopped refusing is red rather than quiet.
-      - run: pnpm test:publish-manifests
-      - run: pnpm lint:publish-manifests
-      # The runtime's `fetch` is handed on as the kernel's `globalFetch`, never as the
-      # bare global. workerd refuses the bare global called with any other receiver
-      # ("Illegal invocation") and nothing that runs in CI does — Node's fetch accepts
-      # any `this`, and so does the wrapper the workers vitest pool installs — so the
-      # Fortnox consent callback shipped green and failed every hosted round (#1291).
-      # A source check is the only kind that can hold this rule.
-      - run: pnpm lint:bound-fetch
-      # A demo's Vite proxy passes Host through, because the API builds its OIDC
-      # `redirect_uri` from the Host it is handed. The trap is that leaving
-      # `changeOrigin` unset is the thing that breaks it — Vite's string shorthand
-      # expands to `changeOrigin: true` — so nine of eleven demo configs had a dead
-      # sign-in and every suite was green: a scenario drives the module and never
-      # reaches `server.ts` (#1388). Only a source check can see this.
-      - run: pnpm lint:vite-proxy
-      # A workflow here runs the CLI built from this checkout, never `npx @substrat-run/cli`:
-      # `substrat push` gates on the layer rules its bundled boundary-lint carries, so a
-      # registry CLI judges main by the LAST RELEASE's rules while the lint:boundaries above
-      # judges it by main's. #3274 added a harness entry, passed here, and the auth-server
-      # deploy's push refused the same file as R3. The scanner's fixtures run first.
-      - run: pnpm test:workspace-cli
-      - run: pnpm lint:workspace-cli
-      # A LIKE or GLOB pattern over 50 bytes runs on node, where the limit is 50 000, and
-      # fails on a Durable Object, where it is 50 — `LIKE or GLOB pattern too complex`, on
-      # every hosted call, with every suite green (#1646, #1655). This reads the source for
-      # a literal over the limit, including the `const` of character classes that shipped;
-      # the test step below is the other half, since it makes node enforce the limit at run
-      # time and so catches a pattern built from input, which no source scan can measure.
-      - run: pnpm lint:like-pattern
-      # A deployable vertical mounts `invocationLog()` as its FIRST middleware, or its
-      # tenant-facing logs are partly or wholly empty. Hono composes handlers in
-      # registration order and stops at the first that answers, so a mount below a route
-      # never wraps that route — and the resulting silence is indistinguishable from no
-      # traffic. Same shape as the two checks above: no suite drives the mounted app, so
-      # the source is the only place this can be caught.
-      - run: pnpm lint:invocation-log
-      # A vertical's scope host is given the permission surface `substrat push` reads, so it
-      # refuses to register a module that surface leaves out (#2430). The option is opt-in, and
-      # forgetting it is silent: lint and push then judge a module list the host does not run.
-      # Every host construction that registers modules, in a package that declares a surface,
-      # passes `permissions`.
-      - run: pnpm lint:host-permissions
-      # A skill that cites a repo path cites one that exists. The two repo skills are
-      # what an agent reads before it builds a vertical, and they teach by pointing at
-      # files; `new-vertical` spent months pointing at two that were gone (#982) with
-      # nothing to notice, since the only tool that read a skill hashed it. Refuses, and
-      # never edits: a missing path means the skill is teaching something removed.
-      - run: pnpm lint:skills
-      # The permission-diff human checkpoint (CLAUDE.md). Re-emit every vertical's
-      # snapshot and fail if it drifts from what is checked in — an agent that
-      # widened a role must show it in the PR diff, not in a console nobody opens.
-      # Needs the build above: it imports the engines' manifests.
-      - run: pnpm test:reserved-keys
-      # The scope-store envelope keys (K-52): generate, doctor and rotate, held on fixed
-      # vectors, plus the store-key half of lint:secrets-coverage. Includes the test that
-      # no command echoes a private value on any path.
-      - run: pnpm test:store-keys
-      - run: pnpm test:permission-diff
-      - run: pnpm lint:permissions --check
-      # A package whose operations declare a check on one entity ({ key, entity, idFrom }) runs
-      # entityCheckConformanceSuite (#2365, S2): the declaration is held to the handler only by that
-      # suite, and only where it is called. Reads the registrations, so it needs the build above.
-      - run: pnpm test:entity-check-adoption
-      - run: pnpm lint:entity-check-adoption
-      # A deployable vertical that declares schedules wires `defineScopeSweeperDO`, or
-      # those schedules never fire on a pushed deploy (#1646): the control plane's own
-      # cron iterates only its own module-less host's schedules, so a CP-less vertical
-      # has to bring its own timer. This loads the SAME module registrations
-      # lint:permissions does — a text rule cannot see a composed engine's schedules
-      # (meridian's only schedule is engine-absence's, never named in meridian's own
-      # source) — and refuses a worker entry with no sweeper wired. Needs the build
-      # above, same reason lint:permissions does.
-      - run: pnpm test:schedule-sweeper
-      - run: pnpm lint:schedule-sweeper
-      # Every migration in the repo replayed against a scope that holds data, through the
-      # kernel's own data-loss fence (#115): an authored migration that would lose rows or
-      # values and does not declare it (`moves` / `discards`) is red here, in its own PR,
-      # instead of closing a populated scope after a promote. Loads the same registrations
-      # lint:permissions does, so it needs the build above for the same reason.
-      - run: pnpm lint:migration-fence
-      # The migration ledger (#2365): each package's MIGRATIONS.md lists the digest of every migration
-      # its own modules author, as the kernel computes it. In step with the code here; append-only
-      # against the base branch in the step below, where the base is fetched. A scope fails closed
-      # on a migration whose SQL changed after it applied it (#2066), so the edit is red in its PR.
-      - run: pnpm test:migration-ledger
-      - run: pnpm lint:migration-ledger --check
-      # The API-surface checkpoint (design/api-surface.md §2.4): re-emit each
-      # opted-in vertical's OpenAPI document from its operation catalog and fail
-      # on drift — a surface change must appear in the PR diff.
-      - run: pnpm lint:api --check
-      # The event-contract checkpoint (#3488): re-emit each vertical's AsyncAPI document from its
-      # registered modules and fail on drift — a changed ordering key, time to live or repeat-safe
-      # declaration (K-74), or an event sent or received, must appear in the PR diff. Imports the
-      # verticals, so it needs the build above.
-      - run: pnpm lint:asyncapi --check
-      # The entity-model checkpoint (#697): re-emit each adopting vertical's
-      # model.json from its declared entities and fail on drift — a changed table,
-      # a renamed field or a moved parent edge must appear in the PR diff. Exits 2
-      # if no vertical declares entities, so the checkpoint can never pass by
-      # scanning nothing.
-      - run: pnpm lint:model --check
-      # spec/concept.md's generated sections (roles, entity diagram, lifecycles) re-rendered from
-      # model.json and PERMISSIONS.md (#2362): a stale one is red. The base half — a changed model or
-      # permission snapshot with no new Decisions-log entry — runs in the step below, where the base
-      # is fetched.
-      - run: pnpm test:concept
-      - run: pnpm lint:concept
+      # These three rebuild the CLI and what it depends on (`pnpm --filter @substrat-run/cli... build`),
+      # rewriting `dist/` that the gates in the next step import, so they run first and one at a time.
+      # #2245: a worker deployed with no node flag loads no statically resolved Node builtin. A shared
+      # package growing a `node:async_hooks` import would otherwise pass every suite and fail to
+      # start the dashboard (and the scaffold) on workerd.
+      - run: pnpm test:worker-node-imports
+      - run: pnpm lint:worker-node-imports
+      - run: pnpm lint:worker-entry-exports
+      # Every gate below reads the built tree and writes nothing another reads, so they run side by side
+      # (tools/ci-parallel.mjs): each is still its own command with its own verdict, every one runs
+      # whatever the others did, and each one's output is printed whole in its own group. One per line;
+      # a `#` line is a comment, kept beside the gate it explains. A gate that rebuilds a package does
+      # not belong here: it goes in the step above.
+      - name: gates that read the build, side by side
+        run: |
+          node tools/ci-parallel.mjs <<'GATES'
+          # The judge that skips a deploy workflow's preview when a PR changes nothing the vertical
+          # uploads (meridian-deploy.yml, substrat-deploy.yml). After the build, because one test holds
+          # its closure rule to the CLI's own built `collectSourceSnapshot` on both verticals.
+          pnpm test:preview-scope
+          # The deploy workflows' wait for the builder a release ships (#3503): what each answer means.
+          pnpm test:builder-toolchain-wait
+          pnpm run lint:wrangler-config
+          # #3628: BROKER_ANALYTICS_DATASET, in each environment that sets it, is a name the
+          # control plane will bind and read (the same rule it applies at run time), is no other
+          # writer's dataset in any app's config, and is no other environment's. Unset passes.
+          pnpm test:broker-dataset
+          pnpm run lint:broker-dataset
+          # #3472: BROKER_DELIVERY_LAKE_STREAM, where set, is production's alone and names a stream with
+          # the schema identity this build ships, so a broker table change cannot leave a stale stream bound.
+          pnpm test:broker-delivery-lake
+          pnpm run lint:broker-delivery-lake
+          # #3472: the rules the broker-to-lake pilot is signed off against (scripts/lake-pilot-check.mjs).
+          pnpm test:lake-pilot
+          # K-72 (#3707): the rules the TEST peer window's preflight judges by (scripts/peer-test-preflight.mjs).
+          pnpm test:peer-preflight
+          node --test tools/preflight-pipelines.test.mjs
+          # RFC wire-signing §7: the signers' release gate both signers' cf:deploy scripts run before
+          # `wrangler deploy` (tools/wire-release-gate.mjs). Its marks are read from the signers' own
+          # sources here, so renaming one reddens the PR that renames it, not the next deploy.
+          node --test tools/wire-release-gate.test.mjs
+          # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
+          # platform worker's own Env interface for one it declares "must be set" and
+          # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
+          # shipped exactly this way: declared, read, documented, and absent from the map).
+          pnpm run lint:secrets-coverage
+          # Every module a package references must be one it DECLARED
+          # (docs/architecture/dependency-policy.md). Needs the build above, because the
+          # sharp half of the check reads emitted `.d.ts`: TypeScript writes the
+          # ORIGINAL specifier into declarations however the source imported it, so
+          # a package's published types can require a module its package.json never
+          # mentions. contract-tests shipped 130 `import("zod")` that way. It also holds K-43's
+          # forbidden edges — the kernel and the adapters never depend on the attachment parsers —
+          # and the test first proves that rule still refuses.
+          pnpm test:declared-deps
+          # `URL.pathname` is `/C:/...` on Windows and `path.relative` returns
+          # backslashes, so a gate rooted that way scans nothing and passes. The
+          # helper is what the tools use instead.
+          pnpm test:repo-path
+          node tools/declared-deps.mjs
+          # The package.json each public package SHIPS — out of the tarball `pnpm pack` writes,
+          # not the source file — resolves from npm (tools/publish-manifests.mjs says why). Test
+          # first, so a check that stopped refusing is red rather than quiet.
+          pnpm test:publish-manifests
+          pnpm lint:publish-manifests
+          # The runtime's `fetch` is handed on as the kernel's `globalFetch`, never as the
+          # bare global. workerd refuses the bare global called with any other receiver
+          # ("Illegal invocation") and nothing that runs in CI does — Node's fetch accepts
+          # any `this`, and so does the wrapper the workers vitest pool installs — so the
+          # Fortnox consent callback shipped green and failed every hosted round (#1291).
+          # A source check is the only kind that can hold this rule.
+          pnpm lint:bound-fetch
+          # A demo's Vite proxy passes Host through, because the API builds its OIDC
+          # `redirect_uri` from the Host it is handed. The trap is that leaving
+          # `changeOrigin` unset is the thing that breaks it — Vite's string shorthand
+          # expands to `changeOrigin: true` — so nine of eleven demo configs had a dead
+          # sign-in and every suite was green: a scenario drives the module and never
+          # reaches `server.ts` (#1388). Only a source check can see this.
+          pnpm lint:vite-proxy
+          # A workflow here runs the CLI built from this checkout, never `npx @substrat-run/cli`:
+          # `substrat push` gates on the layer rules its bundled boundary-lint carries, so a
+          # registry CLI judges main by the LAST RELEASE's rules while the lint:boundaries above
+          # judges it by main's. #3274 added a harness entry, passed here, and the auth-server
+          # deploy's push refused the same file as R3. The scanner's fixtures run first.
+          pnpm test:workspace-cli
+          pnpm lint:workspace-cli
+          # A LIKE or GLOB pattern over 50 bytes runs on node, where the limit is 50 000, and
+          # fails on a Durable Object, where it is 50 — `LIKE or GLOB pattern too complex`, on
+          # every hosted call, with every suite green (#1646, #1655). This reads the source for
+          # a literal over the limit, including the `const` of character classes that shipped;
+          # the test step below is the other half, since it makes node enforce the limit at run
+          # time and so catches a pattern built from input, which no source scan can measure.
+          pnpm lint:like-pattern
+          # A deployable vertical mounts `invocationLog()` as its FIRST middleware, or its
+          # tenant-facing logs are partly or wholly empty. Hono composes handlers in
+          # registration order and stops at the first that answers, so a mount below a route
+          # never wraps that route — and the resulting silence is indistinguishable from no
+          # traffic. Same shape as the two checks above: no suite drives the mounted app, so
+          # the source is the only place this can be caught.
+          pnpm lint:invocation-log
+          # A vertical's scope host is given the permission surface `substrat push` reads, so it
+          # refuses to register a module that surface leaves out (#2430). The option is opt-in, and
+          # forgetting it is silent: lint and push then judge a module list the host does not run.
+          # Every host construction that registers modules, in a package that declares a surface,
+          # passes `permissions`.
+          pnpm lint:host-permissions
+          # A skill that cites a repo path cites one that exists. The two repo skills are
+          # what an agent reads before it builds a vertical, and they teach by pointing at
+          # files; `new-vertical` spent months pointing at two that were gone (#982) with
+          # nothing to notice, since the only tool that read a skill hashed it. Refuses, and
+          # never edits: a missing path means the skill is teaching something removed.
+          pnpm lint:skills
+          # The permission-diff human checkpoint (CLAUDE.md). Re-emit every vertical's
+          # snapshot and fail if it drifts from what is checked in — an agent that
+          # widened a role must show it in the PR diff, not in a console nobody opens.
+          # Needs the build above: it imports the engines' manifests.
+          pnpm test:reserved-keys
+          # The scope-store envelope keys (K-52): generate, doctor and rotate, held on fixed
+          # vectors, plus the store-key half of lint:secrets-coverage. Includes the test that
+          # no command echoes a private value on any path.
+          pnpm test:store-keys
+          pnpm test:permission-diff
+          pnpm lint:permissions --check
+          # A package whose operations declare a check on one entity ({ key, entity, idFrom }) runs
+          # entityCheckConformanceSuite (#2365, S2): the declaration is held to the handler only by that
+          # suite, and only where it is called. Reads the registrations, so it needs the build above.
+          pnpm test:entity-check-adoption
+          pnpm lint:entity-check-adoption
+          # A deployable vertical that declares schedules wires `defineScopeSweeperDO`, or
+          # those schedules never fire on a pushed deploy (#1646): the control plane's own
+          # cron iterates only its own module-less host's schedules, so a CP-less vertical
+          # has to bring its own timer. This loads the SAME module registrations
+          # lint:permissions does — a text rule cannot see a composed engine's schedules
+          # (meridian's only schedule is engine-absence's, never named in meridian's own
+          # source) — and refuses a worker entry with no sweeper wired. Needs the build
+          # above, same reason lint:permissions does.
+          pnpm test:schedule-sweeper
+          pnpm lint:schedule-sweeper
+          # Every migration in the repo replayed against a scope that holds data, through the
+          # kernel's own data-loss fence (#115): an authored migration that would lose rows or
+          # values and does not declare it (`moves` / `discards`) is red here, in its own PR,
+          # instead of closing a populated scope after a promote. Loads the same registrations
+          # lint:permissions does, so it needs the build above for the same reason.
+          pnpm lint:migration-fence
+          # The migration ledger (#2365): each package's MIGRATIONS.md lists the digest of every migration
+          # its own modules author, as the kernel computes it. In step with the code here; append-only
+          # against the base branch in the step below, where the base is fetched. A scope fails closed
+          # on a migration whose SQL changed after it applied it (#2066), so the edit is red in its PR.
+          pnpm test:migration-ledger
+          pnpm lint:migration-ledger --check
+          # The API-surface checkpoint (design/api-surface.md §2.4): re-emit each
+          # opted-in vertical's OpenAPI document from its operation catalog and fail
+          # on drift — a surface change must appear in the PR diff.
+          pnpm lint:api --check
+          # The event-contract checkpoint (#3488): re-emit each vertical's AsyncAPI document from its
+          # registered modules and fail on drift — a changed ordering key, time to live or repeat-safe
+          # declaration (K-74), or an event sent or received, must appear in the PR diff. Imports the
+          # verticals, so it needs the build above.
+          pnpm lint:asyncapi --check
+          # The entity-model checkpoint (#697): re-emit each adopting vertical's
+          # model.json from its declared entities and fail on drift — a changed table,
+          # a renamed field or a moved parent edge must appear in the PR diff. Exits 2
+          # if no vertical declares entities, so the checkpoint can never pass by
+          # scanning nothing.
+          pnpm lint:model --check
+          # spec/concept.md's generated sections (roles, entity diagram, lifecycles) re-rendered from
+          # model.json and PERMISSIONS.md (#2362): a stale one is red. The base half — a changed model or
+          # permission snapshot with no new Decisions-log entry — runs in the step below, where the base
+          # is fetched.
+          pnpm test:concept
+          pnpm lint:concept
+          # The conformance receipt (#866, kernel-design §11.2): re-emit each package's
+          # CONFORMANCE.md from its declared `substrat.conformance` module and fail on
+          # drift. Also the only gate on §1's kernel citations — it verifies each named
+          # test exists in the suite it is attributed to, and exits 2 on a package that
+          # carries an entity-check assessment nobody declared, so an unassessed surface
+          # cannot pass by being silent.
+          pnpm lint:conformance --check
+          # The browser-client checkpoint (tools/client-emit.mts): re-emit each opted-in
+          # vertical's typed fetch client from its model and fail on drift. This is the
+          # gate that did not exist when demos/todo's hand-written client silently fell
+          # two releases behind its own model — no paging, no search, nothing red.
+          pnpm lint:client --check
+          # The worker-entry checkpoint (tools/entry-emit.mts, #3378, D-76): re-emit each
+          # opted-in vertical's runtimeNeeds.entry from its model and provision module and
+          # fail on drift, so the entry a push deploys is the one its declarations produce.
+          pnpm lint:entry --check
+          # The migration checkpoint (CLAUDE.md), both halves: the journal must not be
+          # behind the model, AND the generated module must still match the journal. The
+          # second half is the one a "do not edit" comment was doing on its own.
+          pnpm lint:migrations --check
+          # The decision-log checkpoint. docs/decisions/*.md is the source; the tables in
+          # master-plan §12 and kernel-design §14 and docs/DECISIONS.md are rendered from
+          # it. Fails on a stale table, a duplicate or aliased-twice id, a gap in either
+          # sequence, or a dangling twin — the class of defect that let two different
+          # decisions both call themselves D-41.
+          pnpm lint:decisions --check
+          # The playbook-sync checkpoint: the create-substrat template playbook is a
+          # hand-adapted copy of the substrat skill, so fail if the skill moved without
+          # a human re-reconciling the playbook (tools/playbook-sync.mts).
+          pnpm lint:playbook --check
+          # Three docs checkpoints behind one command. docs-drift (#750) asks whether a
+          # PUBLISHED page has fallen behind its source. docs-structure asks whether an
+          # INTERNAL document still says what it is: a closed status vocabulary, `built`
+          # only where a reader looks for shipped work, no architecture/ page opening by
+          # calling itself unbuilt, every relative link resolving, and the docs/README.md
+          # index regenerated from front-matter. The audit that added it found 18 of 18
+          # sampled documents describing shipped work as unbuilt. docs-surface (#988)
+          # asks the one question the other two cannot: does a name on an engine's
+          # surface page name a real export? Staleness is a proxy; a documented
+          # function the engine does not export is drift a reader copies into an
+          # editor. #811 made `listOrders` paged and the page went on documenting
+          # `listOrders(ctx, status?)` for weeks.
+          # The three marks (#987). Mark 3 — a --check re-emit — was always enforced, by
+          # the gates themselves; marks 1 and 2 were prose, and prose drifted. `psl/src/data.ts`
+          # carried a producer header and no `.generated` suffix for a year while CLAUDE.md
+          # asserted it had both. This checks both directions: a file that SAYS it is
+          # generated carries the suffix, and a file NAMED generated says by what.
+          pnpm lint:generated-marks
+          # Union and parity fixtures include historical defects and aggregate --check refusal.
+          pnpm test:docs-union
+          pnpm test:docs-parity
+          # D-75's words in the manual's prose: the segmenter and the senses it keeps.
+          pnpm test:docs-outward
+          pnpm lint:docs --check
+          # The machine-readable-docs checkpoint (#751). llms.txt is emitted from the
+          # sidebar, so a page nobody added there is invisible to every agent while
+          # looking perfectly fine when a human opens it. Also fails on a page whose
+          # index line cannot be derived — one that opens on a table, or on a fragment
+          # too short to tell seven identically-titled engine pages apart.
+          pnpm lint:llms --check
+          # The weekly changelog is authored prose, so nothing can re-emit it — but
+          # completeness is mechanical. This walks each entry's declared range and
+          # fails if a merge inside it goes uncited, which is the one way a digest
+          # rots invisibly: the page still reads as finished.
+          pnpm lint:changelog --check
+          # The rules a vertical must not violate ship in two places: create-substrat's
+          # AGENTS.md, and the published page an agent reads when it never scaffolded
+          # anything. Unlike lint:playbook — which guards two documents that diverge on
+          # purpose — these must read identically, so this re-emits and diffs.
+          pnpm lint:agent-rules --check
+          # The error-code pages (#113): one page per code in the closed taxonomy, at the `type` URI
+          # every problem document carries (substrat.net/errors/<code>). The codes, statuses, titles
+          # and members are read from contracts' errors.ts, and the emitter refuses a code it has no
+          # prose for, so a new code is red until somebody writes down what a client does about it.
+          # Held by its own fixtures first.
+          pnpm test:problem-codes
+          pnpm lint:problem-codes --check
+          # The dev-server checkpoint (#752). `.claude/launch.json` is what lets an
+          # agent start the API and the web app and verify its own change in the
+          # Browser pane — the one part of a demo the scenario tests never touch,
+          # because they compose the host directly and never boot server.ts. It is
+          # emitted from each project's `substrat.devServers` block with the port read
+          # out of the file that binds it, so a moved port reddens here rather than
+          # failing an agent's boot with `autoPort: false`.
+          pnpm lint:launch --check
+          # The agent-plugin checkpoint (#753). The plugin reaches the projects the
+          # scaffold never did, and everything in it routes except the SessionStart
+          # hook — a script cannot be routed to, so it is emitted from the template's
+          # copy. They must stay byte-identical: the script decides at runtime which
+          # copy it is and the plugin's stays silent when the project owns one, which
+          # only holds while they really are the same file. Also fails when the
+          # plugin's version moves in its manifest but not in the catalog users
+          # install from, which ships as "no update available" to everyone on it.
+          pnpm lint:plugin --check
+          # The scaffold-pin checkpoint. `create-substrat` writes dependency ranges
+          # into every new project, hand-copied from versions changesets moves on
+          # every release. A caret on 0.x locks the minor, so a stale pin does not
+          # drift forward — it freezes new projects on packages nobody ships, which
+          # is how the template's own scenario test stayed green for four minors
+          # while the engine surface moved underneath it. `version-packages` runs
+          # the write, so this only reddens on a hand edit.
+          pnpm lint:pins --check
+          # The peer-floor checkpoint. Engines and connectors take kernel + contracts as
+          # peers (`>=X.Y.Z <1.0.0`), so a kernel minor no longer republishes all of them —
+          # which is only honest if each still compiles against the floor it states. The
+          # workspace builds against HEAD and proves the top of the range only; this installs
+          # the floor from npm and typechecks each package's src against it. Test first, so a
+          # rule that stopped refusing is red rather than quiet.
+          pnpm test:peer-floor
+          pnpm lint:peer-floor
+          # The orphan cleanup's D-85 pass-box application report (#3752): never orphaned on a
+          # partial or failed read, never by name alone, and never deleted or counted by --apply.
+          # Synthetic Cloudflare answers only; nothing here reaches an account.
+          pnpm test:pass-applications
+          # The platform-entry checkpoint (#1893). The control plane uploads its own entry
+          # module in front of every vertical's bundle, so each request is stamped whether
+          # or not the vertical mounted `invocationLog`. That module is vertical-host's
+          # `withInvocationLog`, bundled into a string constant — so a change to it that
+          # is not re-emitted deploys every vertical behind the OLD stamp, silently.
+          pnpm lint:platform-entry --check
+          # The store-entry checkpoint (#2289). The control plane uploads this module as a
+          # store script's main, in front of the driver, so the envelope is checked before
+          # the driver's class is constructed. A change that is not re-emitted deploys the
+          # old door.
+          pnpm lint:store-entry --check
+          # #3495: a worker entry exports only functions and classes. Local workerd reads every export
+          # of an entry as an entrypoint, so one plain constant stops `wrangler dev`, while a deploy
+          # accepts the bundle and no suite runs a module as an entry. Test first, so a rule that
+          # stopped refusing is red rather than quiet.
+          pnpm test:worker-entry-exports
+          # The issuer-schema checkpoint (#987). `demos/auth-server`'s Drizzle schema and
+          # raw DDL are emitted from Better Auth's own table declarations, and both carry
+          # "do not edit by hand" — but the only `--check` was inside a vitest case, while
+          # a `pretypecheck` hook re-emitted them on the way past. So a hand edit was
+          # silently OVERWRITTEN rather than caught, which is mark 3 in name only: the
+          # file that is supposed to be a gate was a rewrite. The hook now emits assets
+          # only, and this is the gate.
+          pnpm lint:auth-schema --check
+          # The connector-grant checkpoint (#726 gap 3). A connector declares the standing
+          # grants its RETURN path needs; the dashboard's provider catalog is the only door
+          # that can carry them. When those disagreed, nothing said so — `protocol:attach`
+          # was missing from a live connection for months, failing the sealed-copy landing
+          # into a field nobody reads, and it surfaced as a legal document not reaching a
+          # counterparty (#716, #841). A floor, not an equality: the catalog may carry more.
+          pnpm lint:connector-grants
+          # A scenario suite must not read the emitted model to decide what to assert — it
+          # would then agree with the generator rather than with the vertical, and a wrong
+          # model would pass its own test. The check existed and ran nowhere (#989).
+          # `lint:tests` also refuses a bare RegExp as a `toMatchObject` value (#2313); its
+          # scanner is held by its own fixtures first.
+          pnpm test:bare-regexp
+          pnpm test:version-label
+          pnpm test:publish-packages
+          pnpm lint:tests
+          # Every writer of an attachment row checks the orphan sweep's tombstone (#2314): the sweep
+          # deletes an object only after its id is tombstoned, which is safe only while no insert or
+          # dump load can then write a row for that id. Held by its own fixtures first.
+          pnpm test:attachment-writers
+          pnpm lint:attachment-writers
+          # A declared lifecycle's state is written behind a lifecycle question (#2365, S6): every
+          # `UPDATE <table> SET <state> =` in a package whose model.json declares that lifecycle has
+          # assertTransition / transitionFor (or a local wrapper of one) before it, so the coded machine
+          # cannot drift from the declared one. Shares attachment-writers' function reading.
+          pnpm test:lifecycle-writes
+          pnpm lint:lifecycle-writes
+          # Every path where a host seats or defines a role asks the reserved-key rule first (#2447): a
+          # role tuple, a write of the role table, the kernel scope-role writers and a ScopeDO role
+          # projection each have reservedRoleRefusal / reservedRoleDefinitionRefusal (or an adapter
+          # wrapper) before them, or sit in a function its ALLOWED list names with the reason. Shares
+          # attachment-writers' function reading.
+          pnpm test:role-seat-paths
+          pnpm lint:role-seat-paths
+          # Every refusal a route builds with a literal status is a problem document (#113): it goes
+          # through a problem helper, or it is in ALLOWED (tools/problem-refusals.mjs) with its reason —
+          # a body another protocol owns (OAuth, JSON-RPC, a page for a person), or a site still to be
+          # converted. The count per file is exact, so the list can only shrink. A computed status is
+          # out of its sight; the per-package scans hold those. Held by its own fixtures first.
+          pnpm test:problem-refusals
+          pnpm lint:problem-refusals
+          # Store-driver release approval (#2297): every public workspace manifest held to the platform
+          # repository, which a `writtenInRepo` isolation basis admits approvals by. It reads the whole
+          # workspace, so it runs here on every PR, not as a READS row: that would select contracts with
+          # all its dependents, close to a full run on nearly any change.
+          pnpm lint:store-driver-repository
+          # The review checklist (plugin/substrat/review/checklist.md, #2365) names, per item, the gates
+          # that already refuse it, and a review runner trusts that list instead of re-reading what a
+          # gate decides. So every command an item's `gates:` line names must exist and be run in
+          # this workflow; a gate listed there and run nowhere would be reported as covered. Held by
+          # its own fixtures first.
+          pnpm test:review-checklist
+          pnpm lint:review-checklist
+          # The seeded corpus the reader's model is chosen against (#2365, RFC Q7 C): the scorer, and
+          # every seed materialised from its pinned commit (this job's full history) into the diff the
+          # hosted job would send, its expectations on lines the assembler accepts. No model is called;
+          # the paid read is `pnpm review-corpus`, an opt-in probe.
+          pnpm test:review-corpus
+          # No promise in a workerd suite floats (#2131). A forgotten `await` is a rejection nobody
+          # handles, and the workerd setup file fails a test on one only when the test drives that
+          # path; oxlint's type-aware `no-floating-promises` sees every path. Reads the built
+          # declarations, so it sits after the build like lint:permissions.
+          pnpm lint:floating-promises
+          # …and the run-time half, the workerd setup file every workerd suite loads: fixture suites
+          # that leave a rejection where it must be caught (a later test under retry, the file's last
+          # turn) and a twin that must pass, run in workerd and read back from vitest's report.
+          pnpm test:workerd-rejections
+          # Every node preload in tools/vitest (the LIKE and SQL limits, the unchecked-operation
+          # refusal) is `--require`d by the root test script, the test step below and test:affected:
+          # one left out of a place turns its gate off there with every suite still green (#2387).
+          pnpm test:preloads
+          # The `_substrat_*` spine is built independently by each adapter — the pure one in
+          # adapter-sqlite, the hosted one across scope-do.ts and control-plane-do.ts. The
+          # copies were in step when written and nothing kept them so, which makes a column
+          # added on one side only a divergence between what CI and self-host run and what
+          # production runs (#969). This executes each side's DDL *and* the columns it ALTERs
+          # in afterwards, then compares the schemas a query would actually meet.
+          pnpm lint:spine-ddl
+          # The Tier-2 lake's stream schema is derived from that same outbox DDL
+          # (tools/lake-schema-emit.mjs) — the hand-written copy dropped a column on
+          # its first attempt (#1237), so this re-emits it and refuses on drift.
+          pnpm lint:lake-schema --check
+          GATES
       # D-22 for exported events (#1705 PR 3): each exported type's payload schema in model.json,
       # compared with the base branch's. At an unchanged schemaVersion a removed, retyped, newly
       # required or no-longer-required field is red: another vertical's deployed code parses it.
@@ -290,231 +590,6 @@ jobs:
             base="HEAD^1"
           fi
           pnpm lint:changeset-bump --base "$base"
-      # The conformance receipt (#866, kernel-design §11.2): re-emit each package's
-      # CONFORMANCE.md from its declared `substrat.conformance` module and fail on
-      # drift. Also the only gate on §1's kernel citations — it verifies each named
-      # test exists in the suite it is attributed to, and exits 2 on a package that
-      # carries an entity-check assessment nobody declared, so an unassessed surface
-      # cannot pass by being silent.
-      - run: pnpm lint:conformance --check
-      # The browser-client checkpoint (tools/client-emit.mts): re-emit each opted-in
-      # vertical's typed fetch client from its model and fail on drift. This is the
-      # gate that did not exist when demos/todo's hand-written client silently fell
-      # two releases behind its own model — no paging, no search, nothing red.
-      - run: pnpm lint:client --check
-      # The worker-entry checkpoint (tools/entry-emit.mts, #3378, D-76): re-emit each
-      # opted-in vertical's runtimeNeeds.entry from its model and provision module and
-      # fail on drift, so the entry a push deploys is the one its declarations produce.
-      - run: pnpm lint:entry --check
-      # The migration checkpoint (CLAUDE.md), both halves: the journal must not be
-      # behind the model, AND the generated module must still match the journal. The
-      # second half is the one a "do not edit" comment was doing on its own.
-      - run: pnpm lint:migrations --check
-      # The decision-log checkpoint. docs/decisions/*.md is the source; the tables in
-      # master-plan §12 and kernel-design §14 and docs/DECISIONS.md are rendered from
-      # it. Fails on a stale table, a duplicate or aliased-twice id, a gap in either
-      # sequence, or a dangling twin — the class of defect that let two different
-      # decisions both call themselves D-41.
-      - run: pnpm lint:decisions --check
-      # The playbook-sync checkpoint: the create-substrat template playbook is a
-      # hand-adapted copy of the substrat skill, so fail if the skill moved without
-      # a human re-reconciling the playbook (tools/playbook-sync.mts).
-      - run: pnpm lint:playbook --check
-      # Three docs checkpoints behind one command. docs-drift (#750) asks whether a
-      # PUBLISHED page has fallen behind its source. docs-structure asks whether an
-      # INTERNAL document still says what it is: a closed status vocabulary, `built`
-      # only where a reader looks for shipped work, no architecture/ page opening by
-      # calling itself unbuilt, every relative link resolving, and the docs/README.md
-      # index regenerated from front-matter. The audit that added it found 18 of 18
-      # sampled documents describing shipped work as unbuilt. docs-surface (#988)
-      # asks the one question the other two cannot: does a name on an engine's
-      # surface page name a real export? Staleness is a proxy; a documented
-      # function the engine does not export is drift a reader copies into an
-      # editor. #811 made `listOrders` paged and the page went on documenting
-      # `listOrders(ctx, status?)` for weeks.
-      # The three marks (#987). Mark 3 — a --check re-emit — was always enforced, by
-      # the gates themselves; marks 1 and 2 were prose, and prose drifted. `psl/src/data.ts`
-      # carried a producer header and no `.generated` suffix for a year while CLAUDE.md
-      # asserted it had both. This checks both directions: a file that SAYS it is
-      # generated carries the suffix, and a file NAMED generated says by what.
-      - run: pnpm lint:generated-marks
-      # Union and parity fixtures include historical defects and aggregate --check refusal.
-      - run: |
-          pnpm test:docs-union
-          pnpm test:docs-parity
-          pnpm lint:docs --check
-      # The machine-readable-docs checkpoint (#751). llms.txt is emitted from the
-      # sidebar, so a page nobody added there is invisible to every agent while
-      # looking perfectly fine when a human opens it. Also fails on a page whose
-      # index line cannot be derived — one that opens on a table, or on a fragment
-      # too short to tell seven identically-titled engine pages apart.
-      - run: pnpm lint:llms --check
-      # The weekly changelog is authored prose, so nothing can re-emit it — but
-      # completeness is mechanical. This walks each entry's declared range and
-      # fails if a merge inside it goes uncited, which is the one way a digest
-      # rots invisibly: the page still reads as finished.
-      - run: pnpm lint:changelog --check
-      # The rules a vertical must not violate ship in two places: create-substrat's
-      # AGENTS.md, and the published page an agent reads when it never scaffolded
-      # anything. Unlike lint:playbook — which guards two documents that diverge on
-      # purpose — these must read identically, so this re-emits and diffs.
-      - run: pnpm lint:agent-rules --check
-      # The error-code pages (#113): one page per code in the closed taxonomy, at the `type` URI
-      # every problem document carries (substrat.net/errors/<code>). The codes, statuses, titles
-      # and members are read from contracts' errors.ts, and the emitter refuses a code it has no
-      # prose for, so a new code is red until somebody writes down what a client does about it.
-      # Held by its own fixtures first.
-      - run: pnpm test:problem-codes
-      - run: pnpm lint:problem-codes --check
-      # The dev-server checkpoint (#752). `.claude/launch.json` is what lets an
-      # agent start the API and the web app and verify its own change in the
-      # Browser pane — the one part of a demo the scenario tests never touch,
-      # because they compose the host directly and never boot server.ts. It is
-      # emitted from each project's `substrat.devServers` block with the port read
-      # out of the file that binds it, so a moved port reddens here rather than
-      # failing an agent's boot with `autoPort: false`.
-      - run: pnpm lint:launch --check
-      # The agent-plugin checkpoint (#753). The plugin reaches the projects the
-      # scaffold never did, and everything in it routes except the SessionStart
-      # hook — a script cannot be routed to, so it is emitted from the template's
-      # copy. They must stay byte-identical: the script decides at runtime which
-      # copy it is and the plugin's stays silent when the project owns one, which
-      # only holds while they really are the same file. Also fails when the
-      # plugin's version moves in its manifest but not in the catalog users
-      # install from, which ships as "no update available" to everyone on it.
-      - run: pnpm lint:plugin --check
-      # The scaffold-pin checkpoint. `create-substrat` writes dependency ranges
-      # into every new project, hand-copied from versions changesets moves on
-      # every release. A caret on 0.x locks the minor, so a stale pin does not
-      # drift forward — it freezes new projects on packages nobody ships, which
-      # is how the template's own scenario test stayed green for four minors
-      # while the engine surface moved underneath it. `version-packages` runs
-      # the write, so this only reddens on a hand edit.
-      - run: pnpm lint:pins --check
-      # The peer-floor checkpoint. Engines and connectors take kernel + contracts as
-      # peers (`>=X.Y.Z <1.0.0`), so a kernel minor no longer republishes all of them —
-      # which is only honest if each still compiles against the floor it states. The
-      # workspace builds against HEAD and proves the top of the range only; this installs
-      # the floor from npm and typechecks each package's src against it. Test first, so a
-      # rule that stopped refusing is red rather than quiet.
-      - run: pnpm test:peer-floor
-      - run: pnpm lint:peer-floor
-      # The orphan cleanup's D-85 pass-box application report (#3752): never orphaned on a
-      # partial or failed read, never by name alone, and never deleted or counted by --apply.
-      # Synthetic Cloudflare answers only; nothing here reaches an account.
-      - run: pnpm test:pass-applications
-      # The platform-entry checkpoint (#1893). The control plane uploads its own entry
-      # module in front of every vertical's bundle, so each request is stamped whether
-      # or not the vertical mounted `invocationLog`. That module is vertical-host's
-      # `withInvocationLog`, bundled into a string constant — so a change to it that
-      # is not re-emitted deploys every vertical behind the OLD stamp, silently.
-      - run: pnpm lint:platform-entry --check
-      # The store-entry checkpoint (#2289). The control plane uploads this module as a
-      # store script's main, in front of the driver, so the envelope is checked before
-      # the driver's class is constructed. A change that is not re-emitted deploys the
-      # old door.
-      - run: pnpm lint:store-entry --check
-      # #2245: a worker deployed with no node flag loads no statically resolved Node builtin. A shared
-      # package growing a `node:async_hooks` import would otherwise pass every suite and fail to
-      # start the dashboard (and the scaffold) on workerd.
-      - run: pnpm test:worker-node-imports
-      - run: pnpm lint:worker-node-imports
-      # #3495: a worker entry exports only functions and classes. Local workerd reads every export
-      # of an entry as an entrypoint, so one plain constant stops `wrangler dev`, while a deploy
-      # accepts the bundle and no suite runs a module as an entry. Test first, so a rule that
-      # stopped refusing is red rather than quiet.
-      - run: pnpm test:worker-entry-exports
-      - run: pnpm lint:worker-entry-exports
-      # The issuer-schema checkpoint (#987). `demos/auth-server`'s Drizzle schema and
-      # raw DDL are emitted from Better Auth's own table declarations, and both carry
-      # "do not edit by hand" — but the only `--check` was inside a vitest case, while
-      # a `pretypecheck` hook re-emitted them on the way past. So a hand edit was
-      # silently OVERWRITTEN rather than caught, which is mark 3 in name only: the
-      # file that is supposed to be a gate was a rewrite. The hook now emits assets
-      # only, and this is the gate.
-      - run: pnpm lint:auth-schema --check
-      # The connector-grant checkpoint (#726 gap 3). A connector declares the standing
-      # grants its RETURN path needs; the dashboard's provider catalog is the only door
-      # that can carry them. When those disagreed, nothing said so — `protocol:attach`
-      # was missing from a live connection for months, failing the sealed-copy landing
-      # into a field nobody reads, and it surfaced as a legal document not reaching a
-      # counterparty (#716, #841). A floor, not an equality: the catalog may carry more.
-      - run: pnpm lint:connector-grants
-      # A scenario suite must not read the emitted model to decide what to assert — it
-      # would then agree with the generator rather than with the vertical, and a wrong
-      # model would pass its own test. The check existed and ran nowhere (#989).
-      # `lint:tests` also refuses a bare RegExp as a `toMatchObject` value (#2313); its
-      # scanner is held by its own fixtures first.
-      - run: pnpm test:bare-regexp
-      - run: pnpm test:version-label
-      - run: pnpm test:publish-packages
-      - run: pnpm lint:tests
-      # Every writer of an attachment row checks the orphan sweep's tombstone (#2314): the sweep
-      # deletes an object only after its id is tombstoned, which is safe only while no insert or
-      # dump load can then write a row for that id. Held by its own fixtures first.
-      - run: pnpm test:attachment-writers
-      - run: pnpm lint:attachment-writers
-      # A declared lifecycle's state is written behind a lifecycle question (#2365, S6): every
-      # `UPDATE <table> SET <state> =` in a package whose model.json declares that lifecycle has
-      # assertTransition / transitionFor (or a local wrapper of one) before it, so the coded machine
-      # cannot drift from the declared one. Shares attachment-writers' function reading.
-      - run: pnpm test:lifecycle-writes
-      - run: pnpm lint:lifecycle-writes
-      # Every path where a host seats or defines a role asks the reserved-key rule first (#2447): a
-      # role tuple, a write of the role table, the kernel scope-role writers and a ScopeDO role
-      # projection each have reservedRoleRefusal / reservedRoleDefinitionRefusal (or an adapter
-      # wrapper) before them, or sit in a function its ALLOWED list names with the reason. Shares
-      # attachment-writers' function reading.
-      - run: pnpm test:role-seat-paths
-      - run: pnpm lint:role-seat-paths
-      # Every refusal a route builds with a literal status is a problem document (#113): it goes
-      # through a problem helper, or it is in ALLOWED (tools/problem-refusals.mjs) with its reason —
-      # a body another protocol owns (OAuth, JSON-RPC, a page for a person), or a site still to be
-      # converted. The count per file is exact, so the list can only shrink. A computed status is
-      # out of its sight; the per-package scans hold those. Held by its own fixtures first.
-      - run: pnpm test:problem-refusals
-      - run: pnpm lint:problem-refusals
-      # Store-driver release approval (#2297): every public workspace manifest held to the platform
-      # repository, which a `writtenInRepo` isolation basis admits approvals by. It reads the whole
-      # workspace, so it runs here on every PR, not as a READS row: that would select contracts with
-      # all its dependents, close to a full run on nearly any change.
-      - run: pnpm lint:store-driver-repository
-      # The review checklist (plugin/substrat/review/checklist.md, #2365) names, per item, the gates
-      # that already refuse it, and a review runner trusts that list instead of re-reading what a
-      # gate decides. So every command an item's `gates:` line names must exist and be run in
-      # this workflow; a gate listed there and run nowhere would be reported as covered. Held by
-      # its own fixtures first.
-      - run: pnpm test:review-checklist
-      - run: pnpm lint:review-checklist
-      # The seeded corpus the reader's model is chosen against (#2365, RFC Q7 C): the scorer, and
-      # every seed materialised from its pinned commit (this job's full history) into the diff the
-      # hosted job would send, its expectations on lines the assembler accepts. No model is called;
-      # the paid read is `pnpm review-corpus`, an opt-in probe.
-      - run: pnpm test:review-corpus
-      # No promise in a workerd suite floats (#2131). A forgotten `await` is a rejection nobody
-      # handles, and the workerd setup file fails a test on one only when the test drives that
-      # path; oxlint's type-aware `no-floating-promises` sees every path. Reads the built
-      # declarations, so it sits after the build like lint:permissions.
-      - run: pnpm lint:floating-promises
-      # …and the run-time half, the workerd setup file every workerd suite loads: fixture suites
-      # that leave a rejection where it must be caught (a later test under retry, the file's last
-      # turn) and a twin that must pass, run in workerd and read back from vitest's report.
-      - run: pnpm test:workerd-rejections
-      # Every node preload in tools/vitest (the LIKE and SQL limits, the unchecked-operation
-      # refusal) is `--require`d by the root test script, the test step below and test:affected:
-      # one left out of a place turns its gate off there with every suite still green (#2387).
-      - run: pnpm test:preloads
-      # The `_substrat_*` spine is built independently by each adapter — the pure one in
-      # adapter-sqlite, the hosted one across scope-do.ts and control-plane-do.ts. The
-      # copies were in step when written and nothing kept them so, which makes a column
-      # added on one side only a divergence between what CI and self-host run and what
-      # production runs (#969). This executes each side's DDL *and* the columns it ALTERs
-      # in afterwards, then compares the schemas a query would actually meet.
-      - run: pnpm lint:spine-ddl
-      # The Tier-2 lake's stream schema is derived from that same outbox DDL
-      # (tools/lake-schema-emit.mjs) — the hand-written copy dropped a column on
-      # its first attempt (#1237), so this re-emits it and refuses on drift.
-      - run: pnpm lint:lake-schema --check
       # ── Scope ────────────────────────────────────────────────────────────
       # Everything above this line runs in full on every PR: the build is what
       # the lints import from, and the lints together take fifteen seconds. The
@@ -602,8 +677,19 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # What passed before (tools/ci-scope.mjs, "Passed units"): the list the `test` job last saved,
+      # on this ref or, until this PR has saved one, on its base. A unit whose key is in it was
+      # tested with these exact inputs and passed, so the scope leaves it out. The exact key is
+      # the one this run's `test` job will save under, so it never matches here; the prefix finds
+      # the newest. A miss, or a failed restore, is an empty list: everything runs.
+      - uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/test-passed
+          key: test-passed-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-passed-
       - id: scope
-        run: node tools/ci-scope.mjs --shard ${{ matrix.shard }} --of ${{ strategy.job-total }}
+        run: node tools/ci-scope.mjs --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --passed "$RUNNER_TEMP/test-passed/passed.txt"
       # What this slice's tests import: its packages and their workspace dependencies
       # (`--filter=<name>...`). When the scope is everything, the whole build, exactly
       # as before the split.
@@ -667,6 +753,28 @@ jobs:
             echo "── ${part}"
             pnpm --filter "${part%%#*}" run "${part#*#}"
           done
+      # The keys of every unit this shard tested, handed to the `test` job with the shard's outcome.
+      # A green shard's keys join the list. Any other outcome strikes them from it, so a unit that
+      # fails (the nightly run's, say, whose earlier pass is still listed) is not skipped by a later
+      # run until it passes again. Struck by the shard, not the unit: one `pnpm -r` does not say
+      # which of its packages failed, and a key struck needlessly costs one re-run. A lost upload
+      # costs the same and never a wrong pass, so it cannot fail the shard.
+      - name: record the outcome
+        if: always() && steps.scope.outputs.keys != ''
+        env:
+          KEYS: ${{ steps.scope.outputs.keys }}
+          SHARD: ${{ matrix.shard }}
+          OUTCOME: ${{ job.status == 'success' && 'passed' || 'failed' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/outcome"
+          for key in $KEYS; do echo "$key $(date -u +%F)"; done > "$RUNNER_TEMP/outcome/$OUTCOME-$SHARD.txt"
+      - if: always() && steps.scope.outputs.keys != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-outcome-${{ matrix.shard }}
+          path: ${{ runner.temp }}/outcome/
+          retention-days: 1
 
   # The CLI on Windows. `@substrat-run/cli` is the one package that runs on a builder's own
   # machine, and every other job runs on Linux. That let a push that could not spawn
@@ -735,36 +843,24 @@ jobs:
   # module is still compiled from source on every run, which is what the gate vouches for. A push
   # to main is what writes the cache and keeps it from expiring, and a PR reads main's copy.
   mtls-wasm:
+    needs: checks
+    # Only when checks' `corners` step says this run changed its files (always on a push to main),
+    # so a PR that did not takes no runner for it. Not skipped when checks itself is red: the answer is
+    # handed on from its first step, and this job's verdict is still worth having.
+    if: ${{ !cancelled() && needs.checks.outputs.mtls_wasm == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - id: touched
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
-          if git diff --name-only "origin/$BASE_REF...HEAD" \
-            | grep -qE '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
       - id: toolchain
-        if: steps.touched.outputs.run == 'true'
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/mtls-toolchain.tar
           key: mtls-toolchain-${{ hashFiles('apps/social-relay/mtls-wasm/Dockerfile') }}
       - if: steps.toolchain.outputs.cache-hit == 'true'
         run: docker load -i "$RUNNER_TEMP/mtls-toolchain.tar"
-      - if: steps.touched.outputs.run == 'true'
-        run: node tools/mtls-wasm-emit.mjs --check
-      - if: steps.touched.outputs.run == 'true' && steps.toolchain.outputs.cache-hit != 'true'
+      - run: node tools/mtls-wasm-emit.mjs --check
+      - if: steps.toolchain.outputs.cache-hit != 'true'
         run: docker save -o "$RUNNER_TEMP/mtls-toolchain.tar" $(docker image ls --format '{{.Repository}}:{{.Tag}}' substrat-mtls-wasm)
 
   # The WooCommerce connector against a real store (#3136): WordPress and WooCommerce at pinned
@@ -775,40 +871,24 @@ jobs:
   # starting the store takes a couple of minutes, and only when the connector or the commerce
   # shapes changed — or on a push to main, which always runs it.
   woocommerce-live:
+    needs: checks
+    # Only when checks' `corners` step says this run changed its files (always on a push to main),
+    # so a PR that did not takes no runner for it. Not skipped when checks itself is red: the answer is
+    # handed on from its first step, and this job's verdict is still worth having.
+    if: ${{ !cancelled() && needs.checks.outputs.woocommerce_live == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - id: touched
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
-          if git diff --name-only "origin/$BASE_REF...HEAD" \
-            | grep -qE '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.touched.outputs.run == 'true'
-        run: docker compose -f connectors/woocommerce/docker/compose.yaml up -d db wordpress
-      - if: steps.touched.outputs.run == 'true'
-        uses: pnpm/action-setup@v6
-      - if: steps.touched.outputs.run == 'true'
-        uses: actions/setup-node@v6
+      - run: docker compose -f connectors/woocommerce/docker/compose.yaml up -d db wordpress
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: pnpm
-      - if: steps.touched.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
-      - if: steps.touched.outputs.run == 'true'
-        run: pnpm --filter "@substrat-run/connector-woocommerce..." build
-      - if: steps.touched.outputs.run == 'true'
-        name: seed the store
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@substrat-run/connector-woocommerce..." build
+      - name: seed the store
         run: |
           docker compose -f connectors/woocommerce/docker/compose.yaml run --rm -T cli sh /seed/seed.sh > "$RUNNER_TEMP/woo.env"
           # A throwaway key on a throwaway store, masked all the same. Only the key: the seeded
@@ -817,12 +897,11 @@ jobs:
             case "$name" in *_KEY|*_SECRET) echo "::add-mask::$value" ;; esac
             echo "$name=$value" >> "$GITHUB_ENV"
           done < "$RUNNER_TEMP/woo.env"
-      - if: steps.touched.outputs.run == 'true'
-        env:
+      - env:
           WOOCOMMERCE_STORE_URL: http://localhost:8080
           WOOCOMMERCE_ALLOW_LOCAL_HTTP: '1'
         run: pnpm --filter @substrat-run/connector-woocommerce exec vitest run test/live.test.ts --silent=false
-      - if: failure() && steps.touched.outputs.run == 'true'
+      - if: failure()
         run: docker compose -f connectors/woocommerce/docker/compose.yaml logs --tail 200
 
   # The Substrat plugin's hooks module (plugin/substrat/hooks, the approvals pane of #3146). It
@@ -837,33 +916,20 @@ jobs:
   # version is pinned so a Claude Code release cannot redden an unrelated PR; bump it when the
   # module starts using a newer part of the mod API.
   plugin-hooks:
+    needs: checks
+    # Only when checks' `corners` step says this run changed its files (always on a push to main),
+    # so a PR that did not takes no runner for it. Not skipped when checks itself is red: the answer is
+    # handed on from its first step, and this job's verdict is still worth having.
+    if: ${{ !cancelled() && needs.checks.outputs.plugin_hooks == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - id: touched
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
-          if git diff --name-only "origin/$BASE_REF...HEAD" \
-            | grep -qE '^(plugin/|\.github/workflows/ci\.yml$)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.touched.outputs.run == 'true'
-        uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - if: steps.touched.outputs.run == 'true'
-        run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.325
-      - if: steps.touched.outputs.run == 'true'
-        env:
+      - run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.325
+      - env:
           DISABLE_AUTOUPDATER: '1'
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
         run: |
@@ -871,25 +937,110 @@ jobs:
           claude plugin validate --strict plugin/substrat
           claude plugin test plugin/substrat
 
+  # The platform build of every workspace vertical that declares one (runtimeNeeds.build), from a
+  # cold tree: the builder's dependency build (apps/builder/src/workspace-build.ts), then the
+  # declared build, each vertical with no `dist` but what its own dependency build made. Every
+  # other job builds the whole workspace first, so an app reading a package's `dist` the builder
+  # never builds passed them all and failed only when pushed: demos/todo's app and
+  # @substrat-run/elements, a 422 on every hosted push. Only when a vertical's manifest or app, a
+  # package's manifest or tsconfig, the builder's dependency build, the lockfile or this tool
+  # changed, and on every push to main.
+  cold-app-build:
+    needs: checks
+    # Only when checks' `corners` step says this run changed its files (always on a push to main),
+    # so a PR that did not takes no runner for it. Not skipped when checks itself is red: the answer is
+    # handed on from its first step, and this job's verdict is still worth having.
+    if: ${{ !cancelled() && needs.checks.outputs.cold_app_build == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:cold-app-build
+
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
-  # succeeded. A skipped or cancelled job is not a pass. Named `test` because that is the
-  # job name deploy-test waits on and the one a merge has always been judged by.
+  # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner
+  # job (mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build) that checks' `corners` step said this run does
+  # not need is skipped by design, and counts as done. Only `false` excuses it; an answer that never
+  # arrived does not. Named `test` because that is the job name deploy-test waits on and the one a
+  # merge has always been judged by.
   test:
-    needs: [checks, test-shard, test-windows, mtls-wasm, woocommerce-live, plugin-hooks]
+    needs: [checks, test-shard, test-windows, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # The list of keys that passed (tools/ci-scope.mjs, "Passed units"): the newest one in scope,
+      # plus what each green shard recorded in this run, less every key a shard that did not pass
+      # tested, an entry older than 14 days dropped (PASS_DAYS in tools/ci-scope.mjs, which judges
+      # the same age when a shard reads the list). Restored here, at the run's end, so what another
+      # run saved meanwhile (a nightly run's strike, say) is merged rather than overwritten. Saved
+      # under this run's own key, so the next run's shards restore it; GitHub's cache scopes mean a
+      # push to main only ever reads what main saved, and a PR what it or main saved. Whatever the
+      # verdict below. None of this can fail the verdict; a lost list costs a re-run, never a
+      # wrong pass.
+      - uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/test-passed
+          key: test-passed-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-passed-
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: test-outcome-*
+          path: ${{ runner.temp }}/outcome
+          merge-multiple: true
+      - id: passed
+        continue-on-error: true
+        run: |
+          shopt -s nullglob
+          list="$RUNNER_TEMP/test-passed/passed.txt"
+          mkdir -p "$(dirname "$list")"
+          touch "$list"
+          passed=("$RUNNER_TEMP"/outcome/passed-*.txt)
+          failed=("$RUNNER_TEMP"/outcome/failed-*.txt)
+          echo "passed: ${#passed[@]} shard(s) passed, ${#failed[@]} did not; their keys join or leave the list"
+          [ $(( ${#passed[@]} + ${#failed[@]} )) -gt 0 ] || exit 0
+          cutoff=$(date -u -d '14 days ago' +%F)
+          # The failed files first, so every struck key is known before a line is kept.
+          awk -v cutoff="$cutoff" '
+            FILENAME ~ /\/failed-[0-9]+\.txt$/ { struck[$1] = 1; next }
+            NF == 2 && $2 >= cutoff { if (!($1 in d) || $2 > d[$1]) d[$1] = $2 }
+            END { for (k in d) if (!(k in struck)) print k, d[k] }
+          ' "${failed[@]}" "$list" "${passed[@]}" | sort > "$list.next"
+          mv "$list.next" "$list"
+          echo "passed: $(wc -l < "$list") key(s) in the list"
+          echo "save=true" >> "$GITHUB_OUTPUT"
+      - if: steps.passed.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/test-passed
+          key: test-passed-${{ github.run_id }}-${{ github.run_attempt }}
       - env:
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           WINDOWS: ${{ needs.test-windows.result }}
           MTLS_WASM: ${{ needs.mtls-wasm.result }}
+          MTLS_WASM_NEEDED: ${{ needs.checks.outputs.mtls_wasm }}
           WOOCOMMERCE: ${{ needs.woocommerce-live.result }}
+          WOOCOMMERCE_NEEDED: ${{ needs.checks.outputs.woocommerce_live }}
           PLUGIN_HOOKS: ${{ needs.plugin-hooks.result }}
+          PLUGIN_HOOKS_NEEDED: ${{ needs.checks.outputs.plugin_hooks }}
+          COLD_APP_BUILD: ${{ needs.cold-app-build.result }}
+          COLD_APP_BUILD_NEEDED: ${{ needs.checks.outputs.cold_app_build }}
         run: |
-          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, mtls wasm: $MTLS_WASM, woocommerce live: $WOOCOMMERCE, plugin hooks: $PLUGIN_HOOKS"
-          [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] && [ "$MTLS_WASM" = "success" ] && [ "$WOOCOMMERCE" = "success" ] && [ "$PLUGIN_HOOKS" = "success" ]
+          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED)"
+          corner() { [ "$1" = "success" ] || { [ "$1" = "skipped" ] && [ "$2" = "false" ]; }; }
+          [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] \
+            && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
+            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
 
   # Deploy the prod apps to the shared TEST environment on every green push to
   # main. Prod itself is deployed separately, only on an actual changeset
@@ -910,7 +1061,8 @@ jobs:
   # The `cf:deploy:test` scripts each app calls below already exist.
   deploy-test:
     needs: test
-    if: ${{ github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
+    # A push, not the nightly run: that one tests main again, it deploys nothing new.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency: deploy-test # never overlap two test deploys
@@ -946,6 +1098,9 @@ jobs:
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
       # Source builds are required by every push (D-66). Deploy the test builder first.
       - run: pnpm --filter @substrat-run/builder cf:deploy:test
+      # The two signers' deploys (control plane, router) run the signers' release gate first
+      # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
+      # signed-only, a signer that would stop signing is refused.
       - run: pnpm --filter @substrat-run/control-plane cf:deploy:test
       # Outbound worker for the test dispatch namespace (#442) — before the router, which
       # names it in `dispatch_namespaces.outbound`.

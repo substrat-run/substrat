@@ -4,7 +4,7 @@
  * `ScratchDO` is a plain object whose storage the fence tests fill by hand.
  */
 import { DurableObject } from 'cloudflare:workers';
-import type { RelayAnswer, RelayEnvelope } from '@substrat-run/contracts';
+import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
@@ -21,6 +21,14 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   PLATFORM_SCOPE: DurableObjectNamespace;
   FACET_BROKER: DurableObjectNamespace;
   FACET_SWEEPER: DurableObjectNamespace;
+  /** #3466: the same supervised scope as `PLATFORM_SCOPE`, handing off only under a mode a kick gave it. */
+  UNCONFIRMED_SCOPE: DurableObjectNamespace;
+  /** #3466: a standalone script's supervised scope, with no control plane configured. */
+  STANDALONE_SCOPE: DurableObjectNamespace;
+  /** #3466: handing off on every commit with the platform credential and no control plane, nothing else. */
+  CREDENTIAL_ONLY_SCOPE: DurableObjectNamespace;
+  /** #3466: the same, with a local serve's marker, as `substrat serve` runs a supervised broker. */
+  LOCAL_SERVE_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -35,7 +43,7 @@ export const ScopeDO = defineScopeSupervisorDO({
   }),
   app: 'facets-fixture',
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'hold', 'claimTenant'],
+  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits'],
 });
 
 export class ScratchDO extends DurableObject {}
@@ -59,7 +67,7 @@ const PlatformBase = defineScopeSupervisorDO({
   }),
   app: PLATFORM_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm'],
+  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
 });
 export class PlatformScopeDO extends PlatformBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -72,6 +80,69 @@ export class PlatformScopeDO extends PlatformBase {
       SWEEPER: env.FACET_SWEEPER,
       CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
       PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: `PlatformScopeDO` without `SUBSTRAT_DELIVERY_HANDOFF=always`, as a script with a control plane
+ * runs: the scope hands off only under a mode the control plane's answer to a kick gave it, so nothing
+ * confirms its broker's environment until a kick does.
+ */
+export class UnconfirmedScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: a standalone script's supervised scope: it hands off on every commit
+ * (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane configured, neither origin nor secret,
+ * so no kick will ever confirm its broker's environment and production's answers from the start.
+ */
+export class StandaloneScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
+    } as FixtureEnv);
+  }
+}
+
+/**
+ * #3466: a supervised scope handing off on every commit with the platform credential bound and no
+ * control plane configured, and no other evidence: a managed configuration, incomplete.
+ */
+export class CredentialOnlyScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/** #3466: `CredentialOnlyScopeDO` with a local serve's marker, as `substrat serve` binds a supervised broker's scopes. */
+export class LocalServeScopeDO extends PlatformBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: PLATFORM_APP,
+      SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+      SUBSTRAT_DELIVERY_HANDOFF: 'always',
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+      [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER,
     } as FixtureEnv);
   }
 }
@@ -93,8 +164,9 @@ export const FacetSweeperDO = defineScopeSweeperDO<FixtureEnv>({
 });
 
 /**
- * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`): the switch
- * on, the router's public key and its own audience, as an upload would give the script. Its broker
+ * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`), and checks
+ * a peer call's envelope there before its facet runs it: both switches on, the router's public key
+ * and its own audience, as an upload would give the script. Its broker
  * records what it is handed, so the suite sees exactly what an admitted relay delivered. The key pair
  * is minted by the suite's config for each run; nothing here is a key.
  */
@@ -116,6 +188,7 @@ export class SignedRelayScopeDO extends PlatformScopeDO {
       ...env,
       FACET_BROKER: env.SIGNED_RELAY_BROKER,
       SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PEER: 'on',
       SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
       SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
     } as FixtureEnv);

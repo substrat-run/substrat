@@ -27,7 +27,9 @@
  * Given a `relay` (#3469), it also hands events to other apps' brokers and takes theirs
  * (`acceptRelayed`), sends requests and pairs their replies: the kernel's `BrokerRelay`, in the same
  * database, registered as the subscription `RELAY_SUBSCRIPTION`. `deliverDue()` then runs the relay's
- * own pass after the delivery pass.
+ * own pass after the delivery pass. Given `relay.edges` (K-74's receiver's half), each subscribing
+ * app and type an edge names is its own subscription under the policy that app declares, and the
+ * relay carries only the apps no edge covers (`relay-edges.ts`, with its stated limits).
  */
 import Database from 'better-sqlite3';
 import {
@@ -45,6 +47,8 @@ import {
   type BrokerStateReport,
   type BrokerTelemetrySink,
   RELAY_SUBSCRIPTION,
+  importSubscriptionsOf,
+  type BrokerSubscriptionSpec,
   runDeliveryPass,
   type BrokerCountDay,
   type BrokerLakeSink,
@@ -67,6 +71,7 @@ import {
   type WaitRecord,
 } from '@substrat-run/kernel';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
+import { assertDistinctEdges, assertEdgesInMemory, relayEdgeReceiver, relayEdgeSubscription, routerWithout, type RelayEdge } from './relay-edges.js';
 
 export interface InProcessDeliveryBrokerOptions {
   /** The database file; omitted, an in-memory database (lost with the process). */
@@ -89,8 +94,22 @@ export interface InProcessDeliveryBrokerOptions {
    * Broker to broker and request-reply (#3469): the router and the scope ends this broker relays
    * through, and the relay subscription's policy. Omitted, it relays nothing and answers another
    * app's broker `no-broker`.
+   *
+   * `edges` (K-74): subscribing apps whose own receiver policy applies, each (app, type) its own
+   * subscription (`relayEdgeSubscription`) under the `delivery` it declares, over the platform's.
+   * Fixed for the broker's life, so only on an in-memory broker (no `file`); an app no edge names
+   * goes by the relay, under `policy`.
+   *
+   * `imports` (K-74's receiver's half): the imports this app declares, each with its receiver policy.
+   * An event another app's broker relays here is taken into this store under a subscription per (from
+   * app, type) (`importSubscriptionsOf`), under that policy over `importPolicy` (the platform's when
+   * omitted); one no import declares, under `importPolicy` alone.
    */
-  relay?: Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput };
+  relay?: Omit<BrokerRelayOptions, 'now' | 'store'> & {
+    policy?: DeliveryPolicyInput;
+    edges?: readonly RelayEdge[];
+    importPolicy?: DeliveryPolicyInput;
+  };
   /** A5: record every message owed under `SHADOW_RECEIVER`, and answer `deliveryComparison`. */
   shadow?: boolean;
   /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`). */
@@ -111,11 +130,12 @@ export interface InProcessDeliveryBrokerOptions {
   lake?: { sink: BrokerLakeSink; app: string; environment?: string };
 }
 
-/** One receiver of an in-process broker. */
-export interface InProcessSubscription {
-  name: string;
+/**
+ * One receiver of an in-process broker, with the store's terms for it (`BrokerSubscriptionSpec`): a
+ * relay edge's `eventTypes` and `tenantLanes`, an import subscription's `explicit` and `adopts`.
+ */
+export interface InProcessSubscription extends BrokerSubscriptionSpec {
   receiver: DeliveryReceiver;
-  policy?: DeliveryPolicyInput;
 }
 
 export class InProcessDeliveryBroker implements DeliveryBroker {
@@ -129,9 +149,14 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly recorder: ShadowRecorder | null;
   private readonly options: InProcessDeliveryBrokerOptions;
   private readonly lake: { sink: BrokerLakeSink; app: string; environment?: string } | null;
+  /** The relay's edges and the router that answers who subscribes, unfiltered (`relay-edges.ts`). */
+  private readonly edges: readonly RelayEdge[];
+  private readonly edgeRouter: BrokerRelayOptions['router'] | null;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
     this.options = options;
+    // Checked before the file is opened, so a refused broker creates nothing.
+    assertEdgesInMemory(options.file, options.relay?.edges);
     this.db = new Database(options.file ?? ':memory:');
     this.now = options.now ?? Date.now;
     const sql = {
@@ -139,9 +164,25 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       all: <T>(q: string, ...params: unknown[]) => this.db.prepare(q).all(...params) as T[],
       transaction: <T>(fn: () => T): T => this.db.transaction(fn)(),
     };
-    const { policy: relayPolicy, ...relay } = options.relay ?? {};
+    const { policy: relayPolicy, edges = [], importPolicy, ...relay } = options.relay ?? {};
     try {
-      this.relay = options.relay ? new BrokerRelay(sql, { ...(relay as BrokerRelayOptions), now: this.now }) : null;
+      assertDistinctEdges(edges);
+      const seams = relay as Omit<BrokerRelayOptions, 'store'>;
+      this.relay = options.relay
+        ? new BrokerRelay(sql, { ...seams, router: routerWithout(seams.router, edges), store: () => this.store, now: this.now })
+        : null;
+      const edgeSubscriptions: InProcessSubscription[] = this.relay
+        ? edges.map((e) => ({
+            name: relayEdgeSubscription(e),
+            receiver: relayEdgeReceiver(e, seams, sql),
+            // Owed only its own type's events: another message can hold none of its lanes.
+            eventTypes: [e.type],
+            // A key is ordered within its tenant, as on a hosted broker (one per tenant): one tenant's
+            // head never holds another's.
+            tenantLanes: true,
+            ...(e.delivery ? { policy: e.delivery } : {}),
+          }))
+        : [];
       this.windows = new ShadowRecorder(sql);
       this.recorder = options.shadow ? this.windows : null;
       const subscriptions: InProcessSubscription[] = [
@@ -153,10 +194,14 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
         ...(options.subscriptions ?? []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
+        ...edgeSubscriptions,
+        ...(this.relay
+          ? importSubscriptionsOf(seams.imports ?? [], importPolicy).map((spec) => ({ ...spec, receiver: this.relay!.importReceiver() }))
+          : []),
       ];
       this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver]));
       this.store = new BrokerStore(sql, {
-        subscriptions: subscriptions.map((s) => ({ name: s.name, ...(s.policy ? { policy: s.policy } : {}) })),
+        subscriptions: subscriptions.map(({ receiver: _receiver, ...spec }) => spec),
         ...(options.timing ? { timing: options.timing } : {}),
         ...(options.random ? { random: options.random } : {}),
         now: this.now,
@@ -166,6 +211,8 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       this.db.close();
       throw err;
     }
+    this.edges = this.relay ? edges : [];
+    this.edgeRouter = this.relay ? (relay as Omit<BrokerRelayOptions, 'store'>).router : null;
     this.lake = options.lake ?? null;
     const t = options.telemetry;
     this.telemetry = t
@@ -233,6 +280,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   }
 
   private async pass(): Promise<DeliveryPass> {
+    await this.judgeEdgeEligibility();
     const pass = await runDeliveryPass(this.store, this.receivers, this.now, undefined, this.telemetry?.passObserver());
     const relayed = this.relay ? await this.relay.pass() : null;
     this.recorder?.prune(this.now());
@@ -245,6 +293,43 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     // that hands off), which the delivery pass's own answer predates.
     const at = [this.store.nextWakeAt(), relayed.nextAt].filter((t): t is number => t !== null);
     return { ...pass, nextAt: at.length ? Math.min(...at) : null };
+  }
+
+  /**
+   * K-74: before the prune, ask once per (edge, tenant) whether the edge's app subscribes in that
+   * tenant, as its receiver would when the delivery reached it — because the prune comes first, and an
+   * event of a tenant the app does not subscribe in could otherwise reach its time to live and stop its
+   * lane as a dead letter. Not subscribing: what the edge is owed there settles (owed nothing). Read
+   * failed: the (edge, tenant) group is held — nothing in it is sent, expires or wakes the broker —
+   * and asked again at the group's one retry time, after the edge's own backoff. Subscribing: the hold,
+   * if any, ends, and the prune and the receiver judge each delivery as before. A held group is not
+   * asked again before its retry time, whatever else the pass carries.
+   *
+   * Eligibility only. Whether the producer scope exports the event (`exportOne`) is still the
+   * receiver's, per message: an unexported one is settled when it reaches its lane's head.
+   */
+  private async judgeEdgeEligibility(): Promise<void> {
+    if (!this.edgeRouter || this.edges.length === 0) return;
+    const now = this.now();
+    const answers = new Map<string, Promise<readonly string[]>>();
+    for (const edge of this.edges) {
+      const receiver = relayEdgeSubscription(edge);
+      for (const tenantId of this.store.eligibilityTenants(receiver)) {
+        const hold = this.store.eligibilityHold(receiver, tenantId);
+        if (hold && hold.retryAt > now) continue;
+        const asked = JSON.stringify([tenantId, edge.type]);
+        if (!answers.has(asked)) answers.set(asked, this.edgeRouter.subscribers({ tenantId, type: edge.type }));
+        let apps: readonly string[];
+        try {
+          apps = await answers.get(asked)!;
+        } catch {
+          this.store.holdEligibility(receiver, tenantId, now);
+          continue;
+        }
+        this.store.releaseEligibility(receiver, tenantId);
+        if (!apps.includes(edge.app)) this.store.settleIneligible(receiver, tenantId, now);
+      }
+    }
   }
 
   // -- broker to broker (#3469) ----------------------------------------------------------------

@@ -18,7 +18,7 @@ A throw nobody declared a code for. The body never carries `detail`. A message n
 
 ## When it is returned
 
-- A throw that declared no code, on a surface that answers one as its own fault: the control plane and the builder. A vertical answers an untyped throw as the caller's `400` in the `about:blank` form instead.
+- A throw that declared no code, on a surface that answers one as its own fault: the control plane and the builder. An app answers an untyped throw as the caller's `400` in the `about:blank` form instead.
 - A throw that declared `internal` itself.
 
 ## What it carries

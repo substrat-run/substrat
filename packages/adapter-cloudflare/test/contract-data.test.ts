@@ -86,6 +86,7 @@ import {
   emittedMod,
   moduleLogContractSuite,
   verifiedEmailContractSuite,
+  personProfileContractSuite,
   checkTallyContractSuite,
   delegationCeilingContractSuite,
   asyncLogContractSuite,
@@ -649,7 +650,7 @@ describe('scope-local entitlements — a CP-less hosted vertical (#304)', () => 
  */
 describe('identity-link projection — logins resolve scope-locally (#406)', () => {
   const staff = platformActorId.parse(ulid());
-  const PROVIDER = 'oidc:authhero-test';
+  const PROVIDER = 'oidc:example-test';
 
   describe('CP-full: link/unlink fan out into the tenant’s scopes', () => {
     let host: CloudflareScopeHost;
@@ -1934,6 +1935,21 @@ describe('a ScopeDO from before the line count (#2762)', () => {
 
 // K-61: the address crosses an RPC here, so this is where a dropped argument would show.
 verifiedEmailContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+    },
+  };
+});
+
+// K-63: the read runs inside the DO, from the reader `defineScopeDO` was given (test/worker.ts).
+personProfileContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

@@ -14,8 +14,12 @@ import { scopeId, tenantId, verticalSlug } from './ids.js';
  * dependent as a peer for it; `@substrat-run/vertical-auth/people` is the dependent's half.
  *
  * The answer is the AUTHORISATION half of a person and nothing else: an id, a status and role
- * keys. It carries no name and no address, so the copy a dependent keeps holds nothing an
- * erasure has to reach.
+ * keys. It carries no name and no address (K-63).
+ *
+ * A person's name is a second question of the same contract, which a master may answer and a
+ * dependent may ask: {@link personProfileInput} → {@link personProfileOutput}. Its answer is not
+ * the dependent's to keep. The PLATFORM keeps it, beside the login copies in the tenant's identity
+ * directory, and erases it with them when the master erases the person (K-63's profile copy).
  */
 export const IDENTITY_PERSON_CONTRACT = 'identity.person@1';
 
@@ -56,6 +60,39 @@ export const personResolveOutput = z.object({
     .nullable(),
 });
 export type PersonResolveOutput = z.infer<typeof personResolveOutput>;
+
+/**
+ * The profile question (K-63): what the master calls a person it already answered for. `id` is the
+ * master's id for the person, as {@link personResolveOutput} gave it. Asked only about a person the
+ * master let in, after their authorisation answer, so a master that does not answer it shuts
+ * nobody out.
+ */
+export const personProfileInput = z.object({ id: z.string().min(1) });
+export type PersonProfileInput = z.infer<typeof personProfileInput>;
+
+/**
+ * A person's profile as the master gives it (K-63): their name, and the address the master holds
+ * for them when it gives one. Both are personal data, so neither is kept in a dependent's own
+ * tables: the platform keeps them, module code reads them (`ctx.personProfile`) and never writes
+ * them, and an erasure at the master removes them.
+ *
+ * `email` is optional so a master that answers only a name stays on the contract, and a door from
+ * before the address keeps reading a newer master's answer (it drops the field).
+ */
+export const personProfile = z.object({
+  name: z.string().min(1),
+  email: z.string().min(1).optional(),
+});
+export type PersonProfile = z.infer<typeof personProfile>;
+
+/**
+ * The master's answer to the profile question: the person's profile, or null when it has none for
+ * them (or nobody by that id).
+ */
+export const personProfileOutput = z.object({
+  profile: personProfile.nullable(),
+});
+export type PersonProfileOutput = z.infer<typeof personProfileOutput>;
 
 /**
  * How long a dependent keeps the master's answer, at most (K-63): 300 seconds. It is also the
@@ -104,11 +141,13 @@ export type PeopleDeclaration = z.infer<typeof peopleDeclaration>;
  * What a dependent's door removed when the master erased a person (K-63): how many of their login
  * rows (each holding an issuer's `sub`, with its binding to the principal) and whether a seat row
  * (the roles seated for them). Counts, never the subs: the answer lands on an erasure's receipt.
- * Zero and zero is a dependent that held nothing of theirs, or a re-run.
+ * Zero and zero is a dependent that held nothing of theirs, or a re-run. `profiles` is whether the
+ * platform's copy of their name went with them; absent is a door from before the profile copy.
  */
 export const personErasure = z.object({
   logins: z.number().int().nonnegative(),
   seats: z.number().int().nonnegative(),
+  profiles: z.number().int().nonnegative().optional(),
 });
 export type PersonErasure = z.infer<typeof personErasure>;
 
@@ -134,6 +173,8 @@ export const dependentErasure = z.discriminatedUnion('outcome', [
     outcome: z.literal('erased'),
     logins: z.number().int().nonnegative(),
     seats: z.number().int().nonnegative(),
+    /** The profile copies removed with them; absent when the dependent's door did not say. */
+    profiles: z.number().int().nonnegative().optional(),
     attempts: z.number().int().positive(),
   }),
   z.object({

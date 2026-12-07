@@ -2,8 +2,8 @@
 
 The typed HTTP client for the [control-plane API](/reference/control-plane-api). It is the
 one place a caller learns how a request to the plane is authenticated, how a refusal is
-read, and what an empty answer means — so the CLI, the staff console, the dashboard and a
-vertical's connect seam do not each restate it.
+read, and what an empty answer means — so the CLI, the staff console, the dashboard and an
+app's connect seam do not each restate it.
 
 ```sh
 pnpm add @substrat-run/control-plane-client
@@ -39,7 +39,7 @@ nothing. `fetch` is injectable, so a Worker service binding or an in-process
 ## The builder surface
 
 `ControlPlaneBuilderClient` is the typed surface a builder's own tooling calls — the one the
-[CLI](/reference/cli) is built on: who am I (`whoami`), a vertical's versions and channels,
+[CLI](/reference/cli) is built on: who am I (`whoami`), an app's versions and channels,
 `promoteChannel`, listing, hostnames, and the scope tools. Its methods return the fields a
 tool reads, typed and not parsed, and a refusal is a `ControlPlaneError` carrying the raw
 `body`, `statusText` and response `headers`, so a caller that renders its own messages keeps

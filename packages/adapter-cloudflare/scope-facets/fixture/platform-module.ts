@@ -20,6 +20,12 @@ import {
 import { assertAllowed, operationsFor, type ModuleRegistration } from '@substrat-run/kernel';
 import { facetsModule, OWNER_ROLE_KEY, READ, WRITE } from './module.js';
 
+/**
+ * The one app this fixture declares as a peer (#1706), so a peer call the signed-peer suite admits at
+ * the supervisor (#3466) runs in the facet: it may add a bin and ask whether one exists.
+ */
+export const PEER_APP = 'peer-caller';
+
 /** The binned bin is due for its purge this many days after it went in. */
 export const BIN_PURGE_DAYS = 1;
 
@@ -81,6 +87,7 @@ export const binsModule: ModuleRegistration = {
     }),
     ...manifestEntities(binEntities, {}),
     schedules: purgeSchedulesOf(binOperations, binEntities),
+    peers: [{ vertical: PEER_APP, operations: ['bins/add', 'bins/exists'], permissions: ['bins:read', 'bins:write'] }],
     entitlementKey: 'bins',
   }),
   migrations: [{ version: '0001-init', sql: 'CREATE TABLE fixture_bins (id TEXT PRIMARY KEY)' }],

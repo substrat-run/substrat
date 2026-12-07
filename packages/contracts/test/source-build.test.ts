@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
+import { checkRunExternalId, parseCheckRunExternalId, sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
 
 const file = (path: string) => ({ path, base64: 'e30=' });
 describe('source trust boundary', () => {
@@ -19,5 +19,13 @@ describe('source trust boundary', () => {
     expect(sourceBuildRequest.safeParse({ version: '1.0.0', revision: 'main' }).success).toBe(false);
     expect(sourceBuildRequest.safeParse({ version: '1.0.0', snapshot, manifest: {} }).success).toBe(false);
     expect(sourceBuildRequest.safeParse({ version: '1.0.0', snapshot }).success).toBe(true);
+  });
+});
+
+describe('a check run\'s external id', () => {
+  it('reads back the build and stage the builder wrote, and nothing it did not', () => {
+    expect(parseCheckRunExternalId(checkRunExternalId('01JBUILD', 'test'))).toEqual({ buildId: '01JBUILD', stage: 'test' });
+    expect(parseCheckRunExternalId(checkRunExternalId('a:b', 'build'))).toEqual({ buildId: 'a:b', stage: 'build' });
+    for (const id of ['', 'build', ':test', 'build-1:lint', 'build-1:']) expect(parseCheckRunExternalId(id)).toBeNull();
   });
 });

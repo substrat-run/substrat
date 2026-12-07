@@ -573,6 +573,9 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
+      jose:
+        specifier: ^6.2.3
+        version: 6.2.19
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -2183,6 +2186,9 @@ importers:
       '@substrat-run/control-plane-api':
         specifier: workspace:^
         version: link:../control-plane-api
+      '@substrat-run/model-emit':
+        specifier: workspace:^
+        version: link:../model-emit
       '@substrat-run/vertical-auth':
         specifier: workspace:^
         version: link:../vertical-auth

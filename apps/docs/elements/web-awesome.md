@@ -18,7 +18,7 @@ import '@substrat-run/elements/controls';
 | Actions | `wa-button`, `wa-dropdown`, `wa-dropdown-item` |
 | Forms | `wa-input`, `wa-textarea`, `wa-select`, `wa-option`, `wa-checkbox`, `wa-switch`, `wa-radio`, `wa-radio-group` |
 | Feedback | `wa-callout`, `wa-spinner`, `wa-tag`, `wa-badge` |
-| Layout | `wa-card`, `wa-dialog`, `wa-divider`, `wa-tab-group`, `wa-tab`, `wa-breadcrumb`, `wa-breadcrumb-item` |
+| Layout | `wa-card`, `wa-details`, `wa-dialog`, `wa-divider`, `wa-tab-group`, `wa-tab`, `wa-breadcrumb`, `wa-breadcrumb-item`, `wa-tree`, `wa-tree-item` |
 
 ```html
 <wa-input label="Name" required></wa-input>
@@ -43,6 +43,13 @@ import '@awesome.me/webawesome/dist/components/dialog/dialog.js';
 
 Add `@awesome.me/webawesome` to your app at the version `@substrat-run/elements` depends on, so
 the page registers one copy of each element.
+
+## Testing screens built on them
+
+Test a screen that uses these controls in a real browser, with
+[Vitest's browser mode](https://vitest.dev/guide/browser/). jsdom lacks parts of the platform that
+Web Awesome needs, such as `HTMLDialogElement.showModal()`, `ElementInternals` for form controls
+and `IntersectionObserver`, and shimming them makes a test pass on behaviour no browser has.
 
 ## Free and Pro
 

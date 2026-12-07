@@ -26,7 +26,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { CannotRun } from './changeset.js';
-import { deployConfigIfAny, importBundledAsData } from './push.js';
+import { assertNoSupervisedBroker, deployConfigIfAny, importBundledAsData } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -49,17 +49,29 @@ export interface EntryDeclaration {
   host?: string;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
-  /** A dependent's people (#3161): the master's resolve operation; master and ttl are `substrat.people`'s. */
-  people?: { resolve?: string };
+  /**
+   * A dependent's people (#3161): the master's resolve operation, and its profile operation when the
+   * platform is to keep each person's name (K-63); master and ttl are `substrat.people`'s.
+   */
+  people?: { resolve?: string; profile?: string };
   /** A master's half (#3161): keep each session's refresh token, so a route can `door.peerAs`. */
   refreshTokens?: boolean;
-  /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
-  signUp?: { role?: string; record?: string };
+  /**
+   * Open sign-up (#3378): the role a newcomer is given, the operation making their record, and the
+   * declared setting each install opens or closes it with.
+   */
+  signUp?: { role?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
    */
   scopes?: 'supervised';
+  /**
+   * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
+   * packaged broker (#3466). Off by default, only beside `scopes: "supervised"`, and local only: a
+   * push refuses it, since no plane uploads the broker's facet yet.
+   */
+  broker?: 'supervised';
 }
 
 interface Pkg {
@@ -123,7 +135,7 @@ export async function pinnedModelEmit(dir: string): Promise<{ emit: EntryEmitter
   if (!emitter.emit) {
     throw new CannotRun(
       `${MODEL_EMIT} does not resolve from ${dir}${emitter.error ? ` (${emitter.error.split('\n')[0]})` : ''}.\n` +
-        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the vertical pins.`,
+        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the app pins.`,
     );
   }
   return { emit: emitter.emit, version };
@@ -163,7 +175,7 @@ export async function emitEntry(
   const dir = resolve(dirArg);
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) {
-    throw new CannotRun(`no package.json under ${dir} — run this from the vertical's directory, or name it (\`substrat entry <dir>\`).`);
+    throw new CannotRun(`no package.json under ${dir} — run this from the app's directory, or name it (\`substrat entry <dir>\`).`);
   }
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
   const s = pkg.substrat ?? {};
@@ -194,7 +206,7 @@ export async function emitEntry(
   }
   if (existsSync(join(dir, 'src', 'worker.ts'))) {
     throw new CannotRun(
-      "has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the vertical's, and it is the generated one.",
+      "has both src/worker.ts and an emitted entry.\n  Remedy: delete src/worker.ts; one entry is the app's, and it is the generated one.",
     );
   }
   if (!s.permissions) throw new CannotRun('substrat.entry needs substrat.permissions, the provision module the host is built from');
@@ -211,7 +223,7 @@ export async function emitEntry(
 
   const load = async (field: string, file: string): Promise<Record<string, unknown>> => {
     if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
-      throw new CannotRun(`${field} names ${file}; name a .ts file inside the vertical`);
+      throw new CannotRun(`${field} names ${file}; name a .ts file inside the app`);
     }
     const path = join(dir, file);
     if (!existsSync(path)) throw new CannotRun(`${field} names ${file}, which does not exist`);
@@ -286,7 +298,7 @@ export async function emitEntry(
   const ownModule = async (field: 'routes' | 'door' | 'host', what: string, name: string, kind: 'function' | 'object') => {
     const file = decl[field];
     if (file === undefined) return undefined;
-    if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the vertical's own ${what}`);
+    if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the app's own ${what}`);
     const mod = await load(`substrat.entry.${field}`, file);
     if (!mod[name] || typeof mod[name] !== kind) {
       throw new CannotRun(`substrat.entry.${field} names ${file}, which exports no ${name} ${kind}`);
@@ -319,7 +331,7 @@ export async function emitEntry(
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
   const calls = s.calls ?? [];
-  let people: { master: string; resolve: string; ttlSeconds?: number } | undefined;
+  let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       throw new CannotRun(`substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
@@ -333,10 +345,19 @@ export async function emitEntry(
     }
     if (!calls.includes(master)) throw new CannotRun(`substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
     if (typeof provision.rolesFromMaster !== 'function') {
-      throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
+      throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this app's own`);
+    }
+    const profile = decl.people.profile;
+    if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
+      throw new CannotRun(`substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
     }
     const ttlSeconds = s.people!.ttlSeconds;
-    people = { master, resolve: decl.people.resolve, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) };
+    people = {
+      master,
+      resolve: decl.people.resolve,
+      ...(profile !== undefined ? { profile } : {}),
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    };
   } else if (s.people !== undefined) {
     throw new CannotRun(
       "substrat.people takes this app's people from another app, but substrat.entry does not.\n" +
@@ -352,33 +373,40 @@ export async function emitEntry(
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; record?: string } | undefined;
+  let signUp: { role: string; record?: string; setting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, record } = decl.signUp ?? {};
+    const { role, record, setting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) throw new CannotRun(`substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) throw new CannotRun(`substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) throw new CannotRun(`substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
     if (Array.isArray(provision.SERVICE_ROLES) && (provision.SERVICE_ROLES as unknown[]).includes(role)) {
       throw new CannotRun(`substrat.entry.signUp gives '${role}', a service account's role; a person signing up never holds one`);
     }
-    if (decl.people !== undefined) throw new CannotRun(`substrat.entry.signUp: a vertical that takes its people from another app owns none, so it opens no sign-up`);
+    if (decl.people !== undefined) throw new CannotRun(`substrat.entry.signUp: an app that takes its people from another app owns none, so it opens no sign-up`);
     if (record !== undefined) {
       const op = operations[record];
       if (!op) throw new CannotRun(`substrat.entry.signUp.record names '${record}', which ${list(decl.operations).join(' + ')} does not declare`);
       const keys = Object.keys(op.input?.shape ?? {});
       if (keys.length > 0) throw new CannotRun(`'${record}' takes { ${keys.join(', ')} }; the door runs a sign-up's record operation with no input`);
     }
-    signUp = { role, ...(record !== undefined ? { record } : {}) };
+    if (setting !== undefined) {
+      const why = signUpSettingRefusal(setting, provision.envSpec, s.permissions!);
+      if (why) throw new CannotRun(why);
+    }
+    signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
   // app's slug, so a supervised entry needs the slug the push deploys under.
-  let supervisor: { app: string } | undefined;
+  let supervisor: { app: string; broker?: boolean } | undefined;
   if (decl.scopes !== undefined) {
     if (decl.scopes !== 'supervised') throw new CannotRun(`substrat.entry.scopes is "supervised" or absent`);
     if (typeof s.slug !== 'string' || !s.slug) throw new CannotRun(`substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
     supervisor = { app: s.slug };
   }
+  const brokerWhy = supervisedBrokerDeclarationRefusal(decl);
+  if (brokerWhy) throw new CannotRun(brokerWhy);
+  if (decl.broker !== undefined && supervisor) supervisor = { ...supervisor, broker: true };
 
   let content: string;
   try {
@@ -414,11 +442,12 @@ export async function emitEntry(
   // entry never imports would mean the vertical's routes are not served, or its door options not
   // applied, silently.
   for (const [field, spec, does] of [
-    ['routes', routes, "mounts a vertical's own routes"],
-    ['door', door, "applies a vertical's own door options"],
-    ['host', host, "configures the host a vertical declares"],
-    ['services', decl.services, "mints a vertical's service accounts"],
+    ['routes', routes, "mounts an app's own routes"],
+    ['door', door, "applies an app's own door options"],
+    ['host', host, "configures the host an app declares"],
+    ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
+    ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
   ] as const) {
     if (spec !== undefined && !content.includes(q(spec)) && !content.includes(`'${spec}'`)) {
       throw new CannotRun(
@@ -439,12 +468,26 @@ export async function emitEntry(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.\n  Remedy: upgrade it to a release that opens sign-up.`,
     );
   }
+  // And one that ignores the setting would deploy sign-up open on an install that closed it. The
+  // property itself is looked for, since the key alone may also be a role's or the services record's.
+  if (signUp?.setting !== undefined && !content.includes(`setting: '${signUp.setting}'`) && !content.includes(`"setting":${q(signUp.setting)}`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.setting.\n  Remedy: upgrade it to a release that lets each install close sign-up.`,
+    );
+  }
 
   // An older emitter ignores the field and renders the scope class as an object: the app would
   // deploy unsupervised while its declaration says otherwise.
   if (supervisor !== undefined && !content.includes(q(supervisor.app)) && !content.includes(`'${supervisor.app}'`)) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.scopes.\n  Remedy: upgrade it to a release that serves scopes through the supervisor.`,
+    );
+  }
+
+  // An older emitter ignores the field: the app would run its broker as before while its declaration says otherwise.
+  if (supervisor?.broker && !content.includes('defineDeliveryBrokerSupervisorDO')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.broker.\n  Remedy: upgrade it to a release that serves the broker through the supervisor.`,
     );
   }
 
@@ -481,6 +524,69 @@ function declaredEntry(dir: string): EntryDeclaration | undefined {
 /** Whether the project's `substrat.entry` serves its scopes through the supervisor (#3466). */
 export function servesScopesSupervised(dirArg: string): boolean {
   return declaredEntry(resolve(dirArg))?.scopes === 'supervised';
+}
+
+/**
+ * Why `substrat.entry.broker` cannot be read, or null when it is absent or well formed (#3466). The
+ * broker opt-in rides on the supervised one: its supervisor reaches the app's scopes through the
+ * scope supervisor's pins and loads its facet through the same Worker Loader, so it is refused, before
+ * anything is rendered or bound, unless `scopes: "supervised"` is declared beside it.
+ */
+/**
+ * Why `substrat.entry.signUp.setting` cannot be the setting each install opens or closes sign-up
+ * with (#3378), or null: it must be a key the provision module's `envSpec` declares, and no secret.
+ */
+export function signUpSettingRefusal(setting: unknown, envSpec: unknown, provision: string): string | null {
+  if (typeof setting !== 'string' || !setting) {
+    return 'substrat.entry.signUp.setting names the declared setting each install opens or closes sign-up with, or is absent';
+  }
+  const specs = Array.isArray(envSpec) ? (envSpec as Array<{ key?: unknown; secret?: unknown }>) : [];
+  const declared = specs.find((spec) => spec?.key === setting);
+  if (!declared) {
+    return (
+      `substrat.entry.signUp.setting names '${setting}', which no envSpec in ${provision} declares.\n` +
+      `  Remedy: declare it, e.g. { key: '${setting}', description: 'Open sign-up', default: 'open' }.`
+    );
+  }
+  if (declared.secret === true) return `substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`;
+  return null;
+}
+
+export function supervisedBrokerDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.broker === undefined) return null;
+  if (decl.broker !== 'supervised') return 'substrat.entry.broker is "supervised" or absent';
+  if (decl.scopes !== 'supervised') {
+    return (
+      'substrat.entry.broker is "supervised", and substrat.entry.scopes is not: the broker\'s supervisor reaches the app\'s ' +
+      'scopes through their supervisor and loads its facet through the same loader.\n' +
+      '  Remedy: declare substrat.entry.scopes: "supervised" beside it, or remove substrat.entry.broker.'
+    );
+  }
+  return null;
+}
+
+/**
+ * Whether the project's `substrat.entry` serves its broker through the supervisor (#3466), a local
+ * run's opt-in. Throws the declaration's refusal, early, when the opt-in is malformed or alone.
+ */
+export function servesBrokerSupervised(dirArg: string): boolean {
+  const decl = declaredEntry(resolve(dirArg));
+  const why = supervisedBrokerDeclarationRefusal(decl);
+  if (why) throw new Error(`substrat serve refused: ${why}`);
+  return decl?.broker === 'supervised';
+}
+
+/**
+ * Why a release whose entry serves its broker through the supervisor is refused on every push path
+ * (#3466), or null when the declaration does not ask for it. No plane uploads the broker's facet or
+ * binds its supervisor yet, so nothing can ship it: the opt-in is a local run's only.
+ */
+export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.broker === undefined) return null;
+  return (
+    'substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, and no platform ' +
+    'uploads the broker\'s facet yet (scope-facets.md §8).'
+  );
 }
 
 /**
@@ -551,6 +657,7 @@ export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): str
  * `substrat serve` runs neither: a local run binds the facet and the loader itself (`localConfigFor`).
  */
 export function assertScopesDeployable(dirArg: string): void {
+  assertNoSupervisedBroker(dirArg);
   const why = supervisedScopesRefusal(declaredEntry(resolve(dirArg)));
   if (!why) return;
   throw new Error(
@@ -612,7 +719,7 @@ export function assertEntryGeneratedIfRequired(dirArg: string, required: boolean
   if (typeof main !== 'string' || main.length === 0) return undefined;
   if (declaredEntry(dir) !== undefined) return `✓ ${main} is generated (substrat.entry), as ${REQUIRE_GENERATED_ENTRY_FLAG} requires`;
   throw new Error(
-    `substrat push refused: ${REQUIRE_GENERATED_ENTRY_FLAG} is set (or ${REQUIRE_GENERATED_ENTRY_ENV}), and this vertical's worker entry is written by hand.\n` +
+    `substrat push refused: ${REQUIRE_GENERATED_ENTRY_FLAG} is set (or ${REQUIRE_GENERATED_ENTRY_ENV}), and this app's worker entry is written by hand.\n` +
       `  ✗ ${main} is the entry it deploys, and package.json declares no substrat.entry to generate it from (D-76).\n` +
       '  Remedy, in this order (`substrat entry` refuses while either of steps 2 and 3 is undone):\n' +
       '    1. declare substrat.entry in package.json (out, the model, the operation bags, the owner role: the block\n' +
@@ -655,6 +762,14 @@ export async function entryVerdict(
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
   // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
   // switch, off by default). Told so, it is judged like any declared entry (#3466).
+  // #3466: the broker's opt-in is a local run's only, whatever the build is told about scope facets.
+  const brokerSupervised = supervisedBrokerRefusal(decl);
+  if (brokerSupervised) {
+    return {
+      line: 'entry: refused\n  ✗ substrat.entry.broker is "supervised", which no platform ships yet',
+      refusal: `the release's worker entry serves its broker through the supervisor: ${brokerSupervised} Remove substrat.entry.broker, run \`substrat entry\`, commit the result and push again.`,
+    };
+  }
   const supervised = options.scopeFacets ? null : supervisedScopesRefusal(decl);
   if (supervised) {
     return {
@@ -663,8 +778,8 @@ export async function entryVerdict(
     };
   }
   const fix = (file: string) =>
-    `Fix: in the vertical's directory run \`substrat entry\`, which re-emits ${file} from substrat.entry with the ` +
-    `${MODEL_EMIT} the vertical pins. Commit the result and push again.`;
+    `Fix: in the app's directory run \`substrat entry\`, which re-emits ${file} from substrat.entry with the ` +
+    `${MODEL_EMIT} the app pins. Commit the result and push again.`;
   if (typeof decl.out === 'string' && read(decl.out) === undefined) {
     const refusal =
       `the release's worker entry is not what its declarations render (D-76). ${decl.out} is not in the revision, and ` +
@@ -681,7 +796,7 @@ export async function entryVerdict(
       line: `entry (D-76): refused\n  ✗ ${why}`,
       refusal:
         `the release's worker entry cannot be re-emitted from its declarations (D-76): ${why} ` +
-        "Run `substrat entry --check` in the vertical's directory to see the same.",
+        "Run `substrat entry --check` in the app's directory to see the same.",
     };
   }
   if (result.status === 'clean') return { line: `entry (D-76): held\n  ${formatEntryResult(result)}`, refusal: null };

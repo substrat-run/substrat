@@ -434,12 +434,15 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0);
   // A description re-worded, or a holder moved (a grant shape's or a role's), is a change that is
   // neither: it keeps a diff from being "only".
-  // #2993 part 4: a type's children or how it is reached moving is neither, likewise.
+  // #2993 part 4: a type's children or how it is reached moving is neither, likewise, and so is
+  // the role its owner is seated in (#3962).
   const other =
     d.changedKeys.length > 0 ||
     d.grantChanges.some((g) => !!g.holder) ||
     d.roleChanges.some((r) => !!r.holder) ||
-    d.scopeTypeChanges.some((t) => t.addedChildren.length + t.removedChildren.length + t.addedAccepts.length + t.removedAccepts.length > 0);
+    d.scopeTypeChanges.some(
+      (t) => t.addedChildren.length + t.removedChildren.length + t.addedAccepts.length + t.removedAccepts.length > 0 || (!!t.ownerRole && !t.isNew),
+    );
   if (!hasRegistryChange(d)) return 'none';
   if (adds && !removes && !other) return 'adds';
   if (removes && !adds && !other) return 'removes';

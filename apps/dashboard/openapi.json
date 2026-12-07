@@ -2955,6 +2955,10 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "peopleFrom": {
+                      "type": "string",
+                      "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
                     }
                   },
                   "required": [
@@ -9942,6 +9946,16 @@
                               }
                             ]
                           },
+                          "retiresAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "createdAt": {
                             "type": "string"
                           }
@@ -9954,6 +9968,7 @@
                           "deploymentRef",
                           "schemaChange",
                           "origin",
+                          "retiresAt",
                           "createdAt"
                         ],
                         "additionalProperties": false
@@ -14061,12 +14076,40 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "retirement": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "versionId": {
+                              "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
+                            },
+                            "retiresAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "versionId",
+                            "version",
+                            "retiresAt"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
                     "running",
                     "update",
-                    "newerMajor"
+                    "newerMajor",
+                    "retirement"
                   ],
                   "additionalProperties": false
                 }
@@ -16804,6 +16847,10 @@
                                         "parent"
                                       ]
                                     }
+                                  },
+                                  "ownerRole": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -17291,6 +17338,10 @@
                                         "parent"
                                       ]
                                     }
+                                  },
+                                  "ownerRole": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -17935,6 +17986,29 @@
                           "additionalProperties": false
                         },
                         "broker": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "detail"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "deliveries": {
                           "type": "object",
                           "properties": {
                             "state": {
@@ -21910,6 +21984,16 @@
                                 }
                               ]
                             },
+                            "retiresAt": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "createdAt": {
                               "type": "string"
                             }
@@ -21922,6 +22006,7 @@
                             "deploymentRef",
                             "schemaChange",
                             "origin",
+                            "retiresAt",
                             "createdAt"
                           ],
                           "additionalProperties": false

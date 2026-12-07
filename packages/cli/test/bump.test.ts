@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   type Classification,
   classify,
+  classifyAsyncApi,
   classifyModel,
   classifyOpenApi,
   classifyPermissions,
@@ -1119,11 +1120,15 @@ describe('the three together', () => {
     expect(r.changes.map((c) => c.artifact).sort()).toEqual(['model', 'openapi']);
   });
 
-  it("every checked-in model.json and openapi.json reads as unchanged against itself", () => {
+  it('every checked-in model.json, openapi.json and asyncapi.json reads as unchanged against itself', () => {
     const root = join(__dirname, '..', '..', '..');
     for (const group of ['demos', 'engines']) {
       for (const d of readdirSync(join(root, group))) {
-        for (const [file, fn] of [['model.json', classifyModel], ['openapi.json', classifyOpenApi]] as const) {
+        for (const [file, fn] of [
+          ['model.json', classifyModel],
+          ['openapi.json', classifyOpenApi],
+          ['asyncapi.json', classifyAsyncApi],
+        ] as const) {
           const p = join(root, group, d, file);
           if (!existsSync(p)) continue;
           const text = readFileSync(p, 'utf8');
@@ -1131,6 +1136,120 @@ describe('the three together', () => {
         }
       }
     }
+  });
+});
+
+describe('asyncapi.json — what a vertical sends and receives, and under which delivery (K-74)', () => {
+  const SEND = 'acme.shop.send.order.placed';
+  const RECEIVE = 'acme.shop.receive.acme.crm.crm.signed';
+  const ASYNC: Json = {
+    asyncapi: '3.0.0',
+    info: { title: '@acme/shop events', version: '1.0.0', description: 'The events.' },
+    defaultContentType: 'application/json',
+    channels: {
+      'crm.signed': {
+        address: 'crm.signed',
+        messages: {
+          'crm.signed.v1': {
+            name: 'crm.signed',
+            contentType: 'application/json',
+            'x-substrat-schema-version': 1,
+            'x-substrat-payload': { declared: false, reason: 'received from acme/crm, whose own contract states its payload' },
+          },
+        },
+      },
+      'order.placed': {
+        address: 'order.placed',
+        messages: {
+          'order.placed.v1': {
+            name: 'order.placed',
+            contentType: 'application/json',
+            'x-substrat-schema-version': 1,
+            payload: {
+              type: 'object',
+              properties: { id: { type: 'string' }, total: { type: 'string' } },
+              required: ['id', 'total'],
+              additionalProperties: false,
+            },
+          },
+        },
+      },
+    },
+    operations: {
+      [RECEIVE]: {
+        action: 'receive',
+        channel: { $ref: '#/channels/crm.signed' },
+        messages: [{ $ref: '#/channels/crm.signed/messages/crm.signed.v1' }],
+        'x-substrat-module': '@acme/shop',
+        'x-substrat-dispatch': { relayedFrom: 'acme/crm', policy: { attempts: 8, ordered: false, declared: false } },
+      },
+      [SEND]: {
+        action: 'send',
+        channel: { $ref: '#/channels/order.placed' },
+        messages: [{ $ref: '#/channels/order.placed/messages/order.placed.v1' }],
+        'x-substrat-module': '@acme/shop',
+        'x-substrat-delivery': { key: null, ttlMinutes: null, repeatSafe: true },
+      },
+    },
+    'x-substrat-platform': { receiver: { attempts: 8 }, timing: { leaseMs: 30_000 } },
+  };
+  const changed = (edit: (d: Json) => void): Json => {
+    const d = clone(ASYNC);
+    edit(d);
+    return d;
+  };
+  const judge = (head: Json) => classifyAsyncApi(JSON.stringify(ASYNC), JSON.stringify(head));
+
+  it.each<[string, (d: Json) => void, string]>([
+    ['a send removed', (d) => delete d.operations[SEND], 'major'],
+    ['a receive removed', (d) => delete d.operations[RECEIVE], 'major'],
+    ['a send added', (d) => (d.operations['acme.shop.send.order.shipped'] = { ...d.operations[SEND], channel: { $ref: '#/channels/order.shipped' } }), 'minor'],
+    ["the sender's ordering key", (d) => (d.operations[SEND]['x-substrat-delivery'].key = { entity: true }), 'major'],
+    ["the sender's time to live", (d) => (d.operations[SEND]['x-substrat-delivery'].ttlMinutes = 60), 'major'],
+    [
+      'a send no longer repeat-safe',
+      (d) => Object.assign(d.operations[SEND]['x-substrat-delivery'], { repeatSafe: false, unknownOutcome: 'dead-letter' }),
+      'major',
+    ],
+    ['a message replaced by its next schemaVersion', (d) => (d.operations[SEND].messages = [{ $ref: '#/channels/order.placed/messages/order.placed.v2' }]), 'major'],
+    ['where a receive is relayed from', (d) => (d.operations[RECEIVE]['x-substrat-dispatch'].relayedFrom = 'acme/erp'), 'major'],
+    [
+      "the receiver's own policy",
+      (d) => (d.operations[RECEIVE]['x-substrat-dispatch'].policy = { attempts: 3, ordered: true, declared: true }),
+      'patch',
+    ],
+    ["the platform's defaults", (d) => (d['x-substrat-platform'].receiver.attempts = 10), 'patch'],
+    ['info', (d) => (d.info.description = 'What it sends.'), 'patch'],
+    ['an undeclared payload’s reason', (d) => (d.channels['crm.signed'].messages['crm.signed.v1']['x-substrat-payload'].reason = 'other'), 'patch'],
+    ['a payload field removed', (d) => delete d.channels['order.placed'].messages['order.placed.v1'].payload.properties.total, 'major'],
+    [
+      'a payload field added',
+      (d) => (d.channels['order.placed'].messages['order.placed.v1'].payload.properties.note = { type: 'string' }),
+      'minor',
+    ],
+    [
+      'a payload no longer stated',
+      (d) => {
+        const m = d.channels['order.placed'].messages['order.placed.v1'];
+        delete m.payload;
+        m['x-substrat-payload'] = { declared: false, reason: 'no operation declaration states its payload' };
+      },
+      'major',
+    ],
+    ['a channel exported', (d) => (d.channels['order.placed']['x-substrat-export'] = { schemaVersion: 1, readPermission: 'order:read' }), 'minor'],
+    ['a top-level key it does not read', (d) => (d['x-substrat-new'] = { any: true }), 'major'],
+  ])('%s', (_, edit, bump) => {
+    const r = judge(changed(edit));
+    expect(r.bump).toBe(bump);
+    expect(r.changes.every((c) => c.artifact === 'asyncapi')).toBe(true);
+  });
+
+  it('a host holding no asyncapi.json on either side is not judged on it; one side missing is the file appearing', () => {
+    const three = { model: JSON.stringify(MODEL), openapi: JSON.stringify(OAS), permissions: PERMS };
+    expect(classify(three, three).bump).toBe('none');
+    expect(classify({ ...three, asyncapi: null }, { ...three, asyncapi: JSON.stringify(ASYNC) }).changes).toEqual([
+      { level: 'minor', artifact: 'asyncapi', path: 'asyncapi.json', detail: 'added' },
+    ]);
   });
 });
 
@@ -1153,7 +1272,7 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
   it('is read, never an unread section, and restated unchanged ranks nothing', () => {
     const snap = parsePermissions(typed());
     expect(snap.unread).toEqual({});
-    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'] });
+    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'], ownerRole: null });
     expect(classifyPermissions(typed(), typed()).bump).toBe('none');
   });
 
@@ -1235,6 +1354,20 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
     expect(classifyPermissions(typed(), incomplete)).toMatchObject({
       bump: 'major', changes: [change('scope types', 'major', /no row for list:read/)],
     });
+  });
+
+  it('reads the owner role column, and ranks a type naming or changing its owner role as a flagged minor (#3962)', () => {
+    const owned = (record: string) =>
+      typed()
+        .replace('| Reached |\n| --- | --- | --- | --- | --- | --- |', '| Reached | Owner role |\n| --- | --- | --- | --- | --- | --- | --- |')
+        .replace('| `record` | directly |', '| `record` | directly | — |')
+        .replace('| through its parent |', `| through its parent | ${record} |`);
+    expect(parsePermissions(owned('`viewer`')).scopeTypes?.record?.ownerRole).toBe('viewer');
+    expect(parsePermissions(owned('`viewer`')).scopeTypes?.home?.ownerRole).toBeNull();
+    expect(classifyPermissions(typed(), owned('`viewer`'))).toMatchObject({
+      bump: 'minor', changes: [change('scope type record', 'minor', /seats its owner in viewer, was the app's owner role/)],
+    });
+    expect(parsePermissions(owned('`viewer`, `member`')).scopeTypesUnreadable).toMatch(/owner role is not one role/);
   });
 
   it('a section this classifier cannot read is major when it changed, and nothing when it did not', () => {

@@ -69,6 +69,8 @@ export interface PlatformScopeStores {
     vertical: string;
     subjectId: string;
     stores: readonly DeclaredScopeStore[];
+    /** K-67: the person actors the erasure computed, handed to every store's `substrat.erase` beside the subject. */
+    actors?: readonly string[];
   }): Promise<{ binding: string; erased: number }[]>;
   /**
    * Fence each store and wipe it, for a scope that is being deleted (`substrat.fence`, D-71). The
@@ -422,11 +424,12 @@ export function platformScopeStoresFor(dispatch: PlatformScopeStoreDispatch): Pl
     callPlatformScopeStore(dispatch, target, operation, input);
   return {
     callStore: (target) => ((operation, input) => call(target, operation, input)) as ReservedStoreCall,
-    async eraseSubject({ tenantId, scopeId, vertical, subjectId, stores }) {
+    async eraseSubject({ tenantId, scopeId, vertical, subjectId, stores, actors }) {
       const erased = [];
+      const input = { subjectId, ...(actors && actors.length > 0 ? { actors: [...actors] } : {}) };
       for (const store of stores) {
         const { erased: count } = storeEraseResult.parse(
-          await call({ ...store, tenantId, scopeId, vertical }, 'substrat.erase', { subjectId }),
+          await call({ ...store, tenantId, scopeId, vertical }, 'substrat.erase', input),
         );
         erased.push({ binding: store.binding, erased: count });
       }

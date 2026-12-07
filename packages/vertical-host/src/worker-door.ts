@@ -30,6 +30,7 @@
  * that role as a new principal. With `record`, the vertical's own operation then runs once as them
  * and answers a record it made for them, and the door gives them the shapes declared on its type,
  * only if nobody holds them there yet. Off unless named: a vertical that names none admits nobody so.
+ * With `setting`, a declared setting, each install opens or closes it for itself.
  *
  * And, when the worker names its `invites`, it mounts the two routes that make one:
  *
@@ -54,6 +55,12 @@
  * when the worker names `attachments`, the door serves and removes a file itself at
  * `/api/attachments/:attachmentId`, streamed and seekable, as the signed-in person.
  *
+ * A scope store is reached the way K-64 says, never from inside an operation (#3378). `storeCall(c,
+ * …)` is the common case of check, mint, call, record: the vertical's own operation checks the key
+ * and mints a one-use proof (`ctx.storeProof`), the door makes the call through the host's store door
+ * on the routed scope as the same caller, which spends the proof, and the call is the store-call line
+ * on the request (#2245). What the vertical records about the answer is a second operation of its own.
+ *
  * A vertical may take its people from another app of the tenant, its MASTER (#3161,
  * docs/rfc/dependent-people.md): it names `people`, and a person signed in here is let in as the
  * master says, through the person contract's door (`admitPerson`), never through the owner seat,
@@ -69,6 +76,7 @@ import {
   PEER_CLIENT_OPERATION,
   entityRef,
   errorCodeOf,
+  isStoreProofShape,
   peerClientAnswer,
   principalId,
   scopeId,
@@ -84,6 +92,7 @@ import {
   type EntityRef,
   type EnvVarSpec,
   type PermissionKey,
+  type PersonProfileInput,
   type PrincipalBecomeCapabilityInput,
   type PrincipalId,
   type ScopeId,
@@ -131,7 +140,7 @@ import {
 import { mountOwnerClaim, type OwnerClaimRouteDeps } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session-route';
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
-import { DelegatedTokenError, delegatedToken } from '@substrat-run/vertical-auth/delegate';
+import { DelegatedTokenError, delegatedToken, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
@@ -153,7 +162,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -273,7 +282,8 @@ export interface WorkerDoorDeps<E extends object> {
   /**
    * Open sign-up (#3378): someone signed in and bound to nobody here, whom neither the owner seat
    * nor an invite admits, and whose issuer verified their address, is admitted as a new principal
-   * holding `role` alone. Off unless named. Not with `people`: a dependent owns no people.
+   * holding `role` alone. Off unless named. Not with `people`: a dependent owns no people. With
+   * `setting`, each install opens or closes it for itself.
    */
   signUp?: DoorSignUp;
   /**
@@ -307,6 +317,31 @@ export interface DoorSignUp {
   role: string;
   /** The vertical's operation, run once as the newcomer, answering the record made for them. */
   record?: (scope: ScopeStub) => Promise<unknown>;
+  /**
+   * The declared setting (a key of `envSpec`, not a secret) that opens or closes sign-up on one
+   * install: the install's own value, delivered from its Settings → Environment, then the binding,
+   * then the declared default, as every setting resolves. `open` (trimmed, in any case) or no value
+   * (unset, or the empty string) keeps sign-up open; `closed`, a value of blanks only, or any other
+   * value closes it there, so a mistyped value never admits anyone. Absent: sign-up is open on every
+   * install, as before.
+   */
+  setting?: string;
+}
+
+/** The values a sign-up `setting` takes (#3378): `open` (or none) admits newcomers, anything else does not. */
+export const SIGN_UP_OPEN = 'open';
+export const SIGN_UP_CLOSED = 'closed';
+
+/**
+ * Whether one install's settings leave its sign-up open (#3378): always, when the vertical names no
+ * setting; otherwise only for `open` (trimmed, in any case) or no value (unset, or exactly empty). A
+ * value of blanks only is a value, and closes it.
+ */
+export function signUpOpenOn(open: Pick<DoorSignUp, 'setting'>, settings: Readonly<Record<string, string | undefined>>): boolean {
+  if (open.setting === undefined) return true;
+  const value = settings[open.setting];
+  if (value === undefined || value === '') return true;
+  return value.trim().toLowerCase() === SIGN_UP_OPEN;
 }
 
 /** The host verb a sign-up with a `record` gives its shapes with (#3378). `CloudflareScopeHost` has it. */
@@ -401,6 +436,13 @@ export interface DoorPeople {
   master: string;
   /** The master's resolve operation (`identity.person@1`), e.g. `todo/resolve-person`. */
   resolveOperation: string;
+  /**
+   * The master's profile operation (`identity.person@1`'s second question, K-63), e.g.
+   * `todo/person-profile`. Named, the door asks it about each person it lets in, whenever their
+   * answer is renewed, and keeps the name in the tenant's identity directory: the platform's profile
+   * copy, which an erasure at the master removes. A master that does not answer it shuts nobody out.
+   */
+  profileOperation?: string;
   /** The master's role keys mapped onto this vertical's own. A key it does not name maps to nothing. */
   roles(masterRoles: readonly string[]): readonly string[];
   /**
@@ -495,6 +537,40 @@ type DoorHooks<E> = Required<
   >
 >;
 
+/**
+ * What {@link WorkerDoor.storeCall} makes: the operation that mints, and the store call it mints for.
+ * Every field is the route's own choice, written in route code. Never take `mint`, `binding` or
+ * `operation` from the request: which store operation a route makes is the app's decision, and the
+ * key the mint checks is what limits who may make it.
+ */
+export interface DoorStoreCall {
+  /** The vertical's own operation that calls `ctx.storeProof(binding, operation)` and returns the proof. */
+  mint: string;
+  /** Its input. */
+  mintInput?: unknown;
+  /** The store's binding, as `runtimeNeeds.scopeStores[].binding` declares it. */
+  binding: string;
+  /** The store operation. */
+  operation: string;
+  /** The store operation's input. */
+  input?: unknown;
+  /**
+   * K-67: make the call for the signed-in person rather than as the app, by presenting the access
+   * token the issuer gave this app for the person's session. The router verifies it against the
+   * issuer the platform records for this app, signs the pseudonymous person for the store and strips
+   * the token; a token it cannot verify refuses the call (`substrat.person_refused`), and so does an
+   * app with no recorded issuer, which is every app until the platform records one. Absent, the call
+   * is the app's, as before.
+   *
+   * `'session'` has the door obtain that token itself: the signed-in session's own live `id_token`,
+   * bought with its kept refresh token at this app's issuer (`sessionToken` in vertical-auth), so a
+   * route never handles a token. It needs `refreshTokens: true`; without it, the call is refused
+   * before anything is minted. A session that keeps no refresh token is 401 (sign in again), an
+   * issuer that refuses is 403, and one that cannot be reached 503, all before the mint.
+   */
+  onBehalf?: { token: string } | 'session';
+}
+
 export interface WorkerDoor<E extends object> {
   /**
    * `/api/auth/*` (the login round-trip), `/api/me`, `/api/claim-owner`, `/api/member-invites*` when
@@ -509,6 +585,24 @@ export interface WorkerDoor<E extends object> {
    * so a route never names whose files it reads. 401 for nobody. Serve one with `serveAttachment`.
    */
   attachments(c: Context<{ Bindings: E }>): Promise<ScopeAttachments>;
+  /**
+   * One scope-store call as the signed-in caller, K-64's check, mint, call, record for the common
+   * case (#3378). `mint` is the vertical's own operation, run on the caller's stub, that calls
+   * `ctx.storeProof(binding, operation)` and returns the proof: it checks the key the vertical
+   * declared for the store operation and records a proof in its committed transaction. The door then
+   * opens the host's store door (`getScopeStore`) on the routed scope as the same caller, which spends
+   * the proof before the store is reached, and answers what the store answered. The call is the
+   * store-call line on this request (#2245); what the vertical records about the answer is a second
+   * operation of its own. The routed scope only: a child's store is its parent's to reach. 401 for
+   * nobody; a mint that answers anything but a proof for this binding and operation is refused before
+   * the door. That check only catches a mis-wired mint early: the store door is the authority, and it
+   * spends the proof once, for this binding, operation, principal and scope, or refuses.
+   *
+   * The mint and the call are made as the same resolved principal, on the same routed scope. Neither
+   * the proof nor the mint's input is answered or logged: the answer is the store's, and the line
+   * carries the store call's binding, operation and outcome alone.
+   */
+  storeCall(c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown>;
   /**
    * The declared settings for one scope: delivered value, then binding, then default. Read them
    * here and never off `env`: a default rides as a binding every install of a script shares.
@@ -572,6 +666,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
     throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);
   }
+  if (deps.signUp?.setting !== undefined) {
+    const declared = deps.envSpec.find((s) => s.key === deps.signUp!.setting);
+    if (!declared) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', which envSpec does not declare`);
+    if (declared.secret) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', a secret; whether sign-up is open is no secret`);
+  }
   const people = deps.people;
 
   /** `delegation` admits a delegated token on the `peer` channel only: the dependent's call door. */
@@ -613,6 +712,20 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const host = deps.hostFor(env);
     return {
       resolve: (login) => peerClient(master.master).invoke(master.resolveOperation, login),
+      ...(master.profileOperation === undefined
+        ? {}
+        : {
+            profile: (person: PersonProfileInput) => peerClient(master.master).invoke(master.profileOperation!, person),
+            onProfileUnavailable: (error: unknown) =>
+              console.warn(
+                JSON.stringify({
+                  host: 'door-people-profile-unavailable',
+                  ...node,
+                  master: master.master,
+                  code: errorCodeOf(error) ?? (error instanceof Error ? error.name : typeof error),
+                }),
+              ),
+          }),
       store: identityPeopleStore(directory),
       roles: master.roles,
       bind: (sub, principal) => directory.bindPersona(node.scopeId, sub, principal),
@@ -733,7 +846,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       principal = deps.admitByAddress === false
         ? await directory.claimOwnerByAddress(node.scopeId, subject.sub, verifiedEmailOf(subject))
         : await admit(env, node, directory, subject);
-      if (!principal && deps.signUp) principal = await signUp(env, node, directory, subject, deps.signUp);
+      // The routed scope's settings: whether sign-up is open is the install's, like its sign-in.
+      if (!principal && deps.signUp && signUpOpenOn(deps.signUp, instance.settings)) {
+        principal = await signUp(env, node, directory, subject, deps.signUp);
+      }
     }
     return { node, subject, principal, identity: instance.identity, instance, place };
   };
@@ -808,10 +924,53 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
   /** The caller, bound here, with their stub — 401 for nobody. */
   const signedIn = async (c: Context<{ Bindings: E }>, options?: ScopeStubOptions) => {
-    const { node, subject, principal } = await callerOf(c.env, c.req.raw);
+    const { node, subject, principal, instance } = await callerOf(c.env, c.req.raw);
     if (!principal || !subject) throw new HTTPException(401, { message: 'unauthorized' });
     const who = principalId.parse(principal);
-    return { node, subject, principal: who, scope: await scopeFor(c.env, node, who, subject, options) };
+    return { node, subject, principal: who, instance, scope: await scopeFor(c.env, node, who, subject, options) };
+  };
+  /** A failure to obtain a token for the person, as the error the route answers. Names the step and the issuer's code, never a token. */
+  const tokenFailure = (err: unknown): never => {
+    if (!(err instanceof DelegatedTokenError)) throw err;
+    throw substratError(err.kind === 'reauth' ? 'unauthenticated' : err.kind === 'refused' ? 'forbidden' : 'unavailable', err.message);
+  };
+  /** K-67: the signed-in session's own live token at this app's issuer, for `storeCall`'s `onBehalf: 'session'`. */
+  const sessionTokenOf = async (env: E, node: DoorNode, subject: AuthSubject, instance: InstanceAuth): Promise<string> => {
+    // The route's wiring, not the caller's request: an internal error, never one read from the sentence.
+    if (!deps.refreshTokens) throw substratError('internal', "workerDoor: storeCall's onBehalf 'session' needs `refreshTokens: true`, or no session keeps what it needs");
+    if (!subject.sid) throw substratError('unauthenticated', 'sign in again to make this call as yourself');
+    const own = clientOf(instance);
+    if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot make a call as a person');
+    try {
+      return (await sessionToken({ ...own, store: identityRefreshStore(deps.directory(env, node)), fetch: globalFetch }, { sid: subject.sid })).token;
+    } catch (err) {
+      return tokenFailure(err);
+    }
+  };
+  /** K-64's common store call as the caller, once they have arrived as `scope` has them arrive (#3378). */
+  const storeCallOf = async (c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown> => {
+    // One resolution: the mint and the call are made as this principal, on this scope.
+    const { node, subject, principal, instance, scope } = await signedIn(c);
+    await arrive(c.env, node, principal, subject, scope);
+    // K-67: the person's own token first, so a session that must sign in again mints nothing.
+    const onBehalf = call.onBehalf === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : call.onBehalf;
+    // Check and mint: the vertical's operation, in a transaction of its own that commits first.
+    const minted = (await scope.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
+    if (!minted || !isStoreProofShape(minted.proof) || minted.binding !== call.binding || minted.operation !== call.operation) {
+      throw substratError(
+        'internal',
+        `'${call.mint}' did not answer a store proof for '${call.operation}' on ${call.binding}: a mint operation returns what ctx.storeProof('${call.binding}', '${call.operation}') returned`,
+      );
+    }
+    // Call: the host's store door, on the routed scope, as the same caller. It is the authority: it
+    // spends the proof once, or refuses. The proof is handed to it and to nothing else.
+    const host = deps.hostFor(c.env);
+    if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
+    // K-67: options only for a person's call, so a call without a token reaches the door exactly as before.
+    const store = onBehalf
+      ? await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding, { onBehalf })
+      : await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding);
+    return store.invoke(call.operation, call.input, minted.proof);
   };
   /** The caller's files, once they have arrived as `scope` has them arrive (#3139). */
   const attachmentsOf = async (c: Context<{ Bindings: E }>): Promise<ScopeAttachments> => {
@@ -1083,6 +1242,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
     attachments: attachmentsOf,
 
+    storeCall: storeCallOf,
+
     async caller(c) {
       const { node, subject, principal } = await callerOf(c.env, c.req.raw);
       if (!principal || !subject) return null;
@@ -1142,9 +1303,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           { sid: subject.sid, audience, ...(options?.scope ? { scope: options.scope } : {}) },
         ));
       } catch (err) {
-        if (!(err instanceof DelegatedTokenError)) throw err;
         // The error names the step and the issuer's code, never what was sent.
-        throw substratError(err.kind === 'reauth' ? 'unauthenticated' : err.kind === 'refused' ? 'forbidden' : 'unavailable', err.message);
+        return tokenFailure(err);
       }
       return peerClient(vertical).invoke<O>(operation, input, {
         onBehalf: { token },

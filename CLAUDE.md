@@ -150,7 +150,8 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   the same changes the PR's CI does (anything under `tools/`, the catalog, the root
   importer), and `--dry-run` prints the selection. It maps files to packages by
   directory rather than through pnpm's `...[ref]` selector, which selects nothing inside a
-  linked worktree. A push to `main` still runs everything in CI.
+  linked worktree. A push to `main` selects everything in CI less each unit that already passed
+  with identical inputs, and the nightly run tests everything.
 - `node tools/boundary-lint.mjs` — the layer rules below, enforced mechanically (runs in CI)
 - `pnpm lint:cycles` — the declared workspace graph, checked for dependency cycles (the
   package edges, not source-level imports). Runs BEFORE
@@ -302,7 +303,11 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   `--filter="...[<base>]"`, decided by `tools/ci-scope.mjs` in `.github/workflows/ci.yml`;
   a change outside every package (`tools/`, the catalog) widens it back to everything,
   a lockfile change adds the importers it can be pinned to (or widens when it cannot),
-  and a push to `main` — or the changesets `Version packages` PR, the last gate before a publish — always runs everything. The graph has to name every
+  and a push to `main` selects everything, less each test unit that already passed with byte-identical
+  inputs (`tools/ci-scope.mjs`, "Passed units": a hash of the git trees of the unit and everything it
+  builds against, every file a widening change would name, and the runtime). The changesets `Version
+  packages` PR, the last gate before a publish, and the nightly scheduled run always test everything and
+  reuse no pass. The graph has to name every
   edge for that to hold, which is why `template-check` declares `create-substrat` as a
   devDependency: the edge is a file copy, not an import, and pnpm cannot see it otherwise.
   This is the gate that makes a **non-additive engine
@@ -776,6 +781,13 @@ module the surface push reads leaves out, #2430. Tests are out of scope; a file 
 pass it says why with `host-permissions-allow: <reason>`),
 `lint:like-pattern` (`tools/like-pattern-length.mjs`: a `LIKE`/`GLOB` pattern written into
 source is at most 50 bytes, the limit a Durable Object enforces and node does not, #1655),
+`lint:cold-app-build` (`tools/cold-app-build.mts`, CI's `cold-app-build` corner job: every workspace
+vertical declaring `runtimeNeeds.build`, built as the platform builder builds it — its dependency build
+(`apps/builder/src/workspace-build.ts`, imported, so the two cannot part), then the declared build in its
+directory — from a cold tree, one vertical at a time. Every other job builds the whole workspace first, so
+an app reading a package's `dist` the builder never built passed them all and failed only when pushed
+(demos/todo's app and `@substrat-run/elements`). Refuses a tree that already holds a built `dist`: run it
+locally in a fresh worktree after `pnpm install --frozen-lockfile`),
 `lint:worker-node-imports` (`tools/worker-node-imports.mjs`: a worker deployed without
 `nodejs_compat` — the dashboard, the router, the scaffold — statically or dynamically imports no node builtin
 its flags do not give it, and `nodejs_als` gives `node:async_hooks` alone. workerd refuses to start such a bundle, and no node suite can see it; a shared
@@ -811,7 +823,7 @@ never "every model.json is new". CI runs the tool's own tests first. What makes 
 that file to the declaration. No vertical in the repo exports yet, so today all three pass over
 nothing; the first export is held by all three),
 `lint:changeset-bump --base <ref>` (`tools/changeset-bump.mts`, #2364: each vertical's
-`model.json`, `openapi.json` and `PERMISSIONS.md` diffed against the merge-base by the classifier
+`model.json`, `openapi.json`, `PERMISSIONS.md` and `asyncapi.json` diffed against the merge-base by the classifier
 `substrat changeset` writes with (`packages/cli/src/bump.ts`) — removed or narrowed → major, added →
 minor, docs → patch, any permission change at least minor and flagged for the checkpoint, and
 anything it cannot rank → major — and a changeset naming the vertical with a LOWER bump is red. A

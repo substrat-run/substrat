@@ -1,0 +1,98 @@
+<!doctype html>
+<!--
+  The fixture's one page, served as its static asset at `/`. Every button is one call of the
+  fixture's API as the person signed in (the session cookie rides a same-origin fetch), and the
+  answer is printed as it came, status first, so a refusal reads in the platform's own words.
+  Inline HTML/CSS/JS, no external resources.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>environment-effects fixture</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 32px auto; padding: 0 16px; line-height: 1.45; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .card { border: 1px solid #8883; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+  .card h2 { font-size: 14px; margin: 0 0 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  input, select { padding: 6px 8px; border: 1px solid #8885; border-radius: 6px; font-size: 13px; background: transparent; color: inherit; min-width: 180px; }
+  button { background: #3b6cf6; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  pre { background: #8881; padding: 8px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+  <h1>environment-effects fixture</h1>
+  <div class="mono">A test fixture for D-83's environment-owned paths. <span id="who">…</span> <a id="auth" href="/api/auth/login"></a></div>
+
+  <div class="card">
+    <h2>1. Store a loopback mail connection</h2>
+    <div class="row">
+      <input id="c-addresses" placeholder="addresses, comma-separated" />
+      <select id="c-owner"><option value="scope">this scope's own</option><option value="tenant">the tenant's</option></select>
+      <button data-call="connect">Store</button>
+    </div>
+    <pre id="out-connect"></pre>
+  </div>
+
+  <div class="card">
+    <h2>2. Queue a mail (send-email intent)</h2>
+    <div class="row">
+      <input id="q-to" placeholder="to" />
+      <input id="q-from" placeholder="from (empty: none)" />
+      <button data-call="queue">Queue</button>
+      <button data-call="requests">What became of them</button>
+    </div>
+    <pre id="out-queue"></pre>
+  </div>
+
+  <div class="card">
+    <h2>3. Relay a mail synchronously</h2>
+    <div class="row">
+      <input id="r-to" placeholder="to" />
+      <input id="r-from" placeholder="from (empty: none)" />
+      <input id="r-scope" placeholder="another scope id (empty: this one)" />
+      <button data-call="relay">Relay</button>
+    </div>
+    <pre id="out-relay"></pre>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const val = (id) => $(id).value.trim();
+  async function call(method, url, body) {
+    const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const text = await r.text();
+    let shown = text;
+    try { shown = JSON.stringify(JSON.parse(text), null, 2); } catch {}
+    return r.status + '\n' + shown;
+  }
+  const calls = {
+    connect: async () => ['out-connect', await call('POST', '/api/fixture/connect', { addresses: val('c-addresses'), owner: val('c-owner') })],
+    queue: async () => ['out-queue', await call('POST', '/api/mails', { to: val('q-to'), ...(val('q-from') ? { from: val('q-from') } : {}) })],
+    requests: async () => ['out-queue', await call('GET', '/api/mail-requests')],
+    relay: async () => ['out-relay', await call('POST', '/api/fixture/relay-mail', { to: val('r-to'), ...(val('r-from') ? { from: val('r-from') } : {}), ...(val('r-scope') ? { scopeId: val('r-scope') } : {}) })],
+  };
+  for (const b of document.querySelectorAll('button[data-call]')) {
+    b.addEventListener('click', async () => {
+      const [out, text] = await calls[b.dataset.call]().catch((e) => ['out-' + b.dataset.call, String(e)]);
+      $(out).textContent = new Date().toISOString() + '  ' + text;
+    });
+  }
+  (async () => {
+    const r = await fetch('/api/me');
+    const body = await r.json().catch(() => ({}));
+    const a = $('auth');
+    if (r.ok && body.principal) {
+      $('who').textContent = 'signed in as ' + (body.display || '') + ' (' + body.principal + ')';
+      a.textContent = 'Sign out'; a.href = '/api/auth/logout?federated';
+    } else {
+      $('who').textContent = 'not signed in';
+      a.textContent = 'Sign in';
+    }
+  })();
+</script>
+</body>
+</html>

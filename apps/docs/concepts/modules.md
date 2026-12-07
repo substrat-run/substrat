@@ -1,10 +1,10 @@
 ---
-description: "Engines and verticals join a scope host the same way — as modules bundling a manifest, migrations, operations and consumers. Covers envSpec, schedules, freshness, and attachment contracts."
+description: "Published modules and apps join a scope host the same way — as modules bundling a manifest, migrations, operations and consumers. Covers envSpec, schedules, freshness, and attachment contracts."
 ---
 
 # Modules & the manifest
 
-Engines and verticals join a scope host the same way: as **modules**. A module is one
+Published modules and apps join a scope host the same way: as **modules**. A module is one
 registration object bundling a manifest, migrations, operations, the schemas and
 preconditions the host enforces around them, and event consumers:
 
@@ -70,24 +70,24 @@ Field by field:
 | `id`, `version`, `kernelContract` | identity + the kernel API range this module targets | host, tooling |
 | `permissions` | every key the module checks, with a description | permission review (the human-readable diff), admin UI, agents |
 | `events.emits` / `events.consumes` | the module's event contract, schema-versioned | host wiring, compatibility checks, agents |
-| `events.exports` / `events.consumes[].from` | which events may leave this app, and which other app an import comes from | [cross-vertical delivery](/concepts/cross-vertical) |
+| `events.exports` / `events.consumes[].from` | which events may leave this app, and which other app an import comes from | [cross-app delivery](/concepts/cross-vertical) |
 | `peers` | calling apps, their allowed operations and granted permissions | the peer door and provisioning ([peer permissions](/concepts/permissions#another-app-of-the-same-tenant-peers)) |
 | `liveTargets` | entity types a change feed may announce, and the read key for each | permission-checked [live updates](/concepts/reads#live-updates) |
 | `migrations` | journal location and `compatibleFrom` — the oldest schema this code tolerates (the skew window) | migration runner |
 | `attachmentTargets` | entity types that accept attachments (documents, comments), and which permission gates reading them | kernel attachment services |
 | `entityRelations` | parent edges (`workorder → facility`) that permission flows along | the [permission evaluator](/concepts/permissions) |
 | `entitlementKey` | the SKU flag that gates loading this module for a tenant | entitlements / billing |
-| `ownerGrants` | permissions a fresh install's owner holds on day one (marketplace install); scope-provisioning verticals only | dashboard install, registry |
+| `ownerGrants` | permissions a fresh install's owner holds on day one (marketplace install); scope-provisioning apps only | dashboard install, registry |
 | `entitlements` | the full entitlement set an install grants (own + composed); absent ⇒ derive from `entitlementKey` | entitlements, registry |
-| `provides` / `requires` | named capabilities this vertical offers (`oidc-issuer`) or delegates to — wired tenant-side via the connection store | capability wiring, registry |
+| `provides` / `requires` | named capabilities this app offers (`oidc-issuer`) or delegates to — wired tenant-side via the connection store | capability wiring, registry |
 | `envSpec` | declared environment variables (label, description, placeholder, `required`, `secret`) a deployment must provide | host/console config forms — carried on the registry (see below) |
 | `guards` | manifest-declared operation pre-conditions: a named predicate the kernel runs inside the operation's transaction, before the handler (a throw blocks it) | kernel |
-| `schedules` | recurring work — operations the platform invokes on every live scope of this vertical, on a cadence, under a system actor (a date-triggered business rule) | the platform sweep ([recurring work](#recurring-work-schedules)) |
+| `schedules` | recurring work — operations the platform invokes on every live scope of this app, on a cadence, under a system actor (a date-triggered business rule) | the platform sweep ([recurring work](#recurring-work-schedules)) |
 | `freshness` | freshness expectations — event types this module expects to keep arriving, and how many hours of silence is too many (the alert no error can raise) | the platform sweep ([freshness expectations](#freshness-expectations-freshness)), the dashboard's app page |
-| `withdraws` | operation names whose default binding this module suppresses — the name stops resolving, so a vertical can re-offer the transition behind its own guarded operation | kernel operation resolver |
+| `withdraws` | operation names whose default binding this module suppresses — the name stops resolving, so an app can re-offer the transition behind its own guarded operation | kernel operation resolver |
 | `searchables` | entity types and fields to index for search — the kernel derives a per-scope FTS5 index and the triggers that maintain it | kernel ([Reads & scaling](/concepts/reads#finding-a-row-by-what-someone-typed)) |
 | `api` | path to the emitted OpenAPI for the module's HTTP surface, if any | tooling / SDK generation |
-| `ui` | routes, nav items, entity views, widgets — permission-keyed, composed into the vertical's app at build time | app shell |
+| `ui` | routes, nav items, entity views, widgets — permission-keyed, composed into the app's screens at build time | app shell |
 | `ui.settingsPanels` | permission-keyed settings screens the shell mounts for the app | app shell |
 
 Every field past `entitlementKey` is **optional and additive** (decision 28): a manifest that
@@ -108,7 +108,7 @@ on the far side. So the shape you *edit* is typed TypeScript; the "one big JSON 
 parsed" is only the wire form, and only at the boundary where a wire form is unavoidable.
 
 **The permission surface travels in that envelope.** The keys and descriptions, role templates,
-and entity-grant *shapes* a vertical declares are carried in the deploy manifest as a
+and entity-grant *shapes* an app declares are carried in the deploy manifest as a
 `registry`, content-hashed as `digests.permission` (D-39). It's derived from the same declared
 surface the host registers (`MODULES` + `ROLES` + `ENTITY_GRANTS`), so it cannot drift from what
 is enforced, and `PERMISSIONS.md` is the human-readable render of that same surface — the review
@@ -119,16 +119,16 @@ the admin-query RPC.
 
 Two fields deserve special mention:
 
-- **`ui.entityViews`** is the cross-engine rendering mechanism: a module that stores an
+- **`ui.entityViews`** is the cross-module rendering mechanism: a module that stores an
   opaque `EntityRef` can render the entity's card by looking up the view registered for
-  its `entityType` — no imports between engines.
-- **`entitlementKey`** is how the module system turns commercial: enabling an engine for
+  its `entityType` — no imports between published modules.
+- **`entitlementKey`** is how the module system turns commercial: enabling a published module for
   a tenant is flipping an entitlement, and the kernel refuses to load what isn't
   entitled.
 
 ## Declared environment (`envSpec`)
 
-A vertical **opts in** to a configuration surface by declaring `envSpec` — the environment
+An app **opts in** to a configuration surface by declaring `envSpec` — the environment
 variables a deployment must provide, each self-describing:
 
 ```ts
@@ -140,25 +140,25 @@ envSpec: [
 ]
 ```
 
-It's optional and additive — a vertical that declares nothing has no config surface.
+It's optional and additive — an app that declares nothing has no config surface.
 `secret: true` marks a value that is **write-only** in any UI (masked, never echoed back) and
 delivered as a secret; `group` sections the form; `required` is validated before deploy.
 
-The spec **rides the registry**: when a vertical is registered (`registerVertical`), its
+The spec **rides the registry**: when an app is registered (`registerVertical`), its
 `envSpec` is stored alongside its slug. So a host or console can render a config form for **any**
-registered vertical — a bundled builtin or a pushed builder vertical — without loading its
+registered app — a bundled builtin or a pushed builder app — without loading its
 code. That is what makes opt-in a single edit in the manifest: declare `envSpec`, and the
 [Dashboard](/platform/dashboard) shows a settings form for the app automatically. It evolves
-with the manifest — re-registering a vertical refreshes its spec.
+with the manifest — re-registering an app refreshes its spec.
 
-For a **pushed** vertical, `substrat push` reads `envSpec` from the vertical's `package.json`
+For a **pushed** app, `substrat push` reads `envSpec` from the app's `package.json`
 `substrat` block (the same static, code-free source it reads `slug`/`name` from) and carries
 it in the deploy manifest — the CLI never loads the built module, so the declaration must be
 readable as data at push time.
 
 ::: tip Delivery depends on the app's shape
 A **standalone** app (its own worker script) receives these as worker secrets/vars at deploy.
-A **hosted** vertical (one script serving many tenants' scopes) can't use per-app worker
+A **hosted** app (one script serving many tenants' scopes) can't use per-app worker
 secrets — all its scopes share one script — so it takes per-tenant values through the
 per-scope config it reads at runtime.
 :::
@@ -168,7 +168,7 @@ per-scope config it reads at runtime.
 Some business rules have no caller but the passage of time: a contract that becomes
 active on its start date, a leave request that can no longer be approved once it has
 already begun. The operation is ordinary — idempotent, permission-checked — it just
-needs something to invoke it on a cadence. A vertical declares that in `schedules`:
+needs something to invoke it on a cadence. An app declares that in `schedules`:
 
 ```ts
 schedules: [
@@ -182,7 +182,7 @@ schedules: [
 ```
 
 The [platform sweep](/concepts/platform#scheduled-work) enumerates every live scope of
-the vertical and invokes the operation on each due one. Two things make it safe to run
+the app and invokes the operation on each due one. Two things make it safe to run
 unattended:
 
 - **It is attributed to the schedule, never a person.** The invocation runs under a
@@ -193,12 +193,12 @@ unattended:
   granted to the module's system principal when a scope is provisioned, so the
   operation's own `assertAllowed(await ctx.check(…))` resolves the same way it does for
   any caller — a schedule can do exactly what it declares and no more. Those permissions
-  appear in the vertical's [`PERMISSIONS.md`](/concepts/permissions#from-declaration-to-enforcement)
+  appear in the app's [`PERMISSIONS.md`](/concepts/permissions#from-declaration-to-enforcement)
   under a *Scheduled work* section, so widening what a schedule may do lands in the
   reviewed diff.
 
 **Turning a scope's schedules off** is a platform operator's switch, not something the
-vertical does: `revokeFromSystem` switches off every schedule one module has on one scope
+app does: `revokeFromSystem` switches off every schedule one module has on one scope
 and revokes the module's system grants there. `restoreToSystem` switches them back on. Both
 calls are audited with a reason: an intent row, then the outcome, paired by the `operationId`
 the call answers with. If the outcome row cannot be written, the call still answers what the
@@ -222,10 +222,10 @@ scope wins, and restore is still the only way back.
 `cadence` is a floor, not a guarantee of exact timing: a schedule fires no more often
 than `everyMinutes`, and the sweep is what actually runs it (typically every couple of
 minutes), so sub-sweep cadences round up. It is optional and additive like every field
-past `entitlementKey` — a vertical that declares none has no recurring work.
+past `entitlementKey` — an app that declares none has no recurring work.
 
 ::: tip Where it runs
-The sweep must run in the vertical's **own** runtime, where its modules and scope data
+The sweep must run in the app's **own** runtime, where its modules and scope data
 live — a node server calls `startPlatformSweeper` at boot, a Cloudflare deployment arms
 a `PlatformSweeperDO` alarm. See [the platform sweep](/concepts/platform#scheduled-work).
 :::
@@ -236,7 +236,7 @@ A schedule is work that should *happen*; a freshness expectation is an event tha
 *keep arriving*. Some failures raise no error at all — a connector poll that quietly stops
 finding anything, an upstream that went silent, a webhook nobody re-registered — and the
 only symptom is that a scope which used to see a `receipt.landed` every day has not seen
-one for a while. A vertical declares what "a while" is in `freshness`:
+one for a while. An app declares what "a while" is in `freshness`:
 
 ```ts
 freshness: [
@@ -262,13 +262,13 @@ Two rules are held at parse time rather than left to the reader:
 - **The event type must be one this module emits or consumes.** `moduleManifest.parse`
   refuses an `eventType` that is in neither `events.emits` nor `events.consumes`: an
   expectation on a type that can never arrive would read as permanently stale forever, a
-  typo becoming a permanent red pill. A vertical watching an engine's events lists the
+  typo becoming a permanent red pill. An app watching a published module's events lists the
   type in `consumes`, which star topology already requires of it. The refusal lands at
   push and at registration, where the message is readable.
 
 Unlike a schedule, a freshness expectation needs **no permission**: it invokes nothing,
 and reading the scope's own outbox is not a grant. It is optional and additive like every
-field past `entitlementKey` — a vertical that declares none has no freshness verdicts, and
+field past `entitlementKey` — an app that declares none has no freshness verdicts, and
 every earlier manifest still parses.
 
 ## Migrations
@@ -306,8 +306,8 @@ Semantics:
   - `impersonationRefused` — the operations that declared `impersonation: 'refused'`.
 - **`consumers`** — event handlers keyed by event type; the types must appear in
   `manifest.events.consumes`. Idempotency required (at-least-once delivery).
-- **In-scope functions** — plain exports (not registered anywhere) that a vertical's own
-  operations can call to compose engine behavior in the same transaction. See
+- **In-scope functions** — plain exports (not registered anywhere) that an app's own
+  operations can call to compose published module behavior in the same transaction. See
   [Operations & the scope host](/concepts/scope-host#in-scope-functions-vs-registered-operations).
 
 ### The parse the host owns

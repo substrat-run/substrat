@@ -240,6 +240,31 @@ export function compileLakeTraceEvents(
 }
 
 /**
+ * Target architecture §11: a trace's events in one tenant, oldest first, as SQL, found by the
+ * `trace_id` each event carries rather than by the invocations log lines name. The same closed
+ * shape as `compileLakeTraceEvents`: `tenant_id` the first conjunct, the trace id a checked literal,
+ * the `occurred_at` window bounding the scan. Only against an events table that HAS the column,
+ * which is why the trace read asks it only when the host says so (`traceEvents: 'lake'`).
+ */
+export function compileLakeTraceIdEvents(
+  tenantId: TenantId,
+  traceId: string,
+  window: { since: string; until: string },
+  limit: number = LAKE_TRACE_EVENTS_MAX,
+): string {
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `trace_id = ${literal(traceId)}`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  return (
+    `SELECT ${COLUMNS.join(', ')}, (impersonation IS NOT NULL) AS impersonated ` +
+    `FROM ${LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${Math.max(1, limit) + 1}`
+  );
+}
+
+/**
  * #3628: how many rounds of `caused_by` a trace read follows past its invocations' own events.
  * The lake keeps, for every event, the event it was emitted because of (#1237): a consumer's
  * emission, in its own scope or another app's, points at the event that set it off. That link is
@@ -283,14 +308,21 @@ export function compileLakeCausedEvents(
  * engine answers any query with another tenant's row. `more` says the lake held more than was
  * read: more invocations or causes than one query names, more events than the budget, or a chain
  * of causes longer than the rounds. `caused` counts the events reached only through `caused_by`.
+ *
+ * Target architecture §11: given `traceId`, the events carrying that trace id are read too (after
+ * the invocations' own, within the same budget), so a trace whose lines are gone or were never read
+ * still finds its events, and their causes are followed the same way. `byTrace` counts the events
+ * only that read found. An event recorded before the lake carried trace ids is found only through
+ * an invocation a line names.
  */
 export async function queryLakeTraceEvents(
   engine: LakeQueryEngine,
   tenantId: TenantId,
   invocationIds: readonly string[],
   window: { since: string; until: string },
-): Promise<{ events: LakeEvent[]; more: boolean; caused: number }> {
-  if (invocationIds.length === 0) return { events: [], more: false, caused: 0 };
+  opts: { traceId?: string } = {},
+): Promise<{ events: LakeEvent[]; more: boolean; caused: number; byTrace: number }> {
+  if (invocationIds.length === 0 && opts.traceId === undefined) return { events: [], more: false, caused: 0, byTrace: 0 };
   const seen = new Set<string>();
   const events: LakeEvent[] = [];
   /** Decode and keep a query's rows, after the tenant check over all of them; answer the new ones. */
@@ -306,9 +338,26 @@ export async function queryLakeTraceEvents(
     }
     return fresh;
   };
-  const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
-  let frontier = take(first, LAKE_TRACE_EVENTS_MAX);
-  let more = first.length > LAKE_TRACE_EVENTS_MAX || new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  let frontier: LakeEvent[] = [];
+  let more = new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  if (invocationIds.length > 0) {
+    const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
+    frontier = take(first, LAKE_TRACE_EVENTS_MAX);
+    if (first.length > LAKE_TRACE_EVENTS_MAX) more = true;
+  }
+  let byTrace = 0;
+  if (opts.traceId !== undefined) {
+    const budget = LAKE_TRACE_EVENTS_MAX - events.length;
+    if (budget <= 0) {
+      more = true;
+    } else {
+      const rows = await engine.query(compileLakeTraceIdEvents(tenantId, opts.traceId, window, budget));
+      if (rows.length > budget) more = true;
+      const fresh = take(rows, budget);
+      byTrace = fresh.length;
+      frontier = [...frontier, ...fresh];
+    }
+  }
   let caused = 0;
   for (let round = 0; frontier.length > 0; round += 1) {
     const budget = LAKE_TRACE_EVENTS_MAX - events.length;
@@ -324,5 +373,146 @@ export async function queryLakeTraceEvents(
     frontier = take(rows, budget);
     caused += frontier.length;
   }
-  return { events, more, caused };
+  return { events, more, caused, byTrace };
+}
+
+/**
+ * Target §11, K-74 (#3472): the broker's delivery events, the second table in the lake's bucket
+ * (`kernel.broker_deliveries`, `scripts/lake/lakes.mjs`). Each row is a retry, a dead letter and
+ * what became of it, or a receiver's pause, carrying the trace its message was committed under. The
+ * table holds no payload, no event type and no error text. A delivery that succeeded on its first
+ * attempt leaves no row, so the absence of one never says a message was not delivered.
+ */
+const DELIVERY_TABLE = 'kernel.broker_deliveries';
+const DELIVERY_COLUMNS = [
+  'seq',
+  'at',
+  'tenant_id',
+  'app',
+  'environment',
+  'scope_id',
+  'channel',
+  'receiver',
+  'message_id',
+  'trace_id',
+  'step',
+  'outcome',
+  'attempts',
+  'status',
+  'wait_ms',
+] as const;
+const DELIVERY_STEPS = ['retry', 'dead-letter', 'pause-start', 'pause-end'] as const;
+
+/** A delivery event the engine handed back for a trace or app other than the ones asked about. */
+export class LakeDeliveryOutsideError extends Error {
+  constructor() {
+    super('lake gateway: the engine returned a delivery event outside the trace or apps asked about; the read is refused whole');
+    this.name = 'LakeDeliveryOutsideError';
+  }
+}
+
+/** Most delivery events one trace read takes; a trace with more says it was cut. */
+export const LAKE_TRACE_DELIVERIES_MAX = 200;
+
+/** One delivery event as a trace read keeps it: ids, names, enumerated steps and numbers. */
+export interface LakeTraceDelivery {
+  at: string;
+  app: string;
+  scopeId: string;
+  channel: string | null;
+  receiver: string;
+  messageId: string | null;
+  step: (typeof DELIVERY_STEPS)[number];
+  outcome: string;
+  attempts: number;
+  /** The receiver's HTTP status, where the attempt got one. */
+  status: number | null;
+  /** The wait the broker chose: until the next attempt, or the pause's length. */
+  waitMs: number | null;
+}
+
+/**
+ * A trace's delivery events in one tenant's own apps, oldest first, as SQL: `tenant_id` the first
+ * conjunct, every value a checked literal, and the `at` window bounding the scan. `apps` are the
+ * tenant's own (its scopes' verticals); one outside the lake alphabet is left out, as the broker's
+ * Analytics Engine read leaves it out, since no row naming it could be matched by a literal.
+ */
+export function compileLakeTraceDeliveries(
+  tenantId: TenantId,
+  traceId: string,
+  apps: readonly string[],
+  window: { since: string; until: string },
+): string {
+  const named = [...new Set(apps)].filter((a) => LAKE_LITERAL.test(a));
+  if (named.length === 0) throw new Error('lake gateway: a delivery read names at least one of the tenant\'s apps');
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `trace_id = ${literal(traceId)}`,
+    `app IN (${named.map(literal).join(', ')})`,
+    `at >= ${literal(window.since)}`,
+    `at < ${literal(window.until)}`,
+  ];
+  return (
+    `SELECT ${DELIVERY_COLUMNS.join(', ')} FROM ${DELIVERY_TABLE} WHERE ${where.join(' AND ')} ` +
+    `ORDER BY at ASC, seq ASC LIMIT ${LAKE_TRACE_DELIVERIES_MAX + 1}`
+  );
+}
+
+const filled = (v: unknown): v is string => typeof v === 'string' && v !== '';
+const wholeOrNull = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : Number.NaN;
+  return Number.isSafeInteger(n) ? n : null;
+};
+
+/**
+ * One tenant's delivery events for one trace, in its own apps, deduplicated on the lake's key
+ * (`app, environment, seq`: a re-shipped batch is the same rows). The read is refused whole, with
+ * nothing returned, if the engine answers with a row of another tenant (`LakeTenantMismatchError`),
+ * another trace or an app it was not asked about (`LakeDeliveryOutsideError`), since each says the
+ * predicate was not applied. A
+ * row missing what a hop needs (its trace, app, scope, receiver, a known step or a readable time)
+ * is left out and counted in `blank`. `more` says the table held more than was read.
+ */
+export async function queryLakeTraceDeliveries(
+  engine: LakeQueryEngine,
+  tenantId: TenantId,
+  traceId: string,
+  apps: readonly string[],
+  window: { since: string; until: string },
+): Promise<{ deliveries: LakeTraceDelivery[]; more: boolean; blank: number; queried: boolean }> {
+  const named = new Set([...apps].filter((a) => LAKE_LITERAL.test(a)));
+  if (named.size === 0) return { deliveries: [], more: false, blank: 0, queried: false };
+  const rows = await engine.query(compileLakeTraceDeliveries(tenantId, traceId, [...named], window));
+  if (rows.some((r) => r.tenant_id !== tenantId)) throw new LakeTenantMismatchError(tenantId);
+  if (rows.some((r) => (filled(r.app) && !named.has(r.app)) || (filled(r.trace_id) && r.trace_id !== traceId))) {
+    throw new LakeDeliveryOutsideError();
+  }
+  const seen = new Set<string>();
+  const deliveries: LakeTraceDelivery[] = [];
+  let blank = 0;
+  for (const r of rows.slice(0, LAKE_TRACE_DELIVERIES_MAX)) {
+    const ms = typeof r.at === 'number' ? r.at : typeof r.at === 'string' ? Date.parse(r.at) : Number.NaN;
+    const step = DELIVERY_STEPS.find((s) => s === r.step);
+    if (!filled(r.trace_id) || !filled(r.app) || !filled(r.scope_id) || !filled(r.receiver) || !step || !filled(r.outcome) || !Number.isFinite(ms)) {
+      blank += 1;
+      continue;
+    }
+    const key = `${r.app}|${typeof r.environment === 'string' ? r.environment : ''}|${String(r.seq)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deliveries.push({
+      at: new Date(ms).toISOString(),
+      app: r.app,
+      scopeId: r.scope_id,
+      channel: filled(r.channel) ? r.channel : null,
+      receiver: r.receiver,
+      messageId: filled(r.message_id) ? r.message_id : null,
+      step,
+      outcome: r.outcome,
+      attempts: wholeOrNull(r.attempts) ?? 0,
+      status: wholeOrNull(r.status),
+      waitMs: wholeOrNull(r.wait_ms),
+    });
+  }
+  return { deliveries, more: rows.length > LAKE_TRACE_DELIVERIES_MAX, blank, queried: true };
 }

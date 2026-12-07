@@ -167,7 +167,7 @@ export function Observability({ api }: ObservabilityProps) {
             Observability
           </h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-tertiary)', maxWidth: 640 }}>
-            Per-service invocations across the whole fleet — platform workers and pushed verticals alike.
+            Per-service invocations across the whole fleet — platform workers and pushed apps alike.
             Sampled and approximate by design; row click shows recent logs.
           </p>
         </div>

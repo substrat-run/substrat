@@ -3,11 +3,11 @@
 The platform's `/internal/*` management contract — the routes the control plane calls to
 provision, reconcile, introspect, snapshot, export/restore, bookmark/rewind and configure an
 install — plus the `application/problem+json` error envelope, **authored once and mounted**
-into a vertical's [Hono](https://hono.dev) worker. The `/model` export, `createModelHost`,
-is how a vertical calls a language model on platform-held credentials, with no provider key
+into an app's [Hono](https://hono.dev) worker. The `/model` export, `createModelHost`,
+is how an app calls a language model on platform-held credentials, with no provider key
 of its own; it has [its own section](#createmodelhost-options-—-from-substrat-run-vertical-host-model) below.
 
-Before this package every sandbox-clean vertical hand-copied those routes and a Hono
+Before this package every sandbox-clean app hand-copied those routes and a Hono
 `onError` into its own `worker.ts`. The copies drifted — route sets disagreed and some
 workers shipped *without* the error handler, so a failing `/internal/restore` surfaced to the
 control plane as the Workers runtime's bare `Internal Server Error` with no diagnosis. One
@@ -49,7 +49,7 @@ export default app;
 ```
 
 `onDeleteScope(env, scopeId, tenantId?)` receives the tenant ID from current control planes,
-so a vertical can remove the scope from a tenant-specific registry. Older delete requests
+so an app can remove the scope from a tenant-specific registry. Older delete requests
 omit the tenant ID; handle `undefined` if the hook must support them.
 
 ### What it owns vs. what you supply
@@ -61,14 +61,15 @@ omit the tenant ID; handle `undefined` if the hook must support them.
   `platform-requests/settle` — pure delegations to your scope host, owned entirely by the
   package. The table, query, denial and event reads (`tables`, `tables/:table`, `query`,
   `denials`, `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) are how the
-  control plane answers those questions for a *hosted* vertical, whose scope it cannot
+  control plane answers those questions for a *hosted* app, whose scope it cannot
   open itself: the transport delegates the read here, then records the K-24 access row
   for it as if it had served the read (see
   [`HostAdmin.recordDelegatedRead`](/reference/kernel)). `migrations` is delegated the
   same way but is schema metadata, and leaves no access row.
 - **Connector write-back routes** — `connector-invoke`, `connector-attachment`,
-  `connector-attachment-stream`, `connector-attachment/:attachmentId`, `connector-grant` —
-  the far end of the shared control plane running this vertical's connectors (#574, #711):
+  `connector-attachment-stream`, `connector-attachment-discard`, `connector-attachment/:attachmentId`,
+  `connector-grant` —
+  the far end of the shared control plane running this app's connectors (#574, #711):
   the connection directory and its sealed secrets live platform-side, so what comes *back*
   over these verbs carries no credential — an operation invoked as the connection, provider
   bytes in (multipart: a `meta` JSON field beside the `body` file; or, for a file too large
@@ -89,7 +90,11 @@ omit the tenant ID; handle `undefined` if the hook must support them.
   body without one, by cutting the read off at that size plus a 16 KiB multipart envelope (#2538);
   the multipart route's answer tells the caller to use a streamed upload. A
   streamed upload asks the connection's write gate before the first byte is read, so a
-  connection that may not write stores no object (#2516). The multipart route cannot: it buffers
+  connection that may not write stores no object (#2516). Its envelope binds the declared size and
+  the metadata header, never the bytes, so the platform hashes the body as it sends it and, when
+  the record the route answers names another sha256, removes the attachment through
+  `connector-attachment-discard` (a host without `connectorAttachmentRemoveLocal` answers `501`,
+  and the upload fails saying the attachment is still stored). The multipart route cannot: it buffers
   the body first, because the gate needs the parsed `meta`, so its bound is the only thing held
   before the bytes are read.
   Each is authorized in the scope's own DO like any other caller, and the grant has no
@@ -124,12 +129,12 @@ omit the tenant ID; handle `undefined` if the hook must support them.
   scope always has a live owner seat. Sending the same hand-over again finishes one a failure
   left open, and once it is closed, answers `done` and changes nothing. Only the scope-level
   seat is revoked: `fromRevoked: false` can mean `from` still holds the role at the tenant
-  level, which the platform, not the vertical, takes back. A reconcile's lockout
+  level, which the platform, not the app, takes back. A reconcile's lockout
   repair re-seats whoever the record names, so after a hand-over it brings back the new owner,
   never the old one.
 - **The gate** — one `/internal/*` middleware runs the platform-secret check; an unset
   secret fails closed (`403`).
-- **The error envelope** — a Hono `onError` that maps the kernel/engine vocabulary onto HTTP
+- **The error envelope** — a Hono `onError` that maps the vocabulary of the kernel and its published modules onto HTTP
   (`permission denied → 403`, `not found / unknown scope → 404`, `invalid transition /
   immutable → 409`, a runtime fault → `502`) and renders every failure as an
   [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem document —
@@ -141,9 +146,9 @@ omit the tenant ID; handle `undefined` if the hook must support them.
 
 ## `problemResponse(c, err)`
 
-The same envelope, for a vertical's **own** routes. The `onError` above is registered by
-`mountPlatformSurface` for the whole app, so a vertical that mounts the platform surface
-already answers problem+json everywhere; a vertical that owns its `onError` — to log, or to
+The same envelope, for an app's **own** routes. The `onError` above is registered by
+`mountPlatformSurface` for the whole app, so an app that mounts the platform surface
+already answers problem+json everywhere; an app that owns its `onError` — to log, or to
 map its own domain errors to a status first — keeps the shape in one line:
 
 ```ts
@@ -161,9 +166,9 @@ are the worked references.
 One route per declared operation, from the same object the module registers — the seam that
 reads `If-Match` (a stale tag → `412 precondition_failed`) and `Idempotency-Key` (a reused
 key → `409 conflict`, a replay → the stored response with `Idempotency-Replayed: true`) on
-every unsafe method, so a vertical never hand-parses either header. It maps the kernel's own
+every unsafe method, so an app never hand-parses either header. It maps the kernel's own
 vocabulary to a status (`PermissionDenied → 403`, a `ZodError` → `400`, a runtime fault →
-`502`) and re-throws everything else unchanged, so a vertical's domain errors reach
+`502`) and re-throws everything else unchanged, so an app's domain errors reach
 `app.onError` exactly as before — this decides the status, `problemResponse` decides the
 shape. A throw that declared no code but whose sentence says "not found", "permission
 denied" or "invalid transition" still gets 404, 403 or 409 for now; that reading is
@@ -194,7 +199,7 @@ modules send and receive, at `GET /api/asyncapi.json` behind the same door, buil
 kernel's `deliveryContractOf` (the function behind the checked-in `asyncapi.json`). The page
 then offers one reference with a switch between **HTTP API** and **Events**: channels, send
 and receive operations, and each message's payload schema. The generated entry passes the
-modules its host registers, so a vertical on one needs nothing more. With no `modules`, or
+modules its host registers, so an app on one needs nothing more. With no `modules`, or
 modules that send and receive nothing (a 404 there), the page renders the HTTP reference
 alone. A route registered at `/api/docs`, `/api/openapi.json` or `/api/asyncapi.json` before
 `mountOperations` takes precedence; use `docs: false` to disable both when supplying your
@@ -207,11 +212,14 @@ The same call renders those operations a second way: an
 [MCP](https://modelcontextprotocol.io) endpoint at `${basePath}/mcp`, one tool per
 operation that declares `http`, dispatching through the same `resolveStub` and the same
 permission checks. On by default and zero rows of setup — `mcp: false` in the options
-turns it off, and `mcp: { path, serverInfo }` configures it. Per operation, `mcp: false`
-keeps a machine-facing route out of the tool list, and `mcp: { images: [...] }` answers the
-named output fields as [MCP image content](/concepts/mcp#answering-with-a-picture).
+turns it off, and `mcp: { path, serverInfo, instructions }` configures it (`instructions` is the
+handshake's guidance on using the tools together, text or a per-request function). Per
+operation, `mcp: false` keeps a machine-facing route out of the tool list,
+`mcp: { images: [...] }` answers the named output fields as
+[MCP image content](/concepts/mcp#answering-with-a-picture), and
+`mcp: { destructive, idempotent }` hints what a write does that its method cannot say.
 
-`mcpToolsOf(operations)` is exported so a vertical can see or assert its own tool surface
+`mcpToolsOf(operations)` is exported so an app can see or assert its own tool surface
 without standing up a server. See [the MCP surface](/concepts/mcp).
 
 ### The scope host is structural
@@ -244,14 +252,14 @@ and takes no flag. The default flips to guarded in a later release.
 
 ### Self-enforcing
 
-A vertical that never calls `mountPlatformSurface` has no `/internal/provision`, so it fails
+An app that never calls `mountPlatformSurface` has no `/internal/provision`, so it fails
 to provision on first deploy and in its scenario test — louder than any lint could be.
 
 ## `mountPublicSurface(app, options)`
 
 A surface anybody's browser may call, from a page you never served — a support widget, an
 embeddable booking form. The other two mounts both assume a caller: `mountPlatformSurface`
-is gated by the platform secret, `mountOperations` resolves a stub from whatever the vertical
+is gated by the platform secret, `mountOperations` resolves a stub from whatever the app
 authenticated. A visitor in a chat bubble has neither, and never gets a principal.
 
 ```ts
@@ -429,12 +437,12 @@ read it prompts is checked as usual.
 
 ## `connectRequestUrl(controlPlaneUrl, ids)`
 
-How a vertical starts a provider consent round **itself**, for the case the
+How an app starts a provider consent round **itself**, for the case the
 [connections hub](/connectors/) does not fit: the people connecting a new client company to its
-bookkeeping provider work inside the vertical and have no dashboard account, and there is no
+bookkeeping provider work inside the app and have no dashboard account, and there is no
 credential to paste until the round has happened.
 
-The vertical asks by **writing**, and calls nothing. Its operation checks the permission and writes
+The app asks by **writing**, and calls nothing. Its operation checks the permission and writes
 the request with `requestConnect` from `@substrat-run/kernel`. Its worker then sends the browser to
 the platform's own page for that request:
 
@@ -461,13 +469,13 @@ return Response.redirect(connectRequestUrl(env.CONTROL_PLANE_URL, { tenantId, sc
 
 The page reads the request out of the scope that wrote it, checks it, and sends the browser on to
 the provider's consent screen. Consent, exchange and sealing happen on the platform, which owns the
-callback. The vertical never holds the platform credential, the signed state, the consent code or
+callback. The app never holds the platform credential, the signed state, the consent code or
 the token. The connection is stamped `createdBy` the principal of the operation that wrote the
 request, as the kernel recorded it, so the audit trail leads back to that `ctx.check`.
 
-What the platform decides, not the vertical:
+What the platform decides, not the app:
 
-- **Which vertical** the connection lands on, from the directory's record for the scope.
+- **Which app** the connection lands on, from the directory's record for the scope.
 - **Where the browser returns.** `returnUrl` must be an https surface bound to this scope. A request
   whose `returnUrl` is not is refused, and the page shows its own message instead of redirecting.
 - **How long the request lasts.** `ttlSeconds` (at most 900, the default) counts from the operation
@@ -498,9 +506,9 @@ platform credential is withdrawn, so a version built with it keeps working until
 is removed in the next major of `@substrat-run/vertical-host`.
 :::
 
-How a vertical starts a provider consent round **itself** (#1310), for the case the
+How an app starts a provider consent round **itself** (#1310), for the case the
 [connections hub](/connectors/) does not fit: the people connecting a new client company
-to its bookkeeping provider work inside the vertical and have no dashboard account, and
+to its bookkeeping provider work inside the app and have no dashboard account, and
 there is no credential to paste until the round has happened.
 
 ```ts
@@ -529,11 +537,11 @@ return Response.redirect(url, 302);
 
 The permission check lives in the operation and the call lives in the harness, the shape
 the credential relay established: module code cannot `fetch`, and the authority behind a
-connect URL is a decision the scope already made. The vertical never learns the provider's
+connect URL is a decision the scope already made. The app never learns the provider's
 client credentials, the consent code or the token — it receives a link and forgets it —
 and the resulting connection is stamped `createdBy` the principal named here, so the audit
 trail leads back to that `ctx.check` rather than to a platform actor. What the platform
-decides, not the caller: which vertical the connection lands on is re-derived from the
+decides, not the caller: which app the connection lands on is re-derived from the
 directory's record for `(tenantId, scopeId)` and again at the callback, `returnUrl` must be
 an https surface bound to this scope, `ttlSeconds` may not exceed 900 (a longer value is
 refused with `400`, not clamped — 15 minutes is the ceiling, and the default when it is
@@ -564,7 +572,7 @@ link's URL is a credential that must not be kept in your app's records.
 :::
 
 The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
-vertical, but the person who must approve at Fortnox is the client company's own
+app, but the person who must approve at Fortnox is the client company's own
 administrator, who has no account anywhere and opens the link days later from an inbox. A
 connect URL lives fifteen minutes and cannot be withdrawn; a connect link is a row the
 platform holds, so it is **single-use** (the platform's callback spends it before storing the
@@ -640,7 +648,7 @@ check passed, and tells your app with a `connection.binding-applied` event (or
 `connection.binding-refused`, with the code) naming the id the call returned.
 :::
 
-How a vertical stores a provider credential from its **own** admin screen, and binds a
+How an app stores a provider credential from its **own** admin screen, and binds a
 scope's own connection to that scope with that scope's options (#2732) — one folder of a
 file source per scope, say, where a tenant-wide landing would mirror the same folder into
 every scope.
@@ -802,7 +810,7 @@ The same split as `requestConnectUrl`: the check in the operation, the call in t
 Unlike it, the platform requires a **proven caller** for every action, a read included — an
 address delivers into the scope it names — so call it from the worker, never from inside a
 Durable Object. Which operation and key the address lands through is read from the manifest
-the scope runs, never from this call; a vertical that declares none is refused with `409`. A
+the scope runs, never from this call; an app that declares none is refused with `409`. A
 refusal throws `MailInAddressError` with the relay's status, and its taxonomy code as `problemCode`
 (`undefined` when the platform named none). The call goes through
 `POST /internal/mail-in/address`.
@@ -862,7 +870,7 @@ run.text;        // the answer
 run.line;        // the ModelUsageLine, already handed to `record`
 ```
 
-**No provider key.** A vertical that answers with a model declares `"usesModels": true` under
+**No provider key.** An app that answers with a model declares `"usesModels": true` under
 `substrat` in its `package.json`. A push then binds the platform's model runtime to the
 worker as `env.AI`, versioned with the code like `outbound`; without the declaration there is no
 binding. The Cloudflare row then runs with no credential on the script, and the platform's own
@@ -887,7 +895,7 @@ usage into one `ModelUsageLine` — token counts as the provider reported them
 (`reported: false` and zeros when it reported none; never an estimate that becomes a
 bill), `listUsd` from the rate card on our side (`null` for a model the card does not
 know — unpriced, not $0), and the **five fixed attribution keys** `tenant / scope /
-vertical / version / operation` (the smallest per-request metadata limit among the
+app / version / operation` (the smallest per-request metadata limit among the
 providers we route through is five, so a sixth key is refused at the line rather than
 silently dropped on the wire). A `record` that throws fails the run: a call that could not
 be recorded must not look like one that was.
@@ -924,7 +932,7 @@ what is it missing — without running anything.
 
 It lives **around** operations, not on `OperationContext`: a model call is a multi-second
 network round-trip, and holding a scope's transaction open across it would be the
-"no network in module code" rule broken from the inside. A vertical calls it from its
+"no network in module code" rule broken from the inside. An app calls it from its
 harness and records the result through its own operations. Margin is not here either —
 the line carries list price; the platform's rate lives beside entitlements.
 
@@ -933,7 +941,7 @@ the line carries list price; the platform's rate lives beside entitlements.
 The code that reads what the router asserted about a request, and writes that assertion down.
 It lived in the kernel until #1978; nothing in it needs a kernel guarantee.
 
-- **`readRoutedNode(headers, options)`**, **`RouterAssertionError`** — the vertical's side of
+- **`readRoutedNode(headers, options)`**, **`RouterAssertionError`** — the app's side of
   the router contract: read the `(tenant, scope, surface)` the router asserted over its service
   binding. A request with **no** assertion is legitimate — that is a standalone deploy — so it
   answers `null`; a present but unsigned, incomplete or malformed one throws.
@@ -944,12 +952,12 @@ It lived in the kernel until #1978; nothing in it needs a kernel guarantee.
 - **`invocationLog(options)`**, **`withInvocationLog(worker, options)`**, **`invocationStampOf`**
   — one structured log line per invocation, stamped with the tenant and scope the router
   asserted: the two dimensions Cloudflare cannot record, because observability is keyed on the
-  script and one vertical's script serves every tenant that installed it. A successful request
+  script and one app's script serves every tenant that installed it. A successful request
   otherwise emits no log event at all, so this line is what gives a tenant-facing log view any
   rows. The stamp is written from `readRoutedNode`'s *verified* answer, never from the header: a
   forged tenant would file chosen text on somebody else's dashboard, and an un-routed local
   invocation writes nothing. `withInvocationLog` is the same stamp around a whole module
-  worker's `fetch`, and it is what the platform wraps every uploaded vertical in (#1893).
+  worker's `fetch`, and it is what the platform wraps every uploaded app in (#1893).
   Mounted as middleware, `app.use('*', invocationLog({ routerSecret }))` **first** on a Hono
   app, it writes the line itself when nothing outside stamped the request, and steps aside when
   something did: the two share one stamp per request through `invocationStampOf`, so a request
@@ -960,7 +968,7 @@ It lived in the kernel until #1978; nothing in it needs a kernel guarantee.
   (#2192), or `undefined` on a request nothing stamped. The same value goes out on every
   response the stamped request gets, as `x-substrat-request-id` (`REQUEST_ID_HEADER` in
   contracts), and on every problem body the platform renders for it, as `requestId`: it is the
-  line's `invocationId`, the id the dashboard's request view opens. For a vertical to repeat in
+  line's `invocationId`, the id the dashboard's request view opens. For an app to repeat in
   an envelope or a log line of its own; `ctx.requestId` is the same value inside an operation.
 - **`assertPlatformCall`**, **`PlatformCallError`** — is the platform itself calling? Defined
   in [`@substrat-run/contracts/wire-auth`](/reference/contracts#subpaths-that-import-nothing),

@@ -1,5 +1,11 @@
 # @substrat-run/docs
 
+## 0.1.45
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+
 ## 0.1.44
 
 ### Patch Changes
@@ -1006,7 +1012,7 @@ false` is set so a stale port "does not get quietly reassigned, it fails the boo
     the operator **console**, the environment **router**, and the tenant-facing **dashboard**.
   - **Three missing vertical pages** — **Callout** (the canonical reference vertical, previously
     undocumented), **Handlebar**, and **Kallkälla/shop** — plus links from the verticals index.
-  - **`@substrat-run/oidc-rp` reference** — the shared AuthHero relying party behind the platform
+  - **`@substrat-run/oidc-rp` reference** — the shared OIDC relying party behind the platform
     apps.
 
   Rewrites for landed architecture:
@@ -1015,7 +1021,7 @@ false` is set so a stale port "does not get quietly reassigned, it fails the boo
     describe projection-on-write and the control-plane-optional host mode, replacing the old
     per-request-control-plane-read model. The adapter Status section drops the router / scope-local
     claims it listed as unbuilt (both shipped).
-  - **Auth** — `concepts/identity.md` records that the platform apps consolidated onto AuthHero OIDC
+  - **Auth** — `concepts/identity.md` records that the platform apps consolidated onto OIDC
     while demos stay Better Auth.
 
   Corrections: Scrive is documented as **published `0.1.0`** (was "private, unpublished");

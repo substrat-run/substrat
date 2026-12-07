@@ -890,6 +890,9 @@ export const PLATFORM_STORE_CODE = {
   tooLarge: 'substrat.too_large',
   // #2996 (K-64): a call that carries no proof an operation minted. Refused before anything is signed.
   proofRequired: 'substrat.proof_required',
+  // K-67: a call carrying a person's token the router could not verify, or could not sign as that
+  // person. Refused, never made as the app instead.
+  personRefused: 'substrat.person_refused',
 } as const;
 
 /** Whether `code` is reserved to the platform. See {@link PLATFORM_STORE_CODE}. */
@@ -917,7 +920,20 @@ export function storeAnswerOf(status: number, json: unknown): StoreResponse | un
 export const storeSizeResult = z.object({ bytes: z.number().int().nonnegative() });
 export type StoreSizeResult = z.infer<typeof storeSizeResult>;
 
-export const storeEraseInput = z.object({ subjectId: z.string().min(1) });
+/**
+ * `substrat.erase`'s input. `actors` (K-67), when present, are the person actors the control plane
+ * computed for the subject, one per actor key it holds and per sign-in the erasure named
+ * (`storePersonActors`): a driver that keeps rows by actor (a session bound to one) erases those as
+ * well. Absent, a driver erases by `subjectId` alone, as before.
+ */
+export const storeEraseInput = z.object({
+  subjectId: z.string().min(1),
+  actors: z
+    .array(z.string().regex(/^person:[A-Za-z0-9_-]{11}:[0-9a-f]{64}$/))
+    .min(1)
+    .max(64)
+    .optional(),
+});
 export const storeEraseResult = z.object({ erased: z.number().int().nonnegative() });
 export type StoreEraseResult = z.infer<typeof storeEraseResult>;
 
@@ -1331,6 +1347,64 @@ export function outboundOfManifestJson(manifestJson: string | null | undefined):
 }
 
 /**
+ * The plain-text platform binding that hands a script the outbound hosts of the version it runs
+ * (#3476 M2): exact to the uploaded code, where the fence's list follows the registry's serving
+ * pointer. The uploader writes it in the same upload as `SUBSTRAT_VERSION_ID`, from that version's
+ * validated manifest, and only when its control plane opts in (`servedOutboundBinding`). It is
+ * `plain_text` and never kept across uploads, so an in-place serve (promote, backout, rollback)
+ * replaces it with the served version's, or drops it; an upload from before it existed has none.
+ * The name is in the platform's reserved namespace, so no vertical can declare it.
+ * Nothing reads it yet: the egress gate is bound nowhere.
+ */
+export const SERVED_OUTBOUND_BINDING = `${PLATFORM_BINDING_PREFIX}OUTBOUND_HOSTS`;
+
+/**
+ * The text of {@link SERVED_OUTBOUND_BINDING} for one version, or undefined when it gets none. It
+ * takes the version's VALIDATED manifest (`deployManifest` at push, `storedDeployManifest` at an
+ * in-place serve), never the lossy {@link outboundOfManifestJson}, which folds a malformed field or
+ * a missing manifest into null and drops non-string entries. Four answers:
+ *
+ * - a declared list, `[]` included ("declared no hosts"), is written as that JSON list;
+ * - a manifest without the declaration (pushed before it, #303) is written `null`;
+ * - a field that is present and not a valid list gets no binding, never a partial list;
+ * - no manifest (unavailable) gets no binding.
+ *
+ * A reader takes no binding as absent, which a gate refuses on.
+ */
+export function servedOutboundText(manifest: { readonly outbound?: unknown } | null | undefined): string | undefined {
+  if (manifest === null || manifest === undefined) return undefined;
+  if (manifest.outbound === undefined) return 'null';
+  const parsed = z.array(outboundHost).max(32).safeParse(manifest.outbound);
+  return parsed.success ? JSON.stringify(parsed.data) : undefined;
+}
+
+/** What a script's {@link SERVED_OUTBOUND_BINDING} says, in four answers. */
+export type ServedOutbound =
+  /** The version's declared hosts; an empty list declares none, and every host is refused. */
+  | { kind: 'hosts'; hosts: string[] }
+  /** The version predates the declaration: no declared-host rule, every other rule still holds. */
+  | { kind: 'legacy' }
+  /** No binding: an upload from before it existed, or a control plane that does not write it. */
+  | { kind: 'absent' }
+  /** A binding that is not what the uploader writes. */
+  | { kind: 'invalid' };
+
+/** Read a script's {@link SERVED_OUTBOUND_BINDING} (its env value, as given). Judges nothing. */
+export function servedOutboundOfBinding(raw: unknown): ServedOutbound {
+  if (raw === undefined) return { kind: 'absent' };
+  if (typeof raw !== 'string') return { kind: 'invalid' };
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (value === null) return { kind: 'legacy' };
+  const parsed = z.array(outboundHost).max(32).safeParse(value);
+  return parsed.success ? { kind: 'hosts', hosts: parsed.data } : { kind: 'invalid' };
+}
+
+/**
  * What a STORED manifest says about cross-vertical imports (#1705), in three answers:
  *
  * - `none`: no manifest, no registry, or a registry with no `imports` key. A version pushed
@@ -1412,6 +1486,74 @@ export function importDeliveryOfManifestJson(manifestJson: string | null | undef
   const parsed = deployManifest.shape.importDelivery.safeParse(raw);
   if (!parsed.success) return { kind: 'unreadable', reason: "the manifest's importDelivery is malformed" };
   return parsed.data && parsed.data.length > 0 ? { kind: 'declared', rows: parsed.data } : { kind: 'none' };
+}
+
+/**
+ * The plain-text platform binding that tells a deployed version's delivery broker which events it
+ * imports, and the receiver policy it declares for each (K-74, the receiver's half). The receiving
+ * broker takes each relayed event into its own store under a subscription per (from app, type)
+ * (`importSubscription` in the kernel), so that app's attempts, backoff, order and dead letter are
+ * the ones it declared. Fixed per deployed version: the uploader writes it from that version's
+ * manifest in the same upload as `SUBSTRAT_VERSION_ID`, it is never kept across uploads, so an
+ * in-place serve replaces it with the served version's, and the name is in the platform's reserved
+ * namespace, so no vertical can declare it. A broker given no value, or one it cannot read, takes
+ * every relayed event under the platform's policy, in one subscription for them all.
+ */
+export const RELAY_IMPORTS_BINDING = `${PLATFORM_BINDING_PREFIX}BROKER_IMPORTS`;
+
+/** The most a deployed plain-text var holds, in bytes. A longer {@link RELAY_IMPORTS_BINDING} is not written. */
+export const RELAY_IMPORTS_MAX_BYTES = 5 * 1024;
+
+/** One import as {@link RELAY_IMPORTS_BINDING} lists it: the edge, and the receiver policy it declares, if any. */
+export const relayImport = z
+  .object({ from: verticalSlug, type: eventType, delivery: receiverDelivery.optional() })
+  .strict();
+export type RelayImport = z.infer<typeof relayImport>;
+
+/**
+ * The text of {@link RELAY_IMPORTS_BINDING} for one version, or undefined when it gets none: every
+ * (from, type) its `registry.imports` names, once, each with the policy its `importDelivery` row
+ * declares. No binding when the version imports nothing, when its imports cannot be read (the broker
+ * then takes every relayed event under the platform's policy, which delivers the same messages under
+ * different retries), or when the list is longer than {@link RELAY_IMPORTS_MAX_BYTES}. A policy that
+ * cannot be read leaves each import listed without one, under the platform's policy.
+ */
+export function relayImportsText(manifestJson: string | null | undefined): string | undefined {
+  const imports = importsOfManifestJson(manifestJson);
+  if (imports.kind !== 'imports') return undefined;
+  const delivery = importDeliveryOfManifestJson(manifestJson);
+  const declared = delivery.kind === 'declared' ? delivery.rows : [];
+  const seen = new Set<string>();
+  const rows: RelayImport[] = [];
+  for (const r of imports.rows) {
+    const edge = `${r.from}\u0000${r.type}`;
+    if (seen.has(edge)) continue;
+    seen.add(edge);
+    const policy = declared.find((d) => d.from === r.from && d.type === r.type)?.delivery;
+    rows.push({ from: r.from, type: r.type, ...(policy ? { delivery: policy } : {}) });
+  }
+  if (rows.length === 0) return undefined;
+  const text = JSON.stringify(rows);
+  return new TextEncoder().encode(text).length <= RELAY_IMPORTS_MAX_BYTES ? text : undefined;
+}
+
+/**
+ * Read a script's {@link RELAY_IMPORTS_BINDING} (its env value, as given): the imports, or null when
+ * there is no value or it is not what the uploader writes. Null means every relayed event goes
+ * under the platform's policy; it is never read as a partial list.
+ */
+export function relayImportsOf(raw: unknown): RelayImport[] | null {
+  if (typeof raw !== 'string') return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const parsed = z.array(relayImport).max(IMPORT_DELIVERY_MAX).safeParse(value);
+  if (!parsed.success) return null;
+  const edges = new Set(parsed.data.map((r) => `${r.from}\u0000${r.type}`));
+  return edges.size === parsed.data.length ? parsed.data : null;
 }
 
 /**
@@ -1978,6 +2120,9 @@ export const permissionRegistryScopeType = z.object({
   stores: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)),
   children: z.array(z.string().regex(SCOPE_TYPE_NAME)),
   accepts: z.array(z.enum(['direct', 'parent'])).min(1),
+  // #3962: omitted when the type declares none, so a vertical that names no owner role per type
+  // keeps the permission digest it had.
+  ownerRole: z.string().min(1).optional(),
 });
 export type PermissionRegistryScopeType = z.infer<typeof permissionRegistryScopeType>;
 
@@ -2542,6 +2687,7 @@ function registryScopeTypesOf(input: PermissionsInput): PermissionRegistryScopeT
     stores: [...(t.stores ?? [])],
     children: [...t.children],
     accepts: [...t.accepts],
+    ...(t.ownerRole !== null ? { ownerRole: t.ownerRole } : {}),
   }));
 }
 
@@ -2631,7 +2777,7 @@ export function assertScopeTypesKept(vertical: string, held: readonly string[], 
  */
 export function scopeTypesOfManifestJson(
   manifestJson: string | null | undefined,
-): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[] }[] | undefined {
+): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[]; ownerRole?: string }[] | undefined {
   if (!manifestJson) return undefined;
   let raw: unknown;
   try {
@@ -2643,7 +2789,14 @@ export function scopeTypesOfManifestJson(
   if (rows === undefined) return undefined;
   const parsed = z.array(permissionRegistryScopeType).safeParse(rows);
   if (!parsed.success) return undefined;
-  return parsed.data.map((t) => ({ name: t.name, modules: t.modules, roles: t.roles, children: t.children, accepts: t.accepts }));
+  return parsed.data.map((t) => ({
+    name: t.name,
+    modules: t.modules,
+    roles: t.roles,
+    children: t.children,
+    accepts: t.accepts,
+    ...(t.ownerRole !== undefined ? { ownerRole: t.ownerRole } : {}),
+  }));
 }
 
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */

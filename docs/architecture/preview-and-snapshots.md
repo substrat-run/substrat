@@ -267,8 +267,27 @@ script is not on it). The scope is still a preview, so it still causes no outbou
 no end of an edge. Its route runs the version it is bound to, which is what its script was last
 served. A `--refresh` is refused, since it would fork afresh beside the script; the name comes off
 only with the data (an archived preview keeps its data, so it counts) (`environment rm test --delete-data`, which reaps the preview through every
-script that holds it). The script stays in the namespace, empty, as every per-version script does:
-nothing deletes a script today.
+script that holds it). The environment's own script is then deleted from the namespace (D-83, owner
+decision 2026-12-06), with its Durable Object classes and their storage, and only when
+`environmentScriptDeleteRefusal` finds nothing on it still wanted: the name has the shape only an
+environment's script has (`<stem>_e<ulid>`, never production's stable script, a major's or a version's
+archive script), no scope of the app in the tenant other than `reaped` is served from it, no copy-ledger
+entry other than `done` names it, and the reap stranded nothing. A scope or a copy that would keep it
+refuses the whole call before anything is reaped; stranded storage keeps the script and is reported
+(`scriptKept`). It all runs under the environment's serve lease, and the script goes before the name, so
+a delete that fails is finished by the same call retried. Per-version archive scripts are never deleted:
+they are the bundle store every later serve reads from.
+
+A **listed** app's environment has a script per major, as production does under K-65 (owner decision
+2026-12-06). A serve whose version is a newer semver major than the one the environment's script runs
+uploads it onto a fresh script of the environment's own (`<stem>_e<ulid>`, with its full class set) and
+moves the scope there once, data-first. Before the flip it takes a rollback snapshot on the script it
+leaves, kept as long as a pre-promote snapshot, and the record keeps that script as an earlier major
+(`earlier_majors` on `app_environments`). The snapshot and the move's copy hold the script, so the guard
+keeps it; at the environment's first serve after both are gone, it is deleted and the record forgets it.
+`environment rm --delete-data` refuses while a rollback point is live, rather than leave a script nothing
+names. A serve cut short between the record and the move finishes the move at the next serve. A private
+app's environment serves every version on its one script, as its production does.
 
 A serve onto an environment's own script is judged by the two checkpoints against what **that
 environment** serves (#3638, D-83): its own script's version, or, on its first serve, the version
@@ -377,11 +396,29 @@ platform. The router dispatches it as a scope that is no install (`primary: fals
 pair does in turn causes no outside effects, on its environment's own script under the version that
 script runs, never production's policy. Nothing but production calls production: a target app with
 no environment of that name answers nothing (`404`, naming the environment and the command that
-gives the call a pair), and production's install is never answered in its place. "Answered from
-recorded calls" (one-model §7.10) is not built. A preview no environment names, a fork, a snapshot,
-and an environment's scope that is suspended, archived or expiring still call nothing. Not built
-either: a pairing between two environments of different names, the relay between two environments'
-brokers (refused as before), and cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
+gives the call a pair), and production's install is never answered in its place. Behind a router
+switch that is off by default (`ENVIRONMENT_RECORDED_PEER_CALLS`), such a call is answered from
+recorded calls instead (one-model §7.10): a person gives the environment a scrubbed recording of the
+target app's answers (`substrat environment record <name> <app> <file>`, kept in `app_environments.
+peer_recordings` and audited without its content), the directory hands it to a router that asks
+(`environmentPeerRecordingIn`, only beside `not-installed` for a named environment's caller), and the
+router answers a call whose operation and input match an entry exactly, dispatching nothing (an
+input's redacted values are kept as digests of the originals, so two inputs that differed never share
+an answer).
+Anything else, a call made for a person included, is refused as before. A person may instead pair an
+environment with an environment of **another** name of the target app (`substrat environment pair
+<name> <app> <env>`, kept per target app in `app_environments.peer_pairs`, audited): the same kernel rule
+then looks for that environment in place of the one of its own name, on every path that resolves a peer
+(both adapters, the hosted directory, the queued leg), and never falls back to the same-named one or to
+production; `prod` is refused as a pair. Making a pairing is off unless the control plane is switched to
+(`ENVIRONMENT_PAIRED_PEER_CALLS`, the API's `environmentPeerPairs`), and taking one away never is. A
+preview no environment names, a fork, a snapshot, and an environment's scope that is suspended, archived
+or expiring still call nothing. The relay between two environments' brokers (K-74) is carried behind
+a router switch that is off by default (`ENVIRONMENT_BROKER_RELAY`): on, a named environment's broker
+relays to its pair's broker, resolved by the same rule, dispatched as no install, with the pair's
+environment named on the envelope (`relayEnvelope.target.environment`) so the receiving relay door hands
+it to that environment's broker; off, it is refused as before. A scope supervisor refuses a relay naming
+an environment, and the local relay router reaches none. Not built either: cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
 on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the

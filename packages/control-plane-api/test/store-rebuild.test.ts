@@ -30,7 +30,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type CanaryCall,
 } from '../src/index.js';
-import { PUSH_HOLD_TTL_MS } from '../src/store-releases.js';
+import { PUSH_HOLD_TTL_MS, storeDriverRegistrationDigest } from '../src/store-releases.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { STORE_REBUILD_REVERIFY_MS, STORE_REBUILD_SETTLE_MS } from '../src/store-rebuild.js';
 
@@ -201,6 +201,12 @@ describe('the fleet rebuild (#2309)', () => {
         sourceReferences: [{ repository: STORE_DRIVER_PLATFORM_REPOSITORY, commit: COMMIT }],
       });
     }
+    // The first rollout waits for a person's attestation that the registering deploy finished
+    // (approval RFC §5 step 5); this suite's subject is the rebuild, so it starts attested, as staff.
+    // The staff route's audit assertions below read the rows the route wrote, as `person`.
+    await host.admin.recordStoreDriverRebuildRun(staff, {
+      driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest: await storeDriverRegistrationDigest(registration),
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
@@ -229,6 +235,11 @@ describe('the fleet rebuild (#2309)', () => {
     expect(await storePlatformFingerprint({ callerPublicKeys: [keysB.caller], platformPublicKeys: [keysB.platform] })).not.toBe(a);
     // A key added beside the one in use is a change too: the list is what a script verifies with.
     expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller, keysB.caller], platformPublicKeys: [keysA.platform] })).not.toBe(a);
+    // K-67: naming the script that refuses version 1 moves it, and so does naming another; unnamed, it stays.
+    const named = await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: 'substrat-store-graph-va' });
+    expect(named).not.toBe(a);
+    expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: 'substrat-store-graph-vb' })).not.toBe(named);
+    expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: undefined })).toBe(a);
   });
 
   it('a revoked key leaves every script without a push, at the release each runs, and a second pass does nothing', async () => {
@@ -604,7 +615,7 @@ describe('the fleet rebuild (#2309)', () => {
       // Every script rebuilt; within the hour the new lists appeared it reads as settling, not current.
       expect(await ran.json()).toMatchObject({ pass: { outcome: 'done', uploaded: ['-canary', 'va', 'vb'] }, rebuild: { current: false, pending: [], settling: expect.any(String) } });
       expect(binding(scriptOf('vb'), CALLER_KEYS)).toBe(keysB.caller);
-      const audit = await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' });
+      const audit = (await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).filter((e) => e.actor === person);
       expect(audit).toEqual([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done' }) })]);
       // Again, once the deploy has surely rolled out: a person's run re-walks a driver that is done,
       // reads every script, uploads none, and now proves it current.
@@ -649,9 +660,14 @@ describe('the fleet rebuild (#2309)', () => {
       const attested = await post(person, { deployFinished: true });
       expect(attested.status).toBe(200);
       expect(await attested.json()).toMatchObject({ pass: { outcome: 'done', walked: ['-canary', 'va', 'vb'] }, rebuild: { current: true, walk: { attestedBy: person } } });
-      expect(await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).toEqual(
-        expect.arrayContaining([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done', deployFinished: true }) })]),
+      // The attestation names the registration it was made under, which the first-rollout gate matches;
+      // a run without it names none, and the response carries none either way.
+      const audit = (await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).filter((e) => e.actor === person);
+      const registrationDigest = await storeDriverRegistrationDigest(registration);
+      expect(audit).toEqual(
+        expect.arrayContaining([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done', deployFinished: true, registrationDigest }) })]),
       );
+      expect(audit.filter((e) => (e.after as { registrationDigest?: string }).registrationDigest !== undefined)).toHaveLength(1);
       // A later walk the person did not attest carries no attestation, and is judged on the window again.
       await pass(keysB, 100, 'always');
       expect((await host.admin.storeDriverRebuild(staff, 'graph'))!.attestedBy).toBeNull();
@@ -676,7 +692,7 @@ describe('the fleet rebuild (#2309)', () => {
         },
       });
       expect((await call(app, 'POST', '/store-drivers/graph/rebuild', person)).status).toBe(503);
-      expect(await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).toEqual([
+      expect((await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).filter((e) => e.actor === person)).toEqual([
         expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'error', error: 'the store public keys are not usable' }) }),
       ]);
     });

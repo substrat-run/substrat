@@ -2,10 +2,12 @@ import {
   callDepthMessage,
   callsDeclares,
   PEER_CALL_DEPTH_MAX,
+  peerRecording,
   previewCallerMessage,
   routeTarget,
   undeclaredCallMessage,
   type PeerCaller,
+  type PeerRecording,
   type RouteTarget,
 } from '@substrat-run/contracts';
 import {
@@ -39,12 +41,20 @@ export {
 } from './route-read-model.js';
 export {
   PEER_READ_EVIDENCE_BOUND_MS,
+  PEER_REVOCATION_ESTIMATE_MS,
   peerComparisonsIn,
+  peerOnReadEvidence,
   peerReadEvidence,
+  renderPeerOnReadEvidence,
   renderPeerReadEvidence,
+  type PeerDirectoryFallbacks,
   type PeerMismatchRun,
+  type PeerOnReadEvidence,
+  type PeerOnReadGap,
   type PeerReadEvidence,
   type PeerReadGap,
+  type PeerRevocation,
+  type PeerUnpublishedRun,
 } from './peer-read-evidence.js';
 import type { RelaySubscribersReader, RelaySubscribersRow } from './relay-subscribers.js';
 
@@ -89,7 +99,7 @@ export interface RouteRowLike {
 }
 
 /** The one method this needs from the control-plane DO. */
-interface HostnameReader {
+export interface HostnameReader {
   /**
    * `publish` (#3395) asks the directory to publish the route to the read model when it holds
    * none yet. A directory that predates it ignores the argument and answers the same row.
@@ -318,7 +328,7 @@ export function createReadModelRouteResolver(opts: ReadModelResolverOptions): Ro
 // ---------------------------------------------------------------------------
 
 /** The one method the peer resolver needs from the control-plane DO. */
-interface PeerCallReader {
+export interface PeerCallReader {
   /**
    * `publish` (#3395 follow-up) asks the directory to publish a dispatchable answer to the read
    * model. A directory that predates it ignores the argument and answers the same row.
@@ -328,7 +338,7 @@ interface PeerCallReader {
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean },
   ): Promise<PeerCallTargetRowLike>;
 }
 
@@ -340,6 +350,8 @@ export interface PeerCallTargetRowLike {
     status: string | null;
     tenantSlug?: string | null;
     environment?: string;
+    /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
+    pair?: string;
   };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   count: number;
@@ -351,6 +363,16 @@ export interface PeerCallTargetRowLike {
     outbound_json: string | null;
     calls_json: string | null;
   } | null;
+  /**
+   * #3707: the call is residency-pinned (K-36), so the directory will never publish its answer. Said
+   * only when `on` asks (`explain`), and only when true, so `on` can name why it asked the directory.
+   */
+  pinned?: true;
+  /**
+   * D-83 (#3530): the recording a named environment with no pair is answered from, handed only to a
+   * router that asked (`recorded`), beside `not-installed`, as JSON text. A directory from before never sets it.
+   */
+  recorded?: string;
 }
 
 /**
@@ -377,13 +399,41 @@ export type PeerCallDecision =
       calls: string[] | null;
       depth: number;
       /**
-       * D-83 (#3530 step 5): the named environment both ends are in, or null for production's install
-       * calling production's. A target in a named environment is not an install, so its dispatch is
+       * D-83 (#3530 step 5): the named environment the caller is in, or null for production's install
+       * calling production's. Its target is that environment's pair, of the same name or the one a person
+       * paired it with. A target in a named environment is not an install, so its dispatch is
        * `primary: false` (#2005): it causes no outbound effects, as every preview does.
        */
       environment: string | null;
+      /**
+       * D-83 (#3530): the named environment the TARGET is the scope of: the caller's own name, or the
+       * one a person paired it with. Absent exactly when `environment` is null, so production's decision
+       * is the one it always was, in a log line and a read-model comparison alike.
+       */
+      targetEnvironment?: string;
+    }
+  | {
+      /**
+       * D-83 (#3530): a named environment whose target app has no environment of its name, answered
+       * from the recording it was given for that app. Nothing is dispatched: no instance of the target
+       * app runs, production's least of all. Only a resolver asked to (`recorded`) decides this.
+       */
+      outcome: 'recorded';
+      environment: string;
+      /** The environment of the target app the caller's is paired with: its own name, unless a person paired it with another. */
+      pair: string;
+      /** The target app, as the call names it. */
+      vertical: string;
+      recording: PeerRecording;
     }
   | { outcome: 'refused'; code: 'not_found' | 'conflict' | 'forbidden' | 'unavailable'; message: string };
+
+/**
+ * A decision as a log line holds it: a recorded answer's recording is the other app's data, so only
+ * its size is written. Every other decision is written as it is.
+ */
+export const loggedPeerCallDecision = (d: PeerCallDecision): unknown =>
+  d.outcome === 'recorded' ? { ...d, recording: { calls: d.recording.calls.length } } : d;
 
 const jsonList = (raw: string | null | undefined): string[] | null => {
   if (!raw) return null;
@@ -408,8 +458,58 @@ export interface PeerReadModelOptions {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** `compare`'s report of each comparison, agreements included. Defaults to one JSON log line. */
   report?: (comparison: PeerReadModelComparison) => void;
+  /** `on`'s report of each read, before the call goes on (#3707). Defaults to one JSON log line. Never throws into a call. */
+  observe?: (read: PeerReadModelOnRead) => void;
   now?: () => number;
 }
+
+/**
+ * Why `on` asked the directory for a peer answer (#3707), the first that holds:
+ *
+ * - `kv-error`: the read model could not be read.
+ * - `refusal`: the directory refused. A refusal is never published, so it is always the directory's.
+ * - `environment`: a named environment's call (D-83), which the read model does not hold.
+ * - `pinned`: the caller or the target is residency-pinned (K-36), so its answer is never published.
+ * - `unpublished`: a dispatch the read model does not hold yet — the key's first ask, or one before
+ *   the directory's flush. A key that stays unpublished past D-77's bound is a defect the judge names.
+ */
+export type PeerDirectoryReason = 'kv-error' | 'refusal' | 'environment' | 'pinned' | 'unpublished';
+
+/**
+ * One read under `PEER_READ_MODEL=on`, as it logs it (`router: 'peer-read-model'`, `mode: 'on'`): where
+ * the answer came from, the decision's outcome alone, and the reason when the directory answered.
+ * `memory` includes an answer this isolate remembered from the directory, as a route's does. Only a
+ * call that reaches the read is reported: the depth and the declaration refuse before any read.
+ */
+export interface PeerReadModelOnRead {
+  mode: 'on';
+  key: PeerCallKey;
+  source: RouteReadSource;
+  outcome: PeerCallDecision['outcome'];
+  /** Present exactly when `source` is `directory`. */
+  reason?: PeerDirectoryReason;
+  /** When the read ran, ISO 8601, from the resolver's clock. */
+  at: string;
+}
+
+const logPeerOnRead = (r: PeerReadModelOnRead): void => {
+  console.log(JSON.stringify({ router: 'peer-read-model', ...r }));
+};
+
+/** Why `on` read the directory, from what the read said and what the gates decided. */
+export const peerDirectoryReasonOf = (
+  read: { row: PeerCallTargetRowLike; kvError?: true },
+  decision: PeerCallDecision,
+): PeerDirectoryReason =>
+  read.kvError
+    ? 'kv-error'
+    : decision.outcome === 'refused'
+      ? 'refusal'
+      : decision.outcome === 'recorded' || decision.environment !== null
+        ? 'environment'
+        : read.row.pinned === true
+          ? 'pinned'
+          : 'unpublished';
 
 /**
  * One peer comparison, as `compare` logs it: the two DECISIONS, not the rows. Every comparison is
@@ -439,7 +539,12 @@ export interface PeerReadModelComparison {
 }
 
 const logPeerComparison = (c: PeerReadModelComparison): void => {
-  console.log(JSON.stringify({ router: 'peer-read-model', ...c }));
+  console.log(JSON.stringify({
+    router: 'peer-read-model',
+    ...c,
+    directory: loggedPeerCallDecision(c.directory),
+    ...(c.readModel === undefined ? {} : { readModel: loggedPeerCallDecision(c.readModel) }),
+  }));
 };
 
 /**
@@ -470,15 +575,23 @@ const logPeerComparison = (c: PeerReadModelComparison): void => {
 export function createPeerCallResolver(
   controlPlane: DurableObjectNamespace,
   readModel?: PeerReadModelOptions,
+  /**
+   * `recorded` (D-83, #3530): answer a named environment with no pair from the recording it was given
+   * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
+   */
+  opts?: { recorded?: boolean },
 ): (caller: PeerCaller, target: string) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
-  const directory = (publish: boolean) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
+  // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
+  const directory = (publish: boolean, explain = false) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
     // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
     // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
     return cp.peerCallTarget(k.tenantId, k.callerScopeId, k.callerVertical, k.vertical, {
       ...(publish ? { publish: true } : {}),
       environments: true,
+      ...(explain ? { explain: true } : {}),
+      ...(opts?.recorded === true ? { recorded: true } : {}),
     });
   };
   const read = peerCallRead(directory, readModel);
@@ -500,14 +613,32 @@ export function createPeerCallResolver(
 
 /** The single read behind gates 3 to 6, by mode. `decide` is the gates, so `compare` compares decisions. */
 function peerCallRead(
-  directory: (publish: boolean) => (k: PeerCallKey) => Promise<PeerCallTargetRowLike>,
+  directory: (publish: boolean, explain?: boolean) => (k: PeerCallKey) => Promise<PeerCallTargetRowLike>,
   opts: PeerReadModelOptions | undefined,
 ): (key: PeerCallKey, decide: (row: PeerCallTargetRowLike) => PeerCallDecision) => Promise<PeerCallDecision> {
   if (!opts) return async (key, decide) => decide(await directory(false)(key));
   const base = { kv: opts.kv, cache: opts.cache, ...(opts.now ? { now: opts.now } : {}) };
   if (opts.mode === 'on') {
-    const read = readModelPeerCallRead({ ...base, directory: directory(true) });
-    return async (key, decide) => decide((await read(key)).row);
+    const read = readModelPeerCallRead({ ...base, directory: directory(true, true) });
+    const observe = opts.observe ?? logPeerOnRead;
+    const now = opts.now ?? Date.now;
+    return async (key, decide) => {
+      const answer = await read(key);
+      const decision = decide(answer.row);
+      try {
+        observe({
+          mode: 'on',
+          key,
+          source: answer.source,
+          outcome: decision.outcome,
+          ...(answer.source === 'directory' ? { reason: peerDirectoryReasonOf(answer, decision) } : {}),
+          at: new Date(now()).toISOString(),
+        });
+      } catch {
+        // Telemetry must never fail a call.
+      }
+      return decision;
+    };
   }
   // `compare`: the directory serves. Unlike a route, an answer is published only once a router asked
   // for it, so this mode asks too — otherwise it would compare against an empty namespace forever.
@@ -556,15 +687,29 @@ export function createRelaySubscribersReader(
 }
 
 /**
- * The refusal a named environment earns when the target app has no environment of its name (D-83's
+ * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
- * its place. Names the way to give the call a pair.
+ * its place. `pair` is the environment of the target app it is paired with: its own name, unless a person
+ * paired it with another (`substrat environment pair`). Names the way to give the call a pair.
  */
-export const unpairedEnvironmentMessage = (caller: string, target: string, environment: string): string =>
+export const unpairedEnvironmentMessage = (caller: string, target: string, environment: string, pair: string = environment): string =>
   `'${caller}' is calling from its environment '${environment}', and '${target}' has no environment ` +
-  `'${environment}' in this tenant to answer it. An edge between two apps is bound per environment, ` +
+  `'${pair}' in this tenant to answer it. An edge between two apps is bound per environment, ` +
   `and nothing but production calls production (D-83): name a pinned preview of '${target}' tagged ` +
-  `'${environment}' as an environment (substrat environment add ${environment}), or call from production.`;
+  `'${pair}' as an environment (substrat environment add ${pair}), ` +
+  (pair === environment ? '' : `pair '${environment}' with another of its environments (substrat environment pair), `) +
+  `or call from production.`;
+
+/** The directory's recording, parsed; null for none or one this code cannot read, which is refused as no pair. */
+function recordingOf(raw: string | undefined): PeerRecording | null {
+  if (raw === undefined) return null;
+  try {
+    const parsed = peerRecording.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
 function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike): PeerCallDecision {
@@ -606,8 +751,14 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     };
   }
   const environment = row.caller.environment ?? null;
+  // D-83 (#3530): no pair, and a recording the environment was given for the target app: answered from
+  // it. A directory hands one only to a resolver that asked, so this is reached only while switched on.
+  const recording = environment !== null && row.outcome === 'not-installed' ? recordingOf(row.recorded) : null;
+  if (environment !== null && recording !== null) {
+    return { outcome: 'recorded', environment, pair: row.caller.pair ?? environment, vertical: target, recording };
+  }
   if (environment !== null && (row.outcome !== 'resolved' || !row.target)) {
-    return { outcome: 'refused', code: 'not_found', message: unpairedEnvironmentMessage(caller.vertical, target, environment) };
+    return { outcome: 'refused', code: 'not_found', message: unpairedEnvironmentMessage(caller.vertical, target, environment, row.caller.pair ?? environment) };
   }
   if (row.outcome === 'not-installed' || !row.target) {
     return {
@@ -638,6 +789,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     calls: jsonList(row.target.calls_json),
     depth: caller.depth + 1,
     environment,
+    ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
   };
 }
 

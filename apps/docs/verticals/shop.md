@@ -5,15 +5,15 @@ beans (whole/ground × 250 g/1 kg) and brewing gear, checkout **mot faktura** (o
 
 ## Overview
 
-Kallkälla is deliberately the *third* vertical, doing a different job than the work-order shops
+Kallkälla is deliberately the *third* app, doing a different job than the work-order shops
 ([Handlebar](/verticals/handlebar), and the field-service demo before it). It proves three
 things they can't:
 
-- **A published engine reused across a genuinely different domain.** [`invoicing`](/engines/invoicing/)
+- **A published module reused across a genuinely different domain.** [`invoicing`](/engines/invoicing/)
   builds an invoice basis from a **retail order**, not a service work order — the same
   snapshot-not-join consumer, fed by a different event. Star-topology reuse, outside the domain the
-  engine was extracted from.
-- **Additive engine evolution, on stage.** Invoicing learns a *second* input event
+  published module was extracted from.
+- **Additive published module evolution, on stage.** Invoicing learns a *second* input event
   (`commerce.order-placed`) **additively** — a new `consumes` entry and a second consumer with its
   own Zod parse — while the existing `workorder.completed` path stays frozen and untouched. This is
   the [additive-evolution rule](/concepts/modules) demonstrated, not asserted.
@@ -27,10 +27,10 @@ else it throws out-of-stock. Reservations are lines on an **open cart**; expiry 
 elapsed holds are excluded on read and swept opportunistically on the next write, so there is no
 timer or cron (default hold 900 s). Checkout re-verifies `on_hand` in case a hold lapsed.
 
-It is enforced in the vertical's **own commerce module**, not an engine — and it is atomic for the
-same reason the booking engine's hold is: operations serialize per scope (K-6), so "read available, then
+It is enforced in the app's **own commerce module**, not a published module — and it is atomic for the
+same reason the booking module's hold is: operations serialize per scope (K-6), so "read available, then
 reserve" never interleaves. This is the extraction seam for a future `engine-inventory` /
-`engine-order` — named for the *second* retail vertical (decision 27), not built ahead of one.
+`engine-order` — named for the *second* retail app (decision 27), not built ahead of one.
 Its companion invariant: an order is **immutable after placement** (`cart → placed → fulfilled →
 closed`, no skips).
 
@@ -39,11 +39,11 @@ closed`, no skips).
 | | |
 |---|---|
 | **Package** | `@substrat-run/demo-shop` |
-| **Engines composed** | [`invoicing`](/engines/invoicing/) (+ the vertical's own commerce module) |
+| **Published modules composed** | [`invoicing`](/engines/invoicing/) (+ the app's own commerce module) |
 | **Own tables** | `shop_products` · `shop_variants` · `shop_stock` · `shop_customers` · `shop_discounts` · `shop_carts` · `shop_cart_lines` · `shop_orders` · `shop_order_lines` |
 | **Roles** | `public` (browse) · `shopper` (browse + checkout) · `warehouse` (fulfil, read, stock) · `shop-admin` (all) — portal customers hold an entity-narrowed `order:read` grant |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/shop/PERMISSIONS.md) — 10 keys, 2 modules, 4 roles |
-| **Auth** | [OIDC-only](/concepts/identity#two-real-choices-made-differently) — login lives at the issuer (locally the [dev issuer](/concepts/identity#the-dev-issuer-local), whose `/authorize` lists [the cast](/concepts/identity#in-the-demo)), and the vertical only maps the authenticated `sub` → a principal; plus an anonymous browse-only principal, which is not a credential store |
+| **Auth** | [OIDC-only](/concepts/identity#two-real-choices-made-differently) — login lives at the issuer (locally the [dev issuer](/concepts/identity#the-dev-issuer-local), whose `/authorize` lists [the cast](/concepts/identity#in-the-demo)), and the app only maps the authenticated `sub` → a principal; plus an anonymous browse-only principal, which is not a credential store |
 | **Apps** | **four** processes over one API: the dev issuer (`:8879`, `ISSUER_PORT`) first, then API (`:8873`), storefront (`:5273`), back-office (`:5274`, `ADMIN_PORT`) |
 | **Status** | Working — demo seed |
 
@@ -90,7 +90,10 @@ test's, since a local run is one scope.
 
 Anyone else who signs in with an address their sign-in verified becomes a shopper: the entry
 declares open sign-up (`substrat.entry.signUp`), which gives a newcomer the `shopper` role and a
-customer record of their own, made by `shop/sign-up` and shared with nobody else. The cast's
+customer record of their own, made by `shop/sign-up` and shared with nobody else. Each shop
+closes or reopens it for itself with its `SIGN_UP` setting (Settings → Environment): `open`, the
+default, or `closed`, which stops new sign-ups: shoppers who already signed up, the owner and
+people invited still sign in. The cast's
 newcomer is Ny Kund (`dev|nykund`). For its first quarter hour a fresh scope's owner seat is
 still open, and the first person outside the cast to sign in takes it, as on a new install; Ny
 Kund signs up as a shopper after that.
@@ -103,4 +106,4 @@ no-skip state machine, and every denial vector) and `test/provision.test.ts`.
 
 Payment capture (Swish/card), tax, shipping rates, multi-warehouse, and returns — a card/Swish
 order would settle through a deferred payment connector, and only **mot faktura** produces an
-invoice basis. The extracted inventory/order engines wait on a second retail vertical.
+invoice basis. The extracted inventory/order published modules wait on a second retail app.

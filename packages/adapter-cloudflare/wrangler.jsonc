@@ -6,7 +6,9 @@
   // (control-plane-api/src/wfp.ts); here it is a var so version-stamp.test.ts can
   // assert every emitted outbox row carries it. Env is script-wide, so the
   // NULL-when-unconfigured half lives in adapter-sqlite's twin test instead.
-  "vars": { "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA" },
+  // D-85: the pass-record switch, on for the container-pass contract suite (contract-data.test.ts).
+  // Only a container-placed pass opens a record, so no other suite meets it.
+  "vars": { "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA", "SUBSTRAT_PASS_RECORDS": "on" },
   // #2498: a real R2 bucket, so a streamed upload meets R2's own known-length rule —
   // attachment-stream.test.ts. Every other suite fakes the bucket at its interface.
   "r2_buckets": [{ "binding": "STREAM_BUCKET", "bucket_name": "substrat-stream-test" }],
@@ -14,6 +16,8 @@
     "bindings": [
       { "name": "SCOPE", "class_name": "ScopeDO" },
       { "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" },
+      // #3466: the directory behind its written RPC surface (listed-control-plane.test.ts).
+      { "name": "LISTED_CONTROL_PLANE", "class_name": "ListedControlPlaneDO" },
       // #1899: every directory binding below names its OWN ControlPlaneDO subclass, and its
       // scopes a class that reads it — a second binding to one class is the same directory
       // (test/worker.ts says why).
@@ -46,6 +50,8 @@
       // class declares a `liveTargets` entity) and its own namespace, for the same
       // isolation reason SWEEP_SCOPE has one.
       { "name": "LIVE_SCOPE", "class_name": "LiveScopeDO" },
+      // #3466: the same class behind its listed RPC surface.
+      { "name": "LISTED_LIVE_SCOPE", "class_name": "ListedLiveScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -337,6 +343,14 @@
     {
       "tag": "v43",
       "new_sqlite_classes": ["DeliveryLakePipelineBrokerDO"]
+    },
+    {
+      "tag": "v44",
+      "new_sqlite_classes": ["ListedLiveScopeDO"]
+    },
+    {
+      "tag": "v45",
+      "new_sqlite_classes": ["ListedControlPlaneDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

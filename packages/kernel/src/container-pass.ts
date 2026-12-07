@@ -44,6 +44,7 @@ import {
 } from './job-run.js';
 import { message } from './map-bounded.js';
 import type { AttachmentUploadInput } from './scope-host.js';
+import { ulid } from './ulid.js';
 
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 declare const TextDecoder: new () => { decode(input: Uint8Array): string };
@@ -116,16 +117,31 @@ export function registeredContainerPasses(): ContainerPassLauncher | undefined {
 export function containerPassRegistration(
   launcher: ContainerPassLauncher | undefined,
   run: { readonly module_id: string; readonly job: string },
-  context: { tenantId: TenantId; scopeId: ScopeId; door?: (ticket: DetachedPassTicket) => Promise<ContainerPassDoorDeps> },
+  context: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    door?: (ticket: DetachedPassTicket) => Promise<ContainerPassDoorDeps>;
+    /**
+     * D-85: the scope's store, when it records passes (`JobRunStore.openPass`). The pass's record opens
+     * under its lease before its container starts, and a pass that lost its run starts none.
+     */
+    record?: Pick<JobRunStore, 'openPass'>;
+  },
 ): JobRegistration | undefined {
   const placement = launcher?.placementOf(run.module_id as ModuleId, run.job);
   if (!launcher || !placement) return undefined;
   const door = context.door;
+  const record = context.record;
   return {
     leaseMs: CONTAINER_PASS_LEASE_MS,
     ...(placement.retry ? { retry: placement.retry } : {}),
     handler: async (pass) => {
       const ticket = pass.detach();
+      if (record?.openPass) {
+        const open = { id: ulid(), runId: ticket.runId, owner: ticket.owner, runtime: placement.runtime, instanceType: placement.instance };
+        // The lease is gone: the pass that took the run over starts its own container.
+        if (!(await record.openPass(open))) return { detached: true };
+      }
       await launcher.launch({ tenantId: context.tenantId, scopeId: context.scopeId, placement, ticket, ...(door ? { door: () => door(ticket) } : {}) });
       return { detached: true };
     },
@@ -449,7 +465,7 @@ export function localContainerPasses(options: {
           if (!outside) throw new Error(`a local pass of '${launch.ticket.job}' reaches only its door, not ${hostOf(input)}`);
           return outside(input, init);
         }
-        return responseOf(await serveContainerPassDoor(doorRequestOf(input, init), door));
+        return responseOf(await serveContainerPassDoor(await doorRequestOf(input, init), door));
       };
       const run = job
         .entry({ door: `http://${CONTAINER_PASS_DOOR_HOST}`, fetch: doorFetch })
@@ -471,9 +487,9 @@ export function localContainerPasses(options: {
   };
 }
 
-function doorRequestOf(input: string, init: ConnectorRequestInit | undefined): PassDoorRequest {
+async function doorRequestOf(input: string, init: ConnectorRequestInit | undefined): Promise<PassDoorRequest> {
   const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
-  const raw = init?.body;
+  const raw = await sizedBodyOf(init?.body, headers['content-length']);
   const sized = isSizedByteStream(raw) ? raw : undefined;
   if (sized && headers['content-length'] === undefined) headers['content-length'] = String(sized.length);
   return {
@@ -510,6 +526,43 @@ function responseOf(reply: PassDoorReply): ConnectorResponse {
     body: body === null ? null : typeof body === 'string' ? bytesStream(new TextEncoder().encode(body)).stream : body.stream,
     headers: { get: (name: string) => reply.headers[name.toLowerCase()] ?? null },
   };
+}
+
+/**
+ * The body a pass's `fetch` handed the in-process door, with a plain stream made sized again. The
+ * pass SDK sends through `fetchLikeOf`, as a pass does hosted, which turns a `SizedByteStream` into
+ * the plain stream a runtime `fetch` takes, its length in `content-length` off workerd and on the
+ * wire alone on it. Given a `content-length`, the stream goes on as it is, sized by it, so a large
+ * file streams to the door and the door's own length checks see it before any byte is read; the
+ * stream `knownLengthInit` built already errors on a count that does not match. Without one (on
+ * workerd, where there is no wire in process to carry it), the stream is read whole, so the door
+ * sees the body and the length it would have been sent.
+ */
+async function sizedBodyOf(body: unknown, contentLength: string | undefined): Promise<ConnectorRequestInit['body']> {
+  if (typeof (body as { getReader?: unknown } | null | undefined)?.getReader !== 'function') return body as ConnectorRequestInit['body'];
+  const length = contentLength === undefined || contentLength.trim() === '' ? NaN : Number(contentLength);
+  if (Number.isSafeInteger(length) && length >= 0) return { stream: body as ByteStream, length };
+  const reader = (body as ByteStream).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytesStream(bytes);
 }
 
 /** A sized stream's bytes, read whole; for the in-process runner's buffered reads, held to its declared length. */

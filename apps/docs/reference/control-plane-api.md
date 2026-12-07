@@ -2,7 +2,7 @@
 
 The **HTTP surface over [`HostAdmin`](/reference/kernel)** — the audited control-plane
 transport (control-plane.md §4.5). It is the seam between the platform's admin
-operations (provision a scope, bind a hostname, grant a role, deploy a vertical) and
+operations (provision a scope, bind a hostname, grant a role, deploy an app) and
 whatever runs them: the CLI, the Console, and the Dashboard all call this one surface.
 
 It is a **transport, not a source of truth**. Every route lands on a `HostAdmin` method,
@@ -52,9 +52,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`. The table, query, health,
   denial and event reads (`tables`, `tables/:table`, `query`, `health`, `denials`,
   `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) run one ladder: resolve the
-  scope record, then ask the vertical's own `/internal/*` route when one is bound and the
-  co-located host otherwise. The vertical's answer is relayed as it came, with one
-  exception: a `facets` answer is normalized, and a payload grouping from a vertical whose
+  scope record, then ask the app's own `/internal/*` route when one is bound and the
+  co-located host otherwise. The app's answer is relayed as it came, with one
+  exception: a `facets` answer is normalized, and a payload grouping from an app whose
   kernel predates #1762 is refused — no buckets, the events counted in `withheldPersonal`,
   and `withheldReason: 'vertical-predates-rule'` — since that kernel groups personal data.
   On the delegated branch the transport writes the K-24
@@ -62,35 +62,35 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   which branch served a read from the row it left. A `facets` row also records the
   answer's `withheldPersonal` and any `withheldReason`, on both branches. Two scope reads sit outside that
   ladder on purpose: `export` always goes through `HostAdmin.exportScope` first, because
-  that is the call that writes its access-log entry (the vertical supplies only the bytes
+  that is the call that writes its access-log entry (the app supplies only the bytes
   when one is bound), and `migrations` is schema metadata, read from whichever side holds
   it with no access row at all.
-  Two routes are forwarded to the scope's own [vertical host](/reference/vertical-host)
+  Two routes are forwarded to the scope's own [app host](/reference/vertical-host)
   rather than answered from the directory: `GET …/owner-seat` reads whether the instance's
   owner seat has been claimed, and `POST …/owner-claim` mints the short-lived claim link
   (`201`), addressed to the scope's bound `app` hostname. `owner-claim` answers `409` when
   no hostname is bound or the seat is already claimed; either route answers `501` when the
-  scope is bound to no vertical (with the diagnosis) or the bound vertical keeps no owner
+  scope is bound to no app (with the diagnosis) or the bound app keeps no owner
   seat — both callbacks are optional in [`vertical-host`](/reference/vertical-host), and the
-  vertical's own status is forwarded unchanged.
+  app's own status is forwarded unchanged.
   The member routes are forwarded the same way: `GET …/members` (the roster),
   `POST …/members` with `{ roleKey, email? }` (an invite: `201` and a one-time accept link on
   the scope's `app` hostname), `POST …/members/:principal/role` with `{ from, to }`, and
   `POST …/members/:principal/remove`. A change is made **as the person** the tenant credential
-  was minted for, and the vertical bounds it by what that person holds in the instance. A
+  was minted for, and the app bounds it by what that person holds in the instance. A
   credential naming nobody (a builder, staff, or a tenant token minted without a person) is
   refused `403` on the three writes; the roster still reads. Each write leaves two
   `manageScopeMember` rows on the admin log, the intent and then `applied`, `refused` or
-  `failed`, paired by the `operationId` a refusal also answers with. The vertical's own status (`403` past the person's authority, `409` for the owner
+  `failed`, paired by the `operationId` a refusal also answers with. The app's own status (`403` past the person's authority, `409` for the owner
   of record, `501` for an app that declares no member roles) is forwarded unchanged.
   A third, `POST …/owner-transfer` with `{ from, to }`, hands the owner seat to another member
   of the instance. It is **staff-only**: a tenant credential or a builder is refused `403`.
-  The vertical moves its owner of record, seats `to` in the owner role, revokes `from`'s,
+  The app moves its owner of record, seats `to` in the owner role, revokes `from`'s,
   and closes the hand-over. A repeat after that answers `outcome: 'done'` and changes nothing. It refuses with `409`, changing nothing, when the seat is still unclaimed, `from`
   is not the owner of record, no login is bound to `to`, `to` holds no role in the instance
   (grant one first: an entity-narrowed grant is not a role), or another hand-over on the same
   instance is still unfinished (resend that one first). It answers `501`, changing nothing, for
-  a scope no vertical serves or an app that keeps no owner seat, for a deployment whose scope host
+  a scope no app serves or an app that keeps no owner seat, for a deployment whose scope host
   cannot seat a new owner (redeploy it), and for one whose scope host cannot judge the new owner's
   seat as a person's: an adapter older than the `@substrat-run/vertical-host` beside it, which
   is upgraded with it (#2531). A hand-over that can no longer finish,
@@ -101,15 +101,15 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   hand-over starts. The original `from` keeps any owner seat it still holds, since the abandon
   revoked nothing; the next owner removes it in the app. Its rows carry `abandon: true`. Every attempt writes two
   `transferOwner` rows to the admin log, paired by the `operationId` the route answers with:
-  an `intent` before the vertical is asked, then `applied`, `refused` or `failed`. A `failed`
+  an `intent` before the app is asked, then `applied`, `refused` or `failed`. A `failed`
   hand-over may have stopped part-way, and sending the same request again completes it.
   **When an outcome row cannot be written** (on either route), the answer still reflects what
-  the vertical did. A refusal or failure keeps the vertical's own status, and the missing row
+  the app did. A refusal or failure keeps the app's own status, and the missing row
   is logged as `audit-outcome-unrecorded` with the `operationId`. A change that went through
   is answered as the success it is (`200`, or `201` for an invite, with the result: an invite
   keeps its accept link), carrying `auditWarning` beside the `operationId` every answer
   carries. A client shows the warning and does not offer the change again. The call to the
-  vertical has a 60 s deadline: past it the route answers `504`, audited `failed`. The
+  app has a 60 s deadline: past it the route answers `504`, audited `failed`. The
   platform's scheduled pass closes an intent that still has no outcome an hour later. It
   writes an `unknown` row, saying the log cannot tell whether the change happened, and an
   ops-failure row that the staff failure digest reports, both in one transaction, and only if
@@ -131,13 +131,13 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   The answer's `fromRevoked` is about the instance's own owner seat only. `false` means `from`
   held none there; if `from` holds the owner role at the tenant level, that grant is untouched
   and still applies, and it is taken back through the tenant's role assignments.
-- **Verticals** — `/verticals` (+ `versions`, `versions/:id/admit`|`reject`, `channels`,
+- **Apps** — `/verticals` (+ `versions`, `versions/:id/admit`|`reject`, `channels`,
   `channels/:c/promote`, `deploy`, `instances`, `listing`, `publish-request`,
   `install-block`): the registry, admission, promotion, and the deploy path. A staff or
   service caller may narrow `GET /verticals` to one tenant's slice — `?ownerTenant=<id>` for
   what it owns, `?visibleTo=<id>` to add the published tier, which is what its install
   catalog shows; both only narrow, and both are ignored for a builder session, whose list is
-  already fixed to what it owns. A vertical has one
+  already fixed to what it owns. An app has one
   channel — `prod` ([dev/staging retired](/concepts/deploying#the-one-channel-prod)); `channels/:c/promote`
   refuses a non-`prod` channel with a `400`. `GET /verticals/:slug/egress` (staff-only, like
   the other observability reads) lays each deployed version's *observed* outbound hosts
@@ -161,20 +161,24 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `/scopes/:s/subjects/:id/shred`, which redacts the spine payloads and destroys the sealing
   key in one audited, idempotent call — returning **a receipt the DSAR response is written
   from**. Deliberately staff-only: a builder forwards the request, the platform executes it.
+  The body may name the person's sign-ins at the app, `{ "signIns": [{ "issuer", "sub" }] }`
+  (at most 8): each scope store is then also asked to erase what it keeps under the pseudonymous
+  id the platform signs for that person on a store call. A control plane that cannot compute it
+  answers `503` before anything is erased.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
-  installation of the vertical. The owning team's dashboard manages this under
+  installation of the app. The owning team's dashboard manages this under
   **Settings → Permissions**; tenant credentials are checked against registry ownership,
   and staff retain an override. Deployment manifests cannot grant it.
 - **Provisioner grant** — `/verticals/:slug/tenant-provisioner` remains staff-only.
 - **Ownership history** — `GET /verticals/:slug/owners` (staff-only) lists every period of a
-  slug's ownership, oldest first: the owning tenant (or none, for a platform vertical), from
+  slug's ownership, oldest first: the owning tenant (or none, for a platform app), from
   when, until when. A period opens when the slug is registered and closes when it is deleted,
-  so a deleted slug still answers with its history. It takes the vertical's **full** slug and ignores
+  so a deleted slug still answers with its history. It takes the app's **full** slug and ignores
   the tenant pin: the pin resolves a bare name through the registry row, which a deleted slug no
   longer has. A bare name is read as a slug of its own, and one never registered answers with no
   periods. `501` on a control plane that keeps none.
-- **Roles**, **admin-log**, **ops-failures**, **meters** (`/meters/requests` is the daily request count per tenant, app and scope, kept from the router's sampled datapoints: every count is an estimate, and the answer names which days have been read; `/meters/days` is each tenant's scope and entitlement counts as the first scheduled pass of each day found them, kept, with the record of which days were taken; `/meters/scope-work`, staff only, is the rows each tenant's scope objects ran per UTC day, by origin and by what ran a declared schedule's work, the sweeper's pass on its fixed cadence or the scope's own due alarm, read live from Analytics Engine as estimates over at most 31 days, with each tenant's total and the fixed cadence's share of it; nothing is stored, so the window is what the dataset keeps, and it answers `501` on a control plane with no scope-work dataset named), **model-usage** (meter 3: the lines a vertical's model host raised as `model-usage` intents, listed and folded per tenant × model, each line priced at read time at the markup schedule's model-calls rate in force for its tenant on its day; `/model-usage/reconciliation` compares each closed UTC day of it with Cloudflare's AI Gateway and Workers AI analytics per tenant, scope and model, as matched, discrepancy, ledger-only or gateway-only, beside the calls nothing attributes), **platform-costs** (`/meters/platform-costs`, staff only: per tenant and per closed UTC day, the attributed Cloudflare cost at list price, the markup and the price side by side, each tenant's five costliest verticals and its preview share, and the unattributed residual by why: `unmapped`, `platform`, `unknown`; `?days=` 1–92, default 30, ending `?until=`, default yesterday), **markup-schedule** (staff only: `GET` lists the schedule, the owner's seed beneath the rows staff added, all of it or what can price one `tenantId`; `POST` adds one dated row, a default or an override per tenant, billed dimension and live or preview kind, never editing one, refusing a row that takes effect before today, and recording it in the admin log), and **observability**
+- **Roles**, **admin-log**, **ops-failures**, **meters** (`/meters/requests` is the daily request count per tenant, app and scope, kept from the router's sampled datapoints: every count is an estimate, and the answer names which days have been read; `/meters/days` is each tenant's scope and entitlement counts as the first scheduled pass of each day found them, kept, with the record of which days were taken; `/meters/scope-work`, staff only, is the rows each tenant's scope objects ran per UTC day, by origin and by what ran a declared schedule's work, the sweeper's pass on its fixed cadence or the scope's own due alarm, read live from Analytics Engine as estimates over at most 31 days, with each tenant's total and the fixed cadence's share of it; nothing is stored, so the window is what the dataset keeps, and it answers `501` on a control plane with no scope-work dataset named), **model-usage** (meter 3: the lines an app's model host raised as `model-usage` intents, listed and folded per tenant × model, each line priced at read time at the markup schedule's model-calls rate in force for its tenant on its day; `/model-usage/reconciliation` compares each closed UTC day of it with Cloudflare's AI Gateway and Workers AI analytics per tenant, scope and model, as matched, discrepancy, ledger-only or gateway-only, beside the calls nothing attributes), **platform-costs** (`/meters/platform-costs`, staff only: per tenant and per closed UTC day, the attributed Cloudflare cost at list price, the markup and the price side by side, each tenant's five costliest apps and its preview share, and the unattributed residual by why: `unmapped`, `platform`, `unknown`; `?days=` 1–92, default 30, ending `?until=`, default yesterday), **markup-schedule** (staff only: `GET` lists the schedule, the owner's seed beneath the rows staff added, all of it or what can price one `tenantId`; `POST` adds one dated row, a default or an override per tenant, billed dimension and live or preview kind, never editing one, refusing a row that takes effect before today, and recording it in the admin log), and **observability**
   (`/observability/logs`, `/observability/metrics`, `/observability/metrics-series` —
   staff-only, script-grain, and `/observability/tenant-metrics`,
   `/observability/tenant-metrics-series`, `/observability/tenant-logs` — the only
@@ -201,7 +205,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   view). It meters usage and does not charge: it carries no prices, person or scope identifiers.
   It returns, for the last 30 closed UTC days, four sections, each with its own `state`
   (`complete`, `partial`, `truncated`, `empty`, `unavailable`, and for storage also `stale`,
-  `failing` and `not-sampled`), a `lowerBound` flag and a breakdown by vertical:
+  `failing` and `not-sampled`), a `lowerBound` flag and a breakdown by app:
   `storage` (the stored scope-database gauge), `requests` (estimated daily router requests, with
   `coveredDays` of `totalDays`), `models` (recorded calls and provider-reported tokens) and
   `builds`. `builds` answers `builds` (a count), `ms` (milliseconds) and `byVertical`
@@ -236,7 +240,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   Staff read fleet-wide; a builder's tenant is forced from the principal, the
   `/ops-failures` posture exactly.
 - **Service refs** — `/service-refs`: what a Cloudflare service ref *means* — each owned
-  vertical's serving script and per-version archive scripts, mapped to the signals stamp
+  app's serving script and per-version archive scripts, mapped to the signals stamp
   `{vertical, version}` plus the label beside it. A directory read, deliberately outside the
   observability `501` guard, so the release-health and issues views can join whether or
   not a telemetry backend is configured.
@@ -269,7 +273,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   is set only when more records follow (a malformed cursor is a 400), so a screen can always
   tell a complete list from a first page. **Staff-only** — a
   builder or a tenant credential is refused 403 even for its own tenant, because a row names the
-  vertical's end users — and ladder-delegated like the denial log. Records only: no secret is
+  app's end users — and ladder-delegated like the denial log. Records only: no secret is
   stored and no hash is ever selected or returned.
 - **Peer bindings** — `GET` and `PUT /tenants/:t/scopes/:s/peer-bindings` (#1720): the
   tenant's explicit target for a call made by scope `s`. `GET ?vertical=acme/crm` returns
@@ -286,7 +290,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   back and so must be written where that operation ran; the summary is bucketed per
   (actor, permission) so a prober's volume cannot hide a quiet actor, or per operation
   with `?groupBy=operation` — the answer echoes `groupBy` so a caller can tell which
-  question a vertical pushed before that parameter existed actually answered. An operation
+  question an app pushed before that parameter existed actually answered. An operation
   bucket's key is nullable: refusals that unwound no operation invocation form one
   `operation: null` bucket that still counts toward `total`.
 - **`/push-tokens`** — mints the scoped builder tokens a `substrat push` authenticates with.
@@ -297,7 +301,7 @@ surface — `ControlPlaneClient` (Console/CLI) and the narrowed, tenant-scoped `
 (an app provisioning itself) — plus the deploy helpers (`deployManifest`, `createWfpUploader`)
 that validate a bundle against the sandbox contract and upload it to Workers-for-Platforms.
 
-The upload puts the platform's entry (`withPlatformEntry`) in front of every pushed vertical. A
+The upload puts the platform's entry (`withPlatformEntry`) in front of every pushed app. A
 bundle that places a job in a container (D-85, its `substrat-passes.js` written by `substrat push`)
 also gets the platform's pass box: the container class the passes run in, declared with the runtime
 images the platform curates (`PASS_RUNTIME_IMAGES`, pinned by digest and resolved per account with

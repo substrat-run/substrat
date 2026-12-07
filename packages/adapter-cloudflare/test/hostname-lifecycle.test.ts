@@ -6,6 +6,7 @@ import {
   CloudflareScopeHost,
   LIFECYCLE_EPOCH_SKEW_MS,
   LIFECYCLE_RETRY_FIRST_LOOK_MS,
+  LIFECYCLE_TENANT_ASK_RELOOK_MS,
   TENANT_UNRECORDED_PER_PASS,
   type LifecycleDelegation,
   type LifecycleRetryItem,
@@ -1044,7 +1045,8 @@ describe('a vertical whose lifecycle is held at the router is delivered none (#1
  * them over again, which is the check that recovers a lost handoff. So is a live scope's first
  * delivery after a directory restore, which the heal finds and hands over, and a hold its deployment
  * acknowledged before the scope moved. A hold acknowledged where the scope is still served is not
- * delivered again. A hold not acknowledged yet, and the #2016 asks, stay the heal's.
+ * delivered again. The #2016 asks are the alarm's too, and so is a hold not acknowledged yet: with an
+ * owner the heal delivers nothing.
  */
 describe("a failed lifecycle delivery is retried from its tenant's alarm, not the heal (K-69, #3540)", () => {
   const actor = platformActorId.parse(ulid());
@@ -1053,12 +1055,15 @@ describe("a failed lifecycle delivery is retried from its tenant's alarm, not th
   const sent: string[] = [];
   /** Scopes whose deployment refuses every delivery. */
   const failing = new Set<string>();
+  /** Scopes whose deployment answers without the tenant's record (#2016), as a build from before it does. */
+  const unrecording = new Set<string>();
   const deployment = () => new CloudflareScopeHost({ scope: env.SCOPE });
   const lifecycleDelegation: LifecycleDelegation = {
     deliver: async ({ tenantId: t, scopeId: s, lifecycle }) => {
       sent.push(s);
       if (failing.has(s)) throw new Error('deployment unreachable');
-      return deployment().setLifecycleLocal(s, lifecycle, t);
+      const answer = await deployment().setLifecycleLocal(s, lifecycle, t);
+      return unrecording.has(s) ? { ...answer, tenantRecorded: false } : answer;
     },
   };
   const handed: LifecycleRetryItem[] = [];
@@ -1108,11 +1113,12 @@ describe("a failed lifecycle delivery is retried from its tenant's alarm, not th
     });
     return s;
   };
-  /** Hosted scopes, each asked once for its tenant record (#2016), so the heal owes them nothing yet. */
+  /** Hosted scopes, each asked once for its tenant record (#2016), so the heal owes them nothing yet.
+   *  Asked with the switch off: with it on, the ask is the alarm's. */
   const fleet = async (...tenants: TenantId[]) => {
     const scopes: ScopeId[] = [];
     for (const t of tenants) scopes.push(await hosted(t));
-    await heal();
+    await sweepOnly().healLifecycles(actor, { limit: 1000 });
     return scopes;
   };
   const servedHere = (t: TenantId, s: ScopeId) => deployment().getScope(owner, t, s);
@@ -1124,6 +1130,12 @@ describe("a failed lifecycle delivery is retried from its tenant's alarm, not th
       state.storage.sql.exec('UPDATE scope_lifecycle_receipts SET tenant_recorded = 0 WHERE scope_id = ?', s);
       state.storage.sql.exec('DELETE FROM scope_tenant_asks WHERE scope_id = ?', s);
     });
+  const recordedOf = (s: ScopeId) =>
+    runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) =>
+      (state.storage.sql.exec('SELECT tenant_recorded FROM scope_lifecycle_receipts WHERE scope_id = ?', s).toArray()[0] as
+        | { tenant_recorded: number | null }
+        | undefined)?.tenant_recorded ?? null,
+    );
 
   it('the failure hands the retry over; the alarm retries on the back-off until it lands, then the hold is owed nothing', async () => {
     const t = await tenantOf();
@@ -1348,7 +1360,136 @@ describe("a failed lifecycle delivery is retried from its tenant's alarm, not th
   // ~2.3 s locally, over the workerd budget: provisioning the fleet's deployment stores and the heal
   // that asks each for its tenant record cost ~2 s (the twin above pays the same); the restore and
   // the two heals under test, ~80 ms. Hence the explicit timeout, past 3x a slower CI run.
-  it('over a mixed fleet after a restore the heal hands over the first delivery and the retry, each to its tenant; holds and asks stay its own', async () => {
+  it("the tenant-record ask is the alarm's: the heal hands an unrecorded scope over and asks it nothing; the alarm asks until it records (#2016)", async () => {
+    const t = await tenantOf();
+    const [recorded, empty] = (await fleet(t, t)) as [ScopeId, ScopeId];
+    // `recorded`'s deployment holds its tenant's record; `empty`'s answers but cannot record.
+    unrecording.add(empty);
+    await unrecord(recorded);
+    await unrecord(empty);
+    const sends = [sentTo(recorded), sentTo(empty)];
+    const sendsSince = () => [sentTo(recorded) - sends[0]!, sentTo(empty) - sends[1]!];
+    const mine = () => handed.filter((i) => i.scopeId === recorded || i.scopeId === empty);
+    const start = mine().length;
+    const since = () => mine().slice(start);
+
+    // The heal asks neither: it hands both to their tenant, due now.
+    const before = Date.now();
+    await heal();
+    expect(sendsSince()).toEqual([0, 0]);
+    expect(since().map((i) => [i.tenantId, i.scopeId])).toEqual(expect.arrayContaining([[t, recorded], [t, empty]]));
+    expect(since()).toHaveLength(2);
+    for (const i of since()) expect(i.dueAt).toBeLessThanOrEqual(Date.now());
+    // Each handoff is noted as an ask, so the rotation moves on (#2016): the next heal hands neither
+    // over again until a re-look has passed, and asks nothing.
+    await heal();
+    expect(sendsSince()).toEqual([0, 0]);
+    expect(since()).toHaveLength(2);
+
+    // The alarm asks. A deployment holding the record answers so, and is owed nothing more.
+    expect(await platform().retryLifecycle(actor, t, recorded)).toBeNull();
+    expect(await recordedOf(recorded)).toBe(1);
+    // One that cannot record yet is asked again a re-look on, the cadence the heal's rotation asks it at.
+    const next = await platform().retryLifecycle(actor, t, empty);
+    expect(sendsSince()).toEqual([1, 1]);
+    expect(await recordedOf(empty)).toBe(0);
+    expect(next).toBeGreaterThanOrEqual(before + LIFECYCLE_TENANT_ASK_RELOOK_MS);
+    // Asked just now: the heal hands neither over and asks neither.
+    await heal();
+    expect(sendsSince()).toEqual([1, 1]);
+    expect(since()).toHaveLength(2);
+    expect(await platform().retryLifecycle(actor, t, recorded)).toBeNull();
+    expect(sendsSince()).toEqual([1, 1]);
+
+    // The event: a delivery that lands without the record makes the next ask due a re-look on.
+    const at = Date.now();
+    await platform().admin.suspendScope(actor, t, empty);
+    expect(sendsSince()).toEqual([1, 2]);
+    expect(since().at(-1)).toEqual({ tenantId: t, scopeId: empty, dueAt: expect.any(Number) });
+    expect(since().at(-1)!.dueAt).toBeGreaterThanOrEqual(at + LIFECYCLE_TENANT_ASK_RELOOK_MS);
+    // The hold it acknowledged is owed nothing, but its ask still is. Past a re-look (a handoff that was
+    // lost, or an alarm that never ran), the heal hands it over again.
+    await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+      state.storage.sql.exec('UPDATE scope_tenant_asks SET asked_at = ? WHERE scope_id = ?', new Date(at - LIFECYCLE_TENANT_ASK_RELOOK_MS - 1).toISOString(), empty);
+    });
+    await heal();
+    expect(sendsSince()).toEqual([1, 2]);
+    expect(since()).toHaveLength(4);
+    expect(since().at(-1)).toMatchObject({ tenantId: t, scopeId: empty });
+    expect(since().at(-1)!.dueAt).toBeLessThanOrEqual(Date.now());
+
+    // With the switch off, the heal asks it itself, as before.
+    await sweepOnly().healLifecycles(actor, { limit: 1000 });
+    expect(sendsSince()).toEqual([1, 3]);
+    unrecording.delete(empty);
+  });
+
+  // Fixture-bound like the three-scope tests above: three provisioned deployment stores, each asked once
+  // for its tenant record, are most of it. Hence the explicit timeout.
+  it("a lost delivery is the alarm's, a lift's, a hold's and an archive's alike: the heal hands each over and delivers nothing, the alarm delivers each once", async () => {
+    const t = await tenantOf();
+    const [lift, hold, archive] = (await fleet(t, t, t)) as [ScopeId, ScopeId, ScopeId];
+    await platform().admin.suspendScope(actor, t, lift);
+    /** A delivery that never ran: the transition committed, and the worker stopped before it delivered or counted a failure. */
+    const lose = async (s: ScopeId, transition: () => Promise<unknown>) => {
+      failing.add(s);
+      try {
+        await transition();
+      } finally {
+        failing.delete(s);
+      }
+      await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+        state.storage.sql.exec('DELETE FROM scope_lifecycle_failures WHERE scope_id = ?', s);
+      });
+      expect(await failureOf(s)).toBeUndefined();
+    };
+    // `lift` is active in the directory and held in its deployment; `hold` is the reverse.
+    await lose(lift, () => platform().admin.unsuspendScope(actor, t, lift));
+    await lose(hold, () => platform().admin.suspendScope(actor, t, hold));
+    await lose(archive, () => platform().admin.archiveScope(actor, t, archive));
+    await expect(servedHere(t, lift)).rejects.toThrow(/scope not active/);
+    await expect(servedHere(t, hold)).resolves.toBeDefined();
+    await expect(servedHere(t, archive)).resolves.toBeDefined();
+    const counts = () => [sentTo(lift), sentTo(hold), sentTo(archive)];
+    const before = counts();
+    handed.length = 0;
+
+    // The heal hands all three over, due now, and delivers none.
+    const at = Date.now();
+    await heal();
+    expect(counts().map((n, i) => n - before[i]!)).toEqual([0, 0, 0]);
+    for (const s of [lift, hold, archive]) {
+      expect(handedFor(s)).toEqual([{ tenantId: t, scopeId: s, dueAt: expect.any(Number) }]);
+      expect(handedFor(s)[0]!.dueAt).toBeLessThanOrEqual(Date.now());
+      expect(handedFor(s)[0]!.dueAt).toBeGreaterThanOrEqual(at);
+    }
+    // Not delivered, so still owed: a handoff that was lost is handed over again by the next heal.
+    await heal();
+    expect(counts().map((n, i) => n - before[i]!)).toEqual([0, 0, 0]);
+    for (const s of [lift, hold, archive]) expect(handedFor(s)).toHaveLength(2);
+
+    // The alarm delivers each once, and then it is owed nothing: neither a stale alarm nor the heal sends it again.
+    for (const s of [lift, hold, archive]) {
+      expect(await platform().retryLifecycle(actor, t, s)).toBeNull();
+      expect(await platform().retryLifecycle(actor, t, s)).toBeNull();
+    }
+    await expect(servedHere(t, lift)).resolves.toBeDefined();
+    await expect(servedHere(t, hold)).rejects.toThrow(/scope not active/);
+    await expect(servedHere(t, archive)).rejects.toThrow(/scope not active \(status: archived\)/);
+    await heal();
+    expect(counts().map((n, i) => n - before[i]!)).toEqual([1, 1, 1]);
+    for (const s of [lift, hold, archive]) expect(handedFor(s)).toHaveLength(2);
+
+    // With the switch off, the heal delivers a lost lift itself, as before, and every held scope again
+    // too; an archive whose lifecycle is acknowledged is not a target, then or with the switch on.
+    await lose(lift, () => platform().admin.suspendScope(actor, t, lift).then(() => platform().admin.unsuspendScope(actor, t, lift)));
+    const off = counts();
+    await sweepOnly().healLifecycles(actor, { limit: 1000 });
+    expect(counts().map((n, i) => n - off[i]!)).toEqual([1, 1, 0]);
+    await expect(servedHere(t, lift)).resolves.toBeDefined();
+  }, 15_000);
+
+  it('over a mixed fleet after a restore the heal hands over the first delivery, the hold, the retry and the ask, each to its tenant', async () => {
     const [ta, tb] = [await tenantOf(), await tenantOf()];
     const owed = await hosted(tb, false);
     failing.add(owed);
@@ -1363,17 +1504,17 @@ describe("a failed lifecycle delivery is retried from its tenant's alarm, not th
       const counts = () => all.map(sentTo);
       const before = counts();
       await heal();
-      // The hold and the tenant-record ask are delivered as before, beside the two handed over.
-      expect(counts().map((n, i) => n - before[i]!)).toEqual([0, 1, 1, 0]);
+      // Nothing is delivered and all four are handed over: the hold is not acknowledged in this epoch,
+      // and the unrecorded scope is owed its first delivery in it too, which the alarm's ask delivers.
+      expect(counts().map((n, i) => n - before[i]!)).toEqual([0, 0, 0, 0]);
       const mine = handed.filter((i) => all.includes(i.scopeId));
-      expect(mine.map((i) => [i.tenantId, i.scopeId])).toEqual(expect.arrayContaining([[ta, first], [tb, owed]]));
-      expect(mine).toHaveLength(2);
+      expect(mine.map((i) => [i.tenantId, i.scopeId])).toEqual(expect.arrayContaining([[ta, first], [ta, held], [tb, owed], [ta, asked]]));
+      expect(mine).toHaveLength(4);
 
-      // The same fleet with the switch off: the heal delivers them itself, as it did before. The ask
-      // has its answer now, in this epoch, so it is owed nothing.
+      // The same fleet with the switch off: the heal delivers them itself, as it did before, the ask included.
       const off = counts();
       await sweepOnly().healLifecycles(actor, { limit: 1000 });
-      expect(counts().map((n, i) => n - off[i]!)).toEqual([1, 1, 0, 1]);
+      expect(counts().map((n, i) => n - off[i]!)).toEqual([1, 1, 1, 1]);
     } finally {
       failing.clear();
     }

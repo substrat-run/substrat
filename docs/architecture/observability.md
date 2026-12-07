@@ -837,13 +837,13 @@ order, with each hop's app, scope, outcome and duration and no payload, from thr
   its tenant on that script's word, which is the line §4.5 draws for log lines. A point naming
   one of the tenant's apps from another script still lands, and only with the trace id.
 
-  Unset in every environment today, so the broker writes no points and the source reads
-  `not-configured`. **To turn it on in an environment** (a human step, the environment's owner's):
-  add `"BROKER_ANALYTICS_DATASET"` to `apps/control-plane/wrangler.jsonc`'s vars,
-  `substrat_broker` at the top level for production and `substrat_broker_test` under `env.test`,
+  Named in both environments (target architecture §11): `substrat_broker` at the top level of
+  `apps/control-plane/wrangler.jsonc` for production and `substrat_broker_test` under `env.test`,
   beside the router's `substrat_router` / `substrat_router_test`, so test points stay out of
-  production's; then deploy the control plane. `pnpm lint:broker-dataset` (in CI) holds the
-  edit first: each environment's name is a dataset identifier, no other writer's dataset (the
+  production's. It takes effect at the control plane's next deploy; until then the broker writes no
+  points and the source reads `not-configured`. **To name it in another environment**: add
+  `"BROKER_ANALYTICS_DATASET"` to that environment's vars, then deploy the control plane.
+  `pnpm lint:broker-dataset` (in CI) holds the edit first: each environment's name is a dataset identifier, no other writer's dataset (the
   control plane's router, connector-call and scope-work settings, any app's
   `analytics_engine_datasets` binding, in any environment) and not another environment's. The
   control plane applies the same rule when it reads the var (`brokerDatasetReadiness`): a refused
@@ -862,14 +862,26 @@ arrived, a call emitted more events than the lake holds yet, the broker took mor
 has finished with. The dashboard opens it from a request in Logs ("Follow its trace"), as a panel
 stacked over the request, so it adds no tab.
 
-**How long a trace can be followed.** The lake keeps the events and their causes for good, but it
-holds no trace id: what ties a trace to its invocations is the lines, which Workers Logs keep for
+**How long a trace can be followed.** The lake keeps the events and their causes for good. What
+ties a trace to its invocations today is the lines, which Workers Logs keep for
 `OBSERVABILITY_RETENTION_DAYS` (7). A trace whose window ended before that answers `expired` for
 the lines and for the lake, and reads neither; one whose window starts before it is read and says
-`incomplete`. Keeping the hops themselves in the lake needs a writer no lake path has today: a
-trace id on the outbox row would change the events stream's schema, which is a stream recreated
-in every environment; the directory's stream (K-70) takes any data set, but only the control
-plane's directory and the broker's counts write to it, and neither knows a trace. The broker's own
+`incomplete`. The trace id itself is on the outbox row now (target architecture §11): both scope
+hosts stamp `trace_id` on every event a call emits, its consumers' included, beside
+`invocation_id`. The trace comes from what the call carried (`InvokeOptions.traceId`, which the
+hosted coordinator fills from the request before the call crosses into the scope's object), or
+else from the request now running. A seed, an internal call or an alarm-driven drain records
+none. The drain lifts it onto the drained event (`traceId`), and the events stream's schema
+(`scripts/lake/outbox-stream-schema.generated.json`) carries the column. A stream's schema cannot
+be updated, and a stream refuses a row whose keys differ from its own, so the column reaches the
+lake only once an environment's events stream is recreated from that file. The control plane then
+writes it with `LAKE_EVENTS_TRACE_ID=on`, set in the same deploy that binds the new stream. Until
+then the drain writes the shape the live stream has. The same setting has the trace read take a
+trace's events from the lake by that id (`traceEvents: 'lake'` on the API): the events carrying the
+trace id are read beside the invocations the lines name, and their causes followed the same way, so
+a trace past the lines' retention, or whose lines failed, still answers its events, and the lake
+source says `read` with what it cannot find: an event recorded before the column, which only a line
+leads to. Off, the lake is found through the lines alone, and says `expired` with them. The broker's own
 delivery events (retries, pauses, dead letters) have a stream that carries each one's trace id
 (#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), and a broker records them only
 where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`. A vertical cannot bind it itself: push

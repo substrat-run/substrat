@@ -1,7 +1,7 @@
 # Events
 
-The engine **emits 7 and consumes none** — it is a source, not a sink. Nothing upstream
-drives a work order; the vertical does, through operations.
+The module **emits 7 and consumes none** — it is a source, not a sink. Nothing upstream
+drives a work order; the app does, through operations.
 
 ```ts
 events: {
@@ -24,7 +24,7 @@ events: {
 
 ## `workorder.completed` — the contract that matters
 
-This is the engine's real public surface. It is a **fat event**: the full priced snapshot
+This is the module's real public surface. It is a **fat event**: the full priced snapshot
 travels in the payload, so a consumer never needs a cross-module read.
 
 ```ts
@@ -36,11 +36,11 @@ travels in the payload, so a consumer never needs a cross-module read.
 }
 ```
 
-The [invoicing engine](/engines/invoicing/) consumes this with **zero imports** from here,
-parsing its own Zod view of the payload. That's star topology in one line: this engine has
+The [invoicing module](/engines/invoicing/) consumes this with **zero imports** from here,
+parsing its own Zod view of the payload. That's star topology in one line: this module has
 never heard of invoicing, and invoicing has never heard of this package.
 
-Because the payload is fat, prices are frozen at the moment of completion. If the vertical's
+Because the payload is fat, prices are frozen at the moment of completion. If the app's
 price list changes tomorrow, yesterday's invoice basis doesn't.
 
 ## PII and erasure
@@ -55,7 +55,7 @@ this order — survive.
 Payload fields are **frozen once shipped**. New fields may be added; renaming, removing, or
 retyping one means a `schemaVersion` bump.
 
-Read the [invoicing engine's `underlag-exported` v2](/engines/invoicing/events#versioning)
+Read the [invoicing module's `underlag-exported` v2](/engines/invoicing/events#versioning)
 before you bump anything — consumer dispatch keys on event **type alone**, so dual-emitting
 two versions delivers *both* to every consumer of that type. That constraint applies to these
 events too.

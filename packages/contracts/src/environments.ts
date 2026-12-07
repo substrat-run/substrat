@@ -23,7 +23,11 @@ import { promotionAcknowledgement } from './registry.js';
  * acknowledged in that environment, and the acknowledgement is recorded with that environment's
  * serve. One given in another environment, or production's on a promote, never counts for it.
  *
- * Not here yet (D-83 step 5): edges between two apps' environments.
+ * An edge between two apps is bound per environment (D-83, #3530 step 5): a named environment's peer
+ * call reaches the same environment of the app it calls, or the environment of it a person paired it
+ * with (`setEnvironmentPeerPair`), which may have another name and is never production. One whose
+ * target app has no such environment is answered from a recording the environment was given
+ * (`peer-recording.ts`), or refused.
  */
 
 /** The production environment's identifier. It is never stored: production is what runs. */
@@ -50,6 +54,33 @@ export const environmentServing = z.object({
   migrationTag: z.string().min(1),
 });
 export type EnvironmentServing = z.infer<typeof environmentServing>;
+
+/**
+ * A script a named environment of a LISTED app was served from before a newer major (D-83 with K-65,
+ * owner decision 2026-12-06). A listed app's environment serves a newer semver major from a fresh
+ * script of its own, as production does, and its scope moves there once; the script it left is kept,
+ * holding the scope's rollback point (a snapshot) until that expires, and is then deleted. A private
+ * app's environment serves every version in place on its one script and never has one.
+ */
+export const environmentEarlierMajor = z.object({
+  major: z.number().int().nonnegative(),
+  ref: z.string().min(1),
+  /** The version that script last ran. */
+  versionId: z.string().min(1),
+  /** When the newer major's serve left it. */
+  supersededAt: z.string().min(1),
+});
+export type EnvironmentEarlierMajor = z.infer<typeof environmentEarlierMajor>;
+
+/**
+ * What a serve's record write changes beside the serving record itself (D-83 with K-65):
+ * `supersede` moves the environment onto a fresh script for a newer major and keeps the script it
+ * leaves as an earlier major; `forget` drops earlier majors whose scripts were deleted.
+ */
+export interface EnvironmentServeChange {
+  supersede?: { earlierMajor: number; at: string };
+  forget?: readonly string[];
+}
 
 /**
  * What a named environment may cause outside the platform (D-83, #3530 step 6), a choice a person
@@ -98,8 +129,34 @@ export const appEnvironment = z.object({
   serving: environmentServing.nullable().optional(),
   /** #3530 step 6: a named environment's choice of outside effects. Absent on production, which has every effect. */
   effects: environmentEffects.optional(),
+  /** D-83 with K-65: the scripts a listed app's named environment left for a newer major, oldest first. Absent on production. */
+  earlierMajors: z.array(environmentEarlierMajor).optional(),
+  /**
+   * D-83 (#3530): the apps a named environment's calls are answered from a recording for, while that app
+   * has no environment of its name (`setEnvironmentPeerRecording`), by name. Absent on production, which
+   * is never answered from one.
+   */
+  peerRecordings: z.array(z.string()).optional(),
+  /**
+   * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
+   * one of its own name (`setEnvironmentPeerPair`), by target app. Absent on production, which is
+   * paired with production alone, and on an environment paired by name only.
+   */
+  peerPairs: z.record(z.string(), z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
+
+/** The most target apps one environment is paired with an environment of another name for. */
+export const PEER_PAIRS_PER_ENVIRONMENT_MAX = 16;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/peer-pairs/:target`: the environment's calls to `target`
+ * reach `target`'s environment `environment` (D-83, #3530), whatever its name. Never production: a name
+ * that is not an environment's is refused, and nothing but production calls production. `DELETE` on the
+ * same path pairs it by name again.
+ */
+export const setEnvironmentPeerPairBody = z.object({ environment: environmentName });
+export type SetEnvironmentPeerPairBody = z.infer<typeof setEnvironmentPeerPairBody>;
 
 /**
  * One environment as the control plane's API answers it (`GET /verticals/:slug/environments`):

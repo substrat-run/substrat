@@ -14,6 +14,8 @@ import {
   type SubjectShredReceipt,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { storePersonActors } from '@substrat-run/contracts';
+import { fakeStoreDriver, platformOver } from './helpers/store-fakes.js';
 import {
   createControlPlaneApi,
   DEV_ACTOR_HEADER,
@@ -500,6 +502,56 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
         expect(asked).toEqual([`${s}/${subject}`]);
         expect(((await res.json()) as SubjectShredReceipt).storeErasures).toEqual([{ binding: 'GRAPH', erased: 1 }]);
         expect(await keyKept()).toBe(false);
+      });
+
+      describe("K-67: an erasure naming the person's sign-ins asks every store for their actors", () => {
+        /** Bytes 0..31 and 32..63: the newest key first, as the control plane holds them. */
+        const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+        const NEXT = 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8';
+        const signIns = [{ issuer: 'https://auth.example.test', sub: 'user-1' }];
+        /** A scope bound to a version declaring GRAPH, erased through the real signed caller over a fake driver. */
+        const erasure = async (storeActorKeys?: () => Promise<readonly string[] | undefined>) => {
+          const slug = await ownVertical();
+          const scope = await sealedScope(slug);
+          const version = await publish(stores, slug);
+          await host.admin.bindScopeVersion(staff, t, scope.s, version.id);
+          const driver = fakeStoreDriver();
+          const api = createControlPlaneApi({
+            host,
+            authenticate: UNSAFE_devPlatformActorAuth(),
+            storeDrivers: [graph],
+            resolveVerticalRef: async (r) => (r === version.ref ? (redactOnly as unknown as VerticalClient) : undefined),
+            platformScopeStores: platformOver(driver),
+            ...(storeActorKeys ? { storeActorKeys } : {}),
+          });
+          const send = (body: unknown) =>
+            api.request(`/tenants/${t}/scopes/${scope.s}/subjects/${scope.subject}/shred`, { method: 'POST', headers: auth, body: typeof body === 'string' ? body : JSON.stringify(body) });
+          return { ...scope, driver, send };
+        };
+
+        it('finds the person under every held key, and hands each store those actors beside the subject', async () => {
+          const { subject, keyKept, driver, send } = await erasure(async () => [NEXT, KEY]);
+          expect((await send({ signIns })).status).toBe(200);
+          const actors = await storePersonActors([NEXT, KEY], signIns[0]!.issuer, signIns[0]!.sub);
+          expect(driver.calls.filter((call) => call.operation === 'substrat.erase').map((call) => call.input)).toEqual([{ subjectId: subject, actors }]);
+          expect(await keyKept()).toBe(false);
+        });
+
+        it.each<[string, (() => Promise<readonly string[] | undefined>) | undefined, unknown, number]>([
+          ['a sign-in where no key is held (the default)', undefined, { signIns }, 503],
+          ['a sign-in where the key list is empty', async () => [], { signIns }, 503],
+          ['a sign-in where the key list cannot be used', async () => Promise.reject(new Error('unusable')), { signIns }, 503],
+          ['a sign-in whose issuer is not a URL', async () => [KEY], { signIns: [{ issuer: 'not a url', sub: 'user-1' }] }, 400],
+          ['an empty sign-in list', async () => [KEY], { signIns: [] }, 400],
+          ['a field it does not take', async () => [KEY], { signIns, subjects: [] }, 400],
+          ['a body that is not JSON (a sign-in list cut short)', async () => [KEY], `{"signIns":[{"issuer":"${signIns[0]!.issuer}","sub":"${signIns[0]!.sub}"}]`, 400],
+          ['a body of whitespace alone', async () => [KEY], ' \n', 400],
+        ])('refuses %s before anything is erased, and the key is kept', async (_name, keys, body, status) => {
+          const { keyKept, driver, send } = await erasure(keys);
+          expect((await send(body)).status).toBe(status);
+          expect(driver.callsOf('substrat.erase')).toBe(0);
+          expect(await keyKept()).toBe(true);
+        });
       });
     });
   });

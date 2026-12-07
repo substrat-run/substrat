@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  ENVIRONMENT_CHECKPOINT_REASON, platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId,
+  ENVIRONMENT_CHECKPOINT_REASON, platformActorId, principalId, scopeId, scrubPeerRecording, tenantId, type PlatformActorId, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { previewScopeSlug, promoteReviewDigest, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { fixtureVersion } from './fixture-version.js';
@@ -199,6 +199,27 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug);
       expect(rows.map((r) => [r.scopeId, r.after])).toEqual([[stage, { vertical: slug, scopeId: stage, ref, versionId: v2 }]]);
 
+      // D-83 with K-65: a listed app's newer major moves the environment onto a fresh script; the one it
+      // left is kept as an earlier major until its caller has deleted it and the record forgets it.
+      const ref2 = `${slug}_e${ulid().toLowerCase()}`;
+      const at = new Date().toISOString();
+      const staged = async () => (await host.admin.listEnvironments(staff, t, slug)).find((e) => e.name === 'staging');
+      const supersede = { supersede: { earlierMajor: 1, at } };
+      await expect(host.admin.setEnvironmentServing(staff, input, record, record, undefined, undefined, supersede))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await host.admin.setEnvironmentServing(staff, input, { ...record, ref: ref2 }, record, undefined, undefined, supersede);
+      expect(await staged()).toMatchObject({ serving: { ref: ref2 }, earlierMajors: [{ major: 1, ref, versionId: v2, supersededAt: at }] });
+      // Never back onto a script it left.
+      await expect(host.admin.setEnvironmentServing(staff, input, record, { ...record, ref: ref2 }, undefined, undefined, supersede))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await host.admin.setEnvironmentServing(staff, input, { ...record, ref: ref2 }, { ...record, ref: ref2 }, undefined, undefined, { forget: [ref] });
+      expect((await staged())?.earlierMajors).toEqual([]);
+      const changed = (await host.admin.auditLog(staff, { action: ['setEnvironmentServing'], since })).filter((r) => r.vertical === slug).map((r) => r.after);
+      expect(changed).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ref: ref2, supersededMajor: 1 }),
+        expect.objectContaining({ ref: ref2, forgotten: [ref] }),
+      ]));
+
       // The name stays while the data is on the script, and goes once the preview is reaped.
       await expect(host.admin.removeEnvironment(staff, input)).rejects.toMatchObject({ code: 'conflict' });
       // An archived preview keeps its data, and an unarchive would bring it back: the name still stays.
@@ -393,6 +414,91 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
 
       await host.admin.removeEnvironment(staff, input);
       for (const s of [twin, snapshot, sandbox]) await host.deleteSnapshot(staff, t, s);
+    });
+
+    it('holds a scrubbed recording per environment and target app, audits the target and never the recording, and production none (D-83, #3530)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const input = { tenantId: t, vertical: app, name: 'recorded' };
+      const target = 'env-target/ledger';
+      const recording = await scrubPeerRecording({
+        version: 1, scrubbed: false,
+        calls: [{ operation: 'invoice/list', input: { customer: 'ada@example.com' }, result: { invoices: [{ id: 'i1', to: 'ada@example.com' }] } }],
+      });
+      const list = async () => (await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'recorded');
+      const rec = await preview('recorded');
+      await host.admin.defineEnvironment(staff, input);
+      expect(await list()).not.toHaveProperty('peerRecordings');
+
+      // Refused: a raw recording, a name that is no app, production and a name that is no environment.
+      await expect(host.admin.setEnvironmentPeerRecording(staff, input, target, { ...recording, scrubbed: false }))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerRecording(staff, input, 'Not An App', recording)).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerRecording(staff, { ...input, name: 'prod' }, target, recording)).rejects.toMatchObject({ code: 'not_found' });
+      await expect(host.admin.setEnvironmentPeerRecording(staff, { ...input, name: 'nowhere' }, target, recording)).rejects.toMatchObject({ code: 'not_found' });
+
+      // Given once, a repeat writes nothing, and the environment lists the app it holds one for.
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: true, had: false });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: false, had: true });
+      expect((await list())?.peerRecordings).toEqual([target]);
+      expect((await host.admin.listEnvironments(staff, t, app))[0]).not.toHaveProperty('peerRecordings');
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentPeerRecording'], since })).filter((r) => r.scopeId === rec);
+      expect(rows.map((r) => [r.tenantId, r.vertical, r.before, r.after])).toEqual([[t, app, { recorded: false }, { vertical: app, scopeId: rec, target, recorded: true }]]);
+      expect(JSON.stringify(rows)).not.toContain('invoice');
+
+      // Taken away, and taking away what is not there writes nothing.
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: true, had: true });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: false, had: false });
+      expect(await list()).not.toHaveProperty('peerRecordings');
+
+      // Raw data marked scrubbed is not taken on its word: the directory scrubs it, so it is stored as the
+      // scrub writes it, and giving the scrubbed copy afterwards changes nothing.
+      const lying = {
+        version: 1 as const, scrubbed: true,
+        calls: [{ operation: 'invoice/list', input: { customer: 'ada@example.com' }, result: { invoices: [{ id: 'i1', to: 'ada@example.com' }] } }],
+      };
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, lying)).toEqual({ changed: true, had: false });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, recording)).toEqual({ changed: false, had: true });
+      expect(await host.admin.setEnvironmentPeerRecording(staff, input, target, null)).toEqual({ changed: true, had: true });
+
+      await host.admin.removeEnvironment(staff, input);
+      await host.deleteSnapshot(staff, t, rec);
+    });
+
+    it('pairs an environment with another of a target app per target, audits it, and never with production (D-83, #3530)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const input = { tenantId: t, vertical: app, name: 'paired' };
+      const target = 'env-target/ledger';
+      const list = async () => (await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'paired');
+      const scope = await preview('paired');
+      await host.admin.defineEnvironment(staff, input);
+      expect(await list()).not.toHaveProperty('peerPairs');
+
+      // Refused: production as the pair, a name that is no app, production and a name that is no environment.
+      await expect(host.admin.setEnvironmentPeerPair(staff, input, target, 'prod')).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerPair(staff, input, 'Not An App', 'staging')).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerPair(staff, { ...input, name: 'prod' }, target, 'staging')).rejects.toMatchObject({ code: 'not_found' });
+      await expect(host.admin.setEnvironmentPeerPair(staff, { ...input, name: 'nowhere' }, target, 'staging')).rejects.toMatchObject({ code: 'not_found' });
+
+      // Paired, a repeat writes nothing, a move is one row, and the environment lists it; production lists none.
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, 'staging')).toEqual({ changed: true, before: null });
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, 'staging')).toEqual({ changed: false, before: 'staging' });
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, 'uat')).toEqual({ changed: true, before: 'staging' });
+      expect((await list())?.peerPairs).toEqual({ [target]: 'uat' });
+      expect((await host.admin.listEnvironments(staff, t, app))[0]).not.toHaveProperty('peerPairs');
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentPeerPair'], since })).filter((r) => r.scopeId === scope);
+      expect(rows).toHaveLength(2);
+      expect(rows.map((r) => [r.tenantId, r.vertical, r.before, r.after])).toEqual(expect.arrayContaining([
+        [t, app, { paired: false, pair: null }, { vertical: app, scopeId: scope, target, paired: true, pair: 'staging' }],
+        [t, app, { paired: true, pair: 'staging' }, { vertical: app, scopeId: scope, target, paired: true, pair: 'uat' }],
+      ]));
+
+      // Paired by name again, and again writes nothing.
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, null)).toEqual({ changed: true, before: 'uat' });
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, null)).toEqual({ changed: false, before: null });
+      expect(await list()).not.toHaveProperty('peerPairs');
+
+      await host.admin.removeEnvironment(staff, input);
+      await host.deleteSnapshot(staff, t, scope);
     });
   });
 }

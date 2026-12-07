@@ -1,5 +1,84 @@
 # @substrat-run/attachment-extractors
 
+## 0.2.108
+
+### Patch Changes
+
+- Updated dependencies [a61976d]
+  - @substrat-run/kernel@0.247.0
+
+## 0.2.107
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/kernel@0.246.0
+
+## 0.2.106
+
+### Patch Changes
+
+- Updated dependencies [713e5a1]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+  - @substrat-run/kernel@0.245.0
+
+## 0.2.105
+
+### Patch Changes
+
+- @substrat-run/kernel@0.244.0
+
+## 0.2.104
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+  - @substrat-run/kernel@0.243.0
+
+## 0.2.103
+
+### Patch Changes
+
+- Updated dependencies [dc9c57e]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+  - @substrat-run/kernel@0.242.0
+
+## 0.2.102
+
+### Patch Changes
+
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [b317e75]
+  - @substrat-run/kernel@0.241.0
+
+## 0.2.101
+
+### Patch Changes
+
+- 63d0bfc: The HTML extractor crosses a run of dashes inside a comment in one scan instead of one search per dash: a 16 MiB dashed comment no longer costs seconds of CPU.
+  - @substrat-run/kernel@0.240.0
+
+## 0.2.100
+
+### Patch Changes
+
+- @substrat-run/kernel@0.239.0
+
 ## 0.2.99
 
 ### Patch Changes

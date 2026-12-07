@@ -2,8 +2,8 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
-import { platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
+import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
@@ -43,6 +43,49 @@ describe('shared control-plane worker', () => {
     const response = await SELF.fetch(url, { headers: authed });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+  });
+
+  it('lets only staff read the SecretBox canary preflight, which seeds nothing and leaves one access receipt per read (#3464)', async () => {
+    const url = 'https://cp.test/api/secret-box/canary/preflight';
+    // A secret sealed under the suite's own key, as the worker's box seals it: the oldest one then opens.
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: webCryptoSecretBox('sb1', new Uint8Array(32).fill(7)) });
+    const staff = platformActorId.parse(ACTOR);
+    const receipts = () => host.admin.accessLog(staff, { actor: staff, method: 'secretBoxCanaryPreflight' });
+    const before = (await receipts()).length;
+    // Refused callers are answered before the host is reached, so they leave no receipt.
+    expect((await SELF.fetch(url)).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { 'x-service-token': 'test-service-token' } })).status).toBe(403);
+    expect(await receipts()).toHaveLength(before);
+
+    const tenant = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `canary-${tenant.slice(-6).toLowerCase()}`, name: 'Canary' });
+    await host.admin.createConnection(staff, {
+      id: connectionId.parse(ulid()),
+      tenantId: tenant,
+      vertical: 'canary-vertical',
+      provider: 'canary',
+      label: 'canary',
+      scopes: ['read'],
+      secret: { accessToken: 'preflight' },
+    });
+    const expected = {
+      mode: 'off',
+      keyConfigured: true,
+      canary: 'absent',
+      oldestSealedSecret: 'opens',
+      wouldSeal: { 'fresh-only': expect.stringMatching(/fresh-only/), 'adopt-oldest': true },
+    };
+    const first = await SELF.fetch(url, { headers: authed });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual(expected);
+    // Read twice: the first seeded nothing.
+    expect(await (await SELF.fetch(url, { headers: authed })).json()).toEqual(expected);
+    // One receipt per read, of verdicts alone (the whole params string): no tenant, no secret, no
+    // ciphertext, no connection id.
+    const log = await receipts();
+    expect(log).toHaveLength(before + 2);
+    const verdicts = JSON.stringify({ mode: 'off', keyConfigured: true, canary: 'absent', oldestSealedSecret: 'opens' });
+    expect(log.filter((r) => r.tenantId === null && r.resultCount === 1 && r.params === verdicts).length).toBeGreaterThanOrEqual(2);
   });
 
   it('serves the tenant registry before this suite creates anything', async () => {
@@ -171,7 +214,7 @@ describe('staff roster', () => {
 });
 
 describe('no public account surface (OIDC)', () => {
-  // Identity is AuthHero now (an OIDC relying party), so the control plane has no
+  // Identity is resolved by an OIDC relying party, so the control plane has no
   // signup or password endpoint at all — the old "Better Auth public signup, gated
   // by the roster" hole (#47) cannot exist because there is nothing to gate.
   // Authorization is still the roster (see 'staff roster' above); this guards that
@@ -199,7 +242,7 @@ describe('no public account surface (OIDC)', () => {
  */
 describe('builder auth — live self-serve path', () => {
   const oidcEnv = { SESSION_SECRET: env.SESSION_SECRET } as unknown as OidcEnv;
-  const PROVIDER = 'authhero';
+  const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
   // The same fixed resolver actor builder-auth.ts uses to read the directory.
   const RESOLVER = platformActorId.parse('01JZ000000000000000000BDR1');
   const userId = ulid();
@@ -276,7 +319,7 @@ describe('builder auth — live self-serve path', () => {
     const mirror = await SELF.fetch(`https://cp.test/api/tenants/${ulid()}/identities`, {
       method: 'PUT',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ provider: 'authhero', externalId: 'auth0|self', principal: ulid() }),
+      body: JSON.stringify({ provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'auth0|self', principal: ulid() }),
     });
     expect(mirror.status).toBe(403);
   });

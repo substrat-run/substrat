@@ -274,6 +274,47 @@ export type PeerInvokePayload = z.infer<typeof peerInvokePayload>;
 export const PEER_INVOKE_KIND = 'peer-invoke';
 
 /**
+ * What a command answers (one-model RFC §5.11): **done** with its result, **accepted** with a
+ * handle to follow it by, or **refused** with a taxonomy code. Declared from the start, so a
+ * command that later finishes its work after answering does not break a caller who wrote
+ * against it.
+ *
+ * - `done`: the work ran, and `result` is what it answered.
+ * - `accepted`: the work is taken and not finished. `handle` is how the caller finds it again.
+ * - `refused`: the work will not run. `code` is the taxonomy code a screen branches on, `null`
+ *   when nobody classified the refusal; `reason` is the sentence journaled beside it.
+ */
+export const commandAnswer = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('done'), result: z.unknown() }).strict(),
+  z.object({ outcome: z.literal('accepted'), handle: z.string().min(1) }).strict(),
+  z.object({ outcome: z.literal('refused'), code: errorCode.nullable(), reason: z.string().nullable() }).strict(),
+]);
+export type CommandAnswer = z.infer<typeof commandAnswer>;
+
+/**
+ * A queued peer call's answer, read off its own journal row (`ctx.platformRequests`): the three
+ * outcomes of {@link commandAnswer}.
+ *
+ * - **pending** is `accepted`, and the handle is the id `ctx.requestPlatform` returned. The
+ *   platform has the call and has not delivered it yet.
+ * - **done** is `done`, with what the target operation returned (`null` when it returned nothing).
+ * - **failed** is `refused`, with the code the drain attributed: the platform's own gate
+ *   (`permission_denied` for an undeclared target, `not_found` for one not installed, `conflict`
+ *   for two installs and no binding, …) or the target's door. A row settled before the drain
+ *   attributed peer refusals reads `code: null`.
+ *
+ * The target itself cannot yet answer `accepted`: an operation answers when it has run.
+ */
+export function peerInvokeAnswerOf(request: PlatformRequest): CommandAnswer {
+  if (request.status === 'pending') return { outcome: 'accepted', handle: request.id };
+  if (request.status === 'done') {
+    const receipt = request.result as { result?: unknown } | null;
+    return { outcome: 'done', result: receipt?.result ?? null };
+  }
+  return { outcome: 'refused', code: request.failure?.code ?? null, reason: request.lastError };
+}
+
+/**
  * One entitlement a manager vertical asks the platform to grant (#412) — the SKU key plus
  * its tier grouping. `plan: null` = an ungrouped on/off flag. Deliberately NOT the full
  * `entitlementGrantInput` (no quota/expiry): a manager names WHAT a customer bought; how
@@ -287,7 +328,7 @@ export type EntitlementSelection = z.infer<typeof entitlementSelection>;
 
 /**
  * The `provision-tenant` intent kind (#412) — a MANAGER vertical (a console whose job is to
- * add tenants, e.g. the AuthHero console) asking the platform to create a NEW customer
+ * add tenants, e.g. an issuer console) asking the platform to create a NEW customer
  * tenant, its first scope running a (possibly different) vertical, and its entitlements.
  * Unlike `provision-sibling`, the target tenant does not exist yet, so the drained scope
  * proves nothing about it — admissibility is bounded on the MANAGER instead (a

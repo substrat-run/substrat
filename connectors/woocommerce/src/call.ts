@@ -1,4 +1,10 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest, type ScopeId } from '@substrat-run/contracts';
+import {
+  connectorCallFailureOf,
+  connectorScriptCallRequest,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+  type ScopeId,
+} from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import {
   WOOCOMMERCE_PROVIDER,
@@ -31,6 +37,12 @@ import {
  * platform after the call, and the walk decides whether to wait at a record or move past it from that
  * record's own landing (#3241), which an answer-then-land round cannot report back.
  *
+ * A call that failed answers `ok: false` with what the drain decides from (#3377): the HTTP status,
+ * who refused (#841) and the taxonomy code and permission key of a refusal that was the platform's
+ * (contracts' `connectorCallFailureOf`, read by the drain's own rules). It is never thrown, so the
+ * control plane calls it in process the way a hop would, and rebuilds a failed answer as the error the
+ * drain reads.
+ *
  * Every provider call goes through `fetch`, which the platform records as a use of the connection as
  * it is made, so the answer reports none again. Candidate preparation (the key pinned to its store),
  * the credential summary, the activity and the binding health are plain functions of what the
@@ -52,12 +64,6 @@ export interface WooCommerceCallDeps {
   scope?: WooCommerceScopeDoor;
   /** The connection's state for the scope a `sweep` is for. Absent, a sweep is refused. */
   state?: ConnectionContext['state'];
-  /**
-   * Throw what the connector threw instead of answering `ok: false`. The answer carries only
-   * `refused` and a message, and the drain decides a dispatch's terminality and who refused (#841)
-   * from the thrown error's status and code, so an in-process caller asks for the throw.
-   */
-  rethrow?: boolean;
 }
 
 const ERROR_MAX = 600;
@@ -77,7 +83,7 @@ export function woocommerceCallOptionsOf(config: Record<string, string> | undefi
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve here) throws, and the caller reports it as its own failure. A call that ran
  * answers the contract's response: a probe's verdict and a sweep's outcome are its `result`, and a
- * dispatch that failed is `ok: false` (or, with `rethrow`, the thrown error).
+ * call that failed is `ok: false`, carrying its status and who refused.
  */
 export async function runWooCommerceCall(body: unknown, deps: WooCommerceCallDeps): Promise<ConnectorCallResponse> {
   const parsed = connectorScriptCallRequest.safeParse(body);
@@ -97,8 +103,7 @@ export async function runWooCommerceCall(body: unknown, deps: WooCommerceCallDep
     // State is written through the door the platform handed in, as the call runs: none in the answer.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
   }
 }
 

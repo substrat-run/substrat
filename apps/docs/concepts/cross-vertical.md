@@ -2,7 +2,7 @@
 description: "Choose between peer calls, queued requests and event imports, with the permissions, transaction boundaries and recovery behavior of each."
 ---
 
-# Cross-vertical communication
+# Cross-app communication
 
 Two apps in the same tenant can work together while keeping separate databases and permissions.
 A board-room app might read a customer's current details from a CRM, or keep its own index
@@ -20,7 +20,7 @@ person in both directions.
 | Need | Use | Where it runs | What comes back |
 |---|---|---|---|
 | Current data or an immediate operation result | **Peer call** with `peerClient` | The caller's host, outside a module transaction | The target operation's result or refusal |
-| Ask another app to do work after your own write commits | **Queued peer request** with `ctx.requestPlatform` | An operation, consumer or schedule | An enqueue receipt; delivery happens later |
+| Ask another app to do work after your own write commits | **Queued peer request** with `ctx.requestPlatform` | An operation, consumer or schedule | A request id now; later the answer: done, or refused with a code |
 | React whenever another app records a particular fact | **Exported event + import handler** | The producer commits an event; the platform delivers it to the consumer | A local effect in the receiving app, tracked by a delivery journal |
 
 Every path stays inside one tenant. Preview and fork scopes cannot be either end. A peer
@@ -28,8 +28,8 @@ acts as the calling **app**, not as the person using that app: the person's sess
 permissions do not cross the boundary. The one exception is an app calling its own plugin as the
 signed-in person ([identity](/concepts/identity#calling-a-plugin-as-the-person)). Neither app gets SQL access to the other's tables.
 
-Engines composed inside **one** scope are a different case: a vertical can call their
-functions in its own transaction. See [engine composition](/engines/#star-topology-engines-never-talk-to-each-other).
+Published modules composed inside **one** scope are a different case: an app can call their
+functions in its own transaction. See [published module composition](/engines/#star-topology-engines-never-talk-to-each-other).
 
 ## A call asks for a result
 
@@ -73,6 +73,28 @@ at-least-once, keyed by the request ID; the returned ID is not a customer list. 
 is resolved **when delivery executes**, so changing a binding after enqueue changes where
 the queued call goes.
 
+The request id is the handle to the call's answer. Read the request back from your own journal
+and `peerInvokeAnswerOf` gives one of three outcomes:
+
+```ts
+import { PEER_INVOKE_KIND, isPlatformRequest, peerInvokeAnswerOf } from '@substrat-run/contracts';
+
+const request = ctx
+  .platformRequests({ kind: PEER_INVOKE_KIND })
+  .filter(isPlatformRequest)
+  .find((r) => r.id === requestId);
+const answer = request && peerInvokeAnswerOf(request);
+// { outcome: 'accepted', handle }  queued, not delivered yet
+// { outcome: 'done', result }      the CRM ran it; result is what its operation returned
+// { outcome: 'refused', code, reason }  it will not run, e.g. code 'not_found' when the
+//                                       CRM is not installed, 'permission_denied' when the
+//                                       call is not declared or the CRM's door said no
+```
+
+A refusal is not retried: the same call would be refused the same way. A call that could not
+be delivered (the CRM's deployment was down, say) is tried again and reads as accepted until it
+is delivered, or until the platform gives up, which reads as refused.
+
 For the manifests, host call and runnable two-host example, follow
 [peer setup](/guide/architecture#calling-another-vertical-the-peer-door). The same page
 lists [refusals and their remedies](/guide/architecture#the-refusals-and-what-each-means).
@@ -95,7 +117,7 @@ Only payloads classified `piiClass: 'none'` may cross. Keep personal details beh
 producer's permission-checked operations, and do not put them into an exported event just
 because another app wants a convenient copy. Delivery matches the event's type **and** schema
 version. A withheld event is recorded with its reason, without handing its payload to the
-handler. Cause chains are bounded at eight cross-vertical hops.
+handler. Cause chains are bounded at eight cross-app hops.
 
 The PII label is a producer declaration, not a sanitizer. Export a deliberately non-personal
 fact, such as the business category used for a count, rather than a copied customer profile.
@@ -122,7 +144,7 @@ up, behind, paused, unresolved and unavailable; a failed read is not an empty ba
 ## Instance selection and deployment changes
 
 Peer calls can use a caller-instance binding when a tenant has several instances of the
-target. Event delivery currently requires a unique primary instance of each vertical.
+target. Event delivery currently requires a unique primary instance of each app.
 **A peer binding does not choose the source of an event stream.** An unresolved event edge
 needs its instance topology corrected, not a retry of the peer-binding UI.
 
@@ -134,4 +156,4 @@ unless the break is acknowledged.
 
 See [export/import declarations](/guide/architecture#between-verticals-exports-and-imports),
 [peer permissions](/concepts/permissions#another-app-of-the-same-tenant-peers), and the
-[cross-vertical contract suite](/reference/contract-tests) for the underlying contracts.
+[cross-app contract suite](/reference/contract-tests) for the underlying contracts.

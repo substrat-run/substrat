@@ -30,11 +30,14 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * (#3540) is one platform hostname's heal back to `active` (#423), its unit the hostname, a kind of
  * its own so a deployment can hand it to the tenants apart from issuance. `lifecycle` (#3540) is the
  * retry of one scope's failed lifecycle delivery (#1713, #3119), its first delivery after a
- * directory restore, or a hold it acknowledged at a deployment that no longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
- * bookkeeping, so the run then finds nothing owed.
+ * directory restore, a hold it has not acknowledged, or one it acknowledged at a deployment that no
+ * longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
+ * bookkeeping, so the run then finds nothing owed. `gauge` (#3540) is one scope's storage-gauge reading
+ * (#1524), its unit the scope, handed over by the pass right after its drain woke the scope: before
+ * the reaps too, so a scope reaped in the same alarm is not read.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'gauge', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
@@ -157,6 +160,33 @@ export function scopeCopyProbeOf(env: ScopeCopyOwnerEnv): { tenantId: TenantId; 
   const tenant = tenantId.safeParse(pair[0]);
   const scope = scopeId.safeParse(pair[1]);
   return tenant.success && scope.success ? { tenantId: tenant.data, scopeId: scope.data, unit: `scope:${scope.data}` } : undefined;
+}
+
+/**
+ * What one object makes of the copy selectors for a tenant's copy (#3540), for the line a copy handoff
+ * writes:
+ * - `names`: whether a selector names this tenant (`SCOPE_COPY_OWNER_TENANTS`, or a probe pair
+ *   that parses). The lines are written only then, so a fleet with no selector writes nothing.
+ * - `via`: whose the copy is.
+ * - `probe`: the probe as this object sees it (`unset`; `unusable`, a pair that does not parse or
+ *   wiring that is missing; `elsewhere`; `here`).
+ * - `named`: how many tenants are named.
+ * It describes the setting's shape and never its value. `scope` absent judges the tenant alone, as a
+ * tenant-wide unit does.
+ */
+export function scopeCopySelectorSeen(env: ScopeCopyOwnerEnv, tenant: string, scope?: string): {
+  names: boolean;
+  via: 'owned' | 'probe' | 'none';
+  probe: 'unset' | 'unusable' | 'elsewhere' | 'here';
+  named: number;
+} {
+  const pair = scopeCopyProbeOf(env);
+  const tenants = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
+  const probe = !env.SCOPE_COPY_OWNER_PROBE?.trim() ? 'unset'
+    : !pair ? 'unusable'
+      : pair.tenantId === tenant && (scope === undefined || pair.scopeId === scope) ? 'here' : 'elsewhere';
+  const via = scopeCopyOwnedByTenant(env, tenant) ? 'owned' : probe === 'here' ? 'probe' : 'none';
+  return { names: tenants.has(tenant) || pair?.tenantId === tenant, via, probe, named: tenants.size };
 }
 
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */

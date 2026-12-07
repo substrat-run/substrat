@@ -1,6 +1,6 @@
 # Notes (a plugin of Todo)
 
-`demos/notes` — a second vertical in the same tenant as Todo that owns no people. It keeps a
+`demos/notes` — a second app in the same tenant as Todo that owns no people. It keeps a
 workspace notepad and notes on Todo's items, and has no owner seat, invitations or members of its
 own: who gets in is decided in Todo, and who sees an item's notes too.
 
@@ -9,7 +9,7 @@ own: who gets in is decided in Todo, and who sees an item's notes too.
 Notes exists to show one shape: **an app that takes its people from another app**. A shared
 notepad is the whole product, so the only thing on the page is who is let in. It proves:
 
-- **A plugin is its own vertical.** Its own scope, its own database, its own deploys. It cannot
+- **A plugin is its own app.** Its own scope, its own database, its own deploys. It cannot
   read a Todo table and Todo cannot read a note. The two cooperate through one
   [peer call](/concepts/cross-vertical).
 - **The other app answers who a login is.** When someone Notes has not seen signs in, its door
@@ -18,6 +18,10 @@ notepad is the whole product, so the only thing on the page is who is let in. It
   [People owned by another app](/concepts/identity#people-owned-by-another-app).
 - **One person is one id in both apps.** The id Todo answers becomes the person's principal in
   Notes, so a note's `author_id` is the member's id in Todo.
+- **The platform keeps each person's name and address, not Notes.** Right after that answer the door
+  asks `todo/person-profile` what the person is called, and keeps the name and the address beside
+  their login, outside Notes' own tables, so an erasure in Todo removes them too. Notes' operations
+  can read the copy (`ctx.personProfile`) and cannot write it; none of them shows it yet.
 - **The answer is kept for five minutes, and that is the bound.** Within it a request costs no
   call. After it the door asks again, so access given or taken away in Todo reaches Notes within
   five minutes, in both directions.
@@ -47,11 +51,11 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 | | |
 |---|---|
 | **Package** | `@substrat-run/demo-notes` |
-| **Engines composed** | *none* — kernel only |
+| **Published modules composed** | *none* — kernel only |
 | **Own tables** | `notes_notes` · `notes_item_notes` |
 | **Roles** | `writer` (read and write notes, on the notepad and on items), seated only by the door: Todo's `member` answer maps to it |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/notes/PERMISSIONS.md) — 4 keys, 1 module, 1 role, 1 delegation (`todo`, notepad keys, `peer`) |
-| **Calls** | `todo`, for `todo/resolve-person` and `todo/vouch-access`, and nothing else |
+| **Calls** | `todo`, for `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`, and nothing else |
 | **Auth** | [OIDC only](/concepts/identity), at the same issuer as Todo |
 | **Apps** | API only (`:8881`). The dev command serves Todo beside it as its peer (`:8882`) and runs Todo's web app (`:5278`) against that |
 | **Status** | Runs locally, both apps on their generated entries in workerd (`substrat serve --peer`). The hosted door and the call made as a person are built (`workerDoor({ people })`, `peerAs`); this pair is not deployed |

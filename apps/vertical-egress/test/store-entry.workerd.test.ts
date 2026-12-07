@@ -51,11 +51,22 @@ beforeAll(async () => {
     callerPublicKeys: [caller.publicKey],
     platformPublicKeys: [platform.publicKey],
   });
-  const modules = uploaded.modules.map((path: string) => ({
-    type: 'ESModule' as const,
-    path: basename(path),
-    contents: readFileSync(path),
-  }));
+  const modulesOf = (paths: string[]) =>
+    paths.map((path: string) => ({
+      type: 'ESModule' as const,
+      path: basename(path),
+      contents: readFileSync(path),
+    }));
+  const modules = modulesOf(uploaded.modules);
+  // K-67: the one script the control plane's setting names is uploaded with the envelope minimum.
+  const minimum = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+    driverMain: 'store-entry/counter.ts',
+    className: 'CounterStore',
+    script: SCRIPT,
+    callerPublicKeys: [caller.publicKey],
+    platformPublicKeys: [platform.publicKey],
+    envelopeMin: 2,
+  });
   mf = new Miniflare({
     workers: [
       {
@@ -103,6 +114,15 @@ beforeAll(async () => {
         durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
       },
       {
+        // The same script uploaded with the envelope minimum the control plane's setting names (K-67).
+        name: 'minimum',
+        modules: modulesOf(minimum.modules),
+        compatibilityDate,
+        compatibilityFlags: minimum.compatibilityFlags,
+        bindings: minimum.text,
+        durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
+      },
+      {
         // Addresses the store's object class directly, under an id of its own choosing.
         name: 'probe',
         modules: true,
@@ -136,7 +156,7 @@ interface Call {
   /** The envelope version and the actor it signs (K-67). Unset, the signer's default: version 1. */
   v?: 1 | 2;
   actor?: ScopeStoreActor;
-  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported';
+  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported' | 'minimum';
 }
 
 async function call(c: Call = {}): Promise<{ status: number; text: string }> {
@@ -241,6 +261,55 @@ describe('the counter behind the store entry (#2289)', () => {
       await actorOf({ v: 2, actor: 'app', headers: smuggled }),
     ]).toEqual(['app', person, null, null, 'app']);
     expect((await call({ op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
+  });
+
+  it('lets a driver tie a session to the actor on first use, and refuse another actor or none on it (K-67)', async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
+    const session = async (id: string, c: Call): Promise<unknown> => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), ...c });
+      const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+      return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+    };
+    expect([
+      await session('k67-person', { v: 2, actor: person }),
+      await session('k67-person', { v: 2, actor: person }),
+      await session('k67-person', { v: 2, actor: other }),
+      await session('k67-person', { v: 2, actor: 'app' }),
+      await session('k67-person', {}),
+      await session('k67-v1', {}),
+      await session('k67-v1', { v: 2, actor: 'app' }),
+      await session('k67-v1', { v: 2, actor: person }),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+  });
+
+  it('with the envelope minimum bound, refuses a validly signed version 1 call before the driver runs, and admits version 2 (K-67)', async () => {
+    const read = async () => JSON.parse((await call({ worker: 'minimum', op: 'read', v: 2, actor: 'app' })).text) as { result: number };
+    const before = (await read()).result;
+    expect(await call({ worker: 'minimum' })).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect(await call({ worker: 'minimum', op: 'substrat.size', aud: 'platform', key: platformKey })).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect((await read()).result).toBe(before);
+    expect(await call({ worker: 'minimum', v: 2, actor: 'app' })).toEqual({ status: 200, text: JSON.stringify({ result: before + 1 }) });
+    expect((await call({ worker: 'minimum', op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
+  });
+
+  it("erases the sessions bound to the actors a platform erasure names, and those alone (K-67)", async () => {
+    const person = `person:3q2-7wAAAAA:${'7a'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'8b'.repeat(32)}` as const;
+    const session = async (id: string, actor: ScopeStoreActor) => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), v: 2, actor });
+      return answer.status === 200 ? (JSON.parse(answer.text) as { result: unknown }).result : answer.status;
+    };
+    expect([await session('k67-erased', person), await session('k67-kept', other)]).toEqual(['bind', 'bind']);
+    const erase = await call({
+      op: 'substrat.erase',
+      aud: 'platform',
+      key: platformKey,
+      body: JSON.stringify({ operation: 'substrat.erase', input: { subjectId: 'subject-1', actors: [person] }, objectName: NAME }),
+    });
+    expect(erase).toEqual({ status: 200, text: JSON.stringify({ result: { erased: 1 } }) });
+    // The erased session is gone, so another actor binds it afresh; the other person's session stands.
+    expect([await session('k67-erased', other), await session('k67-kept', person)]).toEqual(['bind', 403]);
   });
 
   it('refuses each forged, stale, edited or misaddressed call before the driver runs', async () => {

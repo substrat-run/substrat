@@ -24,6 +24,7 @@ import {
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
   contractTestBareOps,
+  contractPersonProfiles,
   trashMod,
   dueMod,
   orderedSenderMod,
@@ -72,8 +73,10 @@ import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
+// K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
 export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
   permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  personProfiles: (_env, at) => contractPersonProfiles(at),
 });
 
 /**
@@ -307,6 +310,12 @@ export const BrokenScopeDO = defineScopeDO([brokenMod], {});
  * what those suites exercise in order to test this one.
  */
 export const LiveScopeDO = defineScopeDO([liveMod], {});
+
+/**
+ * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
+ * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
+ */
+export const ListedLiveScopeDO = defineScopeDO([liveMod], {}, { rpc: 'listed' });
 
 /**
  * #2055: a scope class carrying ONLY `causedByMod`, whose consumer can be held mid-handler —
@@ -607,7 +616,7 @@ const relayBrokerOf = (app: string) =>
       net.attach(RELAY_RECEIVER, (e) => relayBrokerStub(env.RELAY_RECEIVER_BROKER, RELAY_RECEIVER).acceptRelayed(e));
       net.attach(RELAY_UNBROKERED, null);
       // Every retry due at once: the suite runs passes back to back, on its own clock.
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 const RelaySenderBrokerBase = relayBrokerOf(RELAY_SENDER);
@@ -664,7 +673,7 @@ const realRelayBrokerOf = (app: string) =>
       net.attach(RELAY_UNBROKERED, null);
       // The receiving app's host code takes a request and answers it later, as the suite does.
       net.useEnds(app, relayScopeEnds(relayAppHost(env, app).relayScopeDoors(app === RELAY_RECEIVER ? async () => {} : undefined)));
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 /** The broker of `app` in `net`'s tenant. */
@@ -963,6 +972,8 @@ export const NarrowedPeerScopeDO = defineScopeDO([peerModNarrowed], {});
 export const RemovedPeerScopeDO = defineScopeDO([peerModWithoutCaller], {});
 
 export { ControlPlaneDO };
+/** #3466: the directory behind its written RPC surface — listed-control-plane.test.ts. */
+export { ListedControlPlaneDO } from '../src/control-plane-object.js';
 // K-68 (directory split), step 3a.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects.js';
 
@@ -1286,6 +1297,8 @@ export class ScopeStoreCounterDO extends DurableObject {
       return Response.json({ result: next });
     }
     if (operation === 'read') return Response.json({ result: current });
+    // K-67: the actor the host's direct binding handed it, as a store entry hands a verified one.
+    if (operation === 'actor') return Response.json({ result: request.headers.get('x-substrat-store-actor') });
     // Test lever: after it, this object's reserved answers are not JSON.
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS broken (x INTEGER)');
     if (operation === 'break-envelope') {
@@ -1482,6 +1495,8 @@ export const ConnectionSweepTestDO = defineConnectionSweepDO<KickEnv>({
   intervalMs: 10 * 60_000,
   firstDelayMs: () => 60_000,
   onError: () => undefined,
+  // #3376: notes when it is next due into the shared test index.
+  index: (env) => dueIndexOf(env as unknown as DueIndexEnv),
 });
 
 /** The same, where only one connection is selected. */

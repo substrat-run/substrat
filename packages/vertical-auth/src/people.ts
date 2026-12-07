@@ -22,10 +22,17 @@
  * - **Roles are seated per person, copies are kept per login.** Two logins of one person share
  *   one set of roles, so one of them moving away takes nothing from the other.
  *
- * What is kept is a login's `sub`, principal and status, and a person's seated roles. No name and
- * no address: the contract carries neither. A `sub` is still the issuer's identifier for a person,
- * and a row outlives its expiry, so erasing a person has to remove their rows here too. When the
- * master erases a person, the platform asks this door to (`erasePerson`, K-63).
+ * What is kept is a login's `sub`, principal and status, and a person's seated roles. The answer
+ * carries no name and no address. A `sub` is still the issuer's identifier for a person, and a row
+ * outlives its expiry, so erasing a person has to remove their rows here too. When the master erases
+ * a person, the platform asks this door to (`erasePerson`, K-63).
+ *
+ * A person's NAME and ADDRESS are the contract's second question (`personProfileInput`), asked when
+ * a wiring names it (`profile`), each time an admitted person's answer is renewed. The door keeps the
+ * answer beside the login rows, in the platform's store and never the vertical's own tables: the
+ * profile copy of K-63, which the same erasure removes. Module code reads it through the scope host
+ * (`ctx.personProfile`) and has no way to write it. It is not authorisation. A master that does not
+ * answer it leaves the copy as it was and lets the person in all the same.
  */
 import {
   PEOPLE_TTL_SECONDS,
@@ -33,7 +40,10 @@ import {
   keptPeopleSeconds,
   personResolveOutput,
   principalId,
+  personProfileOutput,
   type PersonErasure,
+  type PersonProfile,
+  type PersonProfileInput,
   type PersonResolveInput,
   type PersonResolveOutput,
   type PersonStatus,
@@ -95,11 +105,20 @@ export interface PeopleStore {
   markErased(scopeId: string, principal: string): Promise<void>;
   /** Whether the master erased this person here. */
   isErased(scopeId: string, principal: string): Promise<boolean>;
+  /** The platform's copy of a person's profile here (K-63), or null when none is kept. */
+  profile(scopeId: string, principal: string): Promise<PersonProfile | null>;
+  /** Keep the master's latest answer for a person, or remove the copy when it is null. */
+  saveProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void>;
 }
 
 export interface PeopleDeps {
   /** The master's resolve operation, by peer call. A throw is the master not answering. */
   resolve(login: PersonResolveInput): Promise<unknown>;
+  /**
+   * The master's profile operation, by peer call (K-63): asked about a person it let in, each time
+   * their answer is renewed, and kept as the platform's profile copy. Absent, no copy is kept.
+   */
+  profile?(person: PersonProfileInput): Promise<unknown>;
   store: PeopleStore;
   /** Map the master's role keys onto this vertical's own. A key it does not name maps to nothing. */
   roles(masterRoles: readonly string[]): readonly string[];
@@ -121,6 +140,8 @@ export interface PeopleDeps {
   ttlSeconds?: number;
   /** Told when the master did not answer, or answered something that is not the contract. */
   onUnavailable?(error: unknown): void;
+  /** Told when the master did not answer the profile question. The person is let in all the same. */
+  onProfileUnavailable?(error: unknown): void;
 }
 
 const answerOf = (copy: LoginCopy): PersonAnswer => {
@@ -176,6 +197,7 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
       await deps.seat(principal, { add, remove });
       await deps.store.saveSeated(scopeId, principal, wanted);
     }
+    if (status === 'active') await keepProfile(deps, scopeId, principal);
   }
 
   const copy: LoginCopy = {
@@ -193,6 +215,23 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
     return { admitted: false, reason: 'unknown' };
   }
   return answerOf(copy);
+}
+
+/**
+ * Renew the platform's profile copy of a person the master just let in (K-63). Before the login copy
+ * is saved, so an erasure racing this admission removes it with the rest. A master that does not
+ * answer, or answers off the contract, leaves the copy as it was: the profile is not authorisation.
+ */
+async function keepProfile(deps: PeopleDeps, scopeId: string, principal: PrincipalId): Promise<void> {
+  if (!deps.profile) return;
+  let profile: PersonProfile | null;
+  try {
+    profile = personProfileOutput.parse(await deps.profile({ id: principal })).profile;
+  } catch (error) {
+    deps.onProfileUnavailable?.(error);
+    return;
+  }
+  await deps.store.saveProfile(scopeId, principal, profile);
 }
 
 /** What {@link erasePerson} needs: the store, and the scope's verbs to unseat and unbind a person. */
@@ -287,7 +326,22 @@ export const PEOPLE_DDL: readonly string[] = [
     PRIMARY KEY (scope_id, principal))`,
   // K-63: who the master erased here. Pseudonymous ids only, and kept, as a subject key's tombstone is.
   `CREATE TABLE IF NOT EXISTS person_erased (scope_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (scope_id, principal))`,
+  // K-63: the platform's profile copy, the master's latest answer to the profile question for a person
+  // it let in here: their name, and their address when the master gives one. Personal data: removed
+  // with their login and seat rows when the master erases them. A table made before the address gets
+  // its column from `migratePeople`.
+  `CREATE TABLE IF NOT EXISTS person_profile (scope_id TEXT NOT NULL, principal TEXT NOT NULL, name TEXT NOT NULL,
+    email TEXT, PRIMARY KEY (scope_id, principal))`,
 ];
+
+/**
+ * The column {@link PEOPLE_DDL} cannot add to a `person_profile` made before the address (K-63): run
+ * after it, on every start. Safe to repeat.
+ */
+export function migratePeople(sql: RegistrySql): void {
+  const columns = [...sql.exec('PRAGMA table_info(person_profile)')].map((r) => r.name as string);
+  if (!columns.includes('email')) sql.exec('ALTER TABLE person_profile ADD COLUMN email TEXT');
+}
 
 /** A {@link PeopleStore} over the directory's own SQL seam. The caller runs {@link PEOPLE_DDL} first. */
 export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
@@ -328,9 +382,10 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
     async forget(scopeId, principal) {
       const count = (table: string) =>
         Number([...sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE scope_id = ? AND principal = ?`, scopeId, principal)][0]?.n ?? 0);
-      const removed = { logins: count('person_login'), seats: count('person_seat') };
+      const removed = { logins: count('person_login'), seats: count('person_seat'), profiles: count('person_profile') };
       sql.exec('DELETE FROM person_login WHERE scope_id = ? AND principal = ?', scopeId, principal);
       sql.exec('DELETE FROM person_seat WHERE scope_id = ? AND principal = ?', scopeId, principal);
+      sql.exec('DELETE FROM person_profile WHERE scope_id = ? AND principal = ?', scopeId, principal);
       return removed;
     },
     async markErased(scopeId, principal) {
@@ -339,6 +394,27 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
     async isErased(scopeId, principal) {
       return [...sql.exec('SELECT 1 AS erased FROM person_erased WHERE scope_id = ? AND principal = ?', scopeId, principal)].length > 0;
     },
+    async profile(scopeId, principal) {
+      const row = [...sql.exec('SELECT name, email FROM person_profile WHERE scope_id = ? AND principal = ?', scopeId, principal)][0];
+      if (!row) return null;
+      const email = row.email as string | null;
+      return email === null ? { name: row.name as string } : { name: row.name as string, email };
+    },
+    async saveProfile(scopeId, principal, profile) {
+      if (profile === null) {
+        sql.exec('DELETE FROM person_profile WHERE scope_id = ? AND principal = ?', scopeId, principal);
+        return;
+      }
+      sql.exec(
+        // The whole answer replaces the copy: an address the master no longer gives is not kept.
+        `INSERT INTO person_profile (scope_id, principal, name, email) VALUES (?, ?, ?, ?)
+         ON CONFLICT(scope_id, principal) DO UPDATE SET name = excluded.name, email = excluded.email`,
+        scopeId,
+        principal,
+        profile.name,
+        profile.email ?? null,
+      );
+    },
   };
 }
 
@@ -346,7 +422,15 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
 export function identityPeopleStore(
   directory: Pick<
     IdentityStub,
-    'personLogin' | 'savePersonLogin' | 'personSeated' | 'savePersonSeated' | 'forgetPerson' | 'markPersonErased' | 'personErased'
+    | 'personLogin'
+    | 'savePersonLogin'
+    | 'personSeated'
+    | 'savePersonSeated'
+    | 'forgetPerson'
+    | 'markPersonErased'
+    | 'personErased'
+    | 'personProfile'
+    | 'savePersonProfile'
   >,
 ): PeopleStore {
   return {
@@ -357,5 +441,7 @@ export function identityPeopleStore(
     forget: (scopeId, principal) => directory.forgetPerson(scopeId, principal),
     markErased: (scopeId, principal) => directory.markPersonErased(scopeId, principal),
     isErased: (scopeId, principal) => directory.personErased(scopeId, principal),
+    profile: (scopeId, principal) => directory.personProfile(scopeId, principal),
+    saveProfile: (scopeId, principal, profile) => directory.savePersonProfile(scopeId, principal, profile),
   };
 }

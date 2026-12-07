@@ -1,5 +1,185 @@
 # @substrat-run/dashboard
 
+## 0.51.10
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+- Updated dependencies [fe741d0]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/vertical-host@0.247.0
+  - @substrat-run/kernel@0.247.0
+  - @substrat-run/adapter-cloudflare@0.247.0
+
+## 0.51.9
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+  - @substrat-run/vertical-host@0.246.0
+
+## 0.51.8
+
+### Patch Changes
+
+- 713e5a1: kernel: `runPlatformSweep` takes `servedElsewhere`, verticals whose scopes no phase of the pass reaches (#1343 phase 2).
+  adapter-sqlite: a comment on builtin re-registration no longer names the dashboard's retired catalog bootstrap.
+  contract-tests: the same comment, in the registry suite.
+  control-plane: the scheduled pass steps over a dashboard scope, whose object no script it reaches serves.
+  dashboard: the catalog writes nothing to a directory; `CATALOG` is merged into the registry rows at read.
+- edebe33: A version can carry a retirement date (`VerticalVersion.retiresAt`) for a version that holds back the retirement of the platform's shared credentials (#3374 decision (c), K-58 step 7). Staff set it with `HostAdmin.setVersionRetirement`, or `POST /verticals/:slug/versions/:id/retirement` while the control plane's `versionRetirement` is `on` (off by default). It must be at least 90 days out, it is never moved earlier, and each change is audited. The date is shown on the owner's version list and in the release notice of every install that runs the version (`retirement`). Nothing happens at the date.
+- Updated dependencies [f7f9233]
+- Updated dependencies [713e5a1]
+- Updated dependencies [1b03c43]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [b1b81e4]
+- Updated dependencies [ff595ca]
+- Updated dependencies [edebe33]
+- Updated dependencies [679a1a1]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/adapter-cloudflare@0.245.0
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/control-plane-api@0.245.0
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/vertical-host@0.245.0
+
+## 0.51.7
+
+### Patch Changes
+
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+  - @substrat-run/vertical-host@0.244.0
+  - @substrat-run/kernel@0.244.0
+
+## 0.51.6
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+- Updated dependencies [b9b96c4]
+- Updated dependencies [895ab40]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/vertical-host@0.243.0
+  - @substrat-run/adapter-cloudflare@0.243.0
+  - @substrat-run/control-plane-api@0.243.0
+  - @substrat-run/control-plane-client@0.14.0
+
+## 0.51.5
+
+### Patch Changes
+
+- Updated dependencies [3fcc046]
+- Updated dependencies [6cb7bde]
+- Updated dependencies [b1b1bce]
+- Updated dependencies [4d2d21c]
+- Updated dependencies [2f55e01]
+- Updated dependencies [15dcae9]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [f9ebf17]
+- Updated dependencies [2126960]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [09c58dd]
+- Updated dependencies [c13182e]
+- Updated dependencies [1cd187c]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+- Updated dependencies [5f53598]
+- Updated dependencies [b67a57d]
+- Updated dependencies [6c8586b]
+  - @substrat-run/adapter-cloudflare@0.242.0
+  - @substrat-run/control-plane-api@0.242.0
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/vertical-host@0.242.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.51.4
+
+### Patch Changes
+
+- 0cd0ce5: A rerun pressed on a platform check run on GitHub has a tested acceptance boundary (`github-check-rerun.ts`), off by default and not yet wired to the webhook.
+- a0e1ffa: Separate the catalog's local bootstrap from its read. `ensureCatalog` makes the same writes in the same order, now from `builtinRegistration` and the pure `retirementWrites`. `catalogListing` lists a source through a `CatalogReader` that can only call `listVerticals`, and seeds nothing. No route uses it yet.
+- 8fff02f: The trace panel lists the lake's delivery events as a source when the control plane answers for them, and says a read that found no retry, dead letter or pause apart from a source that was not read. An answer without that source shows the panel as before.
+- Updated dependencies [dc779dc]
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [de4e1b6]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [227a670]
+- Updated dependencies [b317e75]
+- Updated dependencies [7c081e4]
+- Updated dependencies [fe47c84]
+  - @substrat-run/adapter-cloudflare@0.241.0
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/vertical-host@0.241.0
+  - @substrat-run/kernel@0.241.0
+
+## 0.51.3
+
+### Patch Changes
+
+- Updated dependencies [5a824ef]
+  - @substrat-run/control-plane-api@0.240.0
+  - @substrat-run/adapter-cloudflare@0.240.0
+  - @substrat-run/kernel@0.240.0
+  - @substrat-run/vertical-host@0.240.0
+
+## 0.51.2
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/adapter-cloudflare@0.239.0
+  - @substrat-run/control-plane-api@0.239.0
+  - @substrat-run/kernel@0.239.0
+  - @substrat-run/vertical-host@0.239.0
+
 ## 0.51.1
 
 ### Patch Changes
@@ -6405,7 +6585,7 @@ label }]` rides the deploy manifest to the registry like `envSpec` (metadata, no
 - 0caa0a9: No more local sign-in screens: a signed-out visit hands straight off to the IdP.
 
   Both platform apps rendered their own branded sign-in card before redirecting to
-  AuthHero — an extra screen that authenticated nothing. Now the SPA redirects to
+  the issuer — an extra screen that authenticated nothing. Now the SPA redirects to
   `/api/auth/login` as soon as the session check comes back empty, preserving the
   intended destination via `returnTo`. The local card survives only as the
   `?error=auth` retry screen (auto-redirecting after a failed round-trip would loop).
@@ -6418,7 +6598,7 @@ label }]` rides the deploy manifest to the registry like `envSpec` (metadata, no
 
   Deploy note: each app's origin (`https://app.substrat.net/…`,
   `https://console.substrat.net/…`) must be registered as an allowed logout URL on
-  its AuthHero client — the invite flow uses dynamic `/invite/<token>` return paths,
+  its OIDC client — the invite flow uses dynamic `/invite/<token>` return paths,
   so a path wildcard is needed.
 
 ### Patch Changes
@@ -7023,7 +7203,7 @@ false` while it wasn't yet deployable, which is why the tile was hidden even tho
 
 ### Patch Changes
 
-- b4420fb: **Fix the AuthHero OIDC login path end to end.**
+- b4420fb: **Fix the OIDC login path end to end.**
 
   Three faults surfaced bringing the Dashboard's OIDC sign-in live on `app.substrat.net`:
 
@@ -7039,7 +7219,7 @@ false` while it wasn't yet deployable, which is why the tile was hidden even tho
     `createTenant` during JIT bootstrap. The subject is now stripped to its slug-safe tail
     (never hit under Better Auth, whose ids were plain alphanumeric).
   - **A dead identity-pool registration** (`provision.ts`): `provisionDashboard` still
-    registered a `better-auth` pool — removed, now that the provider is `authhero`.
+    registered a `better-auth` pool — removed, once the central OIDC identity pool was registered.
 
 - Updated dependencies [73c0cdb]
 - Updated dependencies [1dff2bd]

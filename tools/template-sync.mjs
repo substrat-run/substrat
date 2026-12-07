@@ -65,7 +65,7 @@
  *   node tools/template-sync.mjs      materialize (idempotent; run by the member's
  *                                     own typecheck/test scripts and by boundary-lint)
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +96,17 @@ export function syncTemplate() {
     process.exit(2);
   }
 
+  // A copy that already holds exactly what the lines below would write is left alone. Many gates
+  // call this, and CI's `checks` job runs them side by side (tools/ci-parallel.mjs): a rewrite
+  // removes the directory another gate is reading. Exactly means the same files with the same
+  // bytes and nothing else under the directories rewritten, so a file deleted from the template
+  // still takes the rewrite that removes it here.
+  if (upToDate()) {
+    assertSameTestRunner();
+    assertSamePackageManager();
+    return CHECK_DIR;
+  }
+
   mkdirSync(CHECK_DIR, { recursive: true });
 
   // Rewritten wholesale, so a file DELETED from the template does not linger here
@@ -117,13 +128,55 @@ export function syncTemplate() {
   cpSync(join(BUILDER_PROJECT, 'src'), join(BUILDER_DIR, 'src'), { recursive: true });
   // The build's node program: its sources with the node dev server a scaffold no longer has
   // (`src/server.ts`, #3378), less the worker entry and what is typed against it, as a scaffold's.
-  const node = JSON.parse(TSCONFIG);
-  node.include = ['src'];
-  writeFileSync(join(BUILDER_DIR, 'tsconfig.json'), `${JSON.stringify(node, null, 2)}\n`);
+  writeFileSync(join(BUILDER_DIR, 'tsconfig.json'), builderTsconfig());
   assertSameTestRunner();
   assertSamePackageManager();
 
   return CHECK_DIR;
+}
+
+function builderTsconfig() {
+  const node = JSON.parse(TSCONFIG);
+  node.include = ['src'];
+  return `${JSON.stringify(node, null, 2)}\n`;
+}
+
+/** Every file under `dir`, keyed by its path below it with `prefix` in front. */
+function filesUnder(dir, prefix, out = new Map()) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) filesUnder(path, `${prefix}${entry.name}/`, out);
+    else out.set(`${prefix}${entry.name}`, readFileSync(path));
+  }
+  return out;
+}
+
+/** Does the copy hold exactly what `syncTemplate` writes, under every directory it rewrites? */
+function upToDate() {
+  const want = new Map([
+    ...filesUnder(join(TEMPLATE, 'src'), 'src/'),
+    ...filesUnder(join(TEMPLATE, 'test'), 'test/'),
+    ...filesUnder(join(TEMPLATE, 'src'), 'builder/src/'),
+    ...filesUnder(join(BUILDER_PROJECT, 'src'), 'builder/src/'),
+    ['tsconfig.worker.json', readFileSync(join(TEMPLATE, 'tsconfig.worker.json'))],
+    ['tsconfig.json', Buffer.from(TSCONFIG)],
+    ['vitest.config.ts', Buffer.from(VITEST_CONFIG)],
+    ['GENERATED.md', Buffer.from(NOTE)],
+    ['builder/tsconfig.json', Buffer.from(builderTsconfig())],
+  ]);
+  const have = new Map([
+    ...filesUnder(join(CHECK_DIR, 'src'), 'src/'),
+    ...filesUnder(join(CHECK_DIR, 'test'), 'test/'),
+    ...filesUnder(BUILDER_DIR, 'builder/'),
+  ]);
+  for (const file of ['tsconfig.worker.json', 'tsconfig.json', 'vitest.config.ts', 'GENERATED.md']) {
+    const path = join(CHECK_DIR, file);
+    if (existsSync(path)) have.set(file, readFileSync(path));
+  }
+  if (have.size !== want.size) return false;
+  for (const [file, bytes] of want) if (!have.get(file)?.equals(bytes)) return false;
+  return true;
 }
 
 /**

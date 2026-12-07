@@ -219,8 +219,8 @@ export function canReprovision(
  */
 export function reprovisionedDetail(slug: string, answer: { owner?: string | null }): string {
   return answer.owner === null
-    ? `${slug} · declared grants seated; owner, entitlements and identity links NOT re-sourced (the vertical keeps no owner of record)`
-    : `${slug} · entitlements, identity links and the vertical's own provision hook re-delivered`;
+    ? `${slug} · declared grants seated; owner, entitlements and identity links NOT re-sourced (the app keeps no owner of record)`
+    : `${slug} · entitlements, identity links and the app's own provision hook re-delivered`;
 }
 
 export function availableActions(

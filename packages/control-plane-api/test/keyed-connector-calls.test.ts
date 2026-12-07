@@ -38,7 +38,17 @@ import {
   woocommerceCredentialSummary,
   woocommerceRequestedConnection,
 } from '@substrat-run/connector-woocommerce';
-import { keyedBindings, keyedDispatch, keyedInspection, keyedScopeState, keyedSweeper, type KeyedBinding, type KeyedConnectorSpec } from '../src/index.js';
+import {
+  attributeFailure,
+  isTerminalDispatchFailure,
+  keyedBindings,
+  keyedDispatch,
+  keyedInspection,
+  keyedScopeState,
+  keyedSweeper,
+  type KeyedBinding,
+  type KeyedConnectorSpec,
+} from '../src/index.js';
 
 /**
  * The platform's half of a keyed first-party connector (#3377), with WooCommerce's real code behind
@@ -59,8 +69,8 @@ const SPEC: KeyedConnectorSpec = {
 const bindings = keyedBindings('woocommerce');
 
 /** A shop at `host` selling one product and holding one processing order whose customer is its own. */
-const shop = (host: string, id: number, email: string) => {
-  const mock = new WooCommerceMock({ storeUrl: `https://${host}`, consumerKey: `ck_${id}`, consumerSecret: `cs_${id}` });
+const shop = (host: string, id: number, email: string, over: Pick<ConstructorParameters<typeof WooCommerceMock>[0] & object, 'write' | 'rateLimitFirst'> = {}) => {
+  const mock = new WooCommerceMock({ storeUrl: `https://${host}`, consumerKey: `ck_${id}`, consumerSecret: `cs_${id}`, ...over });
   const at = '2026-11-02T10:00:00';
   mock.products.push({ id, name: `Product ${id}`, slug: `p-${id}`, permalink: '', type: 'simple', status: 'publish', sku: '', price: '10.00', regular_price: '10.00', sale_price: '', date_modified_gmt: at, date_modified: at });
   const address = { first_name: 'Ada', last_name: email, company: '', address_1: 'Storgatan 1', address_2: '', city: 'Umeå', state: '', postcode: '903 26', country: 'SE' };
@@ -291,6 +301,28 @@ describe('keyed connector calls — a write-back dispatch', () => {
     expect(into(a)).toEqual([expect.objectContaining({ record: 'order', orderId: '10', providerStatus: 'completed', connectionId: conn })]);
     // Another event is not the connector's.
     await expect(keyedDispatch(SPEC, { host, fetch })(ctx(a), { ...event(a, conn), type: 'shop.order-placed' })).resolves.toBeUndefined();
+  });
+
+  // #3377: WooCommerce answers a failure rather than throwing it, and the platform rethrows the answer as
+  // the error the drain reads. The drain asks it two questions (platform-drain's connector handler): is
+  // it over (`isTerminalDispatchFailure`, the status) and who refused (`attributeFailure`, #841).
+  it("hands the drain the store's refusal and its rate limit from the call's answer, settled as the throw was", async () => {
+    shopA = shop('a.example.com', 1, 'a-customer@example.com', { write: false });
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a] });
+    await bindings.bind(host, row(conn, 'a.example.com'), { ...target(a), grantPreflighted: true });
+    const refused = await run(a, conn).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ name: 'ConnectorCallFailed', status: 401, message: expect.stringMatching(/401 woocommerce_rest_cannot_edit/) });
+    expect(isTerminalDispatchFailure(refused)).toBe(true);
+    expect(attributeFailure(refused)).toEqual({ origin: 'provider', code: null, permission: null });
+    expect(isConnectorRefusal(refused)).toBe(true);
+
+    shopA = shop('a.example.com', 1, 'a-customer@example.com', { rateLimitFirst: 1 });
+    const limited = await run(a, conn).catch((e: unknown) => e);
+    expect(limited).toMatchObject({ name: 'ConnectorCallFailed', status: 429 });
+    expect(isTerminalDispatchFailure(limited)).toBe(false);
+    expect(attributeFailure(limited)).toEqual({ origin: 'provider', code: null, permission: null });
+    expect(isConnectorRefusal(limited)).toBe(false);
+    expect(into(a)).toEqual([]);
   });
 
   it("refuses a scope's own connection bound into another scope", async () => {

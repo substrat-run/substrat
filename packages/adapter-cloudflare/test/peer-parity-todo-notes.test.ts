@@ -193,7 +193,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
         const decision = await createPeerCallResolver(env.ROUTES_CONTROL_PLANE, {
           kv: env.TEST_ROUTES, cache: new RouteMemoryCache(), mode: 'compare',
         })(callers[from], to);
-        served = decision.outcome === 'dispatch' ? 'dispatch' : decision.code as Served;
+        served = decision.outcome === 'refused' ? decision.code as Served : 'dispatch';
       }
       expect(lines.length - before, `${from} → ${to}, ${cache}`).toBe(1);
       const [line] = peerComparisonsIn(lines[before]).comparisons;
@@ -263,7 +263,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
           expect({ served, outcome: line.outcome, path: line.path }, label).toEqual(step[from]);
           expect(line.at, label).toBe(new Date(start + step.at * 1000).toISOString());
           // `compare` served the directory: the line's directory decision is what the call got.
-          expect(line.directory.outcome === 'dispatch' ? 'dispatch' : line.directory.code, label).toBe(served);
+          expect(line.directory.outcome === 'refused' ? line.directory.code : 'dispatch', label).toBe(served);
         }
       }
       await directory().settleRouteReadModel();
@@ -281,5 +281,9 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
     expect(evidence.answered.memory).toBeGreaterThan(0);
     expect(evidence.answered.kv).toBeGreaterThan(0);
     expect(evidence.runs.every((r) => r.converged && r.spanMs <= 300_000)).toBe(true);
+    // Six revocations (each app's call, three times): stale one warm call, right on the next cold read.
+    expect(evidence.revocations.map((r) => [r.verdict, r.staleMs, r.coldAgreeMs])).toEqual(
+      Array.from({ length: 6 }, () => ['within-estimate', 0, 1000]),
+    );
   });
 });

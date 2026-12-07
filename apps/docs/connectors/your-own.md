@@ -9,7 +9,7 @@ connection at a time.
 ::: tip Decision
 This rests on [D-64](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md),
 ratified on 2026-11-23. Listing your connector for other apps is not built yet. The design is
-[vertical-connectors.md](https://github.com/substrat-run/substrat/blob/main/docs/architecture/vertical-connectors.md).
+[app-connectors.md](https://github.com/substrat-run/substrat/blob/main/docs/architecture/vertical-connectors.md).
 :::
 
 ## At a glance
@@ -97,6 +97,20 @@ narrow it further, to methods and path prefixes, when the secret is only ever se
 ```
 
 A value that is never sent, such as a key that signs something locally, says `sentTo: { hosts: [] }`.
+
+A secret field may also say how the platform would add its value to a request your app makes without
+holding it: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, or
+`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. It is only a
+declaration for now: injecting a credential into a request is not switched on in any environment, and
+a field without `injectAs` is never injected. A push refuses `injectAs` on a field that is not secret,
+or on one sent nowhere, and an injected value goes only where the field's `sentTo` admits.
+
+A connector whose code should not hold the credential when it works for one scope is defined with
+`injectedConnector({ … })` from `@substrat-run/vertical-host/connectors`: `bind`, `sweep` and
+`dispatch` are handed a context with no `secret`, the platform sends those calls none, and every secret
+field must declare `injectAs`. `probe`, `sweepConnection` and `probeCandidate` still hold the
+credential: they serve no scope, so there is nothing yet to inject it for. Until injection is switched
+on, the scoped hooks have no way to authenticate, so keep the default for now.
 
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before
@@ -255,12 +269,34 @@ It cannot know which other strings are a person's data, so read the file before 
 replay a kept recording, pass it as `file` to `devConnectorNetwork`. A recording outside `.data/`
 that was not scrubbed is refused.
 
+A suite that exercises several scopes can give each its own recording, a mock profile, with
+`devConnectorProfiles`. Each profile is keyed on an exact tenant, app, environment and scope (`null`
+for a connection-level call such as a probe), and is held in memory or read from a scrubbed file.
+The app is the slug you pass `devConnectorPlatform` as `vertical`.
+Pass its `networkFor` to `localConnectorCalls` as `fetchFor`, in place of `fetch`:
+
+```ts
+import { devConnectorProfiles } from '@substrat-run/adapter-sqlite';
+
+const profiles = devConnectorProfiles({
+  profiles: [
+    { tenantId, app: 'acme-docs', environment: 'production', scopeId: null, recording: { file: 'test/recordings/probe.json' } },
+    { tenantId, app: 'acme-docs', environment: 'production', scopeId, recording: { file: 'test/recordings/sweep.json' } },
+  ],
+});
+const call = localConnectorCalls({ connectors, host: connectorDoorOf(host), fetchFor: profiles.networkFor });
+```
+
+A call no profile is keyed for, and a request its profile did not record, are refused; profiles never
+fall back to the provider. Only `production` is selectable: a named environment's scopes are previews,
+which reach no connector in a local run, so a profile for one is refused when the profiles are built.
+
 ## Push checks
 
 `substrat push` refuses a connector that:
 
 - has no dot in its name, or is defined twice;
-- holds a standing grant your app does not declare, or one an engine reserves to the system;
+- holds a standing grant your app does not declare, or one a published module reserves to the system;
 - routes an event no module of your app emits.
 
 A tenant can connect a provider only once the version your app **serves** declares it, and the

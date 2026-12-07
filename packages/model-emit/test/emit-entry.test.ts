@@ -141,6 +141,22 @@ describe('renderEntry', () => {
     expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
   });
 
+  it('asks the profile question where declared, and hands the scope class the read of its copy (K-63)', () => {
+    const people = { master: 'todo', resolve: 'todo/resolve-person' };
+    expect(renderEntry({ ...BASE, people })).toContain('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    const out = renderEntry({ ...BASE, people: { ...people, profile: 'todo/person-profile' } });
+    expect(out).toContain("    profileOperation: 'todo/person-profile',\n");
+    expect(out).toContain(
+      [
+        'export const ScopeDO = defineScopeDO(MODULES, {}, {',
+        '  permissions,',
+        "  // `ctx.personProfile` reads the platform's profile copy from the tenant's identity directory (K-63).",
+        '  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),',
+        '});',
+      ].join('\n'),
+    );
+  });
+
   it("keeps a master's sessions' refresh tokens, so a route can call another app as the person (#3161)", () => {
     const out = renderEntry({ ...BASE, refreshTokens: true });
     expect(out).toContain('  refreshTokens: true,\n});');
@@ -153,6 +169,12 @@ describe('renderEntry', () => {
       "  signUp: { role: 'member', record: (scope) => scope.invoke('todo/sign-up') },\n});",
     );
     expect(renderEntry({ ...BASE, signUp: { role: 'member' } })).toContain("  signUp: { role: 'member' },\n});");
+  });
+
+  it("names the setting each install opens or closes sign-up with, when declared (#3378)", () => {
+    expect(renderEntry({ ...BASE, envSpec: true, signUp: { role: 'member', setting: 'SIGN_UP' } })).toContain(
+      "  // Each install opens or closes it with its SIGN_UP setting: `open` (or no value) or `closed`.\n  signUp: { role: 'member', setting: 'SIGN_UP' },\n});",
+    );
   });
 
   it('serves the scopes through the supervisor when declared, and changes nothing else (#3466)', () => {
@@ -174,6 +196,8 @@ describe('renderEntry', () => {
     ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
     ["a sign-up giving the owner seat's role", { signUp: { role: 'admin' } }, /owner seat's role/],
     ['a sign-up beside people', { signUp: { role: 'member' }, people: { master: 'todo', resolve: 'todo/resolve-person' } }, /opens no sign-up/],
+    ['a sign-up setting that is not a setting key', { envSpec: true, signUp: { role: 'member', setting: 'sign-up' } }, /"sign-up" is not a setting key/],
+    ['a sign-up setting with no envSpec', { signUp: { role: 'member', setting: 'SIGN_UP' } }, /exports none/],
     ['a sign-up record that is not an operation', { signUp: { role: 'member', record: 'sign-up' } }, /signUp: "sign-up" is not an operation name/],
     ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
     ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],
@@ -193,7 +217,13 @@ describe('renderEntry', () => {
     ['a blank services record', { services: ' ' }, /services: name the key/],
     ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
     ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not a vertical slug/],
+    [
+      'a profile question in a supervised scope',
+      { supervisor: { app: 'notes' }, people: { master: 'todo', resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+      /a supervised scope cannot read the profile copy/,
+    ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
+    ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(EntryEmitError);
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(message);

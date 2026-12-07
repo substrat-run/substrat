@@ -303,7 +303,7 @@ function TrafficLine({ cmp, ids }: { cmp: ReleaseComparison | null; ids: Array<s
   const foot: CSSProperties = { padding: '10px 16px', borderTop: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--text-tertiary)' };
   // Traffic is the builder's to see. For an installed app the numbers are absent, not
   // zero, and the line says so in words rather than showing a confident 0.
-  if (!cmp.owned) return <div style={foot}>Traffic per version belongs to the team that publishes this vertical, so the numbers stay with them.</div>;
+  if (!cmp.owned) return <div style={foot}>Traffic per version belongs to the team that publishes this app, so the numbers stay with them.</div>;
   if (!cmp.metricsAvailable) return <div style={foot}>Traffic per version is unavailable on this plane.</div>;
   const sides = [cmp.running, cmp.update].filter((s): s is ReleaseSide => !!s && ids.includes(s.versionId));
   if (sides.length === 0) return null;

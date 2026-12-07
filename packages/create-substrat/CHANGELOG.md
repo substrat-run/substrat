@@ -1,5 +1,97 @@
 # create-substrat
 
+## 0.20.25
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.247.0`
+  - `@substrat-run/contracts`: `^0.240.0`
+  - `@substrat-run/dev-issuer`: `^0.13.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.108`
+  - `@substrat-run/model-emit`: `^0.21.0`
+  - `@substrat-run/cli`: `^0.81.0`
+
+## 0.20.24
+
+### Patch Changes
+
+- 6c28cd1: The CLI's help and messages, the scaffold's README, help and agent rules, and both npm READMEs say app where they said vertical, and published module where they said engine (D-75). Commands, flags and package names are unchanged.
+
+## 0.20.23
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.245.0`
+  - `@substrat-run/contracts`: `^0.238.0`
+  - `@substrat-run/dev-issuer`: `^0.12.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.106`
+  - `@substrat-run/model-emit`: `^0.19.0`
+  - `@substrat-run/cli`: `^0.80.0`
+
+## 0.20.22
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.244.0`
+  - `@substrat-run/contracts`: `^0.237.0`
+  - `@substrat-run/dev-issuer`: `^0.11.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.105`
+  - `@substrat-run/model-emit`: `^0.18.6`
+  - `@substrat-run/cli`: `^0.79.1`
+
+## 0.20.21
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.243.0`
+  - `@substrat-run/contracts`: `^0.236.0`
+  - `@substrat-run/dev-issuer`: `^0.11.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.104`
+  - `@substrat-run/model-emit`: `^0.18.5`
+  - `@substrat-run/cli`: `^0.79.0`
+
+## 0.20.20
+
+### Patch Changes
+
+- 2f55e01: Share the persisted platform identity-pool key across relying parties and describe the current OIDC configuration in the starter playbook.
+
+## 0.20.19
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.241.0`
+  - `@substrat-run/contracts`: `^0.234.0`
+  - `@substrat-run/dev-issuer`: `^0.10.15`
+  - `@substrat-run/attachment-extractors`: `^0.2.102`
+  - `@substrat-run/model-emit`: `^0.18.3`
+  - `@substrat-run/cli`: `^0.77.0`
+
+## 0.20.18
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.240.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.101`
+
+## 0.20.17
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.239.0`
+  - `@substrat-run/contracts`: `^0.233.0`
+  - `@substrat-run/dev-issuer`: `^0.10.14`
+  - `@substrat-run/attachment-extractors`: `^0.2.100`
+  - `@substrat-run/model-emit`: `^0.18.2`
+  - `@substrat-run/cli`: `^0.76.0`
+
 ## 0.20.16
 
 ### Patch Changes

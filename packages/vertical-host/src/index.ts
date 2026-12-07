@@ -234,6 +234,7 @@ import {
   type SubjectReadPage,
   type SubjectReadRequest,
   BROKER_RELAY_PATH,
+  SUPERVISOR_SIGNED_PEER_VAR,
   SUPERVISOR_SIGNED_RELAY_VAR,
   signedRelayProofOf,
   supervisorSignedRelayOn,
@@ -695,6 +696,14 @@ export interface VerticalScopeHost {
    */
   connectorRevokeLocal?(connectionId: ConnectionId, scopeId: ScopeId, permission: PermissionKey): Promise<boolean>;
   /**
+   * The far end of the streamed upload's guard (RFC wire-signing §3.6, Q5): take an attachment the
+   * connection landed back out, record and bytes, under the same gate a removal takes (the target's
+   * write key, or its `removePermission`), checked against the connection's delivered tuple. The
+   * removed record, or null for an id this scope does not know. Optional so a host built before it
+   * still satisfies this interface; `/internal/connector-attachment-discard` then answers 501.
+   */
+  connectorAttachmentRemoveLocal?(connectionId: ConnectionId, tenantId: TenantId, scopeId: ScopeId, attachmentId: string): Promise<unknown | null>;
+  /**
    * The far end of the schedule kill switch (#1666): move one module's switch in the
    * scope's own storage. OPTIONAL for the reason `redrainCountLocal` is — a host built
    * before it satisfies this interface without it — and the route answers 501, which the
@@ -754,6 +763,11 @@ export interface VerticalScopeHost {
     operation: string,
     input?: unknown,
     options?: InvokeOptions,
+    /**
+     * #3466: the router's envelope of the call, handed on unread while
+     * `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on, for a supervised scope's supervisor to verify.
+     */
+    signedPeer?: SignedRelayProof,
   ): Promise<unknown>;
   /**
    * A person's stub (#3161): what a peer call made FOR a person runs through, once
@@ -799,6 +813,12 @@ export interface VerticalScopeHost {
    */
   scopeRoleRefusal?(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
   revokeScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
+  /**
+   * #3962: the role the owner of `scopeId` is seated in: its scope type's declared `ownerRole`, or
+   * `fallback` (`ownerRoleKey`). The hand-over seats and revokes this one, the role provisioning
+   * seated. Optional: a host without it predates owner roles per type, and seats `ownerRoleKey`.
+   */
+  ownerRoleOf?(scopeId: ScopeId, fallback: string): Promise<string>;
   /** Does `principal` hold a role the scope can expand? The hand-over's check on `to` (#1665). */
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
   /**
@@ -1423,6 +1443,14 @@ const connectorGrantBody = z.object({
 /** `/internal/connector-revoke` body (#2732) — the delivery half of `revokeFromConnection`. */
 const connectorRevokeBody = connectorGrantBody.omit({ expiresAt: true });
 
+/** `/internal/connector-attachment-discard`: the attachment a streamed upload landed, named as the connection that landed it. */
+const connectorAttachmentDiscardBody = z.object({
+  connectionId: connectionIdOf,
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  attachmentId: z.string().min(1).max(255),
+});
+
 /**
  * K-74: this deployment's delivery broker for one tenant, as the platform's doors reach it: the
  * relay's door (#3469), and the dead letter's (#3474: read, resend, discard, which
@@ -1461,7 +1489,10 @@ export interface PlatformSurfaceDeps<Env> {
   hostFor: (env: Env) => VerticalScopeHost;
   /** The vertical's own role definitions — re-projected after BOTH provision and restore. */
   roles: RoleDefinition[];
-  /** The role the installing owner is granted, at scope level (`hr-admin`, `admin`, …). */
+  /**
+   * The role the installing owner is granted, at scope level (`hr-admin`, `admin`, …). A scope type
+   * that declares its own `ownerRole` (#3962) seats that one instead, at provisioning and hand-over.
+   */
   ownerRoleKey: string;
 
   /**
@@ -1574,9 +1605,9 @@ export interface PlatformSurfaceDeps<Env> {
    * the door answers 404, which the router reads as `no-broker`: the sender settles it and the
    * existing path still carries the message. No vertical passes one yet.
    *
-   * #3639 (D-83): `environment` names a named environment's broker for the dead-letter doors; absent
-   * is production's, which is the only one the relay door reaches (edges per environment are #3530
-   * step 5).
+   * #3639 (D-83): `environment` names a named environment's broker, for the dead-letter doors and for
+   * a relay between two environments' brokers (#3530), which the router carries only while switched
+   * to; absent is production's.
    */
   deliveryBroker?: (env: Env, tenantId: string, environment?: string) => DeploymentBroker | null;
 
@@ -2645,6 +2676,21 @@ export function mountPlatformSurface<Env extends object>(
     return c.json(record as Record<string, unknown>, 201);
   });
 
+  // The streamed upload's guard (RFC wire-signing §3.6, Q5): the envelope on the stream route binds its
+  // size and metadata but not its bytes, so the platform hashes what it sent and compares it with the
+  // record the route answered. On a mismatch it asks this route to take that attachment back out, as
+  // the same connection, through the gate a removal takes. A deployment built before this answers a
+  // route miss, and the platform can then only alert.
+  app.post('/internal/connector-attachment-discard', async (c) => {
+    const body = connectorAttachmentDiscardBody.parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.connectorAttachmentRemoveLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot discard a connector attachment — redeploy it');
+    }
+    const removed = await host.connectorAttachmentRemoveLocal(body.connectionId, body.tenantId, body.scopeId, body.attachmentId);
+    return c.json({ removed: removed !== null });
+  });
+
   // The bytes leg, OUTBOUND (#711): the platform runs this vertical's signing
   // connector and has to send the document the vertical rendered — but the metadata
   // row is in this deployment's ScopeDO and the object in this deployment's R2, so
@@ -2861,7 +2907,12 @@ export function mountPlatformSurface<Env extends object>(
       console.warn(JSON.stringify({ host: 'broker-relay-signed-caller-refused', tenantId: envelope.tenantId, caller: envelope.caller.app }));
       throw substratError('forbidden', SIGNED_CALLER_REFUSED);
     }
-    const broker = deps.deliveryBroker?.(c.env, envelope.tenantId) ?? null;
+    // D-83 (#3530): a relay between two environments' brokers names the receiving environment, whose
+    // broker takes it; none names production's, as before.
+    const environment = envelope.target.environment;
+    const broker = (environment === undefined
+      ? deps.deliveryBroker?.(c.env, envelope.tenantId)
+      : deps.deliveryBroker?.(c.env, envelope.tenantId, environment)) ?? null;
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     return externalJson(c, relayAnswer.parse(await broker.acceptRelayed(envelope)));
   });
@@ -2963,7 +3014,24 @@ export function mountPlatformSurface<Env extends object>(
   }
 
   app.post('/internal/vertical-invoke', async (c) => {
-    const body = verticalInvokeBody.parse(await c.req.json());
+    // #3466 (broker RFC §6.2): with the switch on, the door also hands the router's two wire headers
+    // and the exact body on, for a supervised scope's supervisor to verify itself before the call
+    // reaches its facet. The door refuses nothing on it: a scope served as an object ignores it, and
+    // a supervisor refuses a call that carries none. Off, the body is read exactly as before.
+    let signedPeer: SignedRelayProof | undefined;
+    let raw: unknown;
+    if (supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PEER_VAR])) {
+      const text = await c.req.text();
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        raw = undefined;
+      }
+      signedPeer = signedRelayProofOf(c.req.raw.headers, text) ?? undefined;
+    } else {
+      raw = await c.req.json();
+    }
+    const body = verticalInvokeBody.parse(raw);
     const host = deps.hostFor(c.env);
     const node = { tenantId: body.tenantId, scopeId: body.scopeId };
     // K-66: a version 2 envelope the platform entry verified signs who called and for whom. The body
@@ -3003,7 +3071,7 @@ export function mountPlatformSurface<Env extends object>(
       };
       let result: unknown;
       if (onBehalf === undefined) {
-        result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options);
+        result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
         const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token);
@@ -3488,7 +3556,9 @@ export function mountPlatformSurface<Env extends object>(
     // writes nothing and the owner of record stays who it was. A 409, the status the platform audits
     // as "refused, nothing written". When the record already names `to` (a finished hand-over's
     // repeat, or a resend of an open one), the record's own answer decides first, below.
-    const seatRefusal = await host.scopeRoleRefusal(body.scopeId, deps.ownerRoleKey, 'person');
+    // #3962: the role this scope's type seats its owner in, which is what provisioning seated.
+    const ownerRoleKey = host.ownerRoleOf ? await host.ownerRoleOf(body.scopeId, deps.ownerRoleKey) : deps.ownerRoleKey;
+    const seatRefusal = await host.scopeRoleRefusal(body.scopeId, ownerRoleKey, 'person');
     const recorded = seatRefusal && deps.resolveOwner ? await deps.resolveOwner(c.env, ref) : null;
     if (seatRefusal && recorded !== body.to) {
       throw new HTTPException(409, { message: `scope ${body.scopeId}: the owner role cannot be handed to a person: ${seatRefusal}. Nothing was moved.` });
@@ -3516,8 +3586,14 @@ export function mountPlatformSurface<Env extends object>(
         `It cannot be abandoned while ${body.to} still holds a role here; take that role back first to abandon it.`;
       throw new HTTPException(record.outcome === 'already' ? 409 : 500, { message });
     }
-    await host.assignScopeRole(body.scopeId, body.to, deps.ownerRoleKey, 'person');
-    const fromRevoked = await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey);
+    await host.assignScopeRole(body.scopeId, body.to, ownerRoleKey, 'person');
+    // #3962: a scope provisioned before its type named an owner role seated its owner in the app's
+    // one owner role, and a reconcile only adds the type's beside it. So the hand-over takes back
+    // both: the outgoing owner keeps neither. A revoke of a seat `from` does not hold is a no-op.
+    const revokedTypeRole = await host.revokeScopeRole(body.scopeId, body.from, ownerRoleKey);
+    const revokedAppRole =
+      ownerRoleKey !== deps.ownerRoleKey ? await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey) : false;
+    const fromRevoked = revokedTypeRole || revokedAppRole;
     if (!(await deps.completeOwnerTransfer(c.env, ref, pair))) {
       // Seated and revoked, but the hand-over was no longer the open one to close: it was
       // abandoned (or closed) while this ran. Not a success to report quietly, and not a 409

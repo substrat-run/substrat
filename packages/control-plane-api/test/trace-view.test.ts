@@ -18,7 +18,19 @@ import {
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { LAKE_TRACE_CAUSED_ROUNDS, compileLakeCausedEvents, compileLakeTraceEvents, queryLakeTraceEvents, LakeTenantMismatchError, type LakeQueryEngine } from '../src/lake-gateway.js';
+import {
+  LAKE_TRACE_CAUSED_ROUNDS,
+  LAKE_TRACE_DELIVERIES_MAX,
+  compileLakeCausedEvents,
+  compileLakeTraceDeliveries,
+  compileLakeTraceEvents,
+  compileLakeTraceIdEvents,
+  queryLakeTraceDeliveries,
+  queryLakeTraceEvents,
+  LakeDeliveryOutsideError,
+  LakeTenantMismatchError,
+  type LakeQueryEngine,
+} from '../src/lake-gateway.js';
 import { assembleTrace, traceWindow, type BrokerTracePoint, type TraceReads } from '../src/trace-view.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import { createCfObservabilityReader } from '../src/cf-observability.js';
@@ -206,6 +218,29 @@ describe('the lake half (#3628)', () => {
     const leaking: LakeQueryEngine = { async query() { return db.prepare(`SELECT * FROM kernel.events WHERE tenant_id = ?`).all(B) as Record<string, unknown>[]; } };
     await expect(queryLakeTraceEvents(leaking, A, [call], window)).rejects.toBeInstanceOf(LakeTenantMismatchError);
   });
+
+  it("finds a trace's events by the trace id they carry, with no line to seed it, and follows their causes (§11)", async () => {
+    const tracedCall = ulid(T0 + 590);
+    const traced = ulid(T0 + 600);
+    const consumer = ulid(T0 + 610);
+    const elsewhere = ulid(T0 + 601);
+    insert(A, traced, tracedCall);
+    insert(A, consumer, ulid(T0 + 605), traced, scopePeer); // caused by it, in another app, with no trace of its own
+    insert(B, elsewhere, ulid(T0 + 591)); // another tenant's event under the same trace id
+    const stamp = db.prepare('UPDATE kernel.events SET trace_id = ? WHERE id = ?');
+    stamp.run(TRACE, traced);
+    stamp.run(TRACE, elsewhere);
+    asked.length = 0;
+    const read = await queryLakeTraceEvents(engine, A, [], window, { traceId: TRACE });
+    expect(read.events.map((e) => e.id)).toEqual([traced, consumer]);
+    expect({ more: read.more, caused: read.caused, byTrace: read.byTrace }).toEqual({ more: false, caused: 1, byTrace: 1 });
+    expect(asked[0]).toMatch(new RegExp(`WHERE tenant_id = '${A}' AND trace_id = '${TRACE}' AND occurred_at >= `));
+    // Seeded by a line's invocation as well, an event both reads find is kept once.
+    const both = await queryLakeTraceEvents(engine, A, [tracedCall], window, { traceId: TRACE });
+    expect(both.events.map((e) => e.id)).toEqual([traced, consumer]);
+    expect(both.byTrace).toBe(0);
+    expect(() => compileLakeTraceIdEvents(A, "x' OR '1'='1", window)).toThrow(/lake alphabet/);
+  });
 });
 
 describe('GET /observability/trace (#3628)', () => {
@@ -372,5 +407,245 @@ describe('the Cloudflare reader (#3628)', () => {
     expect(await reader.brokerTrace!({ tenantId: A, traceId: TRACE, apps: [], ...window })).toEqual([]);
     expect(sqls.length).toBe(1);
     expect(points).toEqual([{ at: '2026-11-30T09:00:09.000Z', app: 'ticket0', step: 'delivery', outcome: 'delivered', scopeId: scopeApp, receiver: 'platform', channel: 'intent', messageId: 'm1', messages: 1, durationMs: 22, attempts: 2 }]);
+  });
+});
+
+/** A delivery event as the lake holds it (`kernel.broker_deliveries`); each case changes a field or two. */
+const deliveryRow = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
+  seq: 1, at: T0 + 2_000, tenant_id: A, app: 'ticket0', environment: null, scope_id: scopeApp, channel: 'intent', receiver: 'platform',
+  message_id: 'm1', trace_id: TRACE, step: 'retry', outcome: 'scheduled', attempts: 1, status: 503, wait_ms: 30_000, bytes: 1, ...o,
+});
+
+describe("the lake's delivery events (#3472, target §11)", () => {
+  const SCHEMA = JSON.parse(readFileSync(new URL('../../../scripts/lake/broker-delivery-stream-schema.generated.json', import.meta.url), 'utf8')) as {
+    fields: { name: string }[];
+  };
+  const db = new Database(':memory:');
+  db.exec(`ATTACH DATABASE ':memory:' AS kernel`);
+  db.exec(`CREATE TABLE kernel.broker_deliveries (${SCHEMA.fields.map((f) => f.name).join(', ')})`);
+  const asked: string[] = [];
+  const engine: LakeQueryEngine = { async query(sql) { asked.push(sql); return db.prepare(sql).all() as Record<string, unknown>[]; } };
+  const window = traceWindow(T0, T0 + 3_600_000);
+  beforeAll(() => {
+    const rows = [
+      deliveryRow(),
+      deliveryRow(), // re-shipped: the same (app, environment, seq)
+      deliveryRow({ seq: 2, at: T0 + 40_000, step: 'dead-letter', outcome: 'dead', attempts: 5 }),
+      deliveryRow({ seq: 3, receiver: '' }), // blank: no receiver
+      deliveryRow({ seq: 4, tenant_id: B }), // another tenant, same trace
+      deliveryRow({ seq: 5, app: 'shop' }), // an app not the tenant's
+      deliveryRow({ seq: 6, trace_id: 'f'.repeat(32) }), // another trace
+      deliveryRow({ seq: 7, at: T0 + 7_200_000 }), // outside the window
+    ];
+    // An ISO `at` beside epoch millis: SQLite compares the literal as text, so plant the column as R2 SQL's literal would read it.
+    const insert = db.prepare(`INSERT INTO kernel.broker_deliveries (${SCHEMA.fields.map((f) => f.name).join(', ')}) VALUES (${SCHEMA.fields.map(() => '?').join(', ')})`);
+    for (const r of rows) insert.run(...SCHEMA.fields.map((f) => (f.name === 'at' ? new Date(r.at as number).toISOString() : (r[f.name] ?? null))));
+  });
+  afterAll(() => db.close());
+
+  it("reads one trace's delivery events in the tenant's own apps, once each, leaving out and counting a blank row", async () => {
+    asked.length = 0;
+    const read = await queryLakeTraceDeliveries(engine, A, TRACE, ['ticket0', 'not a literal'], window);
+    expect(read.deliveries.map((d) => [d.step, d.outcome, d.attempts, d.status])).toEqual([['retry', 'scheduled', 1, 503], ['dead-letter', 'dead', 5, 503]]);
+    expect({ more: read.more, blank: read.blank, queried: read.queried }).toEqual({ more: false, blank: 1, queried: true });
+    expect(asked).toEqual([expect.stringMatching(new RegExp(`WHERE tenant_id = '${A}' AND trace_id = '${TRACE}' AND app IN \\('ticket0'\\) AND at >= `))]);
+    // No app a literal can carry: nothing to ask the lake.
+    expect(await queryLakeTraceDeliveries(engine, A, TRACE, ['not a literal'], window)).toEqual({ deliveries: [], more: false, blank: 0, queried: false });
+    expect(() => compileLakeTraceDeliveries(A, "x' OR '1'='1", ['ticket0'], window)).toThrow(/lake alphabet/);
+  });
+
+  it('refuses the whole read when the engine answers outside the tenant, the trace or the apps, and says when it was cut', async () => {
+    const answering = (rows: Record<string, unknown>[]): LakeQueryEngine => ({ async query() { return rows; } });
+    await expect(queryLakeTraceDeliveries(answering([deliveryRow(), deliveryRow({ tenant_id: B })]), A, TRACE, ['ticket0'], window)).rejects.toBeInstanceOf(LakeTenantMismatchError);
+    await expect(queryLakeTraceDeliveries(answering([deliveryRow({ app: 'shop' })]), A, TRACE, ['ticket0'], window)).rejects.toBeInstanceOf(LakeDeliveryOutsideError);
+    await expect(queryLakeTraceDeliveries(answering([deliveryRow({ trace_id: 'f'.repeat(32) })]), A, TRACE, ['ticket0'], window)).rejects.toBeInstanceOf(LakeDeliveryOutsideError);
+    const many = Array.from({ length: LAKE_TRACE_DELIVERIES_MAX + 1 }, (_, i) => deliveryRow({ seq: i }));
+    const cut = await queryLakeTraceDeliveries(answering(many), A, TRACE, ['ticket0'], window);
+    expect([cut.deliveries.length, cut.more]).toEqual([LAKE_TRACE_DELIVERIES_MAX, true]);
+  });
+
+  it("shows a recorded retry once, where the broker's sampled point and the lake's row are the same step", () => {
+    const [handoff, retry, delivered] = BROKER;
+    const lakeRetry = { at: retry!.at, app: 'ticket0', scopeId: scopeApp, channel: 'intent', receiver: 'platform', messageId: 'm1', step: 'retry' as const, outcome: 'scheduled', attempts: 1, status: 503, waitMs: 30_000 };
+    const pause = { ...lakeRetry, at: new Date(T0 + 3_000).toISOString(), step: 'pause-start' as const, outcome: 'paused', messageId: null, status: null };
+    const view = assembleTrace(reads({
+      brokerPoints: [handoff!, retry!, delivered!],
+      deliveries: [lakeRetry, pause],
+      sources: { logs: read('read'), lake: read('not-configured'), broker: read('read'), deliveries: read('read') },
+    }));
+    expect(view.hops.filter((h) => h.kind === 'handoff' || h.kind === 'delivery').map((h) => [h.kind, h.result, h.outcome, h.status])).toEqual([
+      ['handoff', 'ok', 'acked', null],
+      ['delivery', 'warn', 'scheduled', 503],
+      ['delivery', 'warn', 'paused', null],
+      ['delivery', 'ok', 'delivered (attempt 2)', null],
+    ]);
+    // The lake's rows owe nothing: only the broker's handoff count does, and the delivery settled it.
+    expect(view.awaiting).toEqual([]);
+    expect(view.sources.deliveries).toEqual(read('read'));
+    // Off, the answer carries no deliveries key at all.
+    expect(Object.keys(assembleTrace(reads()).sources)).toEqual(['logs', 'lake', 'broker']);
+  });
+});
+
+describe("GET /observability/trace with the lake's delivery events (#3472, target §11)", () => {
+  const TENANT_SECRET = 'test-tenant-token-secret';
+  const PUSH_SECRET = 'test-push-token-secret';
+  const staff = platformActorId.parse(ulid());
+  const serviceActor = platformActorId.parse('01JZ00000000000000000000SV');
+  const asStaff = { [DEV_ACTOR_HEADER]: staff };
+  const at = () => new Date(Date.now() - 10 * 60_000).toISOString();
+  let dir: string;
+  let host: SqliteScopeHost;
+  let asTenant: Record<string, string>;
+  const reader = {
+    serviceMetrics: async () => [],
+    async traceLines() { return { events: [], incomplete: false }; },
+  } as unknown as ObservabilityReader;
+  const asked: string[] = [];
+  /** The lake: no events, and the delivery rows given for the delivery read. */
+  const lakeWith = (rows: Record<string, unknown>[]): LakeQueryEngine => ({
+    async query(sql) {
+      asked.push(sql);
+      return sql.includes('kernel.broker_deliveries') ? rows : [];
+    },
+  });
+  const apiWith = (o: { lakeQuery?: LakeQueryEngine; traceDeliveries?: 'lake'; traceEvents?: 'lake' }) =>
+    createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
+      authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(PUSH_SECRET)),
+      tenantTokenSecret: TENANT_SECRET,
+      pushTokenSecret: PUSH_SECRET,
+      observability: reader,
+      ...o,
+    });
+  const get = async (app: ReturnType<typeof apiWith>, query: string, headers: Record<string, string>) => {
+    const res = await app.request(`/observability/trace?${query}`, { headers });
+    expect(res.status).toBe(200);
+    return (await res.json()) as TraceView;
+  };
+  const traceRecords = async () =>
+    (await host.admin.accessLog(staff, { method: 'lakeEvents' })).filter((r) => JSON.parse(r.params ?? '{}').source === 'trace-deliveries');
+  const recent = () => deliveryRow({ at: Date.now() - 9 * 60_000 });
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-trace-deliveries-'));
+    host = new SqliteScopeHost({ dir });
+    for (const [tenant, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) await host.admin.createTenant(staff, { id: tenant, slug, name: slug });
+    await host.provisionScope(staff, { tenantId: A, scopeId: scopeApp, vertical: 'ticket0' });
+    await host.provisionScope(staff, { tenantId: B, scopeId: scopePeer, vertical: 'shop' });
+    asTenant = { [SERVICE_TOKEN_HEADER]: await mintTenantToken(TENANT_SECRET, { tenantId: A, principal: principalId.parse(ulid()) }) };
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is absent unless the host turns it on, and then read only under the lake\'s gate', async () => {
+    asked.length = 0;
+    const off = await get(apiWith({ lakeQuery: lakeWith([recent()]) }), `tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`, asTenant);
+    expect(Object.keys(off.sources)).toEqual(['logs', 'lake', 'broker']);
+    expect(asked.some((sql) => sql.includes('broker_deliveries'))).toBe(false);
+    expect((await get(apiWith({ traceDeliveries: 'lake' }), `tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`, asStaff)).sources.deliveries?.state).toBe('not-configured');
+    const on = apiWith({ lakeQuery: lakeWith([recent()]), traceDeliveries: 'lake' });
+    expect((await get(on, `tenantId=${A}&traceId=${TRACE}&at=${at()}`, asTenant)).sources.deliveries?.state).toBe('not-permitted');
+    const push = await mintPushToken(PUSH_SECRET, { actor: await pushActorFor(A), tenantId: A, tenantSlug: 'acme' });
+    expect((await get(on, `tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`, { [SERVICE_TOKEN_HEADER]: push })).sources.deliveries?.state).toBe('not-permitted');
+    expect(asked.some((sql) => sql.includes('broker_deliveries'))).toBe(false);
+  });
+
+  it("reads the tenant's own apps by the trace id, past the logs' retention, and records the read", async () => {
+    asked.length = 0;
+    const before = (await traceRecords()).length;
+    const old = new Date(Date.now() - 8 * 86_400_000);
+    const view = await get(
+      apiWith({ lakeQuery: lakeWith([deliveryRow({ at: old.getTime() + 60_000 })]), traceDeliveries: 'lake' }),
+      `tenantId=${A}&traceId=${TRACE}&at=${old.toISOString()}&events=lake`,
+      asTenant,
+    );
+    // The lines are gone and the event lake is found through them, so both say expired; the delivery
+    // events carry their own trace id and still answer, saying what they cannot show.
+    expect(view.sources).toMatchObject({ logs: { state: 'expired' }, lake: { state: 'expired' }, deliveries: { state: 'read' } });
+    expect(view.sources.deliveries!.detail).toMatch(/first attempt leaves no row/);
+    expect(view.hops).toMatchObject([{ kind: 'delivery', name: 'platform', app: 'ticket0', result: 'warn', outcome: 'scheduled', status: 503 }]);
+    expect(asked.filter((sql) => sql.includes('broker_deliveries'))).toEqual([expect.stringContaining(`tenant_id = '${A}' AND trace_id = '${TRACE}' AND app IN ('ticket0')`)]);
+    const records = await traceRecords();
+    expect(records.length).toBe(before + 1);
+    expect(JSON.parse(records.at(-1)!.params!)).toMatchObject({ source: 'trace-deliveries', traceId: TRACE });
+  });
+
+  it('reads the event lake by the trace id when the host turns it on, so an expired trace still asks it (§11)', async () => {
+    asked.length = 0;
+    const lakeReads = async () =>
+      (await host.admin.accessLog(staff, { method: 'lakeEvents' })).filter((r) => JSON.parse(r.params ?? '{}').source === 'trace').length;
+    const before = await lakeReads();
+    const old = new Date(Date.now() - 8 * 86_400_000);
+    const view = await get(apiWith({ lakeQuery: lakeWith([]), traceEvents: 'lake' }), `tenantId=${A}&traceId=${TRACE}&at=${old.toISOString()}&events=lake`, asTenant);
+    // Off (the test above), the lake says expired with its lines; on, it is read by the trace id alone,
+    // and says which events that cannot find.
+    expect(view.sources).toMatchObject({ logs: { state: 'expired' }, lake: { state: 'read' } });
+    expect(view.sources.lake.detail).toMatch(/before the lake carried trace ids/);
+    expect(asked).toEqual([expect.stringContaining(`tenant_id = '${A}' AND trace_id = '${TRACE}'`)]);
+    expect(await lakeReads()).toBe(before + 1);
+  });
+
+  it('fails only its own source when the tenant\'s scopes cannot be listed, and records nothing it never asked the lake', async () => {
+    const before = (await traceRecords()).length;
+    const failing = vi.spyOn(host.admin, 'listScopes').mockRejectedValue(new Error('directory unavailable'));
+    try {
+      const res = await apiWith({ lakeQuery: lakeWith([recent()]), traceDeliveries: 'lake' }).request(
+        `/observability/trace?tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
+        { headers: asStaff },
+      );
+      expect(res.status).toBe(200);
+      const view = (await res.json()) as TraceView;
+      expect(view.sources.deliveries).toEqual({ state: 'failed', detail: 'directory unavailable' });
+      // The log lines need the same list and fail with it; each source still says its own state.
+      expect(Object.keys(view.sources)).toEqual(['logs', 'lake', 'broker', 'deliveries']);
+    } finally {
+      failing.mockRestore();
+    }
+    expect((await traceRecords()).length).toBe(before);
+  });
+
+  it('fails the whole trace loudly on a row outside the tenant, trace or apps, records that the lake answered, and shows none of it', async () => {
+    const outside = [
+      deliveryRow({ tenant_id: B, at: Date.now() - 9 * 60_000 }),
+      deliveryRow({ app: 'shop', at: Date.now() - 9 * 60_000 }),
+      deliveryRow({ trace_id: 'f'.repeat(32), at: Date.now() - 9 * 60_000 }),
+    ];
+    for (const foreign of outside) {
+      const before = (await traceRecords()).length;
+      const res = await apiWith({ lakeQuery: lakeWith([recent(), foreign]), traceDeliveries: 'lake' }).request(
+        `/observability/trace?tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
+        { headers: asTenant },
+      );
+      // Not a trace with one source failed: no trace at all, and nothing of either row.
+      expect(res.status, JSON.stringify(foreign)).toBe(500);
+      const body = await res.text();
+      for (const leak of [B, 'shop', 'f'.repeat(32), '"hops"']) expect(body).not.toContain(leak);
+      const records = await traceRecords();
+      expect(records.length).toBe(before + 1);
+      expect(records.at(-1)!.resultCount).toBe(0);
+    }
+  });
+
+  it('answers a lake that could not be asked as this source failed, unlike a mismatch, and records nothing', async () => {
+    const before = (await traceRecords()).length;
+    const down: LakeQueryEngine = {
+      async query(sql) {
+        if (sql.includes('kernel.broker_deliveries')) throw new Error('lake query timed out');
+        return [];
+      },
+    };
+    const res = await apiWith({ lakeQuery: down, traceDeliveries: 'lake' }).request(
+      `/observability/trace?tenantId=${A}&traceId=${TRACE}&at=${at()}&events=lake`,
+      { headers: asTenant },
+    );
+    expect(res.status).toBe(200);
+    const view = (await res.json()) as TraceView;
+    expect(view.sources).toMatchObject({ logs: { state: 'read' }, lake: { state: 'read' }, deliveries: { state: 'failed', detail: 'lake query timed out' } });
+    expect((await traceRecords()).length).toBe(before);
   });
 });

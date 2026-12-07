@@ -1,5 +1,5 @@
 import { isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
-import { attributeFailure, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
+import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
@@ -137,6 +137,8 @@ describe('connector registry', () => {
         ownPrivateKey: { hosts: [] },
       },
       'mail-in': {},
+      // A test-only fixture whose sends reach the log alone (#3530 step 6): its addresses go nowhere.
+      'loopback-mail': { addresses: { hosts: [] } },
     });
     // A deployment that configures no Scrive base sends its secrets nowhere, and an override moves the host.
     expect(CONNECTORS.find((c) => c.provider === 'scrive')!.credentialHosts({}, {})).toEqual({ clientSecret: { hosts: [] }, tokenSecret: { hosts: [] } });
@@ -225,7 +227,7 @@ describe('connector registry', () => {
     expect(scopeOwnable('scrive')).toBe(false);
     expect(scopeOwnable('microsoft365')).toBe(false);
     expect(scopeOwnable('bolagsverket')).toBe(false);
-    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'bolagsverket', 'microsoft365']);
+    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'bolagsverket', 'microsoft365', 'loopback-mail']);
     const own = CONNECTORS.find((c) => c.provider === 'woocommerce')!.ownDispatch!({}, null as never);
     await expect(own(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
     // Scrive's, like production's, refuses a delivery before anything is opened while no provider base is set.
@@ -234,6 +236,56 @@ describe('connector registry', () => {
     // Microsoft 365's, like production's, judges the write request before anything is opened.
     const m365 = CONNECTORS.find((c) => c.provider === 'microsoft365')!.ownDispatch!({}, null as never);
     await expect(m365(null as never, { type: 'microsoft365.channel-files-requested', payload: {} } as never)).rejects.toMatchObject({ name: 'ZodError' });
+  });
+
+  it("offers loopback mail only where LOOPBACK_MAIL is on: an environment's own sender whose sends reach the log alone (#3530 step 6)", async () => {
+    const T = tenantId.parse(ulid());
+    const S = scopeId.parse(ulid());
+    const C = connectionId.parse(ulid());
+    const opened: unknown[][] = [];
+    const host = {
+      admin: {
+        openConnection: async (...args: unknown[]) => {
+          opened.push(args);
+          return { id: C, tenantId: T, vertical: 'fixture', provider: 'loopback-mail', secret: { addresses: 'Env@Example.test, other@example.test' }, expiresAt: null };
+        },
+      },
+    } as unknown as ScopeHost;
+    const row = { id: C, tenantId: T, vertical: 'fixture', provider: 'loopback-mail', externalAccountRef: null, ownerScopeId: S } as never;
+    const mail = { from: { email: 'env@example.test' }, to: [{ email: 'sink@example.test' }], subject: 'hello', html: '<p>hi</p>', text: 'hi', attachments: [] };
+    const loopback = CONNECTORS.find((c) => c.provider === 'loopback-mail')!;
+    // A test-only fixture: no door, no grant, and owned by an environment rather than an install.
+    expect(loopback).toMatchObject({ testOnly: true, environmentOwned: true, grants: [] });
+    expect(loopback.scopeOwned).toBeUndefined();
+
+    // Off (production): every candidate refused, no address answered, every send refused for good.
+    const off = connectionInspectorsFor({})['loopback-mail']!;
+    expect(await off.probeCandidate!({ addresses: 'env@example.test' })).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/test-only/) });
+    expect(await mailSendersFor({})['loopback-mail']!.senders(host, row)).toEqual([]);
+    await expect(mailSendersFor({})['loopback-mail']!.send(host, row, mail)).rejects.toMatchObject({ status: 403 });
+    expect(opened).toEqual([]);
+
+    // On (TEST): the candidate names its addresses, a malformed one is refused, and the stored row is opened as its owner's.
+    const ON = { LOOPBACK_MAIL: 'on' };
+    const on = connectionInspectorsFor(ON)['loopback-mail']!;
+    expect(await on.probeCandidate!({ addresses: 'env@example.test' })).toMatchObject({ ok: true, accountLabel: 'loopback sink for env@example.test' });
+    expect(await on.probeCandidate!({ addresses: 'not-an-address' })).toMatchObject({ ok: false, refused: true });
+    expect(await on.probe!(host, row)).toMatchObject({ ok: true });
+    const sender = mailSendersFor(ON)['loopback-mail']!;
+    expect(await sender.senders(host, row)).toEqual(['env@example.test', 'other@example.test']);
+    expect(opened.at(-1)).toEqual([T, 'fixture', 'loopback-mail', undefined, S]);
+    const lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((line: string) => void lines.push(line));
+    try {
+      const sent = await sender.send(host, row, mail);
+      expect(sent).toMatchObject({ delivered: ['sink@example.test'], messageId: expect.stringMatching(/^loopback-/) });
+      // The sink: one line naming the connection, its owner scope and the message id, and never the message.
+      expect(lines.map((l) => JSON.parse(l))).toEqual([
+        { cp: 'loopback-mail', outcome: 'delivered', tenantId: T, vertical: 'fixture', connectionId: C, ownerScopeId: S, from: 'env@example.test', to: ['sink@example.test'], messageId: sent.messageId },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("places an environment's queued peer call through the router only while ENVIRONMENT_QUEUED_PEER_CALLS is on and PEER_CALLS is bound (#3530 step 5)", async () => {
@@ -762,8 +814,8 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     });
 
   /** A drain context whose state lives in a map, holding a Scrive connection or not. */
-  function world(connected = true) {
-    const mock = new ScriveMock();
+  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string> } = {}) {
+    const mock = new ScriveMock(opts.failWith === undefined ? {} : { failWith: opts.failWith });
     const state = new Map<string, unknown>();
     const unsealed: string[] = [];
     const ctx = {
@@ -788,7 +840,7 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
           fetch: mock.fetch,
           unseal: async (cell: { ciphertext: string }) => {
             unsealed.push(cell.ciphertext);
-            return JSON.stringify({ email: 'anstalld@example.se' });
+            return opts.unseal ? opts.unseal() : JSON.stringify({ email: 'anstalld@example.se' });
           },
           openAttachmentStream: async () => null,
           grants: async () => [],
@@ -807,6 +859,36 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, tenantId: T, vertical: 'meridian', instanceId: INSTANCE });
     await w.run(requested());
     expect(w.mock.documents.size).toBe(1);
+  });
+
+  // #3377: Scrive answers a failure rather than throwing it, and the dispatch rethrows the answer as the
+  // error the drain reads. The drain asks it two questions (platform-drain's connector handler): is it
+  // over (`isTerminalDispatchFailure`, the status) and who refused (`attributeFailure`, #841).
+  it("hands the drain Scrive's refusal and the vertical's from the call's answer, each settled as the throw was", async () => {
+    const caught = async (run: () => unknown): Promise<unknown> => {
+      try {
+        await run();
+        return null;
+      } catch (e) {
+        return e;
+      }
+    };
+    const provider = await caught(() => world(true, { failWith: 409 }).run(requested()));
+    expect(provider).toMatchObject({ name: 'ConnectorCallFailed', status: 409 });
+    expect(isTerminalDispatchFailure(provider)).toBe(true);
+    expect(attributeFailure(provider)).toEqual({ origin: 'provider', code: null, permission: null });
+
+    // #841's own case: the vertical refused a delivery door, so Scrive never saw the request.
+    const w = world(true, {
+      unseal: async () => {
+        throw new ControlPlaneError(403, 'permission denied: protocol:read');
+      },
+    });
+    const platform = await caught(() => w.run(requested()));
+    expect(isTerminalDispatchFailure(platform)).toBe(true);
+    expect(attributeFailure(platform)).toEqual({ origin: 'platform', code: null, permission: 'protocol:read' });
+    expect(isConnectorRefusal(platform)).toBe(false);
+    expect(w.mock.documents.size).toBe(0);
   });
 
   it('passes over a withdrawal for a tenant with no Scrive connection, and fails a request without one', async () => {

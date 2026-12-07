@@ -1,5 +1,136 @@
 # @substrat-run/console
 
+## 0.14.164
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/kernel@0.247.0
+
+## 0.14.163
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+
+## 0.14.162
+
+### Patch Changes
+
+- Updated dependencies [713e5a1]
+- Updated dependencies [1b03c43]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [b1b81e4]
+- Updated dependencies [edebe33]
+- Updated dependencies [679a1a1]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/control-plane-api@0.245.0
+  - @substrat-run/contracts@0.238.0
+
+## 0.14.161
+
+### Patch Changes
+
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [3b5351c]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/elements@0.11.0
+  - @substrat-run/kernel@0.244.0
+
+## 0.14.160
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+- Updated dependencies [895ab40]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/control-plane-api@0.243.0
+
+## 0.14.159
+
+### Patch Changes
+
+- Updated dependencies [b1b1bce]
+- Updated dependencies [2f55e01]
+- Updated dependencies [dc9c57e]
+- Updated dependencies [5928fc6]
+- Updated dependencies [3015eff]
+- Updated dependencies [30a6a69]
+- Updated dependencies [c13182e]
+- Updated dependencies [83f01d3]
+- Updated dependencies [7c49b08]
+- Updated dependencies [009aec8]
+- Updated dependencies [fb6fde9]
+- Updated dependencies [07bb24f]
+- Updated dependencies [6c8586b]
+  - @substrat-run/control-plane-api@0.242.0
+  - @substrat-run/contracts@0.235.0
+  - @substrat-run/kernel@0.242.0
+
+## 0.14.158
+
+### Patch Changes
+
+- Updated dependencies [0cd0ce5]
+- Updated dependencies [dbb0db4]
+- Updated dependencies [cf6b19a]
+- Updated dependencies [a0bcbf3]
+- Updated dependencies [6330a09]
+- Updated dependencies [8ecf4d2]
+- Updated dependencies [b317e75]
+- Updated dependencies [fe47c84]
+  - @substrat-run/contracts@0.234.0
+  - @substrat-run/control-plane-api@0.241.0
+  - @substrat-run/kernel@0.241.0
+
+## 0.14.157
+
+### Patch Changes
+
+- Updated dependencies [5a824ef]
+  - @substrat-run/control-plane-api@0.240.0
+  - @substrat-run/kernel@0.240.0
+
+## 0.14.156
+
+### Patch Changes
+
+- Updated dependencies [afbf6a0]
+- Updated dependencies [469e099]
+  - @substrat-run/contracts@0.233.0
+  - @substrat-run/control-plane-api@0.239.0
+  - @substrat-run/kernel@0.239.0
+
 ## 0.14.155
 
 ### Patch Changes
@@ -3351,7 +3482,7 @@
 - 0caa0a9: No more local sign-in screens: a signed-out visit hands straight off to the IdP.
 
   Both platform apps rendered their own branded sign-in card before redirecting to
-  AuthHero — an extra screen that authenticated nothing. Now the SPA redirects to
+  the issuer — an extra screen that authenticated nothing. Now the SPA redirects to
   `/api/auth/login` as soon as the session check comes back empty, preserving the
   intended destination via `returnTo`. The local card survives only as the
   `?error=auth` retry screen (auto-redirecting after a failed round-trip would loop).
@@ -3364,7 +3495,7 @@
 
   Deploy note: each app's origin (`https://app.substrat.net/…`,
   `https://console.substrat.net/…`) must be registered as an allowed logout URL on
-  its AuthHero client — the invite flow uses dynamic `/invite/<token>` return paths,
+  its OIDC client — the invite flow uses dynamic `/invite/<token>` return paths,
   so a path wildcard is needed.
 
 ### Patch Changes
@@ -3467,7 +3598,7 @@
 
 ### Minor Changes
 
-- b4420fb: **Console/control-plane staff sign-in moves from per-app Better Auth to OIDC (AuthHero).**
+- b4420fb: **Console/control-plane staff sign-in moves from per-app Better Auth to OIDC.**
 
   Second app in the platform's auth consolidation (the Dashboard was the pilot). The
   OIDC relying party is now a shared package — `@substrat-run/oidc-rp` — so the
@@ -3479,7 +3610,7 @@
     for the console) replace the Better Auth handler. Staff authentication is now an
     OIDC session reduced to the provider-agnostic `StaffSessionReader` — exactly the
     seam the old code predicted. The **staff roster stays** the authorization gate
-    (`staff_actor` in D1); OIDC only proves the email, so an AuthHero user who isn't
+    (`staff_actor` in D1); OIDC only proves the email, so a signed-in user who isn't
     rostered still gets nothing (fails closed). Dropped `nodejs_compat` and the
     Better Auth D1 _schema_ (the roster D1 remains). All OIDC config is secrets —
     nothing environment-specific is checked in.

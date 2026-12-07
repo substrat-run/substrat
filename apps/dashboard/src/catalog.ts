@@ -1,5 +1,5 @@
-import type { EnvVarSpec, PermissionKey, PlatformActorId, Vertical } from '@substrat-run/contracts';
-import type { ScopeHost } from '@substrat-run/kernel';
+import { vertical as verticalRow, type EnvVarSpec, type PermissionKey, type PlatformActorId, type RegisterVerticalInput, type Vertical } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 /**
  * PERMISSION KEYS ONLY — no vertical or engine code runs here (#978).
  *
@@ -74,43 +74,83 @@ export const CATALOG: Record<string, CatalogEntry> = {
   // are no longer bundled here (#978): an app scope runs on its own vertical deployment, so
   // serving an existing scope never needed this worker to carry the code in the first place.
   // Callout is retired the same way: the demo is gone from the repo, and its builtin row
-  // stays for any remaining scope but is `installsBlocked` and unlisted by `ensureCatalog`.
+  // stays for any remaining scope but reads as `installsBlocked` and unlisted (`catalogRows`).
 };
 
-/** Seed the registry from the catalog (idempotent) — what `GET /api/catalog` lists. The
- *  vertical's declared `envSpec` rides along, so the dashboard renders its config form from
- *  the registry (uniformly for builtin + pushed verticals), not from this hardcoded map. */
-export async function ensureCatalog(host: ScopeHost, staff: PlatformActorId): Promise<void> {
+/**
+ * What one catalog entry reads as in the registry (`catalogRows`). The provisioning specifics ride to the
+ * registry (marketplace-publish.md §3), so install reads them from there and not from this map.
+ * First-party verticals are PUBLISHED to everyone (`listed`), unless bundled but not yet deployed
+ * (`connected: false`), which stays private so it is not offered an install that 501s in connected
+ * mode. The declared `envSpec` rides along, so the dashboard renders its config form from the
+ * registry, uniformly for builtin and pushed verticals. Capabilities ride too (#427), so
+ * install-time binding reads them off the row and a builtin and a pushed vertical resolve alike.
+ */
+export function builtinRegistration(slug: string, e: CatalogEntry): RegisterVerticalInput {
+  return {
+    slug,
+    name: e.name,
+    source: 'builtin',
+    entitlements: e.entitlements,
+    ownerGrants: e.ownerGrants,
+    listed: e.connected !== false,
+    ...(e.envSpec ? { envSpec: e.envSpec } : {}),
+    ...(e.provides ? { provides: e.provides } : {}),
+    ...(e.requires ? { requires: e.requires } : {}),
+  };
+}
+
+/** A registry row as the catalog reads it. A builtin `CATALOG` names may have no stored row, so no `createdAt`. */
+export type CatalogRow = Omit<Vertical, 'createdAt'>;
+
+const catalogRow = verticalRow.omit({ createdAt: true });
+
+/** The install-spec fields a builtin's registration replaces whole, as a re-registration did. */
+const SPEC_FIELDS = [
+  'envSpec', 'entitlements', 'ownerGrants', 'provides', 'requires', 'connectors', 'provisions', 'sendsEmail', 'lifecycle', 'surfaces',
+] as const;
+
+/** A builtin `CATALOG` names, over its stored row if there is one: what a re-registration left behind. */
+function builtinRow(slug: string, e: CatalogEntry, stored?: Vertical): CatalogRow {
+  const base: Record<string, unknown> = { ...(stored ?? {}) };
+  for (const k of SPEC_FIELDS) delete base[k];
+  return catalogRow.parse({ ...base, ...builtinRegistration(slug, e), ownerTenant: null });
+}
+
+/**
+ * The catalog as read (#1343 phase 2): the stored registry rows with `CATALOG` merged in, and
+ * nothing written. `CATALOG` is a constant of the deployed code, so the read derives what the
+ * bootstrap used to write on every new isolate:
+ *
+ * - a builtin `CATALOG` names reads as its registration — spec fields and `listed` from the
+ *   constant, the stored row's staff-set state (`installsBlocked`, sampling) kept — whether or
+ *   not a row was ever stored;
+ * - a builtin row `CATALOG` no longer names is retired (#389): blocked and unlisted, the row
+ *   kept for its remaining scopes;
+ * - every other row is as stored. A stored row of another source keeps a slug `CATALOG` names.
+ */
+export function catalogRows(stored: readonly Vertical[]): CatalogRow[] {
+  const rows: CatalogRow[] = stored.map((v) => {
+    if (v.source !== 'builtin') return v;
+    const e = CATALOG[v.slug];
+    return e ? builtinRow(v.slug, e, v) : { ...v, installsBlocked: true, listed: false };
+  });
   for (const [slug, e] of Object.entries(CATALOG)) {
-    await host.admin.registerVertical(staff, {
-      slug,
-      name: e.name,
-      source: 'builtin',
-      // The provisioning specifics ride to the registry (marketplace-publish.md §3), so
-      // install reads them from there — not this map. First-party verticals are PUBLISHED to
-      // everyone (`listed`), unless bundled-but-not-yet-deployed (`connected: false`), which
-      // stays private so it isn't offered an install that 501s in connected mode.
-      entitlements: e.entitlements,
-      ownerGrants: e.ownerGrants,
-      listed: e.connected !== false,
-      ...(e.envSpec ? { envSpec: e.envSpec } : {}),
-      // Capabilities ride to the registry too (#427), so install-time binding reads
-      // them off the row — a builtin and a pushed vertical resolve identically.
-      ...(e.provides ? { provides: e.provides } : {}),
-      ...(e.requires ? { requires: e.requires } : {}),
-    });
+    if (!stored.some((v) => v.slug === slug)) rows.push(builtinRow(slug, e));
   }
-  // Reconcile RETIREMENTS: a builtin row that has dropped out of this map (Meridian,
-  // Manyfold — #389) persists in the registry for its remaining scopes, but the seed
-  // loop above never touches it again, so a stale row kept offering an install the
-  // control plane refuses. Removal from CATALOG *is* the retirement signal: block and
-  // unlist the row to match. Guarded per-flag so the audited admin actions fire once,
-  // not on every catalog read.
-  for (const v of await host.admin.listVerticals(staff)) {
-    if (v.source !== 'builtin' || v.slug in CATALOG) continue;
-    if (!v.installsBlocked) await host.admin.setVerticalInstallsBlocked(staff, v.slug, true);
-    if (v.listed) await host.admin.setVerticalListed(staff, v.slug, false);
-  }
+  return rows;
+}
+
+/**
+ * The read half of the catalog, which can only list (#1343, phase 2). Every catalog read is
+ * handed this and nothing else, so by its type it cannot register, unlist or block — whether the
+ * source is this deployment's own directory or, later, a projection or a tenant's object.
+ */
+export type CatalogReader = Pick<HostAdmin, 'listVerticals'>;
+
+/** The registry as the catalog reads it: `catalogRows` over what `reader` lists. Writes nothing. */
+export async function readCatalog(reader: CatalogReader, staff: PlatformActorId): Promise<CatalogRow[]> {
+  return catalogRows(await reader.listVerticals(staff));
 }
 
 /**
@@ -150,10 +190,10 @@ export interface CatalogListing {
  * (minus `installable`, which needs channel reads the worker does).
  */
 export function availableCatalog(
-  verticals: readonly Vertical[],
+  verticals: readonly CatalogRow[],
   opts: { tenantId: string | null },
 ): CatalogListing[] {
-  const owned = (v: Vertical) => opts.tenantId !== null && v.ownerTenant === opts.tenantId;
+  const owned = (v: Pick<CatalogRow, 'ownerTenant'>) => opts.tenantId !== null && v.ownerTenant === opts.tenantId;
   return verticals
     // Install-blocked verticals are offered to NOBODY, owner included — the catalog is
     // the offer side of the kill-switch; the control plane's instances route is the gate.

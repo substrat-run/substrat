@@ -277,11 +277,21 @@ next check (a `WireBodyReader`), after the signature, the audience, the time, th
 target have passed: a call with no envelope, or one refused before that, is never buffered. Every internal endpoint reads
 a whole JSON body anyway but one, and a scope too large for one call already moves in pages (#2450). The one is
 `/internal/connector-attachment-stream` (#2498), whose body is sent as it is read so that neither end holds all of it.
-Binding it would mean holding it, so version 1 does not sign it: the control plane's signer sends such a call with
-its legacy header alone, never reading its body, and counts it as `skipped`, which is a decision rather than a
-failure. Unsigned, it meets the entry's legacy path, and the entry never reads an unsigned call's body, so `dual`
-keeps the stream unbuffered. It would be refused in `signed-only`, so it is on the flip gate's list (§7, follow-on
-4) until it has an answer of its own (below, Q5). The streamed read the other way,
+Binding it would mean holding it, so its envelope binds the call rather than the bytes (Q5). Its body line
+carries a **stream marker**, `substrat-wire-stream/1:<length>:<sha256>`, in place of a digest: the length the
+body is sent at, and the SHA-256 of the metadata header that describes it (`x-substrat-attachment-meta`). Only a
+platform envelope may carry one, and only to a route contracts lists as streamed (`WIRE_STREAM_CALLS`); a marker
+anywhere else is malformed, and a digest where a marker belongs is refused as `body`. The entry holds the marker
+to the request's `content-length`, which the runtime holds the bytes to, and to that header, never reads the
+body, and hands the header on beside the identity it proved. The call keeps its nonce in the scope the header
+names, which is also the scope the envelope names. What the marker cannot bind, the bytes, the control plane
+checks once they have landed: it hashes the body as it sends it, and when the stored attachment's SHA-256 is not
+that digest it asks the deployment to remove it (`POST /internal/connector-attachment-discard`), writes a
+`wire-sign` line with outcome `mismatch`, records an ops failure, and fails the upload. A deployment uploaded
+before that route cannot remove it, and the failure says so. An entry that parses markers carries the marker's
+tag, so the uploader records it (`streamMarker` on the capability record) and `signed-only` is blocked by every
+script whose entry does not. Before this answer the call went unsigned, counted `skipped`, and was on the flip
+gate's list (§7, follow-on 4) as a route left unsigned by design. The streamed read the other way,
 `GET /internal/connector-attachment/:id` (#2514), needs no such exception: it is a GET with an empty
 request body, so it is signed and bound whole like any call, and the bytes it streams are the response,
 which no version of the envelope binds. It is not on the flip gate's list, and stays off it only while
@@ -415,7 +425,7 @@ step 6, withdraws the credential.
 
   Whenever the envelope alone admits a request, the vertical sees exactly one identity, the
   envelope's, and no other header under the router's `x-substrat-` prefix that the envelope did
-  not sign, in any case and however often it was sent, save the two below.
+  not sign, in any case and however often it was sent, save the five below.
 
   **The informational headers are listed as carrying no authority, decided by name in step 2.**
   The router adds two headers no envelope signs: the field-coverage sample
@@ -433,6 +443,18 @@ step 6, withdraws the credential.
   option for later, should either header ever come to carry authority. With them listed, field
   coverage keeps arming and a peer-call line keeps its `parentInvocationId` from the flip on, which
   is what §7's gate on `signed-only` asks of this step.
+
+  **The router's client geo is listed the same way (#3708).** The router asserts the client's
+  coarse geo on a route as `x-substrat-geo-country`, `x-substrat-geo-region` and
+  `x-substrat-geo-continent`, codes it reads off the edge (`routed-geo.ts` in contracts). No
+  envelope signs them, so contracts' `WIRE_UNSIGNED_HEADERS` lists them too, on a route only, and
+  the entry hands each on only when its value is a code exactly as the router writes it (the
+  normaliser `routedGeo` gives it back unchanged; a region only as its own country's), and drops
+  it otherwise. The reason, by name: the geo is the edge's estimate of a network address, which a
+  client moves with a VPN, so it never says more than a client could have chosen, and its reader
+  (`readRoutedGeo` in vertical-host) documents it as carrying no authority. Signing it instead would
+  take a third envelope version, since every deployed verifier already reads version 2's lines.
+  With it listed, a vertical keeps its geo from the flip on.
 
   A version built against an older vertical-host still reads the router's legacy headers for that
   identity at steps 5 and 6, which is safe only because the router still sends both and
@@ -605,7 +627,7 @@ step 6, withdraws the credential.
   `{ router: 'wire-sign', kind, aud, outcome }` whichever the outcome; the control plane writes
   `{ substrat: 'wire-sign', issuer: 'platform', aud, outcome }` per call. Each carries a `reason`
   beside `failed`, and the control plane writes `outcome: 'skipped'` with `reason: 'stream'` for a
-  streamed call it leaves unsigned by design (§3.6), so a readiness report never reads a deliberate
+  streamed call to a route it leaves unsigned by design (none since Q5's answer, §3.6), so a readiness report never reads a deliberate
   skip as a signing failure. A failure names why (`unset`, the key form's refusal, `claims` for the
   encoder's own refusal, or `error` for anything else, an unreadable body included), never a key. Both signers decide through one function, contracts' `wireSignerOf`, so the
   reasons are the same on both. None of these is written while `sign` is off. A signer whose key will not import keeps sending the legacy
@@ -751,7 +773,7 @@ the entry narrows but does not end.
    - **A signer that cannot sign never fails the request**: it goes with its legacy headers and its
      whole body, and is counted (§8).
    - **A streamed call is not signed** (§3.6, Q5): it goes with its legacy header, its body unread,
-     counted `skipped`.
+     counted `skipped`. Superseded by Q5's answer: it is now signed with a stream marker.
    - **The informational headers** are listed as carrying no authority (§5).
    - **The keys**: their own pairs, `pnpm wire-keys` (§6).
    Notes it leaves for later follow-ons:
@@ -799,7 +821,7 @@ the entry narrows but does not end.
      verifying nothing (envelope none, with the entry's reason), for the readiness report to name.
 4. **The fleet walk and readiness report**, with the gates on `signed-only` (standby keys listed,
    the cutover criterion, versions without the entry named, and every route a signer leaves unsigned
-   by design, today `/internal/connector-attachment-stream`, answered first: §3.6, Q5), on dropping a key (and its
+   by design, answered first; the streamed upload was the one, and is signed since Q5's answer, §3.6), on dropping a key (and its
    break-glass path), and on withdrawing the shared credentials (both of §7's tests). The signers'
    release gate on `sign` off and on non-signing builds goes into each signer's deploy workflow.
    The report reads the wire lines through a query of its own (§8), and takes step 2's reading
@@ -855,7 +877,8 @@ the entry narrows but does not end.
      given no lists, one that does not carry what the control plane gives now, a list with no standby
      beside the key in use, an unconfirmed record, a rollout that is not `fleet`, refused settings, and
      standing blockers: every route a signer leaves unsigned by design (`WIRE_UNSIGNED_ROUTES`,
-     today the streamed upload, by method, path and reason), the cutover counters, which it does not
+     by method, path and reason; empty since the streamed upload is signed, §3.6), every script whose
+     entry cannot verify a stream marker, the cutover counters, which it does not
      read yet, and, since follow-on 5, the nonce store no record can show yet. A key drop names the key, its issuer and when the control plane's list stopped naming
      it, and is blocked while the list still names it or would be left empty, by any script that still
      trusts it or lacks a key the list names now, by every unknown or unconfirmed script, and while the
@@ -870,7 +893,8 @@ the entry narrows but does not end.
      Every reason is a fixed sentence, naming at most a setting or a vertical. The answer is as of
      each record's recorded time, not live: the confirming pass runs immediately before any flip or
      drop, and the report after it.
-   - **A streamed call is unsigned only to a listed route.** The control plane's signer counts a
+   - **A streamed call is unsigned only to a listed route.** A streamed call to a route in
+     `WIRE_STREAM_CALLS` is signed with a stream marker (§3.6). Otherwise the control plane's signer counts a
      streamed call to a route in `WIRE_UNSIGNED_ROUTES` as `skipped`, and one to any other route as
      `failed` (`stream-unlisted`), still sent as given, so a new streamed route shows in the counts until
      it is listed. A streamed read (#2514) is not one: its request has no body and is signed like any
@@ -918,7 +942,7 @@ the entry narrows but does not end.
      load, restore, wipe or delete empties it, and a rewind returns it to the bookmark.
    Left open, for this item's next PR: calls that keep nonces and name no scope (a call naming a
    scope alone, the configure call naming a preview or its parent), counted `unscoped`, and the
-   streamed upload §3.6 leaves unsigned.
+   streamed upload, since answered (§3.6, Q5).
 6. **The up-channel removals**, one PR each (§9, step 6). On the critical path: they can start
    now, in parallel with 1 to 5, and the credential cannot be withdrawn until all are merged and
    live. Under §9's proposed amendment the order becomes: the spike; then the two transports (the
@@ -926,6 +950,14 @@ the entry narrows but does not end.
    per up-call onto its transport, each keeping the old route accepted until step 7 and stating its
    deploy order and how a mixed fleet behaves.
 7. **The flip**: the per-environment down-channel setting, triggered by a person, test first.
+   Built as the control plane's `WIRE_DOWN_CHANNEL` (`packages/control-plane-api/src/wire-down-channel.ts`):
+   a fleet walk gives `signed-only` only while §7's gate holds as the pass begins, reading §8's counts
+   from the entries' `wire` lines, and records it; an upload follows the newest applied pass; each
+   script also needs a bundle that can serve it (an entry that verifies the stream marker, and a scope
+   host that keeps nonces, recorded as `nonceStore`). The readiness report's `signed-only` gate is no
+   longer advisory. The signers' release gate (follow-on 4's last part) is `tools/wire-release-gate.mjs`,
+   run by both signers' `cf:deploy` before `wrangler deploy`: while any environment's control plane
+   holds the setting, a signer without its `sign` flag, or a bundle without the signer, is refused.
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
 
 ## 11. Not in scope
@@ -1002,6 +1034,11 @@ ever needed, it gets a new field in a new version rather than a special case in 
 does not sign it (§3.6). It needs its own answer before any environment goes `signed-only`: a new
 envelope version that binds a declared length and a digest the producer states, or a different guard
 for that one route.
+**Answered:** a different guard for that one route (§3.6). The envelope, in either version, binds the call
+with everything but its body: a stream marker in the body line names the length and the metadata header, and
+the nonce stops the envelope being used twice. The bytes are checked after the fact: the control plane
+compares the SHA-256 it computed while sending with the one the deployment stored, and on a mismatch removes
+the attachment and raises the alarm.
 
 **Q6. The lifetimes.** **Decided:** 60 seconds by default, 120 at most, 30 of skew, revisited from
 the `refused:expired` and `refused:not-yet-valid` counts.

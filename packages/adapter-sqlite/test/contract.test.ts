@@ -52,6 +52,7 @@ import {
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
   jobStartContractSuite,
+  processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
   adminRowFaultSql,
@@ -72,6 +73,8 @@ import {
   emittedReportContractSuite,
   moduleLogContractSuite,
   verifiedEmailContractSuite,
+  personProfileContractSuite,
+  contractPersonProfiles,
   checkTallyContractSuite,
   delegationCeilingContractSuite,
   asyncLogContractSuite,
@@ -832,7 +835,12 @@ systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door.
 containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-container-pass-'));
-  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), containerPasses });
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    containerPasses,
+    passRecords: true,
+  });
   return {
     host,
     cleanup: async () => {
@@ -1511,6 +1519,19 @@ verifiedEmailContractSuite('adapter-sqlite', async () => {
   };
 });
 
+// K-63: the profile copy module code reads, through the reader a dev server hands this host.
+personProfileContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-profile-'));
+  const host = new SqliteScopeHost({ dir, personProfiles: contractPersonProfiles });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #1746/#1747: ctx.log — what the host stamps on a module's line. The sink is the host
 // option a deployment leaves at its console default.
 moduleLogContractSuite('adapter-sqlite', async () => {
@@ -1611,6 +1632,23 @@ dependentErasureContractSuite('adapter-sqlite', async () => {
 // failed on its record. The default checker: the start key is the caller's own check.
 jobStartContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-job-start-'));
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// Track C process v0: a process job's run records its starter, holds the entity its operation
+// addresses, and runs each step as the starter, re-checked before the step.
+processContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-process-'));
   const host = new SqliteScopeHost({
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),

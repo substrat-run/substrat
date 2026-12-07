@@ -18,14 +18,14 @@ The views map onto the directory the control plane owns:
   carries its **Denials** panel — the refusals that scope recorded (K-35), bucketed per
   (actor, permission) first so a probing client's volume cannot push a quiet actor off the
   screen, with the rows as the drill-down behind one bucket.
-- **Verticals** — the registered vertical versions, including the ones pushed by
-  [`substrat push`](/guide/deploying). A **listed** vertical's pushes land **pending** and are
-  admitted here; a **private** vertical's pushes land **admitted automatically**.
+- **Apps** — the registered app versions, including the ones pushed by
+  [`substrat push`](/guide/deploying). A **listed** app's pushes land **pending** and are
+  admitted here; a **private** app's pushes land **admitted automatically**.
   See [the deploy model](/concepts/deploying). Each version's **Outbound** column
   shows the third-party hosts it *declared* ([D-46](/platform/control-plane)) beside the
   ones it was *observed* reaching, with the sampling window stated every time — the admit
   decision is about the difference, and an absent host is not proof it was never called.
-- **Create instance** — the catalog → provision flow: pick a vertical, pin it to a version,
+- **Create instance** — the catalog → provision flow: pick an app, pin it to a version,
   provision a scope for a tenant.
 - **Domains** — hostname bindings the [router](/platform/router) resolves.
 - **Observability** — the fleet view: per-service invocation metrics and recent logs, read over the
@@ -41,7 +41,7 @@ it audits successful mutations and a failure changed nothing. A red day is one c
 a filter recipe over Fleet.
 
 - **Failures** — every operational failure the platform recorded, read over `/ops-failures`.
-  The page narrows by tenant (a picker), by vertical and by upstream reference (both exact),
+  The page narrows by tenant (a picker), by app and by upstream reference (both exact),
   and a text box filters the loaded rows by operation, message or scope. The failure records
   include the operation, and, when known, its stage, origin, taxonomy code and HTTP status. It also carries
   the upstream
@@ -51,14 +51,14 @@ a filter recipe over Fleet.
   carries the platform's own reference, which is what the tenant sees; the upstream handle is kept
   on a staff row beside it, under the same reference, and the reference filter finds both by
   either id. A failed upload of a builder's own bundle is the exception: its row keeps the
-  upstream handle the builder was shown. A vertical's failures strip jumps here pre-narrowed to that vertical.
+  upstream handle the builder was shown. An app's failures strip jumps here pre-narrowed to that app.
 - **Issues** — the same failures grouped by fingerprint (operation + stage + taxonomy code) into
   counted defects with a lifecycle, read over `/issues`: one row per fingerprint with a rising
   count, not one row per retry. Staff give a verdict — **resolve**, **ignore** or **reopen**
   (`PUT /issues/status`); a fresh arrival after resolve flips the row to *regressed*, and ingest
   respects an ignore. Each row links to its exemplar failure rows. The page narrows by status
   (a picker: all, new, regressed, resolved, ignored) and a text box filters the loaded rows by
-  operation, code, message or vertical.
+  operation, code, message or app.
 - **Sweeps** — the fleet's sweep record, read over `/sweep-runs`: every connector poll, every
   schedule fired or skipped and every freshness verdict, newest first — plus one
   `platform-request` row per pass (unit `fleet`), the platform-request drain's totals across
@@ -81,7 +81,7 @@ a filter recipe over Fleet.
 
 ## Auth
 
-Login is [AuthHero OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
+Login is [OIDC](/concepts/identity#two-real-choices-made-differently) through the shared
 [`@substrat-run/oidc-rp`](/reference/oidc-rp) relying party, then a **staff-roster lookup** — only
 a `PlatformActorId` on the control plane's `staff_actor` roster gets in. The session proves who you
 are; the roster decides whether you may act.

@@ -5,7 +5,10 @@
  * change marked `patch` looks exactly like a green release. A vertical already checks in every
  * fact the judgement needs — `model.json` (`lint:model`), `openapi.json` (`lint:api`) and
  * `PERMISSIONS.md` (`lint:permissions`), each held to the source by a `--check` re-emit — so the
- * bump is read off the diff of those three files instead of asked for.
+ * bump is read off the diff of those three files instead of asked for. A fourth, `asyncapi.json`
+ * (`lint:asyncapi`), carries what the vertical sends and receives and each message's delivery
+ * policy (K-74); its rules are {@link classifyAsyncApi}'s, and a caller that does not hold it (a
+ * host ranking a listed promote) leaves it out.
  *
  * The rules, one level per change, the bump being the highest. An INPUT is what a caller sends
  * (parameters, request bodies); an OUTPUT is what a caller reads (responses, stored rows in
@@ -66,7 +69,7 @@ import {
 
 export type Level = 'patch' | 'minor' | 'major';
 export type Bump = 'none' | Level;
-export type Artifact = 'model' | 'openapi' | 'permissions';
+export type Artifact = 'model' | 'openapi' | 'permissions' | 'asyncapi';
 
 export interface Change {
   readonly level: Level;
@@ -534,7 +537,7 @@ function parseJson(text: string | null, what: string): Record<string, unknown> |
  */
 function presence(artifact: Artifact, base: unknown, head: unknown, out: Change[]): boolean {
   if (base === null && head === null) return true;
-  const file = { model: 'model.json', openapi: 'openapi.json', permissions: 'PERMISSIONS.md' }[artifact];
+  const file = { model: 'model.json', openapi: 'openapi.json', permissions: 'PERMISSIONS.md', asyncapi: 'asyncapi.json' }[artifact];
   if (base === null) {
     out.push({ level: 'minor', artifact, path: file, detail: 'added', ...(artifact === 'permissions' ? { flagged: true } : {}) });
     return true;
@@ -925,9 +928,13 @@ export interface ScopeTypeRow {
   readonly stores: string[];
   readonly children: string[];
   readonly accepts: string[];
+  /** #3962: the role its owner is seated in, or `null` for the app's one owner role (no column, or `—`). */
+  readonly ownerRole: string | null;
 }
 
 const SCOPE_TYPES_HEADER = ['Type', 'Modules', 'Roles', 'Stores', 'Children', 'Reached'];
+/** #3962: the column `lint:permissions` adds once a type names its owner role. */
+const OWNER_ROLE_COLUMN = 'Owner role';
 const SCOPE_TYPE_KEYS_HEADER = ['Key', 'Exists on'];
 const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent' };
 
@@ -948,17 +955,28 @@ function readScopeTypes(
   keysBody: string | undefined,
 ): { types: Record<string, ScopeTypeRow>; keys: Record<string, string[]> } | { unreadable: string } {
   const [header = [], ...rows] = tableOf(body);
-  if (header.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
+  const owners = header.length === SCOPE_TYPES_HEADER.length + 1 && header[header.length - 1] === OWNER_ROLE_COLUMN;
+  const columns = owners ? header.slice(0, -1) : header;
+  if (columns.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
   if (rows.length === 0) return { unreadable: 'its table has no rows' };
   const types: Record<string, ScopeTypeRow> = {};
   for (const cells of rows) {
-    if (cells.length !== SCOPE_TYPES_HEADER.length) return { unreadable: `a row has ${cells.length} cells, not ${SCOPE_TYPES_HEADER.length}` };
+    if (cells.length !== header.length) return { unreadable: `a row has ${cells.length} cells, not ${header.length}` };
     const [name, ...lists] = cells.slice(0, 5).map(listCell);
     if (name?.length !== 1 || lists.some((l) => l === undefined)) return { unreadable: `the row ${cells[0]} is not a type and its lists` };
     const accepts = cells[5]!.split(', ').map((w) => REACHED[w]);
     if (accepts.some((a) => a === undefined)) return { unreadable: `the type ${name[0]} is reached in a way this classifier does not know (${cells[5]})` };
     const [modules, roles, stores, children] = lists as string[][];
-    types[name[0]!] = { modules: modules!, roles: roles!, stores: stores!, children: children!, accepts: (accepts as string[]).sort() };
+    const owner = owners ? listCell(cells[6]!) : [];
+    if (owner === undefined || owner.length > 1) return { unreadable: `the type ${name[0]}'s owner role is not one role or — (${cells[6]})` };
+    types[name[0]!] = {
+      modules: modules!,
+      roles: roles!,
+      stores: stores!,
+      children: children!,
+      accepts: (accepts as string[]).sort(),
+      ownerRole: owner[0] ?? null,
+    };
   }
   if (keysBody === undefined) return { unreadable: 'it has no Keys by scope type table' };
   const [keysHeader = [], ...keyRows] = tableOf(keysBody);
@@ -1182,7 +1200,9 @@ export function classifyPermissions(baseText: string | null, headText: string | 
  * or way in, is a flagged minor (a widening the checkpoint reads). A type removed, or one losing any
  * of those, is major: a scope's type is fixed for its life, so a scope of it loses what it was
  * provisioned with, and a type that may no longer hold a child, or be reached a way it was, refuses
- * what an app did against it. A key no longer existing on a type is the same narrowing.
+ * what an app did against it. A key no longer existing on a type is the same narrowing. The role a
+ * type seats its owner in moving (#3962) is a flagged minor: no seat is taken back, and a reconcile
+ * seats the owner in the new role beside the old one.
  *
  * A vertical that declares no types has one implicit `home` type running every module and role,
  * and its artifact has no section. Declaring types for the first time is ranked against that: below
@@ -1267,6 +1287,11 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
       const parents = setDiff(parentsOf(b.scopeTypes!, name), parentsOf(h.scopeTypes!, name));
       if (parents.removed.length) breaks(`scope type ${name}`, `may no longer be a child of ${parents.removed.join(', ')} — narrowing its parent`);
       if (parents.added.length) flag(`scope type ${name}`, `may now be a child of ${parents.added.join(', ')} — widening`);
+      // #3962: who the platform seats as a new scope's owner, and in what, moving is a permission change.
+      if (bt.ownerRole !== ht.ownerRole) {
+        const said = (r: string | null) => r ?? "the app's owner role";
+        flag(`scope type ${name}`, `seats its owner in ${said(ht.ownerRole)}, was ${said(bt.ownerRole)}`);
+      }
     },
   });
   // A key moving between types without a module doing so (its declaring module changed).
@@ -1303,13 +1328,135 @@ function modulesOf(snap: PermissionSnapshot, text: string): string[] | string {
   return [...named].sort();
 }
 
-// ─── the three together ───────────────────────────────────────────────────────────────────────
+// ─── asyncapi.json ────────────────────────────────────────────────────────────────────────────
 
-/** One vertical's three artifacts as text, `null` where the file does not exist. */
+/**
+ * Top-level `asyncapi.json` keys this classifier reads. Any other key changing is judged major. The
+ * document is `deliveryContractOf`'s (kernel, #3488): what a vertical sends and receives, and the
+ * delivery policy each travels under (K-74).
+ */
+const ASYNCAPI_KEYS = new Set(['asyncapi', 'info', 'defaultContentType', 'channels', 'operations', 'x-substrat-platform']);
+/** A send's terms (`senderTerms`): what every receiver of the message is promised. */
+const SENDER_TERMS = new Set(['key', 'ttlMinutes', 'repeatSafe', 'unknownOutcome']);
+
+/** Equal as stated, `x-*` included: here an `x-substrat-*` key is the declaration, not documentation. */
+const same = (a: unknown, b: unknown): boolean => canon(a, false) === canon(b, false);
+
+/**
+ * `asyncapi.json` (K-74). The rules, and why each:
+ *
+ *   - A **send or receive** added is minor, removed is major: a receiver of a send stops getting the
+ *     message, and a producer exporting to a receive no longer has the subscriber. A message
+ *     reference moving (a `schemaVersion` replaced, K-39) is major for the same reason.
+ *   - A send's **ordering key, time to live or repeat-safety** changed is major: every receiver
+ *     relies on what the sender promised. Ordered by an entity, a message may arrive out of order
+ *     once the key goes; a time to live sends a late delivery to dead letter; a send no longer
+ *     repeat-safe may be dead-lettered on an unknown outcome instead of retried.
+ *   - A receive's **own policy** (`x-substrat-dispatch.policy`: attempts, backoff, jitter, order) is
+ *     patch: it moves only how hard the platform retries into this app, which no other app reads.
+ *   - **`x-substrat-platform`** is patch: the platform's own defaults restated, which this vertical
+ *     does not declare and a kernel upgrade moves on every vertical at once.
+ *   - **`info`**, and a payload's statement that it is undeclared (`x-substrat-payload`), are patch.
+ *   - A **payload** is ranked as what a receiver reads (an output); stated where it was not is
+ *     minor, no longer stated is major. An **export** on a channel added is minor; changed or
+ *     removed is major, as `model.json`'s `exports` ranks it.
+ *   - Anything else, here as everywhere in this file, is judged major.
+ */
+export function classifyAsyncApi(baseText: string | null, headText: string | null): Classification {
+  const out: Change[] = [];
+  const base = parseJson(baseText, 'asyncapi.json (base)');
+  const head = parseJson(headText, 'asyncapi.json');
+  if (presence('asyncapi', base, head, out)) return classification(out);
+  const push = pusher('asyncapi', out);
+  const b = base!;
+  const h = head!;
+  const actionOf = (op: unknown) => (recordOf(op).action === 'receive' ? 'receive' : 'send');
+
+  keyed(recordOf(b.operations), recordOf(h.operations), {
+    removed: (id, op) => push('major', `operations.${id}`, `${actionOf(op)} removed`),
+    added: (id, op) => push('minor', `operations.${id}`, `${actionOf(op)} added`),
+    both: (id, bo, ho) => classifyAsyncOperation(push, `operations.${id}`, recordOf(bo), recordOf(ho)),
+  });
+
+  keyed(recordOf(b.channels), recordOf(h.channels), {
+    removed: (type) => push('major', `channels.${type}`, 'channel removed'),
+    added: (type) => push('minor', `channels.${type}`, 'channel added'),
+    both: (type, bc, hc) => classifyChannel(push, `channels.${type}`, recordOf(bc), recordOf(hc)),
+  });
+
+  if (!same(b['x-substrat-platform'], h['x-substrat-platform'])) {
+    push('patch', 'x-substrat-platform', "the platform's defaults, restated: nothing this vertical declares");
+  }
+  if (!same(b.info, h.info)) push('patch', 'info', 'documentation only');
+  for (const k of [...new Set([...Object.keys(b), ...Object.keys(h)])].sort()) {
+    if (ASYNCAPI_KEYS.has(k) && k !== 'asyncapi' && k !== 'defaultContentType') continue;
+    if (!same(b[k], h[k])) push('major', k, 'changed (not a shape this classifier reads, so judged as breaking)');
+  }
+  return classification(out);
+}
+
+function classifyAsyncOperation(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  if (same(b, h)) return;
+  const { 'x-substrat-delivery': bd, 'x-substrat-dispatch': bx, messages: bm, ...bRest } = b;
+  const { 'x-substrat-delivery': hd, 'x-substrat-dispatch': hx, messages: hm, ...hRest } = h;
+  if (!same(bm, hm)) push('major', `${path}.messages`, `message changed from ${canon(bm, false)} to ${canon(hm, false)}`);
+  // The sender's half: every receiver relies on it.
+  if (!same(bd, hd)) {
+    const bt = recordOf(bd);
+    const ht = recordOf(hd);
+    for (const k of [...new Set([...Object.keys(bt), ...Object.keys(ht)])].sort()) {
+      if (same(bt[k], ht[k])) continue;
+      const what = SENDER_TERMS.has(k) ? 'changed — every receiver relies on it' : 'changed (not a term this classifier reads, so judged as breaking)';
+      push('major', `${path}.x-substrat-delivery.${k}`, `${what}: ${canon(bt[k], false)} → ${canon(ht[k], false)}`);
+    }
+  }
+  // The receiver's half: its own policy is its own; where it is relayed from is the edge itself.
+  if (!same(bx, hx)) {
+    const { policy: bp, ...bEdge } = recordOf(bx);
+    const { policy: hp, ...hEdge } = recordOf(hx);
+    if (!same(bEdge, hEdge)) push('major', `${path}.x-substrat-dispatch`, `dispatch changed from ${canon(bEdge, false)} to ${canon(hEdge, false)}`);
+    if (!same(bp, hp)) push('patch', `${path}.x-substrat-dispatch.policy`, "the receiver's own delivery policy: no other app reads it");
+  }
+  if (!same(bRest, hRest)) push('major', path, `changed from ${canon(bRest, false)} to ${canon(hRest, false)}`);
+}
+
+function classifyChannel(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  if (same(b, h)) return;
+  const { messages: bm, 'x-substrat-export': bx, ...bRest } = b;
+  const { messages: hm, 'x-substrat-export': hx, ...hRest } = h;
+  keyed(recordOf(bm), recordOf(hm), {
+    removed: (id) => push('major', `${path}.messages.${id}`, 'message removed'),
+    added: (id) => push('minor', `${path}.messages.${id}`, 'message added'),
+    both: (id, bmsg, hmsg) => {
+      const at = `${path}.messages.${id}`;
+      const { payload: bp, 'x-substrat-payload': bu, ...bOther } = recordOf(bmsg);
+      const { payload: hp, 'x-substrat-payload': hu, ...hOther } = recordOf(hmsg);
+      if (bp === undefined && hp !== undefined) push('minor', `${at}.payload`, 'payload stated');
+      else if (bp !== undefined && hp === undefined) push('major', `${at}.payload`, 'payload no longer stated — a receiver can no longer rely on its shape');
+      else if (bp !== undefined) compareSchema(push, 'output', `${at}.payload`, resolveRefs(bp), resolveRefs(hp));
+      if (!same(bu, hu) && (bu !== undefined) === (hu !== undefined)) push('patch', `${at}.x-substrat-payload`, 'documentation only');
+      if (!same(bOther, hOther)) push('major', at, `changed from ${canon(bOther, false)} to ${canon(hOther, false)}`);
+    },
+  });
+  if (bx === undefined && hx !== undefined) push('minor', `${path}.x-substrat-export`, 'exported');
+  else if (bx !== undefined && hx === undefined) push('major', `${path}.x-substrat-export`, 'no longer exported');
+  else if (!same(bx, hx)) push('major', `${path}.x-substrat-export`, `export changed from ${canon(bx, false)} to ${canon(hx, false)}`);
+  if (!same(bRest, hRest)) push('major', path, `changed from ${canon(bRest, false)} to ${canon(hRest, false)}`);
+}
+
+// ─── together ─────────────────────────────────────────────────────────────────────────────────
+
+/** One vertical's artifacts as text, `null` where the file does not exist. */
 export interface Artifacts {
   readonly model: string | null;
   readonly openapi: string | null;
   readonly permissions: string | null;
+  /**
+   * `asyncapi.json` (K-74). Optional: a caller that does not hold it (a host ranking a listed
+   * promote, which stores the other three per version) leaves it out on both sides, and it is not
+   * judged. Left out on ONE side only, it is judged as absent there.
+   */
+  readonly asyncapi?: string | null;
 }
 
 export function classify(base: Artifacts, head: Artifacts): Classification {
@@ -1317,6 +1464,9 @@ export function classify(base: Artifacts, head: Artifacts): Classification {
     ...classifyModel(base.model, head.model).changes,
     ...classifyOpenApi(base.openapi, head.openapi).changes,
     ...classifyPermissions(base.permissions, head.permissions).changes,
+    ...(base.asyncapi === undefined && head.asyncapi === undefined
+      ? []
+      : classifyAsyncApi(base.asyncapi ?? null, head.asyncapi ?? null).changes),
   ];
   return classification(changes);
 }

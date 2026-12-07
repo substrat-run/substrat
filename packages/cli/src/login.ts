@@ -5,12 +5,12 @@ import { planeFor, viaPlane } from './plane.js';
 
 /**
  * The loopback browser-login flow (`substrat login`). PKCE against the control plane's
- * CLI broker (apps/control-plane/src/cli-auth.ts) — which brokers AuthHero, so the CLI
+ * CLI broker (apps/control-plane/src/cli-auth.ts) — which brokers OIDC sign-in, so the CLI
  * never touches the IdP directly:
  *
  *   1. generate a PKCE verifier + challenge + state; start a localhost server
  *   2. open the browser to {cp}/auth/cli?port&state&challenge
- *   3. the broker signs the user in (AuthHero) and redirects to 127.0.0.1:PORT/callback?code&state
+ *   3. the broker signs the user in and redirects to 127.0.0.1:PORT/callback?code&state
  *   4. exchange {code, verifier} at {cp}/auth/cli/token → the session token
  *
  * The token never transits a URL — only the PKCE-bound `code` does — and the loopback

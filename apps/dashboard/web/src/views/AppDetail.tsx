@@ -467,6 +467,17 @@ function OwnerSeatCard({ teamId, scopeId, seat, onClaimed, canClaim }: { teamId:
       <Eyebrow>Owner seat</Eyebrow>
       {seat === undefined ? (
         <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Checking who owns this instance…</div>
+      ) : seat.peopleFrom ? (
+        // K-63: this app takes its people from another app of the team, so it has no seat of its
+        // own and its door refuses a claim link. Ahead of `state`, which its directory may still
+        // read as `unclaimed`.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, flexWrap: 'wrap' }}>
+          <Pill kind="neutral">from {seat.peopleFrom}</Pill>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            This app takes its people from <span style={mono}>{seat.peopleFrom}</span>, so it has no owner seat of its own to claim.
+            Who can use it is managed in <span style={mono}>{seat.peopleFrom}</span>.
+          </span>
+        </div>
       ) : seat.state === 'claimed' ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
           <Pill kind="success">claimed</Pill>
@@ -699,7 +710,7 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <div style={{ ...card, padding: 20 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', fontSize: 13 }}>
-            <KV label="Vertical"><span>{meta.label}</span><MonoTag color="var(--layer-vertical)">vertical</MonoTag></KV>
+            <KV label="App"><span>{meta.label}</span><MonoTag color="var(--layer-vertical)">app</MonoTag></KV>
             <KV label="Version">
               <span style={mono}>{versionLabel}</span>
               {updateAvailable && (
@@ -872,7 +883,7 @@ function mockEventsFor(app: AppRow): AppEvent[] {
   const base = { app_scope_id: app.app_scope_id, actor: app.created_by };
   const events: AppEvent[] = [{ ...base, id: 'e1', kind: 'created', detail: app.vertical_slug, created_at: app.created_at }];
   if (app.status === 'active') events.unshift({ ...base, id: 'e2', kind: 'active', detail: app.hostname, created_at: app.created_at });
-  if (app.status === 'failed') events.unshift({ ...base, id: 'e2', kind: 'failed', detail: 'no deployment is bound for vertical', created_at: app.created_at });
+  if (app.status === 'failed') events.unshift({ ...base, id: 'e2', kind: 'failed', detail: 'no deployment is bound for this app', created_at: app.created_at });
   return events;
 }
 
@@ -1313,6 +1324,8 @@ export function Deployments({
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{v.version}</span>
                   {v.id === dep.boundVersionId && <Pill kind="success">running</Pill>}
                   {v.schemaChange && <Pill kind="warning">schema change</Pill>}
+                  {/* #3374 (c): the platform stops serving this version on the date staff set (K-58 step 7). */}
+                  {v.retiresAt && <span title="This version holds back the retirement of the platform's shared credentials. Push the app again on a current release before then."><Pill kind="danger">retires {shortDate(v.retiresAt)}</Pill></span>}
                   <OriginTag origin={v.origin} />
                 </span>
                 <span><Pill kind={v.admission === 'admitted' ? 'success' : v.admission === 'rejected' ? 'danger' : 'warning'}>{v.admission}</Pill></span>
@@ -1617,7 +1630,7 @@ function Model({ teamId, app }: { teamId: string; app: AppRow }) {
         />
       ) : (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>
-          This version recorded no entity model. Models ship with a push: a vertical with a checked-in <code>model.json</code> (emitted by <code>pnpm lint:model</code>) carries it automatically from the next <code>substrat push</code> onwards.
+          This version recorded no entity model. Models ship with a push: an app with a checked-in <code>model.json</code> (emitted by <code>pnpm lint:model</code>) carries it automatically from the next <code>substrat push</code> onwards.
         </div>
       )}
     </div>
@@ -1771,7 +1784,7 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
 
       {!reg ? (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>
-          This version declares no permission surface{view.running.version ? '' : ' — no version is running yet'}. Verticals pushed before D-39, or those that declare no keys, ship no registry here.
+          This version declares no permission surface{view.running.version ? '' : ' — no version is running yet'}. Apps pushed before D-39, or those that declare no keys, ship no registry here.
         </div>
       ) : (
         <>
@@ -1805,7 +1818,7 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
               <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>who holds what</span>
             </div>
             {reg.roles.length === 0 ? (
-              <div style={{ padding: '14px 16px', fontSize: 12.5, color: 'var(--text-tertiary)' }}>This vertical declares no role templates.</div>
+              <div style={{ padding: '14px 16px', fontSize: 12.5, color: 'var(--text-tertiary)' }}>This app declares no role templates.</div>
             ) : (
               reg.roles.map((r, i) => (
                 <div key={r.key} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '10px 16px', borderBottom: i === reg.roles.length - 1 ? 'none' : '1px solid var(--border-subtle)' }}>
@@ -1841,7 +1854,7 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
       )}
 
       <HonestyBanner>
-        The <b>declared</b> permission surface the vertical ships, read live from its running version. Approving a widened role happens when you update on the <a href={teamPath(`/apps/${app.app_scope_id}/deployments`)} onClick={(e) => { e.preventDefault(); navigate(`/apps/${app.app_scope_id}/deployments`); }} style={{ color: 'inherit' }}>Deployments tab</a>, not here.
+        The <b>declared</b> permission surface the app ships, read live from its running version. Approving a widened role happens when you update on the <a href={teamPath(`/apps/${app.app_scope_id}/deployments`)} onClick={(e) => { e.preventDefault(); navigate(`/apps/${app.app_scope_id}/deployments`); }} style={{ color: 'inherit' }}>Deployments tab</a>, not here.
       </HonestyBanner>
     </div>
   );
@@ -2122,7 +2135,7 @@ function TestEnvironment({ teamId, app, canClaimOwnerSeat }: { teamId: string; a
                 No production or admitted version is available.{' '}
                 {dep.listed
                   ? 'Push a version if needed, then ask the Substrat team to review it for admission.'
-                  : 'Push a new version of this private vertical; private versions are admitted automatically.'}
+                  : 'Push a new version of this private app; private versions are admitted automatically.'}
               </span>
             )}
             {DEV_MOCK && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Available against a live control plane.</span>}
@@ -3161,7 +3174,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <HonestyBanner>
-        Configuration is stored on your account and delivered to the running app immediately — a hosted vertical
+        Configuration is stored on your account and delivered to the running app immediately — a hosted app
         reads its per-scope config at runtime. Secret values are write-only — masked, never shown again; leave a
         secret blank to keep it. If a save can't reach the app, it says so rather than pretending it applied.
       </HonestyBanner>
@@ -3171,7 +3184,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 
       {view.spec.length === 0 && custom.length === 0 ? (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>
-          This vertical declares no configuration.
+          This app declares no configuration.
         </div>
       ) : (
         <>
@@ -3283,7 +3296,7 @@ function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow;
   const add = async () => {
     const chosen = surface.trim();
     if (!chosen) {
-      setNote('Name the surface the hostname should serve — e.g. app, or a second surface your vertical renders.');
+      setNote('Name the surface the hostname should serve — e.g. app, or a second surface your app renders.');
       return;
     }
     setAdding(true);
@@ -3611,7 +3624,7 @@ export function EmailSenderPermission({ teamId, app }: { teamId: string; app: Ap
     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
       <div style={{ flex: 1 }}>
         <div>Send email</div>
-        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 6 }}>Allow transactional emails through Substrat. Applies to every installation of this vertical. Managed by the team that owns it.</div>
+        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 6 }}>Allow transactional emails through Substrat. Applies to every installation of this app. Managed by the team that owns it.</div>
       </div>
       <Switch
         label={<><span className="wa-visually-hidden">Send email: </span>{busy ? 'Saving…' : enabled === null ? 'Unavailable' : enabled ? 'Enabled' : 'Disabled'}</>}
@@ -3915,7 +3928,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         <Input label="App name" value={name} onChange={(e) => setName(e.target.value)} style={{ width: 320 }} />
         <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', fontSize: 13 }}>
           <span style={{ color: 'var(--text-tertiary)', padding: '8px 0' }}>Kind</span>
-          <span style={{ padding: '8px 0', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>{meta.label} <MonoTag color="var(--layer-vertical)">vertical</MonoTag> <span style={{ color: 'var(--text-tertiary)' }}>— read-only</span></span>
+          <span style={{ padding: '8px 0', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>{meta.label} <MonoTag color="var(--layer-vertical)">app</MonoTag> <span style={{ color: 'var(--text-tertiary)' }}>— read-only</span></span>
         </div>
         <div><Button variant="secondary">Save</Button></div>
       </div>

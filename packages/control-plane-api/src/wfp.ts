@@ -10,6 +10,8 @@ import {
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
+  PASS_RECORDS_BINDING,
+  PASS_RECORDS_ON,
   PURGE_DUE_BINDING,
   PURGE_DUE_BY_EVENT,
   SCOPE_WORK_BINDING,
@@ -20,6 +22,7 @@ import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
   AssetUpload,
+  DeleteVerticalScriptFn,
   DeployVerticalFn,
   FetchVerticalModulesFn,
   RecoverAssetContentFn,
@@ -62,6 +65,12 @@ export interface WfpUploaderOptions {
    */
   injectSecrets?: Record<string, string | undefined>;
   /**
+   * Q10 (#3374 decision (c)): the `injectSecrets` names of the two shared legacy credentials, the
+   * router's and the platform's. A bundle carrying `ownLegacyValues` is uploaded with those values
+   * under these names instead of the shared ones; with no names configured, such an upload refuses.
+   */
+  legacyCredentialNames?: { readonly router: string; readonly platform: string };
+  /**
    * Values the platform holds that no pushed script may receive: the connect-state key. An
    * `injectSecrets` entry carrying one makes every upload refuse, so a wiring mistake stops
    * uploads rather than reaching a vertical. Judged at upload, never when the uploader is
@@ -76,6 +85,12 @@ export interface WfpUploaderOptions {
    * A bundle that carries the platform's pass box declares its container with these.
    */
   passImages?: Readonly<Record<string, string>>;
+  /**
+   * #3995: how often, and for how long, an upload carrying the pass box polls Cloudflare's preparation
+   * of each pinned image before it fails. Defaults: every 2 s, for 60 s. A prepared image answers
+   * `ready` on the first call, so only the first push after a new pin waits.
+   */
+  passImagePreparation?: { pollMs?: number; timeoutMs?: number };
   /**
    * D-86 (#3752): the platform's base domains, written beside the pass box so a container's public
    * read never reaches the platform with a tenant's context.
@@ -136,6 +151,12 @@ export interface WfpUploaderOptions {
    * environment's setting at each upload and in-place serve.
    */
   purgeDue?: typeof PURGE_DUE_BY_EVENT;
+  /**
+   * D-85: `on` binds `SUBSTRAT_PASS_RECORDS` on every pushed script, so its scopes record each
+   * container pass (what it ran on, from when to when, how it ended). Undefined binds nothing: no
+   * pass is recorded. Plain text, so it follows the environment's setting at each upload and serve.
+   */
+  passRecords?: typeof PASS_RECORDS_ON;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -310,6 +331,17 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // #1893: the platform's entry goes in front of the vertical's, so every request the
     // script serves is stamped whether or not the vertical mounted `invocationLog`.
     const bundle = withPlatformEntry(declared);
+    // Q10: a re-wrapped script holds values of its own where every other holds the shared ones.
+    const own = declared.ownLegacyValues;
+    const names = opts.legacyCredentialNames;
+    if (own && !names) throw new Error(`WfP uploader refused: values of its own for '${deploymentRef}', and no legacy credential names configured`);
+    const secrets = own && names
+      ? [
+          ...injected.filter((b) => b.name !== names.router && b.name !== names.platform),
+          { type: 'secret_text', name: names.router, text: own.router },
+          { type: 'secret_text', name: names.platform, text: own.platform },
+        ]
+      : injected;
     // Both archive and serving uploads carry this reserved binding from scopeWorkBindings.
     const app = bundle.bindings.find((binding) => binding.name === SCOPE_WORK_VERTICAL_BINDING);
     const bindBrokerDeliveryLake =
@@ -323,7 +355,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
     // and asking is a manifest diff a human reads at admit.
     const bindings = [
-      ...injected,
+      ...secrets,
       // #1242: the version identity, handed to the running script as configuration —
       // `env.SUBSTRAT_VERSION_ID` is what lets a scope host stamp the signals `version`
       // dimension (#1231) on the rows it writes. `plain_text` is deliberately NOT in
@@ -357,6 +389,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
           }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
+      ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not
@@ -440,6 +473,10 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
         : {}),
     };
 
+    // #3995: before the script names an image, Cloudflare must have prepared it, or no container
+    // of it ever starts and every pass waits out its lease.
+    if (bundle.supplyPasses) await preparePassImages(opts, deploymentRef);
+
     const form = new FormData();
     form.set('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }), 'metadata.json');
     for (const m of bundle.modules) {
@@ -471,6 +508,68 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
 function passImagesOf(opts: WfpUploaderOptions): Record<string, string> | undefined {
   const images = Object.fromEntries(Object.entries(opts.passImages ?? {}).filter(([, image]) => image));
   return Object.keys(images).length > 0 ? images : undefined;
+}
+
+/** How often an upload asks again whether a pass image is prepared, and for how long (#3995). */
+export const PASS_IMAGE_PREPARATION_POLL_MS = 2_000;
+export const PASS_IMAGE_PREPARATION_TIMEOUT_MS = 60_000;
+
+/**
+ * #3995: a registry image runs in a container only once Cloudflare has prepared it for the
+ * Containers runtime. A push does not do that, and neither does naming the image in a script's
+ * `containers` map; an application then has nothing to start, and no instance ever exists. So before
+ * the upload, ask for each pinned image's preparation (`POST /containers/image-preparations`, which
+ * `wrangler deploy` makes for every named image too) and wait until it is `ready`. Idempotent: a
+ * prepared image answers `ready` at once. An `error`, or one still pending at the timeout, fails the
+ * upload with Cloudflare's reason, rather than a push that succeeds and passes that never start.
+ */
+async function preparePassImages(opts: WfpUploaderOptions, deploymentRef: string): Promise<void> {
+  const images = Object.values(passImagesOf(opts) ?? {});
+  if (images.length === 0) return;
+  const pollMs = opts.passImagePreparation?.pollMs ?? PASS_IMAGE_PREPARATION_POLL_MS;
+  const timeoutMs = opts.passImagePreparation?.timeoutMs ?? PASS_IMAGE_PREPARATION_TIMEOUT_MS;
+  const url = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/containers/image-preparations`;
+  for (const image of new Set(images)) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${opts.apiToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ image }),
+      });
+      const text = await res.text().catch(() => '');
+      if (!res.ok) {
+        const missing = res.status === 401 || res.status === 403 ? ` ${CONTAINERS_PERMISSION_HINT}.` : '';
+        // The platform's own pinned image, never the pusher's bundle: a platform failure whatever the status.
+        throw new DeployUploadError(
+          502,
+          `container passes: preparing the image '${image}' failed (${res.status}) for '${deploymentRef}':${missing} ${clip(text)}`,
+        );
+      }
+      const body = (() => {
+        try {
+          return JSON.parse(text) as { result?: { status?: string; reason?: string }; status?: string; reason?: string };
+        } catch {
+          return {};
+        }
+      })();
+      const preparation = body.result ?? body;
+      if (preparation.status === 'ready') break;
+      if (preparation.status !== 'pending') {
+        throw new DeployUploadError(
+          502,
+          `container passes: Cloudflare could not prepare the image '${image}' for '${deploymentRef}' (${preparation.status ?? 'no status'}): ${preparation.reason ?? clip(text)}`,
+        );
+      }
+      if (Date.now() + pollMs > deadline) {
+        throw new DeployUploadError(
+          502,
+          `container passes: the image '${image}' is still being prepared after ${Math.round(timeoutMs / 1000)} s; push again in a few minutes`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
 }
 
 /**
@@ -731,5 +830,30 @@ export function createWfpModulesFetcher(
         contentType: contentType || 'application/javascript+module',
       },
     ];
+  };
+}
+
+/**
+ * Delete a script from the dispatch namespace (D-83, #3530): `DELETE …/scripts/<name>?force=true`.
+ * `force` because a vertical's script defines its own Durable Object classes, and Cloudflare refuses
+ * to delete a script with a class unless told to delete the class and its storage with it. That is
+ * the point of the call, and why it is only ever reached past `environmentScriptDeleteRefusal`, which
+ * establishes that nothing on the script is still wanted. A 404 is `deleted: false`: a delete that
+ * landed before a crash is retried to the same answer.
+ */
+export function createWfpScriptDeleter(
+  opts: Pick<WfpUploaderOptions, 'accountId' | 'namespace' | 'apiToken'>,
+): DeleteVerticalScriptFn {
+  return async (scriptName) => {
+    const url =
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +
+      `/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(scriptName)}?force=true`;
+    const res = await fetch(url, { method: 'DELETE', headers: { authorization: `Bearer ${opts.apiToken}` } });
+    if (res.status === 404) return { deleted: false };
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`WfP script delete failed (${res.status}) for '${scriptName}': ${clip(body)}`);
+    }
+    return { deleted: true };
   };
 }
