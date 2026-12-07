@@ -1275,9 +1275,9 @@ export class DirectoryCutover {
    * their scope writes are refused until they are drained, and a copy backfill or a tenant un-delete
    * answers `unavailable` meanwhile, so they cannot wait behind healthy tenants. One whose drain does not
    * finish goes to the back of that queue. The rest of the pass, and whatever share the behind queue left,
-   * takes the other tenants, those with work first (draining back, or a flip the registry lacks), so
-   * behind tenants whose drains keep failing cannot hold a flip off back for good. A queue that filled its
-   * share with work arms the next pass, so every tenant in it is reached.
+   * takes the other tenants in the order they always had (`changed_at`), so behind tenants whose drains
+   * keep failing cannot hold a flip off, or an owed write of another family, back for good. A queue cut
+   * short with work in it (a behind tenant, one draining back, a flip the registry lacks) arms the next pass.
    */
   async retry(): Promise<void> {
     const share = Math.ceil(CUTOVER_ALARM_TENANTS / 2);
@@ -1289,7 +1289,7 @@ export class DirectoryCutover {
       `SELECT f.*, 0 AS behind, (f.state = 'draining' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version) AS work FROM ${FLAGS} f
        WHERE f.tenant_id NOT IN (SELECT tenant_id FROM ${BEHIND})
          AND (f.state <> 'off' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version)
-       ORDER BY work DESC, f.changed_at LIMIT ?`,
+       ORDER BY f.changed_at LIMIT ?`,
       CUTOVER_ALARM_TENANTS - behindRows.length,
     ).toArray() as unknown as (FlagRow & { behind: number; work: number })[];
     const rows = [...behindRows, ...otherRows];
@@ -1315,8 +1315,8 @@ export class DirectoryCutover {
         }
       }
     }
-    // A queue that filled its share with work may hold more of it: the next pass comes soon.
-    const filled = behindRows.length === share || (otherRows.length === CUTOVER_ALARM_TENANTS - behindRows.length && Number(otherRows.at(-1)?.work ?? 0) === 1);
+    // A queue cut short with work in it may hold more after it: the next pass comes soon.
+    const filled = behindRows.length === share || (otherRows.length === CUTOVER_ALARM_TENANTS - behindRows.length && otherRows.some((r) => Number(r.work) === 1));
     if (filled) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
   }
 
