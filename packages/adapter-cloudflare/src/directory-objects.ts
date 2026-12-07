@@ -79,6 +79,19 @@ import { runTupleOp, runTupleRead, type TupleAdminEntry, type TupleOpResult, typ
 import { defineRoleRow, listRoleRows, readRole, type RoleFilterRows, type RoleRow } from './directory-tenant-roles.js';
 import { readOrgRow } from './directory-tenant-orgs.js';
 import type { RoleDefinition } from '@substrat-run/contracts';
+import {
+  armDirectoryObjectExport,
+  clearDirectoryObjectExportDue,
+  directoryObjectExportConfigOf,
+  exportsFrom,
+  ensureDirectoryObjectExport,
+  readDirectoryObjectExportState,
+  runDirectoryObjectExport,
+  type DirectoryObjectExportConfig,
+  type DirectoryObjectExportOutcome,
+  type DirectoryObjectExportState,
+  type DirectoryObjectIdentity,
+} from './directory-object-export.js';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -112,10 +125,13 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected readonly kernelSql: SwitchSql;
   /** The directory tables placed in this object: the only ones the dual-write may write (step 3b). */
   private readonly placed: ReadonlySet<string>;
+  /** D-78: the object's own export, or null when the deployment has not switched it on. */
+  private readonly exportConfig: DirectoryObjectExportConfig | null;
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
     this.sql = ctx.storage.sql;
+    this.exportConfig = directoryObjectExportConfigOf(env);
     this.kernelSql = switchSqlOver(this.sql);
     this.placed = new Set(Object.entries(DIRECTORY_PLACEMENT).filter(([, p]) => p.to === kind || p.to === 'both').map(([t]) => t));
     // Every statement is `IF NOT EXISTS` and every column tolerated, so a construction after the
@@ -133,7 +149,58 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (kind === 'tenant') for (const stmt of MIRROR_CLAIMS_DDL) this.sql.exec(stmt);
       // Step 3e: a tenant object's owed ledger (the writes it made first), and the registry's record of each flag.
       for (const stmt of kind === 'tenant' ? CUTOVER_OBJECT_DDL : CUTOVER_REGISTRY_DDL) this.sql.exec(stmt);
+      // D-78: the export's state row and the triggers that count changes, only where it is on.
+      if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
     });
+  }
+
+  /**
+   * Every write of this object runs here: one transaction, then (D-78) the export armed if the write
+   * changed what an export carries. A method that writes and does not come through here is never
+   * exported until another write does, so a new one uses this, not `transactionSync`.
+   */
+  protected tx<T>(fn: () => T): T {
+    const result = this.ctx.storage.transactionSync(fn);
+    if (this.exportConfig && this.exportsHere()) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
+    return result;
+  }
+
+  /** Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, so it is read once. */
+  private exportsFromHere: boolean | null = null;
+  private exportsHere(): boolean {
+    if (this.exportsFromHere !== null) return this.exportsFromHere;
+    const id = this.exportIdentity();
+    // An unbound tenant object answers false without caching: the write that binds it decides.
+    if (id.kind === 'tenant' && id.tenantId === null) return false;
+    return (this.exportsFromHere = exportsFrom(id));
+  }
+
+  /** D-78: the object's alarm runs its export, the only work the alarm has. */
+  override async alarm(): Promise<void> {
+    if (!this.exportConfig) {
+      // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
+      clearDirectoryObjectExportDue(this.sql);
+      return;
+    }
+    await this.runExport(this.exportConfig);
+  }
+
+  /** D-78: one export if one is owed (`runDirectoryObjectExport`), as this object. */
+  protected runExport(config: DirectoryObjectExportConfig): Promise<DirectoryObjectExportOutcome> {
+    return runDirectoryObjectExport(this.ctx.storage, this.exportIdentity(), config, Date.now());
+  }
+
+  /** D-78: what this object knows of its exports, or null where the export was never on. Reads only. */
+  exportStatus(): DirectoryObjectExportState | null {
+    return readDirectoryObjectExportState(this.sql);
+  }
+
+  private exportIdentity(): DirectoryObjectIdentity {
+    if (this.kind === 'registry') return { kind: 'registry', tenantId: null, jurisdiction: 'global' };
+    const [self] = this.sql.exec('SELECT owner, jurisdiction FROM _substrat_directory_self WHERE id = 1').toArray() as { owner: string; jurisdiction: Jurisdiction }[];
+    if (!self) return { kind: 'tenant', tenantId: null, jurisdiction: 'global' };
+    const prefix = tenantOwnerOf('');
+    return { kind: 'tenant', tenantId: self.owner.startsWith(prefix) ? self.owner.slice(prefix.length) : self.owner, jurisdiction: self.jurisdiction };
   }
 
   /**
@@ -142,10 +209,10 @@ abstract class DirectoryObjectBase extends DurableObject {
    * its owner, as a crossing does: the first write an object takes decides whose it is.
    */
   applyMirror(owner: string, jurisdiction: Jurisdiction, batch: MirrorBatch): MirrorApplyResult {
-    this.ctx.storage.transactionSync(() => this.assertOwner(owner, jurisdiction, true));
+    this.tx(() => this.assertOwner(owner, jurisdiction, true));
     return applyMirrorBatch(
       {
-        sql: this.sql, transaction: (fn) => this.ctx.storage.transactionSync(fn), tables: this.placed, now: () => Date.now(),
+        sql: this.sql, transaction: (fn) => this.tx(fn), tables: this.placed, now: () => Date.now(),
         ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET } : {}),
       },
       batch,
@@ -198,7 +265,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   }
 
   recordCrossing(owner: string, jurisdiction: Jurisdiction, input: CrossingInput): CrossingRow {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertOwner(owner, jurisdiction, true);
       return recordCrossingIn(this.kernelSql, owner, { ...input, nowMs: Date.now() });
     });
@@ -210,14 +277,14 @@ abstract class DirectoryObjectBase extends DurableObject {
   }
 
   markCrossingClaimed(owner: string, jurisdiction: Jurisdiction, crossingId: string): boolean {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertOwner(owner, jurisdiction, false);
       return markCrossingClaimedIn(this.kernelSql, owner, crossingId, Date.now());
     });
   }
 
   settleCrossing(owner: string, jurisdiction: Jurisdiction, crossingId: string, settle: SettleInput): boolean {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertOwner(owner, jurisdiction, false);
       return settleCrossingIn(this.kernelSql, owner, crossingId, { ...settle, nowMs: Date.now() });
     });
@@ -236,15 +303,15 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 
   claim(input: ClaimInput): ClaimOutcome {
-    return this.ctx.storage.transactionSync(() => claimIn(this.kernelSql, { ...input, nowMs: Date.now() }));
+    return this.tx(() => claimIn(this.kernelSql, { ...input, nowMs: Date.now() }));
   }
 
   confirmClaim(input: ConfirmInput): ConfirmOutcome {
-    return this.ctx.storage.transactionSync(() => confirmClaimIn(this.kernelSql, { ...input, nowMs: Date.now() }));
+    return this.tx(() => confirmClaimIn(this.kernelSql, { ...input, nowMs: Date.now() }));
   }
 
   releaseClaim(input: ReleaseInput): { released: boolean } {
-    return this.ctx.storage.transactionSync(() => releaseClaimIn(this.kernelSql, input));
+    return this.tx(() => releaseClaimIn(this.kernelSql, input));
   }
 
   readClaim(namespace: ClaimNamespace, key: string): ClaimRow | null {
@@ -258,7 +325,7 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
 
   /** Step 3e: record a tenant's cut-over flag (`directory-cutover.ts`); only a newer flip replaces one. */
   recordTenantCutover(row: CutoverRecord): void {
-    this.ctx.storage.transactionSync(() => recordCutoverIn(this.sql, row));
+    this.tx(() => recordCutoverIn(this.sql, row));
   }
 
   /** Step 3e: a tenant's cut-over flag as the registry holds it, or null. */
@@ -300,7 +367,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
    * the entry to the directory, which writes it with the role.
    */
   defineRoleFirst(owner: string, jurisdiction: Jurisdiction, input: DefineRoleFirst): { outcome: RoleOutcome; seq: number | null } {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertBound(owner, jurisdiction);
       if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a role of ${input.tenantId} is not ${owner}'s`);
       const now = new Date().toISOString();
@@ -332,7 +399,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
    * the entry to the directory. A unit that wrote nothing (a refusal) records nothing.
    */
   tupleFirst(owner: string, jurisdiction: Jurisdiction, input: TupleFirst): { result: TupleOpResult; seq: number | null } {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertBound(owner, jurisdiction);
       if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a tuple of ${input.tenantId} is not ${owner}'s`);
       const touched = new Map<string, { table: string; key: readonly string[] }>();
@@ -367,7 +434,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
 
   /** Drop what the directory applied; answer what this object still owes it, in `seq` order. */
   owedAfter(owner: string, jurisdiction: Jurisdiction, appliedSeq: number): OwedWrite[] {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertOwner(owner, jurisdiction, false);
       return owedAfterIn(this.sql, appliedSeq);
     });
@@ -381,7 +448,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
 
   /** Step 3b: the registry answered a release this object owes; drop it once it is done (`directory-mirror-claims.ts`). */
   settleMirrorRelease(owner: string, jurisdiction: Jurisdiction, release: MirrorRelease, released: boolean): boolean {
-    return this.ctx.storage.transactionSync(() => {
+    return this.tx(() => {
       this.assertOwner(owner, jurisdiction, false);
       return settleMirrorReleaseIn(this.sql, this.kernelSql, owner, release, released);
     });

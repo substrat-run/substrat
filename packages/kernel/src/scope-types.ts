@@ -26,6 +26,11 @@ export interface HostScopeTypeDeclaration {
    * contract's default, `direct` for the home type and `parent` for any other.
    */
   readonly accepts?: readonly ('direct' | 'parent')[];
+  /**
+   * #3962: the role a scope's owner is seated in on a scope of this type, one of its {@link roles}.
+   * Absent: the app's one owner role, seated only where the type holds it.
+   */
+  readonly ownerRole?: string;
 }
 
 /**
@@ -62,6 +67,8 @@ export type ScopeTypePlan =
       readonly children: ReadonlyMap<string, ReadonlySet<string>>;
       /** How each type may be reached (#2995). */
       readonly accepts: ReadonlyMap<string, ReadonlySet<ScopeAccess>>;
+      /** The owner role of each type that declares one (#3962). */
+      readonly ownerRoles: ReadonlyMap<string, string>;
     };
 
 /** How a request reaches a scope (#2995): routed to it, or from its parent's host code through the door. */
@@ -83,6 +90,7 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
   const typedRoles = new Set<string>();
   const children = new Map<string, ReadonlySet<string>>();
   const accepts = new Map<string, ReadonlySet<ScopeAccess>>();
+  const ownerRoles = new Map<string, string>();
   for (const t of declared) {
     if (!SCOPE_TYPE_NAME.test(t.name)) throw new Error(`scope type '${t.name}': a name is a lowercase slug (${SCOPE_TYPE_NAME.source})`);
     if (types.has(t.name)) throw new Error(`scope type '${t.name}' is declared twice`);
@@ -98,6 +106,13 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
     for (const r of t.roles ?? []) typedRoles.add(r);
     children.set(t.name, new Set(t.children ?? []));
     accepts.set(t.name, new Set(t.accepts ?? (t.name === HOME_SCOPE_TYPE ? ['direct'] : ['parent'])));
+    if (t.ownerRole !== undefined) {
+      // #3962: the owner is seated in a role the type holds, as `scopeTypeOffences` refuses at load.
+      if (!(t.roles ?? []).includes(t.ownerRole)) {
+        throw new Error(`scope type '${t.name}' seats its owner in role '${t.ownerRole}', which it does not hold`);
+      }
+      ownerRoles.set(t.name, t.ownerRole);
+    }
   }
   if (!types.has(HOME_SCOPE_TYPE)) {
     throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
@@ -113,7 +128,7 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
       }
     }
   }
-  return { declared: true, types, roles, typedRoles, children, accepts };
+  return { declared: true, types, roles, typedRoles, children, accepts, ownerRoles };
 }
 
 /**
@@ -196,6 +211,15 @@ export function scopeTypeRoleRefusal(plan: ScopeTypePlan, type: string, roleKey:
   if (!plan.declared || !plan.typedRoles.has(roleKey)) return null;
   if (plan.roles.get(type)?.has(roleKey)) return null;
   return `role '${roleKey}' does not exist on a '${type}' scope: the vertical declares it on other scope types only`;
+}
+
+/**
+ * The role a scope of `type` seats its owner in (#3962): the type's declared `ownerRole`, or `fallback`,
+ * the app's one owner role (`ownerRoleKey`), when the type names none or the host declares no types.
+ * Provisioning and the owner hand-over both ask it, so the two seat the same role.
+ */
+export function ownerRoleOfScopeType(plan: ScopeTypePlan, type: string, fallback: string): string {
+  return (plan.declared ? plan.ownerRoles.get(type) : undefined) ?? fallback;
 }
 
 // -- child scopes (#2995, K-64) ----------------------------------------------------------------

@@ -93,6 +93,7 @@ export {
   AUDITED_CALL_DEADLINE_MS,
   COPY_MAX_BYTES,
   STREAMED_ATTACHMENT_UNVERIFIED,
+  StreamedUploadMismatch,
   isRouteMiss,
   isScopeNotHeld,
   notHeldIsBenign,
@@ -197,6 +198,14 @@ export {
 } from './provision-reconcile-intent.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
+  RECONCILE_WARMUP_BATCH,
+  RECONCILE_WARMUP_GAP_MS,
+  reconcileWarmupEnabled,
+  reconcileWarmupPlan,
+  type ReconcileWarmupPlan,
+  type ReconcileWarmupTarget,
+} from './reconcile-warmup.js';
+export {
   tenantDueEvidenceRange,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
   type TenantDueEvidenceQuery,
@@ -281,6 +290,22 @@ export {
   bundleDigestOf,
   type BundleAdmissionOutcome,
 } from './bundle-digest.js';
+// #2614: an outside connector's release, stored and approved on the same digest.
+export {
+  OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  admitOutsideConnectorRelease,
+  approveOutsideConnectorRelease,
+  decodeOutsideConnectorRelease,
+  liveOutsideConnectorApproval,
+  outsideConnectorReleaseKey,
+  readOutsideConnectorRelease,
+  revokeOutsideConnectorRelease,
+  storeOutsideConnectorRelease,
+  type OutsideConnectorApproval,
+  type OutsideConnectorRelease,
+  type OutsideConnectorReleaseBytes,
+} from './outside-connectors.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
@@ -541,7 +566,7 @@ export {
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event
 // transport. Which one a deployment binds is its choice; the drain never learns.
-export { createPipelinesEventSink } from './pipelines-sink.js';
+export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.js';
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
@@ -625,7 +650,10 @@ export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
 
 // D-81 (#3640): the running versions whose connectors bind a secret to no host.
-export { unboundConnectorVersions, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
+export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
+
+// Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
+export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima's sweep-connection call, Fortnox's poll of one scope, Scrive's return path).
 export {

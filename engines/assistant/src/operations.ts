@@ -26,7 +26,9 @@ import {
   acquiredRun,
   appendEventsInput,
   appendedEvents,
+  claimApprovedInput,
   claimExecutionInput,
+  claimedApproved,
   claimedExecution,
   createThreadInput,
   eventsPage,
@@ -133,5 +135,12 @@ export const assistantOperations = defineOperations(assistantEntities, ASSISTANT
     permission: 'assistant:run',
     input: claimExecutionInput,
     output: claimedExecution,
+  },
+
+  'assistant/claim-approved': {
+    summary: 'Claim the one execution of an approved tool call with what its request stored (host only)',
+    permission: 'assistant:run',
+    input: claimApprovedInput,
+    output: claimedApproved,
   },
 });

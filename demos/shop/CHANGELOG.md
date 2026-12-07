@@ -1,5 +1,65 @@
 # @substrat-run/demo-shop
 
+## 0.2.159
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+- Updated dependencies [fe741d0]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/vertical-host@0.247.0
+  - @substrat-run/kernel@0.247.0
+  - @substrat-run/adapter-sqlite@0.247.0
+  - @substrat-run/adapter-cloudflare@0.247.0
+
+## 0.2.158
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-sqlite@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/dev-issuer@0.13.0
+  - @substrat-run/vertical-host@0.246.0
+
+## 0.2.157
+
+### Patch Changes
+
+- Updated dependencies [f7f9233]
+- Updated dependencies [713e5a1]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [ff595ca]
+- Updated dependencies [edebe33]
+- Updated dependencies [679a1a1]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/adapter-cloudflare@0.245.0
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/adapter-sqlite@0.245.0
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/vertical-host@0.245.0
+  - @substrat-run/dev-issuer@0.12.0
+
 ## 0.2.156
 
 ### Patch Changes

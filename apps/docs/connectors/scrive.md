@@ -1,6 +1,6 @@
 # Scrive (e-signing)
 
-Turns a signature request from the [protocol engine](/engines/protocol/) into a real signing
+Turns a signature request from the [protocol module](/engines/protocol/) into a real signing
 flow at **Scrive**, authenticated with Swedish **BankID**.
 
 ::: warning Published, with two honest caveats a consumer must own
@@ -8,7 +8,7 @@ Both halves work and it now ships as a public package: a request becomes a start
 (**outbound**, verified against `api-testbed.scrive.com`), and a completed signature is recorded
 back into the scope (**inbound**, via `reconcileScriveDispatch` on the [authority seam](/connectors/#the-seam-a-connector-plugs-into)).
 It is a `0.x` release, which already signals an unstable surface, and two caveats travel with it —
-neither in the connector code: **the consuming vertical must schedule the poll on a timer**
+neither in the connector code: **the consuming app must schedule the poll on a timer**
 (`sweepScriveReconciliations` via `startPlatformSweeper` on node, or `definePlatformSweeperDO` —
 a self-re-arming Durable Object alarm in `@substrat-run/adapter-cloudflare` — on Workers; see the
 [scheduler](https://github.com/substrat-run/substrat/blob/main/docs/architecture/scheduler.md)),
@@ -22,19 +22,19 @@ unverified. See [What's missing](#what-s-missing).
 |---|---|
 | **Provider** | Scrive eSign, `se_bankid` authentication-to-sign |
 | **Category** | E-signing & identity |
-| **Status** | Published — both halves built (outbound + return path + poll driver); two caveats: the vertical must schedule the poll, and BankID is off on the testbed |
+| **Status** | Published — both halves built (outbound + return path + poll driver); two caveats: the app must schedule the poll, and BankID is off on the testbed |
 | **Package** | [`@substrat-run/connector-scrive`](https://www.npmjs.com/package/@substrat-run/connector-scrive) — public, `0.x`; npm carries the current version |
 | **Consumes** | `protocol.signatures-requested`, `protocol.voided`, `protocol.signatures-cancelled` |
 | **Registered with** | `registerFirstPartyConnector(host, scriveRegistration({ baseUrl }))` from `@substrat-run/control-plane-api` — one handler, registered once per event, handed one connection per delivery |
 
 ## What it consumes
 
-The [protocol engine](/engines/protocol/model) emits `protocol.signatures-requested` when a
-vertical freezes a document and sends it for signature. This connector only answers when the
-event's `method` is `scrive` — a vertical asking for BankID through another provider emits the
+The [protocol module](/engines/protocol/model) emits `protocol.signatures-requested` when an
+app freezes a document and sends it for signature. This connector only answers when the
+event's `method` is `scrive` — an app asking for BankID through another provider emits the
 same event, and this must not answer for it.
 
-The payload it reads is **fat by design** — a connector cannot read the vertical's tables, so
+The payload it reads is **fat by design** — a connector cannot read the app's tables, so
 everything it needs travels on the event: the template key and version, the content hash, the
 bound document hash, and the parties (each with a label, a `principal` / `external` kind, and a
 `primary` / `counter` signature kind).
@@ -61,7 +61,7 @@ when credentials are present.
 
 **A personnummer is never stored.** When a party signs with BankID, their Swedish personal
 number is passed *through* to Scrive on the signing request and kept nowhere: it is `direct` PII,
-and the protocol engine deliberately records an opaque `DataSubjectId` as the signatory instead.
+and the protocol module deliberately records an opaque `DataSubjectId` as the signatory instead.
 The provider needs the number; our tables must not have it.
 
 ## The flow
@@ -70,7 +70,7 @@ Given a `scrive` signature request, the connector:
 
 1. **Renders an attestation sheet** — a one-page PDF naming the template, the parties, and the
    content hash the signature refers to. This is **not the contract**: rendering the real avtal
-   belongs to the vertical that owns its content (see [What's missing](#what-s-missing)). The
+   belongs to the app that owns its content (see [What's missing](#what-s-missing)). The
    PDF writer is dependency-free and web-standard, and its text encoder *throws* on any character
    it cannot represent rather than substitute silently — PDF text is WinAnsi, where an unmapped
    character otherwise turns an em-dash into a euro sign on a document someone is about to sign.
@@ -79,9 +79,9 @@ Given a `scrive` signature request, the connector:
    is what makes the no-file creation step possible.
 4. **Sets the parties** — `POST …/update`. The API account holder is sent as a **non-signing
    author** (`is_author: true`, `is_signatory: false` → `signatory_role: "viewer"`), and
-   **every party the vertical names signs as itself**. This is deliberate: Scrive binds the
+   **every party the app names signs as itself**. This is deliberate: Scrive binds the
    author party to the account holder and silently overwrites the name and email sent on it, so
-   while the issuing party was the author, the account owner signed for whoever the vertical had
+   while the issuing party was the author, the account owner signed for whoever the app had
    actually named — and the return path, which refuses to attribute a signature when the
    provider's party name disagrees with the dispatched label, could never record it. The
    dispatch state records that the sender was sent (`senderParty`), because the reconcile matches
@@ -90,7 +90,7 @@ Given a `scrive` signature request, the connector:
    (`standard` unless configured). And because every party is invited, **a party with no email
    or mobile is refused before egress**, and the error names the party by its label. Left to
    Scrive, the same mistake comes back as a positional `participant #2` error — an index into a
-   party list the vertical never saw.
+   party list the app never saw.
 5. **Sets a capability callback URL** — an unguessable secret in the path, because Scrive's
    callbacks carry **no signature to verify**, so a callback can only ever be a *hint* to re-read
    the document, never a trusted fact.
@@ -108,9 +108,9 @@ be giving up on a contract.
 
 ## Taking a document out of signing
 
-A vertical takes a document out of signing in two ways: `voidProtocol` (`protocol.voided`) and
+An app takes a document out of signing in two ways: `voidProtocol` (`protocol.voided`) and
 `cancelSignatureRequests` (`protocol.signatures-cancelled`, the renegotiation path). Either way the
-engine cancels the pending requests, and the connector **cancels the Scrive document**
+published module cancels the pending requests, and the connector **cancels the Scrive document**
 (`POST /api/v2/documents/{id}/cancel`), so no invited party can sign it any more.
 
 - **Scrive answers 409** when the document is no longer pending, so the connector reads it back.
@@ -130,12 +130,12 @@ engine cancels the pending requests, and the connector **cancels the Scrive docu
 Two things the connector deliberately does not do:
 
 - **It does not tell the parties.** Scrive's API documentation does not say whether a cancelled
-  document notifies the invited parties, so the vertical should not count on it. A party who was
-  invited should hear from the vertical that the document was withdrawn.
+  document notifies the invited parties, so the app should not count on it. A party who was
+  invited should hear from the app that the document was withdrawn.
 - **It does not send the void reason to Scrive.** The cancel call takes none, and the reason is
-  the vertical's own text.
+  the app's own text.
 
-A vertical deployed before this change gets the new registrations by upgrading the connector and
+An app deployed before this change gets the new registrations by upgrading the connector and
 pushing again.
 
 ## Reaching the signature back
@@ -164,12 +164,12 @@ the dispatch ledger (`listConnectorState`) and reconciles every outstanding inst
 The **timer** that calls the sweep now exists for both runtimes: `startPlatformSweeper` (node, a
 self-rescheduling interval — live in the Meridian demo server) and `definePlatformSweeperDO`
 (`@substrat-run/adapter-cloudflare`, a self-re-arming Durable Object alarm — chosen over a cron
-because a vertical pushed into a Workers-for-Platforms dispatch namespace gets no `triggers.crons`).
+because an app pushed into a Workers-for-Platforms dispatch namespace gets no `triggers.crons`).
 Both drive the same `runPlatformSweep` (the kernel's
 [scheduler](https://github.com/substrat-run/substrat/blob/main/docs/architecture/scheduler.md) unit of
 work), and the control-plane worker is deliberately not the home, because its scope DO is
-module-less. The call site belongs in the vertical's own runtime — what remains is a *deployed*
-vertical wiring one up with a live connection.
+module-less. The call site belongs in the app's own runtime — what remains is a *deployed*
+app wiring one up with a live connection.
 
 ## What's missing
 
@@ -186,20 +186,20 @@ Most of the gaps found by building it have since closed. What is done, and what 
    (`putConnectorState` / `listConnectorState`).
 4. **No document store.** There is still no place for rendered document *bytes*, which is why this
    sends an attestation sheet rather than the avtal, and why the real contract's rendering waits on
-   the vertical plus a store.
+   the app plus a store.
 5. ~~**Nothing schedules the poll.**~~ **Done — both triggers ship.** `startPlatformSweeper`
    drives the sweep on node (wired in the Meridian demo server), and `definePlatformSweeperDO`
    (`@substrat-run/adapter-cloudflare`) drives it on Workers: a singleton Durable Object whose
    alarm runs one `runPlatformSweep` pass and re-arms only after the pass settles — non-overlap
    by construction, and it works inside a Workers-for-Platforms dispatch namespace, where crons
    do not ([#96](https://github.com/substrat-run/substrat/issues/96), the poll path). For a
-   hosted CP-less vertical the platform runs the whole pass
+   hosted CP-less app the platform runs the whole pass
    ([#574](https://github.com/substrat-run/substrat/issues/574)): the control plane's scheduled
    sweep enumerates ITS connection directory (phase 1), the webhook ingress terminates on the
    control plane (phase 2), and outbound dispatch rides platform-requests (phase 3) — the
-   vertical registers the connector as usual, its host routes each delivery as a
+   app registers the connector as usual, its host routes each delivery as a
    `connector:scrive` intent, and the platform executes the same handler with the credential
-   and egress the vertical must never hold.
+   and egress the app must never hold.
 6. **BankID-to-sign is disabled on the testbed account**, so `start` returns 409 for `se_bankid`
    and the real BankID signing round-trip (and Scrive's live `get` party shape and order) cannot
    be verified yet. The live test uses `standard` auth until it is enabled.

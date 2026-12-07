@@ -328,6 +328,7 @@ import {
   type ConnectionReach,
   environmentEffects as environmentEffectsSchema,
   connectionReach as connectionReachSchema,
+  type PeerRecording,
   verticalSlug,
   entityObjectRef,
   type Coverage,
@@ -347,6 +348,7 @@ import {
   type ScopeLifecycle,
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
+  OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -409,6 +411,7 @@ import {
   type ChildScopeCaller,
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
+  ownerRoleOfScopeType,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -521,6 +524,7 @@ import {
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
   type ProcessPass,
+  type ProcessPassHooks,
   type DeclaredJob,
   type JobDeclarations,
   attachmentTextJob,
@@ -719,9 +723,10 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
-import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
+import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
+import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
@@ -1147,6 +1152,10 @@ export interface ControlPlaneStub {
   setEnvironmentEffectsAndAudit(
     input: { tenantId: string; vertical: string; name: string }, effects: EnvironmentEffects, audit: AdminEntry,
   ): Promise<{ changed: boolean; before: EnvironmentEffects }>;
+  /** D-83 (#3530): an environment's recording for an app with no pair; called through `reply`. */
+  setEnvironmentPeerRecordingAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, target: string, recording: PeerRecording | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; had: boolean }>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -1201,6 +1210,8 @@ export interface ControlPlaneStub {
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
   admitVersion(id: string, audit: AdminEntry): Promise<void>;
   rejectVersion(id: string, note: string, audit: AdminEntry): Promise<void>;
+  /** #3374 (c): judged in the DO's unit, which fills the row's `before` and `after`. */
+  setVersionRetirement(verticalSlug: string, id: string, retiresAt: string, audit: AdminEntry): Promise<void>;
   bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
   /** #3638: the same bind, called through `reply`, so a named environment's checkpoint refusal arrives typed. */
   bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
@@ -2866,8 +2877,14 @@ export interface LifecycleRetryItem {
  * So is a live scope's delivery that never ran (`owedLiveDelivery`): a lift or a revision of a scope
  * the directory serves, whose receipt is another lifecycle and which no failure has been counted for.
  * Nothing the scope sees marks it, so the sweep is what finds it, and it hands it over, due now. It
- * stays owed until it lands, so a handoff that is lost is found again by the next sweep. It is never
- * a hold: a hold not acknowledged yet is the sweep's own.
+ * stays owed until it lands, so a handoff that is lost is found again by the next sweep.
+ *
+ * And so is a hold its deployment has not acknowledged (`owedHoldDelivery`): a suspension, archive or
+ * tenant hold whose own delivery never ran, or the first delivery of a hold after a restore. The
+ * transition's delivery is the event, and it is immediate; a failed one is a retry. So the sweep finds
+ * only a delivery that was lost, hands it over due now, and the alarm delivers it within the same
+ * minute, where the sweep used to deliver it in the pass. It stays owed until the deployment
+ * acknowledges it, so a lost handoff is found again. With an owner the sweep delivers nothing.
  */
 export interface LifecycleRetryOwner {
   /** Make each item due on its tenant's owner. A throw is logged, and the next sweep hands the scope over again. */
@@ -2929,8 +2946,12 @@ function targetReceipt(t: LifecycleTargetRow): string {
  * directory's lifecycle. The sweep delivered each of these on every pass before an owner took them.
  */
 function acknowledgedHold(t: LifecycleTargetRow): boolean {
-  const held = (t.scope_status !== 'active' && t.scope_status !== 'archived') || t.tenant_status !== 'active';
-  return held && t.delivered !== null && t.delivered === targetReceipt(t);
+  return heldInDirectory(t) && t.delivered !== null && t.delivered === targetReceipt(t);
+}
+
+/** Held, as the heal's drift reads it (`lifecycleTargets`): a scope neither active nor archived, or a tenant not active. */
+function heldInDirectory(t: LifecycleTargetRow): boolean {
+  return (t.scope_status !== 'active' && t.scope_status !== 'archived') || t.tenant_status !== 'active';
 }
 
 /**
@@ -2945,13 +2966,43 @@ function owedHoldRedelivery(t: LifecycleTargetRow): boolean {
 }
 
 /**
+ * K-69 (#3540): whether a scope that is not live in the directory (held, as `acknowledgedHold` reads
+ * it, or archived) has a deployment that has not acknowledged exactly that lifecycle: no receipt,
+ * another lifecycle, or one from another history. No failure has been counted since (that is a
+ * retry). The sweep delivered these itself until the owner took them; a hold or an archive that did
+ * not land is never left to wait on a cadence, because the owner's row is due now. An archive whose
+ * lifecycle is acknowledged is owed nothing, and the drift does not list it.
+ */
+function owedHoldDelivery(t: LifecycleTargetRow): boolean {
+  const live = t.scope_status === 'active' && t.tenant_status === 'active';
+  return t.retry_at === null && !live && t.delivered !== targetReceipt(t);
+}
+
+/**
+ * K-69 (#3540): whether the {@link LifecycleRetryOwner}'s run owes this scope a delivery: a retry, or
+ * one of the deliveries the sweep hands over (a first delivery after a restore, an acknowledged hold
+ * whose deployment moved, a #2016 tenant-record ask, a live delivery that never ran, a hold not
+ * acknowledged yet). A later transition that landed owes none.
+ */
+function owedToOwner(t: LifecycleTargetRow): boolean {
+  return (
+    t.retry_at !== null ||
+    owedFirstDelivery(t) ||
+    owedHoldRedelivery(t) ||
+    owedTenantAsk(t) ||
+    owedLiveDelivery(t) ||
+    owedHoldDelivery(t)
+  );
+}
+
+/**
  * K-69 (#3540): whether a scope live in the directory (scope and tenant both active) is owed a
  * delivery its deployment never acknowledged: its receipt is another lifecycle (a lift or a revision
  * whose delivery never ran, say a worker that stopped between the transition and its delivery), no
  * failure has been counted since (that is a retry), and it is not its first delivery after a restore
  * (`owedFirstDelivery`). No receipt at all owes nothing here: before a restore, a deployment holding
  * no lifecycle runs live. A scope held in the directory is never this: a hold not acknowledged yet
- * stays the sweep's own.
+ * is `owedHoldDelivery`.
  */
 function owedLiveDelivery(t: LifecycleTargetRow): boolean {
   return (
@@ -3653,11 +3704,14 @@ interface ScopeStoreNamespace {
  * calls alike. A body that is not JSON, or a `{ result }` on a non-2xx, is the store's failure,
  * answered as a bad envelope.
  */
-function storeObjectSend(object: ReturnType<ScopeStoreNamespace['get']>): (request: StoreRequest) => Promise<unknown> {
+function storeObjectSend(object: ReturnType<ScopeStoreNamespace['get']>, actor: 'app' | 'platform'): (request: StoreRequest) => Promise<unknown> {
   return async (request) => {
     const response = await object.fetch('https://scope-store/', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // K-67: who the call acts for, as a store entry hands a verified version 2 call's actor: the app
+      // for its own host's call, the platform for a reserved operation. Never a person here, since no
+      // router verified one. A driver that ties sessions to an actor reads it the same on every path.
+      headers: { 'content-type': 'application/json', [SCOPE_STORE_ACTOR_HEADER]: actor },
       body: JSON.stringify(request),
     });
     // The same judgement the router makes on the platform hop (#2810).
@@ -4454,14 +4508,38 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * Process v0: the starter's door for one process pass — a person's stub, as `getScope` builds it
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
-   * touch the entity the run holds.
+   * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ScopeStub {
+  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): ScopeStub {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     return this.buildStub(
-      tenantId, scopeId, run.started_by as PrincipalId, undefined, undefined, undefined, undefined, undefined, undefined, null,
+      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
       undefined, undefined, { runId: run.id, owner: run.lease_owner },
     );
+  }
+
+  /**
+   * Process: what a process pass needs beyond its starter's door — the approvals its job declares, an
+   * approver's door, and the module's system door (`door`, the pass's own) for compensations, each
+   * marked with the pass.
+   */
+  private processHooks(
+    run: JobRunRow,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    door: (pass: object) => Promise<SubjectDoor>,
+  ): ProcessPassHooks {
+    return {
+      approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      openAs: async (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openCompensation: async (pass) => {
+        if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+        return this.buildStub(
+          tenantId, scopeId, undefined, undefined, await door(pass), undefined, undefined, undefined, undefined, null,
+          undefined, undefined, { runId: run.id, owner: run.lease_owner },
+        );
+      },
+    };
   }
 
   async runDueJobs(
@@ -4524,6 +4602,7 @@ export class CloudflareScopeHost implements ScopeHost {
           ? this.processDoor(run, tenantId, scopeId)
           : this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => stub.processStepCheck(run.id, tenantId, scopeId) : undefined),
+      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId, (pass) => doorFor(run, pass)) : undefined),
       openSystemScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       openAttachments: async (run, pass) =>
         this.systemAttachmentsThrough(await doorFor(run, pass), run.module_id as ModuleId, tenantId, scopeId),
@@ -6993,7 +7072,15 @@ export class CloudflareScopeHost implements ScopeHost {
               method: 'POST',
               headers: { 'content-type': 'application/json', ...(parseTraceparent(trace) ? { [TRACEPARENT_HEADER]: trace! } : {}) },
               // The spent proof rides along, so the router can refuse a call that did not pass this door.
-              body: JSON.stringify({ scopeId, binding, operation: request.operation, input: request.input, proof }),
+              // K-67: so does the person's token, which the router verifies, signs as the person and strips.
+              body: JSON.stringify({
+                scopeId,
+                binding,
+                operation: request.operation,
+                input: request.input,
+                proof,
+                ...(options?.onBehalf ? { onBehalf: { token: options.onBehalf.token } } : {}),
+              }),
             });
             try {
               return await response.json();
@@ -7005,6 +7092,8 @@ export class CloudflareScopeHost implements ScopeHost {
         }),
       };
     }
+    // K-67: no router stands in front of a runner or a direct binding to verify a person's token.
+    if (options?.onBehalf) throw storeOnBehalfUnverifiable("this host's store transport");
     // A missing binding is answered before any directory read. A CP-less host's
     // directory throws a plain Error, and a vertical with no store must not meet it.
     const runner = this.scopeStoreRunners.get(binding);
@@ -7035,7 +7124,7 @@ export class CloudflareScopeHost implements ScopeHost {
       tenantId,
       scopeId,
       subjectKind: 'principal',
-      invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object), onStoreCall: options?.onStoreCall }),
+      invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object, 'app'), onStoreCall: options?.onStoreCall }),
     };
   }
 
@@ -7104,7 +7193,7 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     const objectName = scopeStoreObjectName(address.tenantId, address.vertical, address.scopeId, address.binding);
     const object = bound.get(bound.idFromName(objectName));
-    return callReservedStoreOperation(storeObjectSend(object), operation, input);
+    return callReservedStoreOperation(storeObjectSend(object, 'platform'), operation, input);
   }
 
   /**
@@ -8497,6 +8586,11 @@ export class CloudflareScopeHost implements ScopeHost {
         // K-42: resolved per invoke, so expiry and `endImpersonation` both bite.
         const session =
           sessionId === undefined ? undefined : await this.resolveImpersonation(sessionId, tenantId, scopeId);
+        // §11: the call's trace, read HERE, where the request's async context still holds it.
+        // The object runs the call outside that context, so it reads the trace it is carried and
+        // stamps it on every event the call emits.
+        const traceId = callTraceIdOf(invokeOptions?.traceId);
+        const carried: InvokeOptions | undefined = traceId === null ? invokeOptions : { ...invokeOptions, traceId };
         const send = (systemDoorInstance?: string) =>
           stub.invoke(
             operation,
@@ -8508,7 +8602,7 @@ export class CloudflareScopeHost implements ScopeHost {
             requiredKey,
             systemModuleId,
             true,
-            invokeOptions,
+            carried,
             session,
             capabilitySession,
             verticalCaller,
@@ -8741,6 +8835,7 @@ export class CloudflareScopeHost implements ScopeHost {
         outbound,
         calls,
         bundleDigest: r.bundle_digest ?? null,
+        retiresAt: r.retires_at ?? null,
         createdAt: r.created_at,
       });
 
@@ -10089,6 +10184,14 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('setEnvironmentEffectsAndAudit', { ...input, vertical }, environmentEffectsSchema.parse(effects),
           this.adminEntry(actor, 'setEnvironmentEffects', { tenantId: input.tenantId, vertical }, null, null));
       },
+      // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
+      setEnvironmentPeerRecording: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        target: string, recording: PeerRecording | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Judged in the directory's write (kernel `setEnvironmentPeerRecordingIn`), in the pure host's words.
+        return this.directory('setEnvironmentPeerRecordingAndAudit', { ...input, vertical }, target, recording,
+          this.adminEntry(actor, 'setEnvironmentPeerRecording', { tenantId: input.tenantId, vertical }, null, null));
+      },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
       resolveHostname: async (raw: string) =>
@@ -10279,6 +10382,11 @@ export class CloudflareScopeHost implements ScopeHost {
         // Judged in the DO's unit (#2528): an admitted version is refused, a rejected one is a no-op.
         await this.directory('rejectVersion', versionId, note,
           this.adminEntry(actor, 'rejectVersion', { tenantId: null }, null, { admission: 'rejected', note }));
+      },
+      setVersionRetirement: async (actor, verticalSlug: string, versionId: string, retiresAt: string) => {
+        // Judged in the DO's unit (#3374 (c)): at least 90 days out, never earlier. The DO fills the row.
+        await this.directory('setVersionRetirement', verticalSlug, versionId, retiresAt,
+          this.adminEntry(actor, 'setVersionRetirement', { tenantId: null }, null, null));
       },
       promoteVersion: async (
         actor,
@@ -11155,6 +11263,9 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       recordWireWalk: async (actor, entry) => {
         await this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry);
+      },
+      recordOutsideConnectorRelease: async (actor, entry) => {
+        await this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry);
       },
       listScopeTables: async (actor, tenantId, scopeId): Promise<ScopeTable[]> => {
         // K-3 cross-check on the shared directory BEFORE reaching the scope DO: a pair
@@ -13096,9 +13207,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * deployment did not move is not delivered at all. The #2016 tenant-record asks are the owner's too
    * (`owedTenantAsk`): the sweep hands over the scopes its rotation lists and asks none, and a delivery
    * that lands without the record hands its next ask over a re-look on. So is a live scope's delivery
-   * that never ran (`owedLiveDelivery`). `retry` is the owner's own run: only a scope owed one of the
-   * five, delivered even when the receipt says nothing changed (a failure
-   * is owed whatever the receipt), and never handed over again.
+   * that never ran (`owedLiveDelivery`), and a hold not acknowledged yet (`owedHoldDelivery`), so with
+   * an owner the sweep delivers nothing. `retry` is the owner's own run: only a scope `owedToOwner`,
+   * delivered even when the receipt says nothing changed (a failure is owed whatever the receipt), and
+   * never handed over again.
    */
   private async deliverLifecycles(
     actor: PlatformActorId,
@@ -13150,7 +13262,7 @@ export class CloudflareScopeHost implements ScopeHost {
     for (const first of targets) {
       const tenantId = first.tenant_id as TenantId;
       const scopeId = first.scope_id as ScopeId;
-      if (filter.retry && first.retry_at === null && !owedFirstDelivery(first) && !owedHoldRedelivery(first) && !owedTenantAsk(first) && !owedLiveDelivery(first)) continue;
+      if (filter.retry && !owedToOwner(first)) continue;
       // K-69 (#3540): the sweep's check. A scope owed a retry is its owner's, at once: the directory
       // only lists one whose back-off is over, or whose receipt or deployment moved since.
       if (filter.drift && owner && first.retry_at !== null) {
@@ -13172,10 +13284,15 @@ export class CloudflareScopeHost implements ScopeHost {
         continue;
       }
       // K-69 (#3540): and so is a hold the deployment acknowledged, when the deployment serving the
-      // scope moved since; one acknowledged where it is still served is owed nothing. A hold not
-      // acknowledged yet is delivered here, so the sweep never delays a hold that did not land.
+      // scope moved since; one acknowledged where it is still served is owed nothing.
       if (filter.drift && owner && !askTenant.has(scopeId) && acknowledgedHold(t)) {
         if (owedHoldRedelivery(t) || askOwner.has(scopeId)) handOver.push({ tenantId, scopeId, dueAt: Date.now() });
+        continue;
+      }
+      // K-69 (#3540): and so is a hold not acknowledged yet (`owedHoldDelivery`), due now, so a hold
+      // that did not land waits on the alarm's minute and never on the sweep's cadence.
+      if (filter.drift && owner && owedHoldDelivery(t)) {
+        handOver.push({ tenantId, scopeId, dueAt: Date.now() });
         continue;
       }
       // K-69 (#3540): and so is a live scope's delivery that never ran (`owedLiveDelivery`): a lift or a
@@ -13342,7 +13459,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * `lifecycleRetryOwner` (K-69, #3540), the retries, the first deliveries after a restore, the
    * acknowledged holds whose deployment moved, the #2016 tenant-record asks and the live deliveries
    * that never ran are handed to it, undelivered, and an acknowledged hold whose deployment did not
-   * move is delivered no more. Only a hold not acknowledged yet is still delivered here.
+   * move is delivered no more. So is a hold not acknowledged yet: with an owner the sweep delivers
+   * nothing, and only finds and hands over.
    */
   async healLifecycles(actor: PlatformActorId, opts?: { limit?: number }): Promise<LifecycleDeliveryReport> {
     return this.deliverLifecycles(actor, { drift: true, limit: opts?.limit ?? 200 });
@@ -13352,7 +13470,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * K-69 (#3540): one retry of a scope's failed lifecycle delivery, its first delivery after a
    * directory restore, an acknowledged hold's delivery to the deployment that now serves it, its
    * #2016 tenant-record ask, or a live delivery that never ran, for its `lifecycleRetryOwner`. Re-reads
-   * the directory and delivers only when the scope is still owed one of the five (a later transition that landed owes none), with the
+   * the directory and delivers only when the scope is still owed one of them (`owedToOwner`; a later transition that landed owes none), with the
    * delivery's own epoch handling and failure count; a first delivery that fails is a retry from then.
    * Answers when to look again (epoch ms): the directory's back-off after a failure, a re-look on
    * ({@link LIFECYCLE_TENANT_ASK_RELOOK_MS}) after a delivery that landed without the tenant's record,
@@ -13361,7 +13479,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async retryLifecycle(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number | null> {
     const [owed] = await this.cp.lifecycleTargets({ tenantId, scopeId });
-    if (!owed || (owed.retry_at === null && !owedFirstDelivery(owed) && !owedHoldRedelivery(owed) && !owedTenantAsk(owed) && !owedLiveDelivery(owed))) return null;
+    if (!owed || !owedToOwner(owed)) return null;
     // #2016: noted before asking, as the sweep notes its own, so the sweep's rotation leaves it to this owner.
     if (owedTenantAsk(owed)) await this.cp.recordTenantAsks([scopeId], new Date().toISOString());
     const report = await this.deliverLifecycles(actor, { tenantId, scopeId, retry: true });
@@ -14289,7 +14407,10 @@ export class CloudflareScopeHost implements ScopeHost {
     owner: PrincipalId;
     /** The vertical's role definitions (projected so the local checker can expand them). */
     roles: RoleDefinition[];
-    /** Which role the owner is assigned, at SCOPE level. */
+    /**
+     * Which role the owner is assigned, at SCOPE level: the app's one owner role. A scope type that
+     * declares its own `ownerRole` (#3962) is seated in that instead.
+     */
     ownerRoleKey: string;
     /** The tenant's entitlements, passed by the platform at provision (#304) — projected so
      *  the scope's per-operation gate + `ctx.entitlement` read them locally. Absent ⇒ none
@@ -14362,9 +14483,11 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
-    // #3962: the platform still supplies one owner role per app. When its role belongs to another
-    // type, carry on with the projections and omit that seat. Existing seats stay in place.
-    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(input.ownerRoleKey) === true;
+    // #3962: the owner is seated in the role the scope's type declares for its owner, or else the
+    // app's one owner role. When that one belongs to another type, carry on with the projections and
+    // omit the seat. Existing seats stay in place.
+    const ownerRoleKey = ownerRoleOfScopeType(this.scopeTypePlan, scopeType, input.ownerRoleKey);
+    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
     const parentScopeId = input.parentScopeId === undefined
@@ -14376,7 +14499,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // the person's door — are judged before anything is written. A refusal fails the provision and
     // writes nothing, so a seat a reconcile would have re-asserted is left exactly as it is.
     const reserved = await this.refuseReservedRoleSet(input.roles, input.tenantId, input.scopeId);
-    const ownerRole = input.roles.find((r) => r.key === input.ownerRoleKey);
+    const ownerRole = input.roles.find((r) => r.key === ownerRoleKey);
     const ownerRefusal = ownerRoleApplies && ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
@@ -14417,7 +14540,7 @@ export class CloudflareScopeHost implements ScopeHost {
       [
         ...(ownerRoleApplies ? [{
           subject: `principal:${input.owner}`,
-          relation: `role:${input.ownerRoleKey}`,
+          relation: `role:${ownerRoleKey}`,
           object: `scope:${input.scopeId}`,
           expires_at: null,
           lockout_reseat: true,
@@ -14461,7 +14584,7 @@ export class CloudflareScopeHost implements ScopeHost {
         tenantId: input.tenantId,
         scopeId: input.scopeId,
         scopeType,
-        role: input.ownerRoleKey,
+        role: ownerRoleKey,
       }));
     }
     return {
@@ -14900,6 +15023,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * #3962: the role the owner of `scopeId` is seated in: its type's declared `ownerRole`, or
+   * `fallback`, the app's one owner role. The owner hand-over seats and revokes this one, so it moves
+   * the seat provisioning made. A host that declares no types asks the scope nothing.
+   */
+  async ownerRoleOf(scopeId: ScopeId, fallback: string): Promise<string> {
+    if (!this.scopeTypePlan.declared) return fallback;
+    return ownerRoleOfScopeType(this.scopeTypePlan, await this.scopeTypeAt(scopeId), fallback);
+  }
+
+  /**
    * Take a scope-level role back — the counterpart `assignScopeRole` went without (#1161).
    * A tombstone, exactly as `HostAdmin.unassignRole` writes for a scope-level assignment:
    * the row stays with `revoked_at` set and the local checker's walk skips it, so the
@@ -15201,6 +15334,25 @@ export class CloudflareScopeHost implements ScopeHost {
     eventId?: string,
   ): Promise<OpenedAttachmentStream | null> {
     return (await this.connectorReadSurface(connectionId, tenantId, scopeId, eventId)).openStream(attachmentId);
+  }
+
+  /**
+   * Take an attachment a connection landed back out, as that CONNECTION: the platform's answer to a
+   * streamed upload whose stored bytes do not hash to the bytes it sent (RFC wire-signing §3.6, Q5).
+   * The removal's own gate (the target's write key, or its `removePermission`), checked in the scope's
+   * DO against the connection's delivered tuple, behind the lifecycle gate the upload took. The
+   * removed record, or null for an id this scope does not know.
+   */
+  async connectorAttachmentRemoveLocal(
+    connectionId: ConnectionId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    attachmentId: string,
+  ): Promise<AttachmentRecord | null> {
+    await this.assertLive(tenantId, scopeId, 'connectorAttachmentRemoveLocal');
+    await this.migrateAndRecord(scopeId);
+    const store = await this.resolveAttachmentStore(tenantId);
+    return this.buildAttachmentSurface({ connectionId }, tenantId, scopeId, store).remove(attachmentId);
   }
 
   /** The attachment surface the platform's reads as a connection go through, behind their gates. */

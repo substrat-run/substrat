@@ -1,0 +1,37 @@
+# environment-effects fixture
+
+A **test fixture**, not an example to copy. It exists so a person can prove on TEST that a named
+environment given connections of its own (D-83, #3530 step 6) reconciles when its own connection is
+stored, and sends its queued and relayed mail through that connection, with no external account.
+
+Like `examples/external-vertical`, it installs from npm and is **not** a workspace member, so no
+workspace gate reads it. Its worker entry is rendered by `substrat entry` before every typecheck and
+push and is never checked in.
+
+## What it is
+
+- [`spec/model.ts`](spec/model.ts) — one entity (`mail`) and three operations: queue a mail as a
+  `send-email` intent (`POST /api/mails {to, from?}`), read what the platform made of every queued
+  mail (`GET /api/mail-requests`: status, attempts, refusal, message id), and the check the routes
+  below make first.
+- [`src/routes.ts`](src/routes.ts) — the two calls only the worker can make, each needing a proven
+  caller: store a **loopback mail** connection (`POST /api/fixture/connect {addresses, owner}`, the
+  scope's own by default) and relay a mail synchronously
+  (`POST /api/fixture/relay-mail {to, from?, scopeId?}`).
+- [`public/index.html`](public/index.html) — a page with one button per call, printing each answer
+  as it came.
+
+Loopback mail is a control-plane connector (`apps/control-plane/src/loopback-mail.ts`) offered only
+where the control plane sets `LOOPBACK_MAIL=on`, which TEST does and production never does. It
+delivers to the control plane's log: one `loopback-mail` line per message, naming the connection,
+its owner scope and the message id.
+
+## Push it
+
+```sh
+npm install
+npm run typecheck
+npm run push       # renders the entry, then `substrat push` to the plane you are logged in to
+```
+
+The app needs the email-sender capability (staff) before either mail path sends anything.

@@ -1427,7 +1427,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
       {chooseErr && <div style={{ ...card, padding: 12, fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{chooseErr}</div>}
       {view.length === 0 && (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>
-          This app declares no integrations — its vertical lists none in its manifest.
+          This app declares no integrations — its manifest lists none.
         </div>
       )}
       <div className="m-stack" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>

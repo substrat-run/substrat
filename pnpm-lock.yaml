@@ -573,6 +573,9 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
+      jose:
+        specifier: ^6.2.3
+        version: 6.2.19
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'

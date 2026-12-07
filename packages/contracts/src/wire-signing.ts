@@ -56,6 +56,16 @@
  * only from a version 2 envelope it verified ({@link wireVerifiedCallerOf}), never from a header or
  * a body.
  *
+ * **A streamed call (RFC §3.6, Q5).** A call whose body is sent as it is read cannot bind it without
+ * holding it whole, so on the routes {@link WIRE_STREAM_CALLS} names, and only there, the platform's
+ * call puts a stream marker in the `<sha256 hex of the body>` line instead:
+ * `substrat-wire-stream/1:<declared length>:<sha256 hex of the route's metadata header>`. Same line,
+ * so both versions keep their line counts, and the marker leads with its own tag, so an entry that can
+ * parse it carries that text, which is how the uploader tells it does ({@link WIRE_STREAM_MARKER_TAG}).
+ * The verifier never reads such a body: it holds the request's `content-length` to the declared
+ * length and the metadata header to its digest, the nonce stops the envelope being used twice, and
+ * the bytes themselves are the caller's to check against what the receiver says it stored.
+ *
  * Every refusal of a caller is the same value, {@link WIRE_REFUSED}: a caller cannot tell a wrong
  * audience from a bad signature, and neither can whoever it answers. The reason goes to
  * `onRefusal`, for metrics only. A fault of the deployment's own throws instead: a key set it
@@ -219,6 +229,57 @@ export function wireCallerShapeOf(iss: WireIssuer, kind: WireKind, target: strin
   return CALLER_NAMING_PATHS.includes(pathname) ? 'peer' : 'platform';
 }
 
+/**
+ * A platform call whose body is the file itself, sent as it is read (RFC §3.6, Q5): what its envelope
+ * binds instead of the body is the declared length and the metadata `header`, which describes the
+ * bytes and names the scope.
+ */
+export interface WireStreamCall {
+  readonly method: string;
+  readonly path: string;
+  /** The request header the marker binds by its SHA-256. */
+  readonly header: string;
+}
+
+/**
+ * The routes whose call carries a stream marker rather than a body digest, and the header each binds.
+ * Spelled out rather than imported from `wire-headers.ts`, as `ROUTER_CALLS` is; `wire-signing.test.ts`
+ * pins the header to `CONNECTOR_ATTACHMENT_META_HEADER`.
+ */
+export const WIRE_STREAM_CALLS: readonly WireStreamCall[] = Object.freeze([
+  Object.freeze({ method: 'POST', path: '/internal/connector-attachment-stream', header: 'x-substrat-attachment-meta' }),
+]);
+
+/** The streamed call ({@link WIRE_STREAM_CALLS}) a request goes to, by its method and exact pathname, or `undefined`. */
+export function wireStreamCallOf(method: string, pathname: string): WireStreamCall | undefined {
+  return WIRE_STREAM_CALLS.find((c) => c.method === method.toUpperCase() && c.path === pathname);
+}
+
+/**
+ * The stream marker's tag, the first part of the marker itself. An entry that can verify a streamed
+ * call parses markers, so its text carries this, and the uploader and the fleet walk read it there
+ * (the capability record's `streamMarker`), as they read version 2's tag.
+ */
+export const WIRE_STREAM_MARKER_TAG = 'substrat-wire-stream/1';
+
+/** What a stream marker binds: the declared length of the body, and the SHA-256 of the bound header's value. */
+export interface WireStreamMarker {
+  readonly length: number;
+  readonly headerDigest: string;
+}
+
+/** A length as `String(n)` writes a safe integer: no sign, no leading zero, at most 16 digits. */
+const LENGTH = /^(0|[1-9]\d{0,15})$/;
+
+/** The marker a body line carries, or `undefined` when it is not one (a digest, empty, anything else). */
+export function wireStreamMarkerOf(bodyLine: string | null): WireStreamMarker | undefined {
+  if (bodyLine === null || !bodyLine.startsWith(`${WIRE_STREAM_MARKER_TAG}:`)) return undefined;
+  const [length, headerDigest, ...rest] = bodyLine.slice(WIRE_STREAM_MARKER_TAG.length + 1).split(':');
+  if (rest.length > 0 || length === undefined || headerDigest === undefined) return undefined;
+  if (!LENGTH.test(length) || !Number.isSafeInteger(Number(length)) || !DIGEST.test(headerDigest)) return undefined;
+  return { length: Number(length), headerDigest };
+}
+
 /** One envelope's fields. An absent field is `null`, never an empty string. */
 export interface WireClaims {
   readonly v: WireEnvelopeVersion;
@@ -238,6 +299,10 @@ export interface WireClaims {
   readonly actor: WireActor | null;
   readonly method: string;
   readonly targetDigest: string;
+  /**
+   * The body line as signed: a call's body digest, or on a streamed call a stream marker
+   * ({@link wireStreamMarkerOf} reads it). Null on a route.
+   */
   readonly bodyDigest: string | null;
   readonly iat: number;
   readonly exp: number;
@@ -306,7 +371,10 @@ export function parseWireEnvelope(canonical: string): WireClaims | undefined {
   if ((tenantId === '') !== (scopeId === '')) return undefined;
   if (!admits(shape.scope, tenantId, (id) => ULID.test(id)) || !admits(shape.scope, scopeId, (id) => ULID.test(id))) return undefined;
   if (!admits(shape.surface, surface, isText) || !admits(shape.vertical, vertical, isText)) return undefined;
-  if (!METHOD.test(method) || !DIGEST.test(targetDigest) || !admits(shape.body, bodyDigest, (d) => DIGEST.test(d))) return undefined;
+  // A body line is a digest, or a stream marker on the platform's call: only the platform streams a
+  // body to a deployment, and the verifier holds a marker to the routes that take one.
+  const bodyLine = (d: string) => DIGEST.test(d) || (iss === 'platform' && wireStreamMarkerOf(d) !== undefined);
+  if (!METHOD.test(method) || !DIGEST.test(targetDigest) || !admits(shape.body, bodyDigest, bodyLine)) return undefined;
   if (!SECONDS.test(iat) || !SECONDS.test(exp)) return undefined;
   const orNull = (value: string) => (value === '' ? null : value);
   return {
@@ -492,6 +560,11 @@ export interface WireEnvelopeInput {
   readonly target: string;
   /** A call's exact body (an empty one is `''`). A route takes none. */
   readonly body?: WireBytes;
+  /**
+   * Instead of `body`, on a streamed call ({@link WIRE_STREAM_CALLS}) only: the length the body is
+   * sent at and the value of the header the route's marker binds. The body is never read.
+   */
+  readonly stream?: WireStreamBinding;
   /** Defaults to now. */
   readonly iat?: number;
   /** Defaults to `iat` + {@link WIRE_ENVELOPE_LIFETIME_SECONDS}. */
@@ -509,13 +582,37 @@ export interface IssuedWireEnvelope {
   readonly signature: string;
 }
 
+/** What a streamed call's marker binds, as the signer is given it. */
+export interface WireStreamBinding {
+  /** The exact number of bytes the body is sent with, which its `content-length` says. */
+  readonly length: number;
+  /** The value of the route's bound header ({@link WireStreamCall.header}), exactly as sent. */
+  readonly header: string;
+}
+
+/** The body line a streamed call's envelope carries: the marker over `stream`. */
+async function streamMarkerLine(stream: WireStreamBinding): Promise<string> {
+  if (!Number.isSafeInteger(stream.length) || stream.length < 0) throw new WireClaimsError('a streamed body’s length is a non-negative integer');
+  if (typeof stream.header !== 'string') throw new WireClaimsError('a streamed call binds its header: pass its value');
+  return `${WIRE_STREAM_MARKER_TAG}:${stream.length}:${await wireDigest(stream.header)}`;
+}
+
 /** Build, digest and sign one envelope. Throws {@link WireClaimsError} on an input no verifier would accept. */
 export async function signWireEnvelope(key: WireSigningKey, input: WireEnvelopeInput): Promise<IssuedWireEnvelope> {
   // A pair the table does not admit fails in the encoder below, as malformed.
   const body = wireEnvelopeShape(input.iss, input.kind)?.body;
+  if (input.stream !== undefined) {
+    if (input.body !== undefined) throw new WireClaimsError('a streamed call binds its marker, not its body: pass one');
+    const pathname = input.target.split('?', 1)[0] ?? '';
+    if (input.iss !== 'platform' || input.kind !== 'call' || !wireStreamCallOf(input.method, pathname)) {
+      throw new WireClaimsError('only the platform’s call to a streamed route carries a stream marker');
+    }
+  }
   if (body === 'absent' && input.body !== undefined) throw new WireClaimsError(`a ${input.kind} envelope binds no body`);
   // `== null`, as the verifier reads it: a null body is a read that failed, never the empty body.
-  if (body === 'required' && input.body == null) throw new WireClaimsError(`a ${input.kind} envelope binds its body: pass it, empty or not`);
+  if (body === 'required' && input.body == null && input.stream === undefined) {
+    throw new WireClaimsError(`a ${input.kind} envelope binds its body: pass it, empty or not`);
+  }
   const iat = input.iat ?? Math.floor(Date.now() / 1000);
   const exp = input.exp ?? iat + WIRE_ENVELOPE_LIFETIME_SECONDS;
   if (!lifetimeAdmitted(iat, exp)) throw new WireClaimsError('a wire envelope lives for at most the maximum lifetime, and ends after it starts');
@@ -535,7 +632,7 @@ export async function signWireEnvelope(key: WireSigningKey, input: WireEnvelopeI
     actor: input.actor ?? null,
     method: input.method,
     targetDigest: await wireDigest(input.target),
-    bodyDigest: input.body === undefined ? null : await wireDigest(input.body),
+    bodyDigest: input.stream !== undefined ? await streamMarkerLine(input.stream) : input.body === undefined ? null : await wireDigest(input.body),
     iat,
     exp,
     nonce: input.nonce ?? bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16))),
@@ -645,14 +742,37 @@ interface WireExpectationOf<K extends WireKind> {
  */
 export type WireBodyReader = () => WireBytes | null | Promise<WireBytes | null>;
 
+/**
+ * What a streamed call ({@link WIRE_STREAM_CALLS}) is held to in place of its body, read off the request
+ * as received: its `content-length`, and the value of the header the route's marker binds. Each is
+ * `null` when the request has none, which is refused as `body`.
+ */
+export interface WireStreamExpectation {
+  readonly contentLength: string | null;
+  readonly header: string | null;
+}
+
 export type WireExpectation =
   | WireExpectationOf<'route'>
-  | (WireExpectationOf<'call'> & {
-      /** The exact body received, read before any of it is acted on; or a reader that reads it then. */
-      readonly body: WireBytes | WireBodyReader;
-      /** Required: an endpoint that forgets to say fails closed, rather than accepting replays. */
-      readonly replay: WireReplayPolicy;
-    });
+  | (WireExpectationOf<'call'> &
+      (
+        | {
+            /** The exact body received, read before any of it is acted on; or a reader that reads it then. */
+            readonly body: WireBytes | WireBodyReader;
+            readonly stream?: undefined;
+          }
+        | {
+            /**
+             * On a streamed call's route only (an expectation naming another throws, as the deployment's
+             * fault): what the stream marker is held to. The body is never read.
+             */
+            readonly stream: WireStreamExpectation;
+            readonly body?: undefined;
+          }
+      ) & {
+        /** Required: an endpoint that forgets to say fails closed, rather than accepting replays. */
+        readonly replay: WireReplayPolicy;
+      });
 
 /** Why an envelope was refused, in the order the verifier checks. For metrics only. */
 export const WIRE_REFUSAL_REASONS = [
@@ -697,7 +817,8 @@ export type WireVerdict = WireAccepted | WireRefused;
  * Every check a deployment makes on an envelope of either version, in one fixed order: present,
  * well-formed, the expected issuer and kind, a listed key id, the signature, then (all over signed
  * bytes) the version when version 1 is refused, the audience, the lifetime, the clock, the method, the target, version 2's caller row for
- * that target, a call's body, any pinned tenant
+ * that target, a call's body (on a streamed route, its stream marker against the `content-length` and
+ * the bound header, the body unread), any pinned tenant
  * and scope, and last a call's nonce when its policy keeps them, so an envelope that fails anything
  * else never spends a cache entry. A route keeps no nonces. `nowSeconds` is the time the request
  * arrived, not when its body finished reading.
@@ -753,12 +874,21 @@ export async function verifyWireEnvelope(input: {
   if (replay !== 'none' && typeof input.clockSeconds !== 'function') {
     throw new TypeError('a call that keeps nonces takes a clockSeconds function to time its claim');
   }
+  // A stream expectation leaves the body unread, so only a route listed as streamed may state one.
+  const stream = expected.kind === 'call' ? expected.stream : undefined;
+  if (stream != null && !wireStreamCallOf(expected.method, expected.target.split('?', 1)[0] ?? '')) {
+    throw new TypeError('only a streamed route states a stream expectation');
+  }
   const header = input.headers.get(WIRE_ENVELOPE_HEADER);
   const signature = input.headers.get(WIRE_SIGNATURE_HEADER);
   if (!header || !signature) return refuse('missing');
   const decoded = decodeWireEnvelope(header);
   if (!decoded) return refuse('malformed');
   const { canonical, claims } = decoded;
+  // A stream marker is a body line only where the endpoint takes a stream: anywhere else it is not the
+  // encoding the endpoint reads, so it is refused as malformed, before any key is looked up.
+  const marker = wireStreamMarkerOf(claims.bodyDigest);
+  if (marker !== undefined && stream == null) return refuse('malformed');
   if (claims.iss !== expected.iss) return refuse('issuer');
   if (claims.kind !== expected.kind) return refuse('kind');
   const publicKey = own[claims.iss].get(claims.kid);
@@ -777,7 +907,19 @@ export async function verifyWireEnvelope(input: {
   // Over signed bytes, and the target is the one just matched: the router's call names its caller at
   // the peer invocation and nowhere else. Version 1 carries no caller lines to judge.
   if (claims.v === 2 && callerRowOfClaims(claims) !== wireCallerShapeOf(claims.iss, claims.kind, expected.target)) return refuse('caller');
-  if (expected.kind === 'call') {
+  if (stream != null) {
+    // A streamed call: its body is never read. The marker's length is the request's `content-length`,
+    // which the runtime holds the bytes to, and the header that describes them is the one signed.
+    // A digest where a marker belongs binds bytes this endpoint will not read, so it is refused too.
+    if (
+      marker === undefined ||
+      stream.contentLength?.trim() !== String(marker.length) ||
+      stream.header == null ||
+      (await wireDigest(stream.header)) !== marker.headerDigest
+    ) {
+      return refuse('body');
+    }
+  } else if (expected.kind === 'call') {
     // A reader is read here and nowhere earlier. The type requires a call's body; an untyped caller
     // that leaves it out, or hands over the null of a body read that failed, is refused, never read
     // as an empty body.
@@ -906,11 +1048,16 @@ export function wireStateOf(config: { readonly routerKeys?: unknown; readonly pl
 }
 
 /**
- * The only state an upload gives a deployment in step 2 (RFC §9): `dual`. Moving a deployment to
- * `signed-only` is a later, separate step (the flip, follow-on 7), a person's act behind its own
- * gate, so no code that injects settings here can name it.
+ * The state an upload gives a deployment unless the flip says otherwise (RFC §9): `dual`. Moving a
+ * deployment to `signed-only` is the flip (follow-on 7), a person's act behind its own gate: the
+ * control plane's down-channel setting asks for it, and the uploader and the fleet walk give it only
+ * while that gate holds and only to a deployment whose bundle can serve it (control-plane-api's
+ * `wireDownChannelFor` and `wireSignedOnlyHolds`).
  */
 export const WIRE_UPLOAD_STATE = 'dual' satisfies WireState;
+
+/** The states an upload may give a deployment it gives lists to: {@link WIRE_UPLOAD_STATE}, or `signed-only` after the flip. */
+export type WireGivenState = Exclude<WireState, 'legacy-only'>;
 
 /**
  * What one upload gives the deployment it uploads as `audience` (RFC §5, §6, step 2), as the settings
@@ -931,6 +1078,11 @@ export async function wireUploadSettings(input: {
    * adds nothing, so the settings are the four they were before version 1 could be refused.
    */
   readonly envelopeMin?: WireEnvelopeVersion;
+  /**
+   * The state to give (RFC §5): {@link WIRE_UPLOAD_STATE} when absent. `signed-only` only when the
+   * caller has judged the flip's gate and the deployment's own bundle; nothing here judges either.
+   */
+  readonly state?: WireGivenState;
 }): Promise<{
   readonly settings: readonly { readonly name: string; readonly text: string }[];
   readonly routerKids: string[];
@@ -946,7 +1098,7 @@ export async function wireUploadSettings(input: {
       { name: WIRE_ROUTER_KEYS_VAR, text: input.routerKeys.trim() },
       { name: WIRE_PLATFORM_KEYS_VAR, text: input.platformKeys.trim() },
       { name: WIRE_AUDIENCE_VAR, text: input.audience },
-      { name: WIRE_STATE_VAR, text: WIRE_UPLOAD_STATE },
+      { name: WIRE_STATE_VAR, text: input.state ?? WIRE_UPLOAD_STATE },
       ...(input.envelopeMin === 2 ? [{ name: WIRE_ENVELOPE_MIN_VAR, text: '2' }] : []),
     ],
     routerKids,
@@ -1216,6 +1368,54 @@ export function wireSignerOf(settings: { readonly sign?: unknown; readonly key?:
   };
 }
 
+/** What a stream signer did: the envelope's two headers to send beside the request's own, or why it could not. */
+export type WireStreamSignResult =
+  | { readonly outcome: 'signed'; readonly headers: readonly (readonly [name: string, value: string])[] }
+  | { readonly outcome: 'failed'; readonly reason: string };
+
+/**
+ * One signer's decision for one streamed call ({@link WIRE_STREAM_CALLS}): the envelope binds the
+ * method, the target and the stream marker over `stream`, never the body, which it is not given.
+ */
+export type WireStreamSigner = (
+  request: { readonly method: string; readonly url: string },
+  claims: WireRequestClaims,
+  stream: WireStreamBinding,
+) => Promise<WireStreamSignResult>;
+
+/**
+ * {@link wireSignerOf} for a streamed call (RFC §3.6, Q5): `null` while the `sign` flag is off, and
+ * otherwise the same key, imported once per isolate, and the same reasons when it cannot sign
+ * (`unset`, the key form's refusal, `claims`, `error`). It answers headers rather than a request, so
+ * the caller sends its own body object untouched: a stream's known length rides on the object.
+ */
+export function wireStreamSignerOf(settings: { readonly sign?: unknown; readonly key?: string }): WireStreamSigner | null {
+  if (!wireSigningOn(settings.sign)) return null;
+  const pkcs8 = settings.key;
+  if (!pkcs8) return async () => ({ outcome: 'failed', reason: 'unset' });
+  return async (request, claims, stream) => {
+    let key: WireSigningKey;
+    try {
+      key = await wireSigningKeyOf(pkcs8);
+    } catch (error) {
+      return { outcome: 'failed', reason: error instanceof WireKeyError ? error.reason : 'error' };
+    }
+    try {
+      const { method, target } = wireRequestBinding(request);
+      const issued = await signWireEnvelope(key, { ...claims, method, target, stream });
+      return {
+        outcome: 'signed',
+        headers: [
+          [WIRE_ENVELOPE_HEADER, issued.header],
+          [WIRE_SIGNATURE_HEADER, issued.signature],
+        ],
+      };
+    } catch (error) {
+      return { outcome: 'failed', reason: error instanceof WireClaimsError ? 'claims' : 'error' };
+    }
+  };
+}
+
 /**
  * The headers the router adds that the envelope does not sign, listed by name as carrying no
  * authority (RFC §5), with the kind of request each rides on and the check its own reader applies:
@@ -1252,21 +1452,15 @@ export interface WireUnsignedRoute {
 }
 
 /**
- * The platform calls version 1 leaves unsigned by design (RFC §3.6, Q5): a call whose body is sent as
- * it is read, which binding would mean holding whole. The control plane's signer skips a streamed call
- * only to a route listed here (counted `skipped`), so each one is named, and the readiness report lists
- * each as a standing blocker of the move to `signed-only` until it has its own answer. A streamed read's
- * request has no body and is signed like any call; only its response streams, and v1 signs no response.
+ * The platform calls a signer leaves unsigned by design. The control plane's signer skips a streamed
+ * call only to a route listed here (counted `skipped`), so each one is named, and the readiness report
+ * lists each as a standing blocker of the move to `signed-only` until it has its own answer. Empty: the
+ * one there was, the streamed attachment upload, is signed with a stream marker now
+ * ({@link WIRE_STREAM_CALLS}, RFC §3.6, Q5). A streamed read's request has no body and is signed like
+ * any call; only its response streams, and no version signs a response.
  */
 // Pure, so a bundle that never reads it (the platform's entry) leaves it out.
-export const WIRE_UNSIGNED_ROUTES: readonly WireUnsignedRoute[] = /* @__PURE__ */ Object.freeze([
-  /* @__PURE__ */ Object.freeze({
-    method: 'POST',
-    path: '/internal/connector-attachment-stream',
-    reason:
-      'the streamed attachment upload is sent unsigned by design: its body is the file, sent as it is read, and version 1 binds no stream; it needs a new envelope version or a guard of its own before signed-only',
-  }),
-]);
+export const WIRE_UNSIGNED_ROUTES: readonly WireUnsignedRoute[] = /* @__PURE__ */ Object.freeze([]);
 
 /** The listed route ({@link WIRE_UNSIGNED_ROUTES}) a call goes to, by method and path, or `undefined`. */
 export function wireUnsignedRouteOf(method: string, pathname: string): WireUnsignedRoute | undefined {

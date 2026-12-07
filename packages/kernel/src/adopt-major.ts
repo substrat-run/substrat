@@ -197,12 +197,21 @@ export interface InstallReleaseNotice {
    * at the new major's release; what happens then is not decided (K-65). Null on the newest major.
    */
   readonly newerMajor: (NoticeVersion & { readonly major: number | null; readonly endsAt: string }) | null;
+  /**
+   * #3374 decision (c): the version the install runs stops being served at `retiresAt`, a date staff
+   * set (at least 90 days out, never moved earlier) because it holds the withdrawal of the shared
+   * credentials (K-58 step 7) back. Its publisher is shown the same date. What happens at the date is
+   * not decided. Null when the version the install runs has none, or nothing can be named.
+   */
+  readonly retirement: (NoticeVersion & { readonly retiresAt: string }) | null;
 }
 
 /** A version as the notice reads it: its label and its migration digest. */
 export interface NoticeVersionFacts {
   readonly version: string;
   readonly migrationDigest: string;
+  /** #3374 (c): the version's retirement date, when staff set one. */
+  readonly retiresAt?: string | null | undefined;
 }
 
 /** One move of the vertical's `prod` channel, as `listChannelHistory` answers it. */
@@ -305,5 +314,8 @@ export function installReleaseNoticeOf(input: {
       endsAt: on.entry.endsAt,
     };
   }
-  return { running, update, newerMajor };
+  const retirement = running && runningFacts?.retiresAt
+    ? { versionId: running.versionId, version: running.version, retiresAt: runningFacts.retiresAt }
+    : null;
+  return { running, update, newerMajor, retirement };
 }

@@ -6,8 +6,8 @@ SQLite-backed Durable Object per scope, a durable control-plane DO for the direc
 a stateless coordinator that mints capability stubs.
 
 Both adapters pass the **same** [conformance suite](/reference/contract-tests) unchanged
-(decision 14), so a vertical developed and CI-tested on pure SQLite runs on Cloudflare with
-no code change. Several verticals run deployed on it today, [OIDC-only](/concepts/identity)
+(decision 14), so an app developed and CI-tested on pure SQLite runs on Cloudflare with
+no code change. Several apps run deployed on it today, [OIDC-only](/concepts/identity)
 against a shared relying party.
 
 ```sh
@@ -17,7 +17,7 @@ pnpm add @substrat-run/adapter-cloudflare
 ## The pieces
 
 - **`ScopeDO`** — one scope = one SQLite-backed Durable Object. `defineScopeDO([…modules])`
-  bundles the kernel, engines, and the vertical's modules into the DO at build time (a DO
+  bundles the kernel, published modules, and the app's modules into the DO at build time (a DO
   can't receive handler closures over RPC). Each operation runs inside
   `ctx.storage.transaction(async …)` — the DO analogue of `BEGIN IMMEDIATE … COMMIT`, which
   rolls back on a throw *across `await`s* — with strict per-scope serialization, lazy
@@ -25,11 +25,11 @@ pnpm add @substrat-run/adapter-cloudflare
 - **`ControlPlaneDO`** — the durable directory: tenants, scope lifecycle, roles,
   entitlements, identities, tenant-level tuples, and the append-only admin audit log. Under
   scope-local permissions (below) it is a **write-time** authority that projects into scopes,
-  not a read-time dependency — and a CP-less vertical binds no control plane at all.
+  not a read-time dependency — and a CP-less app binds no control plane at all.
 - **`CloudflareScopeHost`** — the coordinator. Stateless (rebuilt per request); it validates
   and gates against the control plane, then mints a `ScopeStub` that RPCs `invoke` into the
   scope's DO. Implements the same `ScopeHost` contract as the pure adapter. Its `controlPlane`
-  binding is **optional**: omit it (with `scopeLocalPermissions`) for a CP-less vertical that
+  binding is **optional**: omit it (with `scopeLocalPermissions`) for a CP-less app that
   provisions via `provisionScopeLocal` and trusts the router-asserted node.
 - **`createRouteResolver`** (the `@substrat-run/adapter-cloudflare/routing` subpath) — resolves
   an inbound `hostname → RouteTarget` (tenant, scope, `deploymentRef`, `verticalSlug`) for
@@ -39,53 +39,53 @@ pnpm add @substrat-run/adapter-cloudflare
   Normalises the edge's geo (country, region *name*, city, timezone, continent; the `T1` /
   `XX` sentinels become null; latitude, longitude and postal code are not carried) and
   joins it to the header half from contracts (`clientContextOf`) into a
-  [`ClientContext`](/reference/contracts) — the shape a vertical takes as operation input
+  [`ClientContext`](/reference/contracts) — the shape an app takes as operation input
   on every runtime, so a desk can show "Safari 17 on iOS · Stockholm" without knowing
   which host it is on.
 - **`cloudflareRoutedGeo(cf)`** (also on the `@substrat-run/adapter-cloudflare/client-context`
-  subpath) — the coarse geo the [router](/platform/router) asserts to a vertical: country, ISO
+  subpath) — the coarse geo the [router](/platform/router) asserts to an app: country, ISO
   3166-2 region (`regionCode` joined to the country) and continent, as codes, through contracts'
   `routedGeo`.
 - **`definePlatformSweeperDO`** — the alarm-driven Durable Object that runs the platform's
   scheduled maintenance. A singleton (`PLATFORM_SWEEPER_NAME`) whose `alarm()` runs one
   `runPlatformSweep` pass — reaping expired previews, an archived scope's DO storage, and
   connection reconciliations — then re-arms itself. A DO alarm, not a cron, because a
-  hosted vertical pushed into a dispatch namespace gets no `triggers.crons`; `ensureArmed()`
+  hosted app pushed into a dispatch namespace gets no `triggers.crons`; `ensureArmed()`
   is idempotent and self-arms from code. The workerd analogue of the kernel's node-side
   `startPlatformSweeper`.
-- **`defineScopeSweeperDO`** — the *vertical's own* timer, and the piece a CP-less vertical
+- **`defineScopeSweeperDO`** — the *app's own* timer, and the piece a CP-less app
   cannot do without. Same singleton shape (`SCOPE_SWEEPER_NAME`, one alarm, one pass at a
   time), but the roster is this deployment's scopes and the pass is the work that must happen
   inside them: draining retryable executor deliveries and firing the
   [schedules](/concepts/modules#recurring-work-schedules) the manifest declares. The platform
   sweeper reaps and reconciles from above; this one runs *your* recurring work where your data
-  is. A pushed vertical that declares schedules and exports none is given one at upload, as
+  is. A pushed app that declares schedules and exports none is given one at upload, as
   `SweeperDO` bound to `SWEEPER` ([`substrat push`](/reference/cli)); wire your own only to
   change what it does.
 - **`defineCopyJobDO`** — one Durable Object per background scope copy, stepped by its own
   alarm: a [preview](/guide/environments-and-previews) copy too large for one request runs as
   a job (`start`, `get`, `claim`, `cancel`, `forget`) that survives the request, and a newer
   push replaces it. The control plane exports its class as `ScopeCopyJobDO`, bound as `COPY_JOBS`.
-- **`defineKickCoalescerDO`** — the bound on the router's cross-vertical kick: one object per
+- **`defineKickCoalescerDO`** — the bound on the router's cross-app kick: one object per
   producer scope, so a burst of kicks costs the pass that started it plus one trailing pass at
   the window's end (`CROSS_VERTICAL_KICK_WINDOW_MS`, 5 s), fleet-wide rather than per isolate.
 - **`analyticsEngineConnectorCallRecorder`** — the hosted recorder that writes one Analytics
-  Engine point per connector call, in its own dataset. The kernel keeps the record and a no-op
+  Published module point per connector call, in its own dataset. The kernel keeps the record and a no-op
   default for self-host.
 - **Per-tenant stores** — `createD1TenantStores` and `createR2BlobStores`, the platform's
   reach into a minted D1 database or R2 bucket. Worth understanding for what they are *not*:
   this is the **control-plane** path — minting at provision, out-of-band SQL, ops inspection.
   Request-time access is not HTTP at all. The serving script carries a real `d1` /
   `r2_bucket` binding per store, named by the contracts helpers, attached by the control plane
-  at provision and re-derived from the ledger on every serving upload. A vertical is *handed*
+  at provision and re-derived from the ledger on every serving upload. An app is *handed*
   a store; it never mints one, and never learns a database id or bucket name.
 - **Scope stores** — additional storage declared per scope, reached through
   `host.getScopeStore`. With no in-process runner or explicit `transport: 'binding'`, the
   host uses the platform hop; merely supplying a control plane does not select a direct
   binding. Calls carry a signed envelope to an approved store release. Backup, restore,
   erasure, reap and metering also reach the stores. The `graph` driver is registered, but no
-  release of it is approved yet, so this is implemented infrastructure rather than a store a
-  vertical can deploy today.
+  release of it is approved yet, so this is implemented infrastructure rather than a store an
+  app can deploy today.
   See [Scope stores](/concepts/scope-stores) for the lifecycle, dropped bindings and limits.
 - **The delivery broker** — one Durable Object per (tenant, app, environment) that takes a scope's
   outgoing messages after commit and owns their delivery: retries, a pause per receiver, ordering
@@ -116,11 +116,12 @@ pnpm add @substrat-run/adapter-cloudflare
   declares it.
 - **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
-  cleanup after a preview copy, a custom hostname's issuance and heal, and a lifecycle delivery the
-  heal could not land. A directory write arms it after commit, and the pass still hands it what a
-  missed handoff left. Each kind moves to it behind its own switch (`REAP_OWNER`, `SCOPE_COPY_OWNER`,
-  `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`, each `tenant` to move it), all unset by
-  default, so the pass still does that work.
+  cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
+  heal used to make, and a scope's storage-gauge reading. A directory write arms it after commit,
+  and the pass still hands it what a missed handoff left. Each kind moves to it behind its own switch
+  (`REAP_OWNER`, `SCOPE_COPY_OWNER`, `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`,
+  `STORAGE_GAUGE_OWNER`, each `tenant` to move it), all unset by default, so the pass still does
+  that work.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
@@ -158,17 +159,17 @@ Three options change the topology:
   hot path (see [Permissions](/concepts/permissions#where-tuples-live-a-scope-reads-only-its-own-state)).
   Default off. Enabling it for scopes provisioned earlier wants a one-time
   `reconcileTenantProjection` back-fill.
-- **`projectsVerticals`** names the verticals whose scopes this host's scope namespace serves. With
+- **`projectsVerticals`** names the apps whose scopes this host's scope namespace serves. With
   it set, the permission fan-out and the projection on provision and unarchive skip a scope of any
-  other vertical; a scope it does include still takes a revoke. Skipping is safe only for a scope
-  never projected, which keeps reading the directory. A scope of another vertical that is already on
+  other app; a scope it does include still takes a revoke. Skipping is safe only for a scope
+  never projected, which keeps reading the directory. A scope of another app that is already on
   its local projection (`scopeLocalPermissions`) has no path back to the directory, so it would stop
   receiving revocations: before a host sets this, keep that scope's projection current from the host
   that serves it, or reconcile it. Unset, every scope is projected, as before.
-- **omitting `controlPlane`** makes a **CP-less** vertical: it binds no control-plane DO, holds
+- **omitting `controlPlane`** makes a **CP-less** app: it binds no control-plane DO, holds
   its role definitions locally, receives only scope-level assignments, provisions via
   `provisionScopeLocal`, and trusts the router-asserted node for tenancy/lifecycle. This is what
-  lets a vertical deploy as its own isolated Workers-for-Platforms script with no platform
+  lets an app deploy as its own isolated Workers-for-Platforms script with no platform
   binding — the shape [ticket0](/verticals/ticket0) ships in.
 
   A CP-less host has no directory to hold a `(tenant, scope)` pair against, so each scope checks
@@ -183,7 +184,7 @@ Three options change the topology:
   means the scope has not converged, not that the request named the wrong tenant. The platform's
   own paths record the tenant without passing that door — a provision or reconcile (every
   `substrat push` runs one), a restore or snapshot, a lifecycle delivery to a scope that already
-  holds data — so re-pushing the vertical, or re-provisioning the scope, clears it.
+  holds data — so re-pushing the app, or re-provisioning the scope, clears it.
 
 ## How the semantics map
 
@@ -209,19 +210,19 @@ the tuples live.
 
 The shared contract suites run **green in workerd against real Durable Objects** (one
 runtime-late-registration test is skipped — a deployed DO bundle is code-time), the control
-plane is durable, and a fleet of verticals is deployed on it. Landed since this page first
+plane is durable, and a fleet of apps is deployed on it. Landed since this page first
 listed them as deferred:
 
 - **Scope-local permissions** (`scopeLocalPermissions`, `provisionScopeLocal`) — the control
   plane off the request hot path, projection-on-write, and a CP-less host mode.
 - **The `hostname → (tenant, scope, deploymentRef)` router** — `createRouteResolver`, feeding
   Workers-for-Platforms dynamic dispatch, with custom domains issued end to end.
-- **Per-tenant D1 and R2** — minted by the platform at provision, handed to the vertical as a
+- **Per-tenant D1 and R2** — minted by the platform at provision, handed to the app as a
   binding.
-- **Both sweepers** — the platform's maintenance pass and the vertical's own scope sweep, each
+- **Both sweepers** — the platform's maintenance pass and the app's own scope sweep, each
   an alarm-driven singleton because a dispatch-namespace script gets no crons.
 - **The outbound seams** — connector dispatch riding platform intents, the declared egress
-  allowlist, and the platform email relay, so a CP-less vertical reaches the outside world
+  allowlist, and the platform email relay, so a CP-less app reaches the outside world
   without ever holding a credential.
 - **The schedule kill switch, and a record that outlives the scope's storage** —
   `revokeFromSystem` / `restoreToSystem` move a hosted scope's switch in the deployment serving
@@ -244,7 +245,7 @@ listed them as deferred:
 - **Work due by an event, from the scope's own alarm** — a purge, or a schedule declared
   `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
   sweeper in between. A control plane configured with `VERTICAL_PURGE_DUE=event` has its uploader
-  bind `SUBSTRAT_PURGE_DUE=event` on every vertical it uploads or serves; a job run moves to the
+  bind `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
   alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. The
   platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
   unset by default). The `*/15` pass still runs, as the check.

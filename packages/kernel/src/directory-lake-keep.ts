@@ -44,6 +44,16 @@ const RELEASE = [
   ...['envelopeChecked', 'noModuleStateChecked', 'reservedOperationsChecked'].map((k) => `isolationReview.${k}.checked`),
   ...['envelopeVerifiedOutsideDriver', 'noOutboundAccess', 'separateScriptPerTenant'].map((k) => `isolationReview.${k}.met`),
 ] as const;
+/**
+ * An outside connector's release (#2614): the provider, the digest, the approval's id and the
+ * manifest's platform vocabulary (protocol major, roles, permission keys). Never a reason, the review's
+ * evidence, a repository, the hosts it declares, or the package name and version the uploader typed.
+ */
+const OUTSIDE_RELEASE = [
+  'provider', 'digest', 'approvalId', 'emergency', 'sourceReferences.commit',
+  'manifest.protocolMajor', 'manifest.roles', 'manifest.grants',
+  ...['egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced'].map((k) => `isolationReview.${k}.met`),
+] as const;
 /** A rollout or rollback of a store driver: never its detail text. */
 const ROLLOUT = [...DRIVER, 'actor', 'state', 'startedAt', 'endedAt', 'fromSha256', 'previousGoodSha256'] as const;
 
@@ -77,6 +87,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   removeEnvironment: both(['vertical', 'scopeId'], []),
   setEnvironmentServing: both(['ref', 'versionId'], ['vertical', 'scopeId', 'ref', 'versionId', 'acknowledged', 'supersededMajor', 'forgotten']),
   setEnvironmentEffects: both(['effects'], ['vertical', 'scopeId', 'effects']),
+  // D-83 (#3530): the target app's slug and whether a recording is held; never the recording, which holds its data.
+  setEnvironmentPeerRecording: both(['recorded'], ['vertical', 'scopeId', 'target', 'recorded']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(
@@ -150,6 +162,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   requestPublish: after('slug'),
   admitVersion: both(['admission'], ['admission']),
   rejectVersion: both(['admission'], ['admission']),
+  setVersionRetirement: both(['retiresAt'], ['versionId', 'retiresAt']),
   promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
@@ -173,6 +186,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   rollOutStoreDriver: after(...ROLLOUT),
   rollBackStoreDriver: after(...ROLLOUT),
   rebuildStoreDriver: after('driver', 'outcome', 'uploaded', 'walked', 'deployFinished'),
+  // Outside connector releases.
+  uploadOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  approveOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  revokeOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   uploadStoreKindRelease: NONE,
   rollOutStoreKind: NONE,
   rollBackStoreKind: NONE,

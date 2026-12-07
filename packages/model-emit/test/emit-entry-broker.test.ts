@@ -1,0 +1,35 @@
+/**
+ * #3466: the entry a supervised broker is served from. Only `supervisor.broker` adds the broker's
+ * supervisor and its two bindings; without it the entry is byte for byte what it was, so no checked-in
+ * entry, demo or scaffold changes.
+ */
+import { describe, expect, it } from 'vitest';
+import { renderEntry, type EntryConfig } from '../src/index.js';
+
+const BASE: EntryConfig = {
+  name: 'Todo',
+  sources: ['package.json', 'spec/model.ts', 'src/provision.ts'],
+  provision: './provision.js',
+  envSpec: false,
+  operations: [{ from: '../spec/model.js', names: ['todoOperations'] }],
+  ownerRole: 'admin',
+};
+
+describe('renderEntry with a supervised broker (#3466)', () => {
+  it('exports the broker supervisor only when asked, and is otherwise the supervised entry line for line', () => {
+    const scopes = renderEntry({ ...BASE, supervisor: { app: 'todo' } });
+    expect(renderEntry({ ...BASE, supervisor: { app: 'todo', broker: false } })).toBe(scopes);
+    expect(scopes).not.toMatch(/DeliveryBroker|brokerFacetCodeFrom|SUBSTRAT_BROKER_FACET/);
+
+    const broker = renderEntry({ ...BASE, supervisor: { app: 'todo', broker: true } });
+    expect(broker).toContain("export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: 'todo' });");
+    expect(broker).toContain('  brokerFacetCodeFrom,\n  defineDeliveryBrokerSupervisorDO,\n');
+    expect(broker).toContain('  SUBSTRAT_BROKER_FACET?: string;\n  SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;\n');
+    // Nothing else moves: removing the three blocks it adds gives the scope-only entry back.
+    const without = broker
+      .replace('  brokerFacetCodeFrom,\n  defineDeliveryBrokerSupervisorDO,\n', '')
+      .replace(/\n\n\/\*\*\n \* The delivery broker[^]*?app: 'todo' \}\);/, '')
+      .replace(/  \/\*\* The packaged broker facet[^\n]*\n  SUBSTRAT_BROKER_FACET\?: string;\n  SUBSTRAT_DELIVERY_BROKER\?: DurableObjectNamespace;\n/, '');
+    expect(without).toBe(scopes);
+  });
+});

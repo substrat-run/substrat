@@ -2676,7 +2676,10 @@ async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
   const { c, node } = ctx;
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   const notice = await controlPlaneFor(c.env, node.tenantId, node.principal).releaseNotice(scopeId.parse(appRow.app_scope_id));
-  return { running: notice?.running ?? null, update: notice?.update ?? null, newerMajor: notice?.newerMajor ?? null };
+  return {
+    running: notice?.running ?? null, update: notice?.update ?? null, newerMajor: notice?.newerMajor ?? null,
+    retirement: notice?.retirement ?? null,
+  };
 }
 
 /**

@@ -23,7 +23,7 @@
  * `ambiguous` names a placement the RFC leaves open or does not cover, and what this PR assumed.
  * The PR lists every one of them for the owner.
  */
-import { APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
+import { APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
 import { DIRECTORY_DDL_PLAN } from './control-plane-do.js';
 
 export type DirectoryObjectKind = 'registry' | 'tenant';
@@ -282,6 +282,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['vertical_versions', 'migration_digest_derived INTEGER'],
   ['vertical_versions', 'migrations_extracted TEXT'],
   ['vertical_versions', 'bundle_digest TEXT'],
+  ['vertical_versions', 'retires_at TEXT'],
   ['_substrat_entitlements', 'expires_at TEXT'],
   ['_substrat_entitlements', 'quota INTEGER'],
   ['_substrat_entitlements', 'plan TEXT'],
@@ -291,6 +292,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ...APP_ENVIRONMENT_SERVING_COLUMNS.map((c) => ['app_environments', c] as const),
   ...APP_ENVIRONMENT_EFFECTS_COLUMNS.map((c) => ['app_environments', c] as const),
   ...APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS.map((c) => ['app_environments', c] as const),
+  ...APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS.map((c) => ['app_environments', c] as const),
 ];
 /** Added by `buildDirectorySchema` after #1764's held-back statements, which create the first table. */
 const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [

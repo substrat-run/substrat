@@ -1,6 +1,8 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
+import { outsideConnectorProvider, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
+import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -211,7 +213,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -486,6 +488,9 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { readWireCounts, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
+import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
+import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
 import {
   parseWireWalkCursor,
@@ -495,7 +500,7 @@ import {
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
-import { unboundConnectorVersions } from './credential-binding-reads.js';
+import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
@@ -821,6 +826,14 @@ export interface ControlPlaneApiOptions {
    */
   deployVertical?: DeployVerticalFn;
   /**
+   * K-69 (rfc/tenant-scale.md §7.5): starts the warm-up of a vertical's active installs after a
+   * promote served `versionId` on prod (`reconcile-warmup.ts`), injected by the host, which holds the
+   * object the chain runs in. Absent, the default (`PROVISION_RECONCILE_WARMUP` unset): no warm-up,
+   * and each install is reconciled on its own next wake and by the batched pass, as before. A failure
+   * to start is logged and never fails the promote.
+   */
+  startReconcileWarmup?: (vertical: string, versionId: string) => Promise<void>;
+  /**
    * Deletes a script from the platform runtime (D-83, #3530), injected by the host like
    * `deployVertical`. Reached only past `environmentScriptDeleteRefusal`, for a named environment's
    * own script once `environment rm --delete-data` has reaped its preview. Absent ⇒ that script stays
@@ -912,6 +925,12 @@ export interface ControlPlaneApiOptions {
    */
   humanStaffActor?: (request: Request) => Promise<PlatformActorId | null>;
   /**
+   * #2614 (outside-connectors.md §2): where an outside connector's release bytes are kept, by
+   * provider and the digest the control plane takes of them. Absent ⇒ the outside connector release
+   * routes answer 501. Nothing runs a release: they store, approve and revoke only.
+   */
+  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes };
+  /**
    * Reads a script's module contents back from the platform runtime (#286) — the
    * archive script is the bundle store the serving upload reads from. Host-injected
    * like `deployVertical`. Absent ⇒ promotion moves channels without serving in
@@ -928,6 +947,29 @@ export interface ControlPlaneApiOptions {
    * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
    */
   bundleAdmission?: 'enforce';
+  /**
+   * D-81: whether a serve refuses a version whose stored connectors hold a secret field naming no
+   * host (`sentTo`). A push has refused one since #3633; a version pushed before that is named by
+   * `GET /connectors/unbound-credentials` and, with this `'refuse'`, refused at a promote before
+   * anything moves, at its in-place upload on a promote (a backout or rollback is one, and so is an
+   * earlier major's release) and at an environment's serve, as a `conflict` with reason
+   * `credential_unbound`. A staff re-wrap is not refused: it re-serves the version that already runs.
+   * Absent ⇒ nothing is refused on this account (the default): what already runs keeps running.
+   */
+  unboundCredentialServe?: 'refuse';
+  /**
+   * #3374 decision (c): whether staff may set a version's retirement date
+   * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
+   * every install that runs the version. Absent ⇒ the route answers 501 and no date can be set (the
+   * default). A date already set is shown whatever this says.
+   */
+  versionRetirement?: 'on';
+  /**
+   * #3374 decision (c), Q2 = A: whether a person may APPLY the staff re-wrap
+   * (`POST /verticals/:slug/rewrap` with `apply: true`), which re-serves a never-rebuilt version's
+   * serving script with values of its own. Absent ⇒ only the dry run answers (the default).
+   */
+  versionRewrap?: 'on';
   /**
    * #2351: evaluates a bundle in an isolate with no bindings and reads the migrations it
    * registers (`loaderMigrationExtractor`). Given, a push whose declared migrations are not the
@@ -5089,7 +5131,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   /**
    * The running versions whose vertical-defined connectors bind a secret field to no host (D-81,
-   * #3640): pushed before a push refused one, still running, and refused nothing. One page of the
+   * #3640): pushed before a push refused one and still running; served again only while
+   * `unboundCredentialServe` is off. One page of the
    * registry's verticals per call (`?cursor=<slug>`), each read for the versions that run: its
    * serving script's, its earlier majors', and every channel's.
    */
@@ -10706,7 +10749,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const none = { vertical: scope.vertical, running: null, update: null, newerMajor: null };
+    const none = { vertical: scope.vertical, running: null, update: null, newerMajor: null, retirement: null };
     if (!scope.vertical) return c.json(none);
     const slug = scope.vertical;
     const served = await majorsServedOf(c, slug);
@@ -10718,7 +10761,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const versions = new Map<string, NoticeVersionFacts>();
     await Promise.all(releaseNoticeVersionIds({ scope, served, history }).map(async (id) => {
       const v = await c.var.admin.getVersion(actor, id, slug);
-      if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest });
+      if (v) versions.set(id, { version: v.version, migrationDigest: v.migrationDigest, retiresAt: v.retiresAt ?? null });
     }));
     return c.json({ vertical: slug, ...installReleaseNoticeOf({ scope, served, versions, history }) });
   });
@@ -12074,6 +12117,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
 
+  // #3374 decision (c): staff set the date a version stops being served, for a version that holds the
+  // withdrawal of the shared credentials (K-58 step 7) back. At least 90 days out, never moved
+  // earlier (`versionRetirementJudgement`, in the host's unit). Shown on the owner's version list and
+  // in every install's release notice; nothing is done at the date. Behind `versionRetirement`.
+  app.post('/verticals/:slug/versions/:id/retirement', async (c) => {
+    if (options.versionRetirement !== 'on') return refuseStatus(c, 501, 'version retirement dates are not switched on');
+    const slug = c.req.param('slug');
+    const id = c.req.param('id');
+    const { retiresAt } = await readJsonBody(c, versionRetirementInput);
+    await c.var.admin.setVersionRetirement(c.get('actor'), slug, id, retiresAt);
+    return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
+  });
+
   app.post('/verticals/:slug/versions/:id/reject', async (c) => {
     const slug = c.req.param('slug');
     const id = c.req.param('id');
@@ -12403,10 +12459,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       kind === 'serving' ? options.traceSampling?.serving : options.traceSampling?.previews,
     );
     if (traceSampling !== undefined) bundle = { ...bundle, traceSampling };
-    const wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle });
+    // Follow-on 7: an upload gives signed-only only after a person's walk admitted the flip, and only
+    // to a bundle that can serve it. It reads nothing while WIRE_DOWN_CHANNEL does not ask for it.
+    const downChannel = await wireDownChannelFor({ admin, actor, settings: options.wireUpload }, { judgeCounts: false });
+    let wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle }, downChannel.verdict);
     if (wire.refusal !== null) {
       console.error(JSON.stringify({ substrat: 'wire-upload', vertical: slug, deploymentRef: ref, withheld: wire.record.withheld, reason: wire.refusal }));
       recordFailure({ actor, operation: 'deploy.wire-upload', stage: wire.record.withheld, vertical: slug, message: `no key lists given to ${ref}: ${wire.refusal}` });
+    }
+    // Q10 (#3374 decision (c)): a script holding values of its own refuses every request no envelope
+    // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
+    // keeps the values' digests, which is what the control plane accepts the platform one against.
+    const own = bundle.ownLegacyValues;
+    if (own) {
+      if (wire.record.envelope === null || wire.record.withheld !== null) {
+        const why = wire.record.envelope === null ? `its entry would verify nothing (${wire.record.entrySkipped})` : `it would be given no key lists (${wire.record.withheld})`;
+        throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${why}; nothing was uploaded`);
+      }
+      const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
+      wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
     await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
     return wire;
@@ -12601,7 +12672,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     actor: PlatformActorId,
     slug: string,
     versionId: string,
-    opts: { earlierMajorEndsAt?: string; earlierMajor?: number } = {},
+    opts: { earlierMajorEndsAt?: string; earlierMajor?: number; ownLegacyValues?: VerticalBundle['ownLegacyValues'] } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
     const version = await admin.getVersion(actor, versionId, slug);
@@ -12617,6 +12688,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    // D-81: a version whose connector binds a credential to no host is refused before it is uploaded.
+    // Not on a re-wrap (the one caller handing its own values): it re-serves the version that already
+    // runs, to replace that script's credentials, and puts nothing into service.
+    const unbound = options.unboundCredentialServe === 'refuse' && !opts.ownLegacyValues ? unboundCredentialRefusal(versionId, manifest) : null;
+    if (unbound) throw unbound;
     // #1902: the classes this upload DEPLOYS — the manifest's, plus the platform's sweeper when
     // the version's recorded decision supplies it. The upload, the migration delta and the
     // serving record below all read this one set; the manifest's own `doClasses` would leave
@@ -12725,6 +12801,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(supplyBroker ? { supplyBroker: true } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
+        // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
+        ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
         // from the RETAINED manifest, with no bytes. The runtime's asset store dedupes
         // per SCRIPT (not namespace-wide — the #578 finding), so the serving script only
@@ -12928,6 +13006,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again to serve in place`);
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    // D-81: as a production serve, a version whose connector binds a credential to no host is refused.
+    const unbound = options.unboundCredentialServe === 'refuse' ? unboundCredentialRefusal(versionId, manifest) : null;
+    if (unbound) throw unbound;
     // D-83 with K-65 (owner decision 2026-12-06): a listed app's environment serves a newer major from a
     // fresh script of its own, as production does; a private app's serves every version in place.
     const newMajor = prior ? await environmentNewMajorOf(admin, actor, slug, prior.versionId, version) : null;
@@ -13505,6 +13586,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const incoming = await c.var.admin.getVersion(c.get('actor'), versionId, slug);
     const undigested = incoming && await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, incoming);
     if (undigested) throw undigested;
+    // D-81: a version whose connector binds a credential to no host is refused before anything moves;
+    // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback.
+    if (options.unboundCredentialServe === 'refuse') {
+      const json = await c.var.admin.versionManifest(c.get('actor'), slug, versionId);
+      const unbound = json ? unboundCredentialRefusal(versionId, storedDeployManifest.parse(JSON.parse(json))) : null;
+      if (unbound) throw unbound;
+    }
     // #2351: a version whose bundle was never read is read now, before anything moves.
     const bundleRefusal = await bundleMigrationsRefusal(c.var.admin, c.get('actor'), slug, versionId);
     if (bundleRefusal) return refuseStatus(c, 422, bundleRefusal);
@@ -13548,6 +13636,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // uploading first would deploy to live scopes before the acknowledgement check.
     // A failed serve is NOT a failed promote: the channel moved (audited), old code
     // still serves, and promoting again retries the upload.
+    // K-69: once a version is served on prod, the installs in use are woken before a person's
+    // request has to (`reconcile-warmup.ts`). Only started here; a failure to start is logged, since
+    // each install still asks on its own next wake and the batched pass still runs.
+    const startWarmup = async () => {
+      if (!options.startReconcileWarmup) return;
+      await options.startReconcileWarmup(slug, versionId).catch((err: unknown) => {
+        console.warn('reconcile-warmup: not started; each install asks on its own next wake', { vertical: slug, versionId, error: messageOfThrow(err) });
+      });
+    };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
     if (channel === 'prod') {
@@ -13559,6 +13656,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         if (earlierMajor !== undefined) {
           await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor });
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
+          await startWarmup();
           const promoted = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel);
           return c.json({
             ...promoted,
@@ -13606,6 +13704,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         c.set('failureRecorded', true);
         return refuseStatus(c, 502, sentence(withheld.reference), withheld);
       }
+      await startWarmup();
     }
     // #1756: served, and every install that could move has moved and been backfilled, but one
     // still on its own version would break apps in its tenant if moved onto the serving script —
@@ -16974,6 +17073,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ name, effects: parsed.data.effects, changed: out.changed, before: out.before });
   });
 
+  // D-83 (#3530): give a named environment a scrubbed recording to answer its calls to `target` from
+  // while that app has no environment of its name, or take it away. A choice the app's owner makes per
+  // environment, audited (`setEnvironmentPeerRecording`) without the recording, which holds the other
+  // app's data. The router answers from it only while switched on (`ENVIRONMENT_RECORDED_PEER_CALLS`).
+  app.put('/verticals/:slug/environments/:name/peer-recordings/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentPeerRecordingBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerRecording(
+      c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, parsed.data.recording);
+    return c.json({ name, target, recorded: true, calls: parsed.data.recording.calls.length, changed: out.changed });
+  });
+  app.delete('/verticals/:slug/environments/:name/peer-recordings/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
+    return c.json({ name, target, recorded: false, changed: out.changed });
+  });
+
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
   // the script and moves the preview's data onto it once; every later one moves only the version, and
   // a `preview create --tag <name>` for the environment then serves in place too. Owner only, like
@@ -17856,6 +17979,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     'reason', 'sourceReferences', 'repository', 'commit', 'isolationReview', 'separateScriptPerTenant',
     'noOutboundAccess', 'envelopeVerifiedOutsideDriver', 'envelopeChecked', 'reservedOperationsChecked',
     'noModuleStateChecked', 'met', 'checked', 'evidence', 'schema', 'foundation', 'className', 'operations', 'emergency',
+    'egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced',
   ]);
   const issueCodes: Record<string, string> = {
     unrecognized_keys: 'unrecognized_key', invalid_type: 'invalid_type', too_small: 'out_of_range',
@@ -18028,6 +18152,88 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(result, result.complete ? 200 : 202);
   });
 
+  // -- outside connector releases (#2614, outside-connectors.md §2) ----------------------------
+  // Staff only, as the store-driver routes above, and every write a person's (`byAPerson`). A release
+  // is named by the digest this control plane takes of the bytes it received (`bundleDigestOf`, #3612),
+  // and its approval is a row in the admin log, read back on every ask. Nothing here runs a release.
+  const outsideBytes = () => {
+    if (!options.outsideConnectorReleases) throw new ControlPlaneError(501, 'this control plane keeps no outside connector releases');
+    return options.outsideConnectorReleases.bytes;
+  };
+  const outsideProvider = (value: string): string => {
+    const parsed = outsideConnectorProvider.safeParse(value);
+    if (!parsed.success) throw new ControlPlaneError(422, 'an outside connector provider is a plain lowercase slug');
+    return parsed.data;
+  };
+  const outsideWords = {
+    upload: { write: 'an outside connector release upload', person: 'an outside connector release is uploaded by a person' },
+    approve: { write: 'an outside connector release approval', person: 'an outside connector release is approved by a person' },
+    revoke: { write: 'an outside connector release revoke', person: 'an outside connector release is revoked by a person' },
+    status: { write: 'outside connector release status', person: 'outside connector release status is read by a person' },
+  };
+  const outsideApprovalBody = z.object({
+    reason: auditText,
+    sourceReferences: z.array(z.object({ repository: repositoryReference, commit: sourceCommit }).strict()).min(1).max(64),
+    isolationReview: z.object({
+      egressLimitedToDeclaredHosts: reviewEvidence,
+      credentialBehindRelay: reviewEvidence,
+      resourceLimitsEnforced: reviewEvidence,
+    }).strict(),
+  }).strict();
+
+  app.put('/connectors/outside/:provider/releases', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.upload);
+    const bytes = outsideBytes();
+    const body = await readCappedJson(c.req.raw, OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES);
+    const { release, stored } = await storeOutsideConnectorRelease({
+      admin: c.var.admin, actor, bytes, provider, body, compiledProviders: new Set(Object.keys(options.connectionInspectors ?? {})),
+    });
+    const approval = await liveOutsideConnectorApproval({ admin: c.var.admin, actor, provider, digest: release.digest });
+    return c.json({ provider, digest: release.digest, manifest: release.manifest, stored, approval: approval ?? null }, stored ? 201 : 200);
+  });
+
+  // Where a release stands: its bytes hashed again, its manifest, and its live approval, if any.
+  app.get('/connectors/outside/:provider/releases/:digest', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await staffPerson(c, outsideWords.status);
+    const digest = releaseSha(c.req.param('digest'));
+    const release = await readOutsideConnectorRelease({ bytes: outsideBytes(), provider, digest });
+    const approval = await liveOutsideConnectorApproval({ admin: c.var.admin, actor, provider, digest });
+    return c.json({ provider, digest, manifest: release.manifest, sourceReferences: release.sourceReferences, approval: approval ?? null });
+  });
+
+  // The admission a selection or an invocation is to make (no cache): 200 with the approval, or the refusal.
+  app.post('/connectors/outside/:provider/releases/:digest/admission', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await staffPerson(c, outsideWords.status);
+    const digest = releaseSha(c.req.param('digest'));
+    const { approval } = await admitOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest });
+    return c.json({ provider, digest, approval });
+  });
+
+  app.post('/connectors/outside/:provider/releases/:digest/approvals', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.approve);
+    const digest = releaseSha(c.req.param('digest'));
+    const parsed = outsideApprovalBody.safeParse(await readCappedJson(c.req.raw, 64 * 1024));
+    if (!parsed.success) throw new ControlPlaneError(422, `not an outside connector approval: ${parsed.error.issues.map(safeIssue).join('; ')}`);
+    const approval = await approveOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest, approval: parsed.data });
+    return c.json({ provider, digest, approval }, 201);
+  });
+
+  app.post('/connectors/outside/:provider/releases/:digest/revoke', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.revoke);
+    const digest = releaseSha(c.req.param('digest'));
+    const parsed = revokeBody.safeParse(await readCappedJson(c.req.raw, 8 * 1024));
+    if (!parsed.success) throw new ControlPlaneError(422, `not an outside connector revoke: ${parsed.error.issues.map(safeIssue).join('; ')}`);
+    const revoked = await revokeOutsideConnectorRelease({
+      admin: c.var.admin, actor, provider, digest, reason: parsed.data.reason, emergency: parsed.data.emergency === true,
+    });
+    return c.json({ provider, digest, revoked: revoked.approvalId });
+  });
+
   // Roll a stored, approved release out: the canary, then every vertical that ever declared the
   // driver. Posting the same release again converges a rollout that stopped.
   app.post('/store-drivers/:driver/rollouts', async (c) => {
@@ -18117,6 +18323,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ pass: ran, rebuild }, again ? 202 : 200);
   });
 
+  // #3374 decision (c), Q2 = A: the staff re-wrap (`version-rewrap.ts`). A person's act, and a dry run
+  // unless the body says `apply: true`, which answers 501 while `versionRewrap` is off. Each of the
+  // vertical's serving scripts (the current one, then each earlier major's) whose record says its bundle
+  // makes up-calls with the shared credential is re-served in place, running the version it runs now,
+  // with values minted for that script alone. What the serve writes is audited as every serve's is
+  // (`setVerticalServing`, `recordWireAuth`); the values themselves are never answered, logged or kept.
+  app.post('/verticals/:slug/rewrap', async (c) => {
+    const actor = await byAPerson(c, { write: 'a re-wrap', person: 'the re-wrap is run by a person' });
+    const admin = c.var.admin;
+    if (!admin.listWireAuth || !admin.recordWireAuth || !options.deployVertical || !options.fetchVerticalModules) {
+      throw new ControlPlaneError(501, 'this control plane does not re-wrap scripts');
+    }
+    const slug = c.req.param('slug');
+    const { apply = false } = await readJsonBody(c, z.object({ apply: z.boolean().optional() }).strict());
+    if (apply && options.versionRewrap !== 'on') {
+      throw new ControlPlaneError(501, 'applying the re-wrap is off on this control plane (VERSION_REWRAP); a dry run is not');
+    }
+    const app = await verticalOf(admin, actor, slug);
+    if (!app) throw new ControlPlaneError(404, `unknown vertical '${slug}'`);
+    const serving = await admin.verticalServing(actor, slug);
+    const targets: { ref: string; versionId: string; earlierMajor?: number }[] = [
+      ...(serving ? [{ ref: serving.ref, versionId: serving.versionId }] : []),
+      ...(app.earlierMajors ?? []).map((m) => ({ ref: m.ref, versionId: m.versionId, earlierMajor: m.major })),
+    ];
+    const scripts: RewrapScript[] = [];
+    for (const target of targets) {
+      const base = { deploymentRef: target.ref, versionId: target.versionId, ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}) };
+      const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.ref, limit: 1 });
+      const plan = await rewrapPlanOf(options.wireUpload, { vertical: slug, deploymentRef: target.ref }, stored?.record);
+      if (plan !== 'would-rewrap' || !apply) {
+        scripts.push({ ...base, action: plan });
+        continue;
+      }
+      try {
+        await serveVersionInPlace(admin, actor, slug, target.versionId, {
+          ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
+          ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() },
+        });
+        scripts.push({ ...base, action: 'rewrapped' });
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : 'the serve failed';
+        recordFailure({ actor, operation: 'deploy.rewrap', stage: 'serve', vertical: slug, version: target.versionId, message: `${target.ref}: ${reason}` }, e);
+        scripts.push({ ...base, action: 'failed', reason });
+      }
+    }
+    console.log(JSON.stringify({ substrat: 'version-rewrap', vertical: slug, apply, scripts: scripts.map((s) => [s.deploymentRef, s.action]) }));
+    return c.json({ apply, precondition: REWRAP_PRECONDITION, scripts });
+  });
+
   // RFC wire-signing follow-on 4: one pass of the fleet walk, which brings every script's key lists,
   // audience and state to what this control plane gives now (`runWireWalk`). A person's act; a dry run
   // unless the body says `apply: true`; at most `limit` scripts, from `cursor`, answering where the next
@@ -18156,6 +18411,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       });
       throw new ControlPlaneError(409, `the wire walk is refused: ${refused.withheld}: ${refused.reason}; fix the control plane's setting, then walk`);
     }
+    // Follow-on 7: the flip's gate, judged once as the pass begins (the counts read only while the
+    // setting asks for signed-only and no applied pass admitted it yet). What it gave goes in the row.
+    const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...wireCountsOf(options) }, { judgeCounts: true });
+    const downChannel = {
+      asked: flip.asked,
+      admitted: flip.admitted,
+      give: flip.verdict.give,
+      held: flip.verdict.give === 'dual' ? flip.verdict.held : [],
+    };
     // The pass puts each script's result here as it goes, so a pass that ends in an error is still
     // audited with what it did.
     const walked: WireWalkPass['scripts'][number][] = [];
@@ -18167,6 +18431,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           admin: c.var.admin,
           actor,
           settings: options.wireUpload,
+          downChannel: flip.verdict,
           api,
           ...(options.fetchVerticalModules ? { fetchModules: options.fetchVerticalModules } : {}),
           fail: ({ vertical, version, stage, message }) =>
@@ -18194,9 +18459,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         skipped: why('skipped'),
         failed: why('failed'),
         ...(failedWith ? { error: failedWith } : {}),
+        downChannel: downChannel.give,
+        ...(downChannel.held.length > 0 ? { downChannelHeld: downChannel.held } : {}),
       });
     }
-    return c.json(pass);
+    return c.json({ ...pass, downChannel });
   });
 
   // RFC wire-signing follow-on 4: one page of the readiness report (`wireReadinessReport`): what blocks
@@ -18226,9 +18493,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (typeof since !== 'string') throw new ControlPlaneError(422, since.refused);
       keyDrop = { issuer: body.keyDrop.issuer, kid: body.keyDrop.kid, since };
     }
+    // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
+    const counts = await readWireCounts(wireCountsOf(options).counts, new Date());
     return c.json(
       await wireReadinessReport(
-        { admin: c.var.admin, actor, settings: options.wireUpload },
+        {
+          admin: c.var.admin,
+          actor,
+          settings: options.wireUpload,
+          downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }, { judgeCounts: true }),
+          counts,
+        },
         { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
       ),
     );
@@ -18239,6 +18514,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
 /** The most a wire walk's request body may be: a cursor and up to `WIRE_WALK_RELEASE_MAX` script names. */
 const WIRE_WALK_REQUEST_MAX_BYTES = 64 * 1024;
+
+/** The observability reader's `wire` counts (RFC wire-signing §8, follow-on 7), as the flip's gate takes them, when it has them. */
+function wireCountsOf(options: { readonly observability?: ObservabilityReader }): { counts?: WireCountsReader } {
+  const read = options.observability?.wireCounts?.bind(options.observability);
+  return read ? { counts: read } : {};
+}
 
 /**
  * The most a release upload's body may be: the decoded cap, as base64 (4 bytes per 3), plus room

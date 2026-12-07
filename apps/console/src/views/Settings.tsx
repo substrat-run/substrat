@@ -124,7 +124,7 @@ function Recovery({ api, onToast }: SettingsProps) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Card
         title="Directory backup"
-        description="The platform's own copy — tenants, scopes, hostnames, verticals and the audit spine. Taken daily by the platform sweep; 30 kept."
+        description="The platform's own copy — tenants, scopes, hostnames, apps and the audit spine. Taken daily by the platform sweep; 30 kept."
         actions={
           <Button variant="secondary" disabled={busy || unconfigured} onClick={() => void takeNow()}>
             {busy ? 'Backing up…' : 'Back up now'}

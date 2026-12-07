@@ -50,9 +50,10 @@ const ROUTING = 'Routing read model';
 const MIRROR = 'Dual-write (step 3b)';
 
 /**
- * `transactionSync` and `storage.transaction` sites: 55 in code (the rfc's 48, plus the routing read
+ * `transactionSync` and `storage.transaction` sites: 56 in code (the rfc's 48, plus the routing read
  * model's two, #3395, the dual-write's one, step 3b, the paged restore's stage, #3494, the archive
- * of a scope with its children, #2995, and the cut-over's one, step 3e).
+ * of a scope with its children, #2995, the cut-over's one, step 3e, and a cut-over tenant's
+ * connection grant written here after its connection was judged in the tenant's object, step 3e).
  */
 export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('alarm', SCHEMA, 'registry', 'none',
@@ -89,6 +90,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),
   row('audited', TENANT, 'tenant', 'none', 'Findings. Callers: `AUDITED_CALLERS`.'),
   row('grantConnectionInDirectory', TENANT, 'tenant'),
+  row('grantConnectionFirst', TENANT, 'tenant', 'none',
+    'K-68 step 3e: a cut-over tenant’s grant, its connection judged in the tenant’s object first; the record is the tenant’s (D).'),
   row('revokeConnectionGrantInDirectory', TENANT, 'tenant'),
   row('writeSwitchIntent', TENANT, 'tenant'),
   row('restoreSwitchRecord', TENANT, 'tenant'),
@@ -131,7 +134,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
  * The members that call `writeAndAudit`: the 46 rfc §7.2 splits (19 G, 21 D, 2 L, 4 crossing), and the four
  * step 2 added afterwards (#3403's outbox shipping, #3406's window prune), which each object runs over its own,
  * and D-83's six (#3530 steps 3, 4 and 6) and K-63's one (#3624), each in the tenant's object, and K-65's two (#3539),
- * on the vertical's row in the registry.
+ * on the vertical's row in the registry, and #3374 (c)'s one, on a version's row there.
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
@@ -140,13 +143,14 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'registerIdentityPool', 'setIssueStatus'].map((m) => row(m, 'writeAndAudit → G', 'registry')),
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the vertical’s row in G.')),
+  row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('insertMarkupRowAndAudit', 'writeAndAudit → G', 'registry', 'none', 'The rfc counts it in G; a per-tenant markup row goes to D (§3.1), so a 3b caller routes by the row’s tenant.'),
   ...['setTenantName', 'putTenantStore', 'putBlobStore', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity', 'writeImpersonation', 'endImpersonation'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit', 'claimEnvironmentServe',
-    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit'].map((m) =>
+    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit'].map((m) =>
     row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),

@@ -230,6 +230,39 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', record: 'desk/sign-up' });
   });
 
+  it('passes the setting each install opens or closes sign-up with (#3378)', async () => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open' }];\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', setting: 'SIGN_UP' });
+  });
+
+  it('refuses a pinned emitter that drops the sign-up setting, though the key appears elsewhere (#3378)', async () => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open' }];\n`);
+    // An older emitter: renders sign-up without its setting, and names the key in a comment.
+    pinEmitter(
+      root,
+      '9.9.8',
+      `export function renderEntry(config) {
+  const { setting, ...signUp } = config.signUp;
+  return '// SIGN_UP\\n' + JSON.stringify({ ...config, signUp }) + "\\n'" + setting + "'\\n";
+}\n`,
+    );
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.setting/);
+  });
+
+  it.each<[string, string, RegExp]>([
+    ['a setting no envSpec declares', '', /names 'SIGN_UP', which no envSpec/],
+    ['a secret setting', "export const envSpec = [{ key: 'SIGN_UP', description: 'x', secret: true }];\n", /a secret/],
+  ])('sign-up (#3378): refuses %s', async (_label, provision, refusal) => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    if (provision) write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}${provision}`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
   it.each<[string, unknown, string | undefined, RegExp]>([
     ['no role', { record: 'desk/sign-up' }, undefined, /names the role a newcomer is given/],
     ['a role the provision module does not define', { role: 'guest' }, undefined, /gives 'guest', which no role/],
@@ -397,9 +430,9 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
     const missing = await entryVerdict(root, committedRevision(root));
     expect(missing?.refusal).toBe(
       "the release's worker entry is not what its declarations render (D-76). src/worker.generated.ts is not in the revision, " +
-        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the vertical\'s directory run ' +
+        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the app\'s directory run ' +
         '`substrat entry`, which re-emits src/worker.generated.ts from substrat.entry with the @substrat-run/model-emit the ' +
-        'vertical pins. Commit the result and push again.',
+        'app pins. Commit the result and push again.',
     );
 
     git(root, 'add', out);

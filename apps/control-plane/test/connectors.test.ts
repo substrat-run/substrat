@@ -137,6 +137,8 @@ describe('connector registry', () => {
         ownPrivateKey: { hosts: [] },
       },
       'mail-in': {},
+      // A test-only fixture whose sends reach the log alone (#3530 step 6): its addresses go nowhere.
+      'loopback-mail': { addresses: { hosts: [] } },
     });
     // A deployment that configures no Scrive base sends its secrets nowhere, and an override moves the host.
     expect(CONNECTORS.find((c) => c.provider === 'scrive')!.credentialHosts({}, {})).toEqual({ clientSecret: { hosts: [] }, tokenSecret: { hosts: [] } });
@@ -222,7 +224,7 @@ describe('connector registry', () => {
     expect(scopeOwnable('scrive')).toBe(false);
     expect(scopeOwnable('microsoft365')).toBe(false);
     expect(scopeOwnable('bolagsverket')).toBe(false);
-    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'bolagsverket', 'microsoft365']);
+    expect(CONNECTORS.filter((c) => c.environmentOwned).map((c) => c.provider)).toEqual(['scrive', 'bolagsverket', 'microsoft365', 'loopback-mail']);
     const own = CONNECTORS.find((c) => c.provider === 'woocommerce')!.ownDispatch!({}, null as never);
     await expect(own(null as never, { type: 'shop.order-placed', payload: {} } as never)).resolves.toBeUndefined();
     // Scrive's, like production's, refuses a delivery before anything is opened while no provider base is set.
@@ -231,6 +233,56 @@ describe('connector registry', () => {
     // Microsoft 365's, like production's, judges the write request before anything is opened.
     const m365 = CONNECTORS.find((c) => c.provider === 'microsoft365')!.ownDispatch!({}, null as never);
     await expect(m365(null as never, { type: 'microsoft365.channel-files-requested', payload: {} } as never)).rejects.toMatchObject({ name: 'ZodError' });
+  });
+
+  it("offers loopback mail only where LOOPBACK_MAIL is on: an environment's own sender whose sends reach the log alone (#3530 step 6)", async () => {
+    const T = tenantId.parse(ulid());
+    const S = scopeId.parse(ulid());
+    const C = connectionId.parse(ulid());
+    const opened: unknown[][] = [];
+    const host = {
+      admin: {
+        openConnection: async (...args: unknown[]) => {
+          opened.push(args);
+          return { id: C, tenantId: T, vertical: 'fixture', provider: 'loopback-mail', secret: { addresses: 'Env@Example.test, other@example.test' }, expiresAt: null };
+        },
+      },
+    } as unknown as ScopeHost;
+    const row = { id: C, tenantId: T, vertical: 'fixture', provider: 'loopback-mail', externalAccountRef: null, ownerScopeId: S } as never;
+    const mail = { from: { email: 'env@example.test' }, to: [{ email: 'sink@example.test' }], subject: 'hello', html: '<p>hi</p>', text: 'hi', attachments: [] };
+    const loopback = CONNECTORS.find((c) => c.provider === 'loopback-mail')!;
+    // A test-only fixture: no door, no grant, and owned by an environment rather than an install.
+    expect(loopback).toMatchObject({ testOnly: true, environmentOwned: true, grants: [] });
+    expect(loopback.scopeOwned).toBeUndefined();
+
+    // Off (production): every candidate refused, no address answered, every send refused for good.
+    const off = connectionInspectorsFor({})['loopback-mail']!;
+    expect(await off.probeCandidate!({ addresses: 'env@example.test' })).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/test-only/) });
+    expect(await mailSendersFor({})['loopback-mail']!.senders(host, row)).toEqual([]);
+    await expect(mailSendersFor({})['loopback-mail']!.send(host, row, mail)).rejects.toMatchObject({ status: 403 });
+    expect(opened).toEqual([]);
+
+    // On (TEST): the candidate names its addresses, a malformed one is refused, and the stored row is opened as its owner's.
+    const ON = { LOOPBACK_MAIL: 'on' };
+    const on = connectionInspectorsFor(ON)['loopback-mail']!;
+    expect(await on.probeCandidate!({ addresses: 'env@example.test' })).toMatchObject({ ok: true, accountLabel: 'loopback sink for env@example.test' });
+    expect(await on.probeCandidate!({ addresses: 'not-an-address' })).toMatchObject({ ok: false, refused: true });
+    expect(await on.probe!(host, row)).toMatchObject({ ok: true });
+    const sender = mailSendersFor(ON)['loopback-mail']!;
+    expect(await sender.senders(host, row)).toEqual(['env@example.test', 'other@example.test']);
+    expect(opened.at(-1)).toEqual([T, 'fixture', 'loopback-mail', undefined, S]);
+    const lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((line: string) => void lines.push(line));
+    try {
+      const sent = await sender.send(host, row, mail);
+      expect(sent).toMatchObject({ delivered: ['sink@example.test'], messageId: expect.stringMatching(/^loopback-/) });
+      // The sink: one line naming the connection, its owner scope and the message id, and never the message.
+      expect(lines.map((l) => JSON.parse(l))).toEqual([
+        { cp: 'loopback-mail', outcome: 'delivered', tenantId: T, vertical: 'fixture', connectionId: C, ownerScopeId: S, from: 'env@example.test', to: ['sink@example.test'], messageId: sent.messageId },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("places an environment's queued peer call through the router only while ENVIRONMENT_QUEUED_PEER_CALLS is on and PEER_CALLS is bound (#3530 step 5)", async () => {

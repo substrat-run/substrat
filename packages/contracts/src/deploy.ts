@@ -890,6 +890,9 @@ export const PLATFORM_STORE_CODE = {
   tooLarge: 'substrat.too_large',
   // #2996 (K-64): a call that carries no proof an operation minted. Refused before anything is signed.
   proofRequired: 'substrat.proof_required',
+  // K-67: a call carrying a person's token the router could not verify, or could not sign as that
+  // person. Refused, never made as the app instead.
+  personRefused: 'substrat.person_refused',
 } as const;
 
 /** Whether `code` is reserved to the platform. See {@link PLATFORM_STORE_CODE}. */
@@ -2104,6 +2107,9 @@ export const permissionRegistryScopeType = z.object({
   stores: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)),
   children: z.array(z.string().regex(SCOPE_TYPE_NAME)),
   accepts: z.array(z.enum(['direct', 'parent'])).min(1),
+  // #3962: omitted when the type declares none, so a vertical that names no owner role per type
+  // keeps the permission digest it had.
+  ownerRole: z.string().min(1).optional(),
 });
 export type PermissionRegistryScopeType = z.infer<typeof permissionRegistryScopeType>;
 
@@ -2668,6 +2674,7 @@ function registryScopeTypesOf(input: PermissionsInput): PermissionRegistryScopeT
     stores: [...(t.stores ?? [])],
     children: [...t.children],
     accepts: [...t.accepts],
+    ...(t.ownerRole !== null ? { ownerRole: t.ownerRole } : {}),
   }));
 }
 
@@ -2757,7 +2764,7 @@ export function assertScopeTypesKept(vertical: string, held: readonly string[], 
  */
 export function scopeTypesOfManifestJson(
   manifestJson: string | null | undefined,
-): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[] }[] | undefined {
+): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[]; ownerRole?: string }[] | undefined {
   if (!manifestJson) return undefined;
   let raw: unknown;
   try {
@@ -2769,7 +2776,14 @@ export function scopeTypesOfManifestJson(
   if (rows === undefined) return undefined;
   const parsed = z.array(permissionRegistryScopeType).safeParse(rows);
   if (!parsed.success) return undefined;
-  return parsed.data.map((t) => ({ name: t.name, modules: t.modules, roles: t.roles, children: t.children, accepts: t.accepts }));
+  return parsed.data.map((t) => ({
+    name: t.name,
+    modules: t.modules,
+    roles: t.roles,
+    children: t.children,
+    accepts: t.accepts,
+    ...(t.ownerRole !== undefined ? { ownerRole: t.ownerRole } : {}),
+  }));
 }
 
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */

@@ -1,6 +1,6 @@
 # create-substrat
 
-The initializer — scaffolds a vertical that installs, runs, and already carries the rules your
+The initializer — scaffolds an app that installs, runs, and already carries the rules your
 AI editor needs.
 
 ```sh
@@ -10,11 +10,11 @@ npm create substrat .        # scaffold into the current directory
 
 [Getting started](/guide/getting-started) builds the smallest real thing by hand, package by
 package, to show what the pieces are. This is the other entry point: the full project shape in
-one command, for when you want to build an actual vertical rather than learn the layers.
+one command, for when you want to build an actual app rather than learn the layers.
 
 ## What it writes
 
-**The vertical skeleton** — a working bike shop, laid out the way the linter and tests expect:
+**The app skeleton** — a working bike shop, laid out the way the linter and tests expect:
 
 ```
 src/entities.ts        defineEntities — what exists
@@ -88,7 +88,7 @@ instead of asking for a password; the dev server is an ordinary relying party ag
 whatever `OIDC_ISSUER` names (`http://localhost:8879` by default). Open
 `http://localhost:8891/api/auth/login`, pick a name, and you are signed in through the same
 round-trip a deployment runs — the seed links each persona's `sub` to a principal in the
-identity directory, so the vertical never learns who you are from anything but a verified
+identity directory, so the app never learns who you are from anything but a verified
 token. There is no dev header and no dev auth branch: pointing the project at Auth0,
 Keycloak or your own issuer is a change of `OIDC_ISSUER`, not of code. A script that needs
 to act as someone mints a bearer at the issuer instead —
@@ -98,7 +98,7 @@ The **worker** carries the same sign-in. `src/worker.ts` — what [`substrat pus
 deploys — composes `workerDoor` from `@substrat-run/vertical-host/worker-door`, so a hosted
 install answers a signed-in request without any auth code of yours. It supplies what is the
 worker's own: the `AUTH` binding (the tenant's identity directory), how a request routes to a
-`(tenant, scope)`, `hostFor`, and the vertical's `envSpec`. The worker exports `IdentityDO`, the
+`(tenant, scope)`, `hostFor`, and the app's `envSpec`. The worker exports `IdentityDO`, the
 Durable Object behind `AUTH`, because workerd resolves a DO class from the entry module's
 exports; it is declared as a store in `substrat.runtimeNeeds.stores` beside `SCOPE` and
 `SWEEPER`. `door.mount(app)` then adds the login round-trip at `/api/auth/*`, who is signed in
@@ -144,12 +144,12 @@ unverifiable one — emits no line at all, deliberately: a line with no tenant i
 show a tenant, and inventing one is the only way this could leak. So an empty local log is the
 contract working, not a fault to chase. Cloudflare keys
 observability on the worker script, and one script serves every tenant that installed the
-vertical, so this line is the only thing that files your invocations under the tenant they
+app, so this line is the only thing that files your invocations under the tenant they
 served — without it the app's Observability page stays empty and says nothing about why. It
 must come before every route because Hono runs handlers in registration order and stops at the
 one that answers, so a route registered above it is never logged. On the deployed path the stamp
 is taken from the *verified* router assertion (`routerSecret`), never from the header — the same
-verification the vertical's own `nodeFor` does, with the same secret, and a failed one writes
+verification the app's own `nodeFor` does, with the same secret, and a failed one writes
 nothing. `allowUnsigned` is the local-only exception to that, and the two knobs must be given the
 same answers here as in `nodeFor`: it accepts the `x-substrat-*` headers unverified so an
 un-routed dev instance still logs, which anywhere a secret is configured would make the tenant a

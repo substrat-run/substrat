@@ -46,7 +46,11 @@ import { API_DOCUMENT } from './api.js';
 import { mountRoutes } from './entry-routes.js';
 
 /** The scope class: the kernel, the engines and this vertical, on one database per scope. */
-export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
+export const ScopeDO = defineScopeDO(MODULES, {}, {
+  permissions,
+  // `ctx.personProfile` reads the platform's profile copy from the tenant's identity directory (K-63).
+  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),
+});
 
 /** The tenant's identity directory. Re-exported: workerd reads a class from the entry's exports. */
 export { IdentityDO };
@@ -130,7 +134,7 @@ const door = workerDoor<Env>({
   people: {
     master: 'todo',
     resolveOperation: 'todo/resolve-person',
-    // Each person's name, kept by the platform beside their login and erased with it (K-63).
+    // Each person's name and address, kept by the platform beside their login and erased with it (K-63).
     profileOperation: 'todo/person-profile',
     roles: rolesFromMaster,
     ttlSeconds: 30,

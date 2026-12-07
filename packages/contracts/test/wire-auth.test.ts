@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PLATFORM_SECRET_HEADER } from '../src/wire-headers.js';
-import { assertPlatformCall, PlatformCallError, secretMatches } from '../src/wire-auth.js';
+import { assertPlatformCall, deploymentCredentialDigest, mintDeploymentCredential, PlatformCallError, secretMatches } from '../src/wire-auth.js';
 
 /**
  * The receiving side of K-31. An open provisioning endpoint lets a stranger mint
@@ -100,5 +100,14 @@ describe('secretMatches', () => {
       expect(secretMatches(presented, counted)).toBe(presented === secret);
       expect(reads, String(presented)).toBe(secret.length);
     }
+  });
+});
+
+describe('a per-deployment value (#3374 (c), Q10)', () => {
+  it('is 32 random bytes as unpadded base64url, and its digest is SHA-256 in lowercase hex', async () => {
+    const value = mintDeploymentCredential();
+    expect(value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(mintDeploymentCredential()).not.toBe(value);
+    expect(await deploymentCredentialDigest('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
 });

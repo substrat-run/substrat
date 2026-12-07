@@ -58,6 +58,21 @@
  * entry, which is platform code, and not the facet, so a change to the scope's modules needs a
  * restart.
  *
+ * **A supervised broker** (#3466), a separate opt-in, off by default: an entry that also declares
+ * `substrat.entry.broker: "supervised"` exports the broker's supervisor (`DeliveryBrokerDO`), and a
+ * local run binds it as `SUBSTRAT_DELIVERY_BROKER`, its facet the packaged broker (`bundleBrokerFacet`)
+ * as the `SUBSTRAT_BROKER_FACET` var. Refused early given alone, since it rides on the supervised
+ * scopes, and refused by every push. With neither opt-in, or scopes alone, no broker is bound locally,
+ * as before. A local run has no control plane, so no kick confirms a scope's broker environment:
+ * with the broker opt-in, serve sets its own marker (`SUBSTRAT_LOCAL_SERVE`, refused when a project
+ * sets it), and a scope supervisor on the dev node's tenant and scope reads that marker as a
+ * standalone script's. A scope then hands off to the local broker only when
+ * `SUBSTRAT_DELIVERY_HANDOFF` is `always`. The broker's receivers find no control plane to ask either:
+ * the live receiver reads an intent's state before asking for a drain, so a mail intent is delivered
+ * once this run's own mail drain (step 5) has settled it, and until then its failed ask is retried under
+ * the broker's policy. Any other intent stays pending, as it does here without the broker, and the lake
+ * receiver's ask fails and is retried the same way.
+ *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
  * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
  * of a vertical, the declared outbound surface (other fetches leave unchanged), and any intent but mail.
@@ -73,6 +88,8 @@ import {
   blobStoreBindingName,
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
+  LOCAL_SERVE_MARKER,
+  LOCAL_SERVE_MARKER_VAR,
   PLATFORM_REQUEST_HEADER,
   PLATFORM_WORKER_FIRST_PREFIXES,
   PLATFORM_SECRET_HEADER,
@@ -95,7 +112,8 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
-import { assertGeneratedEntryCurrent, servesScopesSupervised } from './entry.js';
+import { bundleBrokerFacet } from './broker-facet.js';
+import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
 import { bundleScopeFacet } from './scope-facet.js';
 import { localPeerRouter } from './serve-peers.js';
 
@@ -104,6 +122,13 @@ export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
 
 /** The var a supervised entry reads its facet bundle from, as text (`scopeFacetCodeFrom`). */
 export const SCOPE_FACET_VAR = 'SCOPE_FACET';
+/** #3466: the packaged broker facet's var, which `brokerFacetCodeFrom` reads, a supervised broker's only. */
+export const BROKER_FACET_VAR = 'SUBSTRAT_BROKER_FACET';
+/** #3466: the binding a scope hands off through, and the class a supervised broker's entry exports. */
+export const DELIVERY_BROKER_BINDING = 'SUBSTRAT_DELIVERY_BROKER';
+export const DELIVERY_BROKER_CLASS = 'DeliveryBrokerDO';
+/** The local migration that creates the supervised broker's class: a local run's state only. */
+export const DELIVERY_BROKER_LOCAL_MIGRATION = 'substrat-local-supervised-broker';
 
 /** The dev node every local request is answered from: the generated entry's own. */
 export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
@@ -231,18 +256,25 @@ function localSecret(): string {
  * Worker Loader as `SCOPE_LOADER`. A var is fine locally; a deployed one holds 5 KB, so a push carries
  * the same text as a Text module the platform entry hands over instead. An authored binding under either
  * name is refused rather than replaced, as the attachment store's is.
+ *
+ * `brokerFacet` is the packaged broker of an entry that also declares `substrat.entry.broker:
+ * "supervised"` (#3466): bound as `SUBSTRAT_BROKER_FACET`, with the entry's `DeliveryBrokerDO` bound as
+ * `SUBSTRAT_DELIVERY_BROKER` and a local migration creating it. Only beside a scope facet: the broker's
+ * supervisor loads through the same loader. Without it the config is what it was: no broker is bound
+ * locally, as before. An authored binding under any of those names is refused.
  */
 export function localConfigFor(
   project: string,
   secret: string,
   modelVars: Record<string, string> = {},
   scopeFacet?: string,
+  brokerFacet?: string,
 ): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
   if (!cfg) {
     throw new Error(
       `nothing to serve in ${project}: declare substrat.runtimeNeeds in package.json (or keep a wrangler.jsonc), ` +
-        'as substrat push reads it. A vertical on a generated entry (substrat.entry) points runtimeNeeds.entry at it.',
+        'as substrat push reads it. An app on a generated entry (substrat.entry) points runtimeNeeds.entry at it.',
     );
   }
   const main = cfg.main;
@@ -267,9 +299,21 @@ export function localConfigFor(
         'loads its scope facet through, which substrat serve binds itself. Rename the binding.',
     );
   }
+  const { objects, bindings, migrations } = brokerNamesOf(cfg);
+  assertNoAuthoredLocalServeMarker(project, cfg);
+  if (brokerFacet !== undefined) {
+    if (scopeFacet === undefined) throw new Error(`a supervised broker is served only beside supervised scopes, and ${project} packages no scope facet`);
+    assertBrokerNamesFree(project, cfg);
+  }
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
+    ...(brokerFacet !== undefined
+      ? {
+          durable_objects: { ...objects, bindings: [...bindings, { name: DELIVERY_BROKER_BINDING, class_name: DELIVERY_BROKER_CLASS }] },
+          migrations: [...migrations, { tag: DELIVERY_BROKER_LOCAL_MIGRATION, new_sqlite_classes: [DELIVERY_BROKER_CLASS] }],
+        }
+      : {}),
     ...(assets ? { assets: localAssetsConfig(project, assets) } : {}),
     // The dev node's attachment store, under the name the host reads it by: the bucket the
     // platform binds per installed tenant when a push declares one (#1995), here a local bucket
@@ -282,11 +326,95 @@ export function localConfigFor(
       ...vars,
       ...modelVars,
       ...(scopeFacet !== undefined ? { [SCOPE_FACET_VAR]: scopeFacet } : {}),
+      // #3466: with the broker's facet, the mark a scope supervisor reads beside the local credential
+      // below as a standalone script's (`localServeStandalone`): no control plane, the dev node pinned.
+      ...(brokerFacet !== undefined ? { [BROKER_FACET_VAR]: brokerFacet, [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER } : {}),
       ALLOW_DEV_NODE: 'true',
       PLATFORM_SECRET: secret,
     },
     ...(scopeFacet !== undefined ? { worker_loaders: [...loaders, { binding: SCOPE_LOADER_BINDING }] } : {}),
   };
+}
+
+function brokerNamesOf(cfg: Record<string, unknown>) {
+  const objects = (cfg.durable_objects && typeof cfg.durable_objects === 'object' ? cfg.durable_objects : {}) as { bindings?: { name?: unknown; class_name?: unknown }[] };
+  const bindings = Array.isArray(objects.bindings) ? objects.bindings : [];
+  const migrations = Array.isArray(cfg.migrations) ? (cfg.migrations as { tag?: unknown }[]) : [];
+  const vars = (cfg.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
+  return { objects, bindings, migrations, vars };
+}
+
+/**
+ * Every name an authored deploy config binds into the worker's env, whatever the kind: its vars' keys,
+ * and the `binding` or `name` of each entry in a binding list (`r2_buckets`, `durable_objects.bindings`,
+ * `queues.producers`, ...) or of a single binding object (`ai`, `browser`). A name serve binds is refused
+ * under any of them, since two bindings under one name would reach workerd.
+ */
+function authoredEnvNames(cfg: Record<string, unknown>): Set<string> {
+  const names = new Set(Object.keys(brokerNamesOf(cfg).vars));
+  const take = (entry: unknown) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    for (const key of ['binding', 'name'] as const) {
+      const v = (entry as Record<string, unknown>)[key];
+      if (typeof v === 'string') names.add(v);
+    }
+  };
+  for (const [key, value] of Object.entries(cfg)) {
+    // The worker's own name and the migrations' tags are not env names.
+    if (key === 'vars' || key === 'migrations' || !value || typeof value !== 'object') continue;
+    if (Array.isArray(value)) {
+      value.forEach(take);
+      continue;
+    }
+    take(value);
+    for (const inner of Object.values(value as Record<string, unknown>)) if (Array.isArray(inner)) inner.forEach(take);
+  }
+  return names;
+}
+
+/**
+ * An authored binding of any kind, class, var or migration tag under a name serve binds the supervised
+ * broker by is refused, never replaced.
+ */
+function assertBrokerNamesFree(project: string, cfg: Record<string, unknown>): void {
+  const { bindings, migrations } = brokerNamesOf(cfg);
+  const names = authoredEnvNames(cfg);
+  if (
+    names.has(DELIVERY_BROKER_BINDING) ||
+    names.has(BROKER_FACET_VAR) ||
+    bindings.some((b) => b.class_name === DELIVERY_BROKER_CLASS) ||
+    migrations.some((m) => m.tag === DELIVERY_BROKER_LOCAL_MIGRATION)
+  ) {
+    throw new Error(
+      `the deploy config in ${project} binds '${DELIVERY_BROKER_BINDING}', '${DELIVERY_BROKER_CLASS}' or '${BROKER_FACET_VAR}', the names a ` +
+        'supervised broker is served under, which substrat serve binds itself. Rename the binding.',
+    );
+  }
+}
+
+/** #3466: the local-serve marker is serve's to set, in any mode; a project's own one authorises nothing and is refused. */
+function assertNoAuthoredLocalServeMarker(project: string, cfg: Record<string, unknown>): void {
+  if (authoredEnvNames(cfg).has(LOCAL_SERVE_MARKER_VAR)) {
+    throw new Error(
+      `the deploy config in ${project} sets '${LOCAL_SERVE_MARKER_VAR}', the platform's mark of a local run, which only ` +
+        'substrat serve sets, and only for a supervised broker. Remove it.',
+    );
+  }
+}
+
+/**
+ * Whether `project` serves its broker through the supervisor (#3466), decided before any workerd
+ * starts: the opt-in given without supervised scopes is refused, and so is a deploy config already
+ * holding a name serve binds the broker under. A project setting serve's local-serve marker itself is
+ * refused in every mode. `serve` asks it for every project, peers included, before it starts the first
+ * one.
+ */
+export function servesBrokerLocally(project: string): boolean {
+  const cfg = deployConfigIfAny(project);
+  if (cfg) assertNoAuthoredLocalServeMarker(project, cfg);
+  if (!servesBrokerSupervised(project)) return false;
+  if (cfg) assertBrokerNamesFree(project, cfg);
+  return true;
 }
 
 /** Wrangler's `assets` block for a declared need, as the upload configures it (`assetConfigOf`). */
@@ -534,6 +662,8 @@ interface Served {
   publicPort: number | undefined;
   local: string;
   outboxDir: string;
+  /** Serves its broker through the supervisor (#3466): checked before any workerd starts. */
+  broker: boolean;
 }
 
 export async function serve(options: ServeOptions = {}): Promise<number> {
@@ -565,13 +695,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ];
     for (const p of projects) {
       const { slug, calls } = servedIdentity(p.dir);
+      // #3466: the broker opt-in alone, or a name serve binds the broker under already taken, refuses here.
+      const broker = servesBrokerLocally(p.dir);
       // A declared generated entry is held to its declarations before workerd starts (#3525): a
       // stale one would serve the wiring the declarations no longer describe, and say nothing.
       const entryNote = await assertGeneratedEntryCurrent(p.dir, 'serve');
       if (entryNote) process.stdout.write(`${slug}: ${entryNote}\n`);
       if (served.some((s) => s.slug === slug)) throw new Error(`'${slug}' is served twice: name each project once`);
       mkdirSync(p.local, { recursive: true });
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: await freePort(), publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: await freePort(), publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker });
     }
     const peers = localPeerRouter(
       served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret })),
@@ -592,7 +724,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (facet !== undefined) {
         process.stdout.write(`${s.slug}: scopes served through the supervisor, the facet packaged once (restart to pick up a module change)\n`);
       }
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars, facet), null, 2)}\n`);
+      // #3466: and its broker's, only with the separate opt-in (refused before any workerd started).
+      const brokerFacet = s.broker ? await bundleBrokerFacet(s.project) : undefined;
+      if (brokerFacet !== undefined) {
+        process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
+      }
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars, facet, brokerFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {

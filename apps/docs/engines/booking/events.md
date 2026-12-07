@@ -1,5 +1,5 @@
 ---
-description: "The twelve events the booking engine emits, from `booking.held` to `booking.no-show`, and the PII split that keeps participant identity out of every payload. Consumes nothing."
+description: "The twelve events the booking module emits, from `booking.held` to `booking.no-show`, and the PII split that keeps participant identity out of every payload. Consumes nothing."
 ---
 
 # Events
@@ -58,12 +58,12 @@ fat-event rule is intact.
 
 ### Split billing does not need this
 
-A vertical composes invoicing's in-scope functions in the **same transaction**, where it
+An app composes invoicing's in-scope functions in the **same transaction**, where it
 already holds the roster. It never needed the event.
 
 ## No `booking.match-played`
 
-`booking.completed` is the same fact. One transition should not emit two events; a vertical
+`booking.completed` is the same fact. One transition should not emit two events; an app
 wanting match vocabulary emits its own.
 
 ## Evolution rules
@@ -71,7 +71,7 @@ wanting match vocabulary emits its own.
 - Payload fields are **frozen once shipped**. Rename, remove or retype means a
   `schemaVersion` bump — a **replace, not a dual-emit**. Consumer dispatch keys on the event
   type alone, so two versions in flight deliver *both* to every consumer of that type; read
-  [the invoicing engine's `underlag-exported` v2 note](/engines/invoicing/events#versioning)
+  [the invoicing module's `underlag-exported` v2 note](/engines/invoicing/events#versioning)
   before bumping anything here.
 - New operation inputs are optional with behaviour-preserving defaults.
 - Permission keys are never renamed.

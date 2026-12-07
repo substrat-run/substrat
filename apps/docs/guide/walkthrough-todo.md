@@ -1,5 +1,5 @@
 ---
-description: "One vertical end to end, as whole files: the one-line brief, the interview, the approved concept, the declared model, what is derived, and the business logic that is all you write. The todo app."
+description: "One app end to end, as whole files: the one-line brief, the interview, the approved concept, the declared model, what is derived, and the business logic that is all you write. The todo app."
 ---
 
 # Walkthrough: the todo app
@@ -15,7 +15,7 @@ it onward is shown.
 
 Todo was chosen for the reason a todo app is usually a bad demo: the reader spends zero
 attention on the domain, so the *process* is the only thing on the page. Every other
-[demo vertical](/verticals/) makes you learn field service or bike repair first.
+[demo app](/verticals/) makes you learn field service or bike repair first.
 
 The chain is five files and one derivation step:
 
@@ -130,13 +130,13 @@ Do the same wherever an address decides who receives access.
 
 ## What this shows, and what it does not
 
-**What it does not show.** Todo composes **no engine**. Its `defineOperations` takes no
-engine argument, and that is a fact about the app rather than an omission: nothing here has
+**What it does not show.** Todo composes **no published module**. Its `defineOperations` takes no
+published module argument, and that is a fact about the app rather than an omission: nothing here has
 an invariant beyond "you cannot touch a list nobody shared with you", and that one is the
-platform's own. So this page shows the model → code pipeline and not engine composition,
-which is a large part of what a real vertical does. For that, read
+platform's own. So this page shows the model → code pipeline and not published module composition,
+which is a large part of what a real app does. For that, read
 [Handlebar](/verticals/handlebar) — a repair that composes the [workorder](/engines/workorder/)
-and [protocol](/engines/protocol/) engines inside its own transaction.
+and [protocol](/engines/protocol/) published modules inside its own transaction.
 
 **What it does show.** Here is the smallest app anyone could write, and it is already
 multi-tenant, permission-checked on every operation, and audited on every change — and none

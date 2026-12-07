@@ -1,4 +1,9 @@
 import { DurableObject, env as ambient } from 'cloudflare:workers';
+import {
+  STORE_SESSION_OTHER_ACTOR_CODE,
+  STORE_SESSION_OTHER_ACTOR_STATUS,
+  storeSessionActorVerdict,
+} from '@substrat-run/contracts/store-actor';
 
 /**
  * The test driver. Its counter moves only when the entry constructed it and handed it a call.
@@ -6,7 +11,9 @@ import { DurableObject, env as ambient } from 'cloudflare:workers';
  * reads from `cloudflare:workers`, `exports` what `ctx.exports` reaches, `echo` the exact body it
  * received and `inspect` its UTF-8 byte count and SHA-256 (for a body too big to echo), `arm` sets an alarm and `alarmed` counts the alarms the entry forwarded, `seen`
  * counts the calls this instance has had (in memory, so a driver built per call answers 1), `actor`
- * the actor header the entry handed it, or null (K-67).
+ * the actor header the entry handed it, or null (K-67). `session` opens or resumes the session its
+ * input names, tied to the actor on first use, and refuses another actor on it (K-67): what a driver
+ * that keeps sessions does, by contracts' `storeSessionActorVerdict`.
  * `refuse` answers a 404 refusal in the envelope, `fail` a 500 one carrying a traceback, and
  * `garble` a 500 that is not the envelope. The reserved operations a suite calls answer the way a
  * driver's must, from the counter.
@@ -17,7 +24,7 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
   override async fetch(request: Request): Promise<Response> {
     this.#seen += 1;
     const raw = await request.text();
-    const body = JSON.parse(raw) as { operation?: string; input?: { by?: number; abort?: boolean } };
+    const body = JSON.parse(raw) as { operation?: string; input?: { by?: number; abort?: boolean; session?: string } };
     const current = (await this.ctx.storage.get<number>('n')) ?? 0;
     switch (body.operation) {
       case 'read':
@@ -45,6 +52,17 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
         return Response.json({ result: this.#seen });
       case 'actor':
         return Response.json({ result: request.headers.get('x-substrat-store-actor') });
+      case 'session': {
+        const key = `session:${body.input?.session ?? ''}`;
+        const actor = request.headers.get('x-substrat-store-actor');
+        const verdict = storeSessionActorVerdict(await this.ctx.storage.get<string>(key), actor);
+        if (verdict === 'refuse') {
+          const status = STORE_SESSION_OTHER_ACTOR_STATUS;
+          return Response.json({ error: { code: STORE_SESSION_OTHER_ACTOR_CODE, status } }, { status });
+        }
+        if (verdict === 'bind') await this.ctx.storage.put(key, actor);
+        return Response.json({ result: verdict });
+      }
       case 'arm':
         await this.ctx.storage.setAlarm(Date.now());
         return Response.json({ result: null });

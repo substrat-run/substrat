@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
-import { WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
+import { WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { createWfpUploader, deploymentRefFor, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
@@ -30,9 +30,14 @@ import {
 } from '../src/wire-readiness.js';
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
-import type { WireUploadSettings } from '../src/wire-upload.js';
+import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
+import { WIRE_DOWN_CHANNEL_HOLDS as F, type WireCountRow } from '../src/wire-down-channel.js';
+import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
+
+/** What a bundle whose scope host keeps nonces carries (RFC §4): the claim the entry asks for, and the table. */
+const NONCE = " class Host { claimWireNonceLocal() {} } const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
 
 const T0 = '2026-10-01T10:00:00.000Z';
 const T1 = '2026-10-01T10:01:00.000Z';
@@ -130,7 +135,7 @@ describe('the readiness report', () => {
     scripts = new Map();
     settingsCalls = 0;
     moduleFetches = 0;
-    pushedWorker = 'export default {}';
+    pushedWorker = `export default {};${NONCE}`;
     tenants.length = 0;
     const pairs = await Promise.all([1, 2, 3, 4, 5].map(() => generateScopeStoreKeyPair()));
     keys = { router: [pairs[0]!.publicKey, pairs[1]!.publicKey, pairs[4]!.publicKey], platform: [pairs[2]!.publicKey, pairs[3]!.publicKey] };
@@ -164,8 +169,9 @@ describe('the readiness report', () => {
       scripts.set(script, [...body.bindings.map((b) => ({ ...b })), ...kept]);
     },
   };
-  const appWith = (wireUpload: WireUploadSettings) =>
+  const appWith = (wireUpload: WireUploadSettings, observability?: ObservabilityReader) =>
     createControlPlaneApi({
+      ...(observability ? { observability } : {}),
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
@@ -184,7 +190,7 @@ describe('the readiness report', () => {
   /** The lists as given: the key in use and its standby for each issuer. */
   const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ rollout: 'fleet', routerKeys: router.join(','), platformKeys: platform.join(',') });
 
-  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = 'export default {}') => {
+  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`) => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
     await host.admin.createTenant(person, { id, slug, name: slug });
@@ -265,7 +271,7 @@ describe('the readiness report', () => {
     for (const value of [...keys.router, ...keys.platform, ...kids.router, ...kids.platform, ...tenants]) expect(reasons).not.toContain(value);
   };
 
-  it('over a clean, confirmed fleet: only the standing blockers, the unsigned upload route named with its reason; advisory, read-only, writing nothing', async () => {
+  it('over a clean, confirmed fleet: only what is fleet-wide, the unread counts and the down-channel not flipped; read-only, writing nothing', async () => {
     const app = appWith(fleet());
     const v = await vertical(app, 'ready-clean');
     await confirmWalk(app);
@@ -273,21 +279,19 @@ describe('the readiness report', () => {
     const [calls, fetches] = [settingsCalls, moduleFetches];
     const r = await report(app);
     expect(r.first.advisory).toBe(WIRE_READINESS_ADVISORY);
-    expect(r.first.advisory).toMatch(/no tooling enforces it yet \(follow-on 7\)/);
+    expect(r.first.advisory).toMatch(/^the signed-only gate is enforced: .* \(follow-on 7\)/);
+    expect(r.first.downChannel).toEqual({ asked: 'dual', admitted: false, give: 'dual', held: [] });
+    expect(r.first.counts).toEqual({ unread: F.noReader });
     expect(r.first.confirmation).toMatchObject({ status: 'confirmed' });
     expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.state, s.confirmed])).toEqual(v.scripts.map((s) => [s, 'verifies', 'dual', true]));
     expect([r.signedOnly, r.withdrawal, r.version2]).toEqual([[], [], []]);
     // Version 2 has no standing blocker: every entry here verifies both versions.
     expect(r.fleetWide((p) => p.blockers.version2)).toEqual([]);
-    // The standing blockers of signed-only: every unsigned route by method, path and reason, the
-    // counters, and the nonce store no record can show yet (RFC §4).
-    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toEqual([
-      ...WIRE_UNSIGNED_ROUTES.map((u) => `${u.method} ${u.path}: ${u.reason}`),
-      R.counters,
-      R.nonceStore,
-    ]);
-    expect(r.fleetWide((p) => p.blockers.signedOnly)[0]!.reason).toMatch(/^POST \/internal\/connector-attachment-stream: /);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly, R.perDeployment]);
+    // No standing blocker of signed-only is left: the streamed upload is signed with a stream marker and
+    // each record says whether its bundle keeps nonces (RFC §3.6, §4). What is left is fleet-wide: no
+    // counts to judge here (no reader), and, for the withdrawal, a down-channel nobody flipped.
+    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => [b.kind, b.reason])).toEqual([['counters', F.noReader]]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([F.noReader, R.notSignedOnly]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.
@@ -344,7 +348,7 @@ describe('the readiness report', () => {
 
   it('names each script whose bundle can make an up-call with the shared credential on the withdrawal alone, and one whose record predates the reading as unknown', async () => {
     const app = appWith(fleet());
-    const worker = "export default { fetch: () => fetch(`${base}/internal/email/send`) }; const m = '/internal/mail-in/address';";
+    const worker = `export default { fetch: () => fetch(\`\${base}/internal/email/send\`) }; const m = '/internal/mail-in/address';${NONCE}`;
     const v = await vertical(app, 'ready-up-calls', worker);
     // The walk changes no code, so it carries what the upload read.
     await confirmWalk(app);
@@ -357,6 +361,9 @@ describe('the readiness report', () => {
     // Not a down-channel matter: signed-only is untouched.
     expect(r.signedOnly).toEqual([]);
     expectNothingSecret(r.pages);
+    // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
+    await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
+    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {
@@ -438,7 +445,7 @@ describe('the readiness report', () => {
     const r = await report(app);
     for (const s of v.scripts) expect(reasonsFor(r.signedOnly, s), s).toEqual([R.noRouterStandby, R.noPlatformStandby]);
     const [serving] = v.scripts as [string];
-    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line' });
+    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined });
     const unwrapped = await report(app);
     expect(unwrapped.scripts.find((s) => s.deploymentRef === serving)).toMatchObject({ status: 'not-verifying' });
     expect(reasonsFor(unwrapped.signedOnly, serving)).toEqual([R.noEntry]);
@@ -452,6 +459,11 @@ describe('the readiness report', () => {
     expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
     expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
     expect(reasonsFor(older.signedOnly, served)).toEqual([R.noRouterStandby, R.noPlatformStandby]);
+    // An entry built before the stream marker refuses the signed streamed upload, so it blocks signed-only by name.
+    await rewrite(await recordOf(v.slug, served), { streamMarker: undefined });
+    const unmarked = await report(app);
+    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
   it('a rollout that is not fleet-wide, or refused settings, block at the settings', async () => {
@@ -526,6 +538,84 @@ describe('the readiness report', () => {
     expect(WIRE_READINESS_AS_OF).toMatch(/not live: run the confirming pass immediately before any flip or drop, and run the report after it/);
   });
 
+  it('the flip: a walk gives signed-only only on clean counts, an upload follows the walk, a bundle without the nonce store stays dual, and dual reverts', async () => {
+    const line = (outcome: string, legacy: string, count: number, reason: string | null = null): WireCountRow => ({ outcome, reason, fault: null, legacy, count });
+    let rows: WireCountRow[] = [line('signed-accepted', 'valid', 40), line('legacy-accepted', 'valid', 2, 'missing')];
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({ since, until, rows, sampled: false, complete: true }),
+    } as unknown as ObservabilityReader;
+    const asked: WireUploadSettings = { ...fleet(), downChannel: 'signed-only' };
+    const app = appWith(asked, observability);
+    const stateOf = async (slug: string, ref: string) => [(await recordOf(slug, ref)).record.state, scripts.get(ref)?.find((b) => b.name === WIRE_STATE_VAR)?.text];
+    const lastRow = async () => (await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as Record<string, unknown>;
+    // Asked, but no walk admitted it: an upload gives dual, and reads no count.
+    const v = await vertical(app, 'flip-a');
+    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['dual', 'dual']);
+    // Counts with legacy acceptances hold a walk at dual, and its row says why.
+    await walkAll(app, { apply: true, confirm: true });
+    expect(await lastRow()).toMatchObject({ downChannel: 'dual', downChannelHeld: [expect.stringMatching(/^2 legacy acceptances/), expect.stringMatching(/^2 refused envelopes/)] });
+    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['dual', 'dual']);
+    const held = await report(app);
+    expect(held.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters')).toHaveLength(2);
+    expect(held.first.counts).toMatchObject({ tally: { signedAccepted: 40, legacyAccepted: 2, refused: 2 } });
+    // Clean counts (the noise of a client that sent nothing is not counted): the walk gives signed-only.
+    rows = [line('signed-accepted', 'valid', 40), line('refused', 'absent', 5, 'missing')];
+    await walkAll(app, { apply: true, confirm: true });
+    expect(await lastRow()).toMatchObject({ downChannel: 'signed-only' });
+    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['signed-only', 'signed-only']);
+    // Admitted: the counts are not judged again, so an upload gives signed-only whatever they say now.
+    rows = [line('legacy-accepted', 'valid', 3)];
+    const late = await vertical(app, 'flip-b');
+    for (const s of late.scripts) expect(await stateOf(late.slug, s), s).toEqual(['signed-only', 'signed-only']);
+    // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
+    const bare = await vertical(app, 'flip-c', 'export default {}');
+    for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);
+    const flipped = await report(app);
+    expect(flipped.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
+    for (const s of bare.scripts) {
+      expect(reasonsFor(flipped.signedOnly, s), s).toEqual([R.noNonceStore]);
+      expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, R.stillDual]);
+    }
+    for (const s of v.scripts) expect(reasonsFor(flipped.withdrawal, s), s).toEqual([]);
+    expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
+    const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
+    // The revert is the setting: an upload gives dual at once, and a walk takes every script back.
+    const reverted = appWith(fleet(), observability);
+    const after = await vertical(reverted, 'flip-d');
+    for (const s of after.scripts) expect(await stateOf(after.slug, s), s).toEqual(['dual', 'dual']);
+    await walkAll(reverted, { apply: true });
+    expect(await lastRow()).toMatchObject({ downChannel: 'dual' });
+    for (const [slug, s] of [...v.scripts.map((s) => [v.slug, s] as const), ...late.scripts.map((s) => [late.slug, s] as const)]) {
+      expect(await stateOf(slug, s), s).toEqual(['dual', 'dual']);
+    }
+  });
+
+  it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({
+        since,
+        until,
+        rows: [{ outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+    } as unknown as ObservabilityReader;
+    const v = await vertical(appWith(fleet()), 'flip-settings');
+    const held = async (settings: WireUploadSettings) => {
+      await walkAll(appWith(settings, observability), { apply: true });
+      for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).not.toBe('signed-only');
+      return ((await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as { downChannelHeld?: string[] }).downChannelHeld;
+    };
+    expect(await held({ ...fleet(keys.router.slice(0, 1)), downChannel: 'signed-only' })).toEqual([F.noRouterStandby]);
+    expect(await held({ ...fleet(), downChannel: 'signedonly' })).toEqual(['WIRE_DOWN_CHANNEL is `dual` or `signed-only`']);
+    // The canary's vertical is given lists, and the rollout still holds the flip.
+    expect(await held({ ...fleet(), rollout: `canary:${v.slug}`, downChannel: 'signed-only' })).toEqual([F.notFleet]);
+    // Its twin: the same settings fleet-wide flip it.
+    await walkAll(appWith({ ...fleet(), downChannel: 'signed-only' }, observability), { apply: true });
+    for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).toBe('signed-only');
+  });
+
   it('answers 501 on a host that keeps no capability records', async () => {
     const admin = { ...host.admin, listWireAuth: undefined };
     const bare = new Proxy(host, { get: (target, key) => (key === 'admin' ? admin : Reflect.get(target, key, target)) });
@@ -557,8 +647,8 @@ describe('the readiness report', () => {
     expect(one.pages.map((p) => p.scripts.length)).toEqual(one.pages.map(() => 1));
     expect(one.scripts.map((s) => s.deploymentRef).sort()).toEqual([...a.scripts, ...b.scripts].sort());
     expect(one.pages.at(-1)!.next).toBeNull();
-    // The standing blockers ride every page.
-    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'standing').length).toBe(WIRE_UNSIGNED_ROUTES.length + 2);
+    // What is fleet-wide rides every page: here, the counts no reader gave.
+    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'counters').map((x) => x.reason)).toEqual([F.noReader]);
   });
 
   it('a key drop’s since is refused missing, unreadable or in the future, with its fixed sentence; staff only, never a service token', async () => {
