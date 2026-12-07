@@ -268,6 +268,19 @@ export function mirrorKeyColumns(sql: SqlStorage, table: string): string[] {
   return declared ? [...declared] : ['rowid'];
 }
 
+/**
+ * A saved key cursor (a backfill's or a comparison's `after`) as the table is keyed now, or null to read
+ * the table from its start. A cursor saved before the table took a declared key holds its rowid, one value
+ * where the key now has three (`_substrat_connection_grants`): bound as it is, SQLite refuses the row value,
+ * and the owner would fail on it at every retry. A page is versioned and idempotent, and a comparison runs
+ * again anyway, so reading the table again is safe.
+ */
+export function mirrorCursorOf(after: string | null, keys: readonly string[]): MirrorValue[] | null {
+  if (after === null) return null;
+  const cursor = JSON.parse(after) as MirrorValue[];
+  return Array.isArray(cursor) && cursor.length === keys.length ? cursor : null;
+}
+
 /** One key term's SQL over `ref` (a table alias), or over the bare table when `ref` is null. */
 export function mirrorKeyTermSql(term: string, ref: string | null): string {
   const at = ref === null ? '' : `${ref}.`;
