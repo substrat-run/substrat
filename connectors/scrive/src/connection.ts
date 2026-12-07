@@ -35,7 +35,16 @@ export interface ScriveDeliveryContext extends ConnectionContext {
    * Read one attachment of the delivered event's entity as a stream (#711, #2514). Admitted by the
    * delivery itself, never by a standing grant; `null` for an id the scope does not hold.
    */
-  openAttachmentStream(attachmentId: string): Promise<OpenedAttachmentStream | null>;
+  openAttachmentStream(attachmentId: string): Promise<ScriveBoundDocument | null>;
+}
+
+/**
+ * What a dispatch reads of the document it sends: its id and filename, and its bytes as they are read.
+ * The platform's opened stream is one; so is one a call carries (#3377), which declares no more.
+ */
+export interface ScriveBoundDocument {
+  readonly record: Pick<OpenedAttachmentStream['record'], 'id' | 'filename'>;
+  readonly body: OpenedAttachmentStream['body'];
 }
 
 /** A door into one scope, as the connection: its grants decide what an invoke may do. */
