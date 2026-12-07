@@ -437,6 +437,21 @@ merge, fronted by a custom domain if you want one:
    The serve moves the environment's data into the version it serves, the same way a push to a
    preview does, with the same caveat: a write made to the environment while it moves may be lost.
 
+   **A merge that adds a migration or changes the permission surface stops here.** The
+   environment has its own checkpoints, judged against the version *it* serves, and production's
+   acknowledgement does not count for them. The bare serve is refused, the job fails, and the
+   environment keeps serving its old version. The refusal prints the diff and a `--review <token>`
+   to answer it with. Once someone has read the diff, run the same serve again with the token and
+   the acknowledgement for each change it names:
+
+   ```bash
+   substrat environment serve test --version <justPushedId> \
+     --ack-migrations --review <token-from-the-refusal>   # --ack-permissions for a permission change
+   ```
+
+   That is where the migration is rehearsed. Do not put the flags in the merge job itself: an
+   acknowledgement written into the job answers every future change unread.
+
 Each merge then makes the environment serve that version; migrations roll forward on its
 accumulated data, rehearsing every prod migration a merge earlier; and prod stays behind its gated
 promote. Previews, pins and domains are manageable from the
