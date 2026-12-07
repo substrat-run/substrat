@@ -44,4 +44,11 @@ describe('platformEgressDeny', () => {
       ...['substrat.example', 'other.example', 'third.example'].flatMap((d) => [d, `*.${d}`]),
     ]);
   });
+
+  it('denies a domain configured in Unicode in the punycode form a URL gives the gate', () => {
+    const idn = platformEgressDeny(['Exämple.Test.', 'bad domain']);
+    expect(idn).toEqual([...PLATFORM_EGRESS_DENY, 'xn--exmple-cua.test', '*.xn--exmple-cua.test']);
+    const host = new URL('https://app.exämple.test/').hostname;
+    expect(judgeEgress({ hostname: host, method: 'GET' }, { platformDeny: idn, appHosts: null }).verdict).toBe('platform-denied');
+  });
 });

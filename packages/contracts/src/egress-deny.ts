@@ -66,11 +66,19 @@ export const PLATFORM_EGRESS_DENY: readonly string[] = [...PRIVATE_NAMES, ...MET
  * domains and every name under it. A domain is trimmed and lowercased, a leading `*.` or `.` and a
  * trailing dot are dropped (so `.example.net` or `*.example.net` still denies the domain rather than
  * making an entry that matches nothing), and an empty one (a trailing comma in a configured list) is
- * skipped.
+ * skipped. What is left is written as a URL writes its hostname, so an internationalized domain
+ * configured in Unicode is denied in the ASCII (punycode) form the gate judges; one no URL can
+ * carry names no host a call can reach, and is skipped.
  */
 export function platformEgressDeny(platformDomains: readonly string[]): string[] {
-  const own = platformDomains
-    .map((d) => d.trim().toLowerCase().replace(/^\*?\./, '').replace(/\.$/, ''))
-    .filter((d) => d.length > 0);
+  const own = platformDomains.flatMap((raw) => {
+    const d = raw.trim().toLowerCase().replace(/^\*?\./, '').replace(/\.$/, '');
+    if (d.length === 0) return [];
+    try {
+      return [new URL(`http://${d}`).hostname.replace(/\.$/, '')];
+    } catch {
+      return [];
+    }
+  });
   return [...PLATFORM_EGRESS_DENY, ...own.flatMap((d) => [d, `*.${d}`])];
 }

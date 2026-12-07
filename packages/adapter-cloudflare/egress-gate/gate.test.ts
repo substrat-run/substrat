@@ -90,7 +90,7 @@ describe('the egress gate entry (#3476)', () => {
       forwarded: { method: 'POST', url: 'https://api.example.com/v1/items', credentialRef: REF, body: 'secret-body' },
     });
     expect(admitted.lines).toEqual([line('allowed', 'api.example.com', 'POST')]);
-    for (const [hosts, url, code] of [
+    for (const [hosts, url, code, domains] of [
       [['api.example.com'], 'https://evil.example.net/steal', 'undeclared'],
       [null, 'http://metadata.internal./latest', 'platform-denied'],
       // Fed from the env: the platform's own domain and its names, and a metadata address.
@@ -101,8 +101,10 @@ describe('the egress gate entry (#3476)', () => {
       [null, 'http://0x7f.1/', 'platform-denied'],
       [null, 'http://[::1]/', 'platform-denied'],
       ['none', 'https://api.example.com/', 'no-caller'],
+      // A platform domain configured in Unicode is denied in the punycode form the facet's URL carries.
+      [null, 'https://app.exämple.test/', 'platform-denied', 'Substrat.Example, Exämple.Test'],
     ] as const) {
-      const r = await runPackaged(hosts as string[] | null | 'none', url);
+      const r = await runPackaged(hosts as string[] | null | 'none', url, domains);
       expect(r.facet.status).toBe(403);
       expect(JSON.parse(r.facet.body)).toMatchObject({ status: 403, code });
       expect(r.facet.body).not.toContain('forwarded');
