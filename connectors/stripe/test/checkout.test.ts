@@ -448,6 +448,40 @@ describe('stripe connector — one account, one mode', () => {
     else expect((await again).checkoutId).not.toBe(checkoutId);
   });
 
+  it('keeps a missing mark that fails to be written to its own checkout: the rest of the batch, a paid one included, still lands', async () => {
+    const mock = new StripeMock({ secretKey: 'rk_live_51Gone0000000000' });
+    w = await world(mock, { carried: true });
+    await w.bind();
+    const gone = await w.checkout({ reference: 'order-1' });
+    w.clock.ms += 1000;
+    const paid = await w.checkout({ reference: 'order-2' });
+    mock.forget(gone.checkoutId);
+    mock.pay(paid.checkoutId);
+    // Once Stripe has said it no longer has the first, reading that row from the ledger fails.
+    const admin = w.host.admin;
+    const read = admin.getConnectorState.bind(admin);
+    let lost = false;
+    admin.getConnectorState = async (id, key) => {
+      if (lost && key === `stripe:checkout:${gone.checkoutId}`) throw new Error('the ledger did not answer');
+      return read(id, key);
+    };
+    const direct = w.options.fetch;
+    w.options.fetch = (async (url: string, init?: { method?: string }) => {
+      const answer = await direct(url, init as never);
+      if (url.includes(`/v1/checkout/sessions/${gone.checkoutId}`) && answer.status === 404) lost = true;
+      return answer;
+    }) as typeof direct;
+
+    const swept = await w.sweep();
+    expect(swept).toMatchObject({ checked: 2, landed: 1, missing: 0 });
+    expect(swept.failed).toEqual([expect.objectContaining({ said: expect.stringMatching(/could not be recorded; it is tried again on the next pass/) })]);
+    expect(w.landed.map((c) => [c.checkoutId, c.status])).toEqual([[paid.checkoutId, 'paid']]);
+    // The ledger answers again: the next pass asks once more, and marks it.
+    lost = false;
+    w.options.fetch = direct;
+    expect(await w.sweep()).toMatchObject({ checked: 1, missing: 1 });
+  });
+
   it('runs each of two accounts connected to one app on its own key (#3211)', async () => {
     const a = new StripeMock({ secretKey: 'rk_live_51First000000000', accountId: 'acct_1First' });
     const b = new StripeMock({ secretKey: 'rk_live_51Second00000000', accountId: 'acct_1Second' });
