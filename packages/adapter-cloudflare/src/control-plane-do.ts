@@ -5498,8 +5498,12 @@ export class ControlPlaneDO extends DurableObject {
       const release = this.hostnameHolderToRelease(h);
       if (release) {
         const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
-        if (this.hostnamesCutOver(release.tenant_id)) await this.hostnameFirst(release.tenant_id, { kind: 'delete', hostname: h.hostname, owner, audit: null });
-        else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
+        if (this.hostnamesCutOver(release.tenant_id)) {
+          await this.hostnameFirst(release.tenant_id, { kind: 'delete', hostname: h.hostname, owner, audit: null });
+          // Its fallback must have landed before the new binding is written here: the removal it owes
+          // names the row by hostname alone, so applied later it would remove the binding made below.
+          await this.directoryCutover!.catchUpScopes(release.tenant_id);
+        } else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
       }
       if (!this.hostnamesCutOver(h.tenantId)) {
         bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { roleDefinition } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { recordOwedIn } from '../src/directory-cutover.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
 
 /**
@@ -1463,5 +1464,35 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
       failure: { code: 'conflict' },
     });
     expect(await holderOf(directory, owedAgain)).toEqual([{ tenant_id: t }]);
+  });
+
+  it('a name reclaimed from a released scope is bound only once that tenant\'s removal of it has landed here', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    // A write the other tenant's object owes that no drain can apply: its fallback of the removal fails.
+    const stuck = await runInDurableObject(tenantObject(other), (_i, state) =>
+      recordOwedIn(state.storage.sql, [{ table: 'not_a_cutover_table', key: '[]', row: null }], [], NOW));
+
+    // Removed in its object, but not yet here: the bind is refused, to be tried again, and nothing moved.
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, world.scope, released), entry(t, 'bindHostname')])).toMatchObject({
+      failure: { code: 'unavailable' },
+    });
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: other }]);
+    expect((await hostnamesIn(tenantObject(t), t)).map((h) => h['hostname'])).not.toContain(released);
+    expect(await hostnameRoutes(directory)).toEqual([]);
+
+    // Once the removal can land, the bind takes the name, and the other tenant's drain leaves it with t.
+    await runInDurableObject(tenantObject(other), (_i, state) => state.storage.sql.exec(`DELETE FROM directory_mirror_owed WHERE seq = ?`, stuck));
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await runInDurableObject(directory, async (instance) => {
+      await (instance as unknown as { directoryCutover: { drain(id: string): Promise<boolean> } }).directoryCutover.drain(other);
+    });
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: t }]);
   });
 });
