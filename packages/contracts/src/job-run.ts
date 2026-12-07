@@ -12,7 +12,7 @@
  * A run of a job no module declares (the kernel's own text run, a host's `startJobRun`) writes none.
  */
 import { z } from 'zod';
-import { PUBLIC_READ_MAX_BYTES_CEILING, PUBLIC_READ_MAX_BYTES_DEFAULT } from './public-read.js';
+import { publicReadDeclarationOf } from './public-read.js';
 
 export const JOB_RUN_ENDED = 'job.run-ended';
 
@@ -98,17 +98,7 @@ export function containerPlacementOf(job: string, raw: unknown): ContainerPlacem
   if (retry !== undefined && (!Number.isSafeInteger(retry) || retry < 1 || retry > 20)) {
     throw new Error(`${where}: maxAttempts is an integer from 1 to 20`);
   }
-  let publicRead: { maxBytes: number } | undefined;
-  if (r.publicRead === true) publicRead = { maxBytes: PUBLIC_READ_MAX_BYTES_DEFAULT };
-  else if (typeof r.publicRead === 'object' && r.publicRead !== null) {
-    const max = (r.publicRead as { maxBytes?: unknown }).maxBytes ?? PUBLIC_READ_MAX_BYTES_DEFAULT;
-    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 1 || max > PUBLIC_READ_MAX_BYTES_CEILING) {
-      throw new Error(`${where}: publicRead.maxBytes is a whole number of bytes, at most ${PUBLIC_READ_MAX_BYTES_CEILING}`);
-    }
-    publicRead = { maxBytes: max };
-  } else if (r.publicRead !== undefined && r.publicRead !== false) {
-    throw new Error(`${where}: publicRead is true, false or { maxBytes }`);
-  }
+  const publicRead = publicReadDeclarationOf(r.publicRead, where);
   return {
     runtime: r.runtime,
     instance,
