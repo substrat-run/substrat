@@ -94,6 +94,31 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     expect(w.landed).toHaveLength(1);
   });
 
+  it('refuses a carried landing whose scope was unbound while Stripe was read: nothing lands and its row is not swapped', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { carried: true });
+    await w.bind();
+    const { checkoutId } = await w.checkout({ reference: 'order-1' });
+    mock.pay(checkoutId);
+    const ledger = connectionStateOf(w.host.admin, w.connId);
+    const before = await ledger.get(`stripe:checkout:${checkoutId}`);
+    // The operator unbinds the scope while the call waits on Stripe's answer for the session.
+    const direct = w.options.fetch;
+    w.options.fetch = (async (url: string, init?: { method?: string }) => {
+      const answer = await direct(url, init as never);
+      if ((init?.method ?? 'GET') === 'GET' && url.includes(`/v1/checkout/sessions/${checkoutId}`)) {
+        await w!.host.admin.putConnectorState(w!.connId, `stripe:binding:${w!.scopeId}`, null);
+      }
+      return answer;
+    }) as typeof direct;
+
+    const swept = await w.sweep();
+    expect(swept.landed).toBe(0);
+    expect(swept.failed).toEqual([expect.objectContaining({ scopeId: w.scopeId, error: expect.stringMatching(/binding changed while checkout/) })]);
+    expect(w.landed).toEqual([]);
+    expect(await ledger.get(`stripe:checkout:${checkoutId}`)).toEqual(before);
+  });
+
   it('holds a reconcile call to its one scope, and serves none without the ledger and the scope’s door', async () => {
     const mock = new StripeMock();
     w = await world(mock);

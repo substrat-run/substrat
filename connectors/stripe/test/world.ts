@@ -75,8 +75,9 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
     sweep: (id: ConnectionId) => {
       const pass = stripeSweepPass(options);
       // Carried, as the control plane sweeps with `stripe` in CONNECTOR_STATE_IN_CALL.
-      const calls = stripeReturnCalls(pass, carried ? { carried } : {});
-      const door = firstPartyPassReturnDoor(firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 }), 'stripe', {
+      const opened = firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 });
+      const calls = stripeReturnCalls(pass, carried ? { carried, live: opened.state } : {});
+      const door = firstPartyPassReturnDoor(opened, 'stripe', {
         config: calls.config,
         ...(calls.carriedState ? { carriedState: calls.carriedState } : {}),
         serve: (request, io) => {

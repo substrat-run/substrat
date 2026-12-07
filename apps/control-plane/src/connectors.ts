@@ -1152,7 +1152,8 @@ const STRIPE: ConnectorRegistration = {
   sweep: (env) => async (h, id, o) => {
     const pass = stripeSweepPass(stripeOptions(env));
     const door = firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
-    const calls = stripeReturnCalls(pass, carriesState(env, 'stripe') ? { carried: true } : {});
+    // Carried, each landing re-reads its scope's binding from the live ledger just before it lands.
+    const calls = stripeReturnCalls(pass, carriesState(env, 'stripe') ? { carried: true, live: door.state } : {});
     return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass);
   },
   checkout: (env) => async (h, row, scopeId, request) => {

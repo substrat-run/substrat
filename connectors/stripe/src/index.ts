@@ -762,8 +762,15 @@ export async function sweepStripe(door: StripeSweepDoor, options: StripeCallOpti
       const error = maskKeys(err instanceof Error ? err.message : String(err));
       if (err instanceof StripeCheckoutMissing) {
         // Marked by the call when it was handed the ledger live; a call carried its row answers no write
-        // when it throws, so the pass marks it over its own live state.
-        await markMissing(state, row, options);
+        // when it throws, so the pass marks it over its own live state. A mark that fails to be written
+        // is this checkout's alone: it is asked about again next pass, and the batch goes on.
+        try {
+          await markMissing(state, row, options);
+        } catch (markErr) {
+          const why = maskKeys(markErr instanceof Error ? markErr.message : String(markErr));
+          result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: ${why}`, said: `Stripe no longer has the payment for '${row.reference}', and that could not be recorded; it is tried again on the next pass` });
+          continue;
+        }
         result.missing += 1;
         result.failed.push({ scopeId: row.scopeId, error, said: `Stripe no longer has the payment for '${row.reference}'; its outcome is unknown, and nothing lands for it` });
         continue;
