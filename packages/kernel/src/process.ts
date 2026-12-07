@@ -497,6 +497,11 @@ export function holdingRunOf(sql: ScopedSql, entity: EntityRef, now: string, exc
   return holder?.id ?? null;
 }
 
+/** Rule 10's refusal: the driver reads its reason, and the operation that changed the entity off its message's end. */
+function entityChangedConflict(changed: HoldChange): Error {
+  return substratError('conflict', `${PROCESS_ENTITY_CHANGED_NOTE}: '${changed.operation}'`, { reason: PROCESS_ENTITY_CHANGED });
+}
+
 function heldConflict(entity: EntityRef, holder: string): Error {
   return substratError('conflict', `${entity.entityType}:${entity.entityId} is held by a process in progress (run ${holder}); try again when it ends`, {
     reason: ENTITY_HELD,
@@ -557,6 +562,17 @@ export function refuseHeldEntity(
   resume?: boolean,
 ): void {
   const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
+  // Rule 10: a process's own call is exempt from its hold, but not once a write the hold admitted changed
+  // the entity. An undo declared against another entity is let through by its target (`assertProcessUnchanged`)
+  // and may still reach this one; its event is read here, so it rolls back and is left for a person.
+  if (own !== undefined && resume === true) {
+    const [run] = sql.query<{ hold_terms: string | null }>(
+      `SELECT hold_terms FROM _substrat_job_runs WHERE id = ? AND hold_entity_type = ? AND hold_entity_id = ?`,
+      [own, entity.entityType, entity.entityId],
+    );
+    const changed = holdTermsOf(run?.hold_terms).changed;
+    if (changed) throw entityChangedConflict(changed);
+  }
   const holder = holdingRunOf(sql, entity, now, own, operation);
   if (holder !== null) throw heldConflict(entity, holder);
   if (resume === true && operation !== undefined) noteHoldChange(sql, admittingRunsOf(sql, entity, now, own, operation), operation, now);
@@ -631,7 +647,9 @@ export function watchHeldTarget(
  * failure path. A compensation is refused only when it addresses the changed entity, or declares no
  * target by which the kernel could tell (`operation`'s `target`, read off its parsed `input`): it
  * writes from what the process last saw and could replace the newer write, so the driver records it
- * as an undo not applied (`PROCESS_UNDO_NOT_APPLIED_NOTE`). One addressing another entity runs.
+ * as an undo not applied (`PROCESS_UNDO_NOT_APPLIED_NOTE`). One addressing another entity runs, and
+ * is refused the same way if it announces a write to the changed entity (`refuseHeldEntity`); a write
+ * to it that announces nothing is past what the kernel can see from a declared target.
  * Called under the resume switch.
  */
 export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass, target?: OperationTarget, input?: unknown): void {
@@ -646,7 +664,7 @@ export function assertProcessUnchanged(sql: ScopedSql, pass: ProcessPass, target
     const addressesChanged = target.entity === run?.hold_entity_type && id === run?.hold_entity_id;
     if (typeof id === 'string' && !addressesChanged) return;
   }
-  throw substratError('conflict', `${PROCESS_ENTITY_CHANGED_NOTE}: '${changed.operation}'`, { reason: PROCESS_ENTITY_CHANGED });
+  throw entityChangedConflict(changed);
 }
 
 /**

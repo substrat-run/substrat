@@ -17,7 +17,8 @@
  *   what the document's lifecycle admits while it waits (`admits`).
  * - `proc-admits` — `proc-signed` that admits what the document's lifecycle admits while it waits, so
  *   a test can change the document under it before the approved step (process v1's resume check); the
- *   suite's handler also edits the note `n1` in an undoable step, an undo addressing another entity.
+ *   suite's handler also edits the note `n1` in an undoable step, an undo addressing another entity,
+ *   and the note `n2` in one whose undo (`proc/undo-note`) addresses the note and retitles the document.
  * - `proc-raced` — admits what the document's lifecycle admits while it waits; the suite's step lets
  *   an admitted write commit between its re-check and its own invoke.
  * - `proc-unheld` and `proc-unheld-brief` — `proc-signed` and `proc-rename` for a process started
@@ -28,7 +29,8 @@
  * compensation restores (`proc/restore-doc`, which refuses `unavailable` while `proc/jam` is on, for
  * every title or only the one it names);
  * `proc/read-doc` the read it never does; `proc/touch-doc` a write that announces nothing, which a
- * hold sees all the same; `proc/edit-note` a write to the second entity. `proc/answer` and
+ * hold sees all the same; `proc/edit-note` a write to the second entity, and `proc/undo-note` an
+ * undo of one that also retitles the document. `proc/answer` and
  * `proc/resolve` are a person answering a process. Inert for every other suite.
  */
 import { z } from 'zod';
@@ -112,6 +114,12 @@ const operations = defineOperations(entities, PERMISSIONS)({
     input: z.object({ noteId: z.string() }),
     output: z.object({ noteId: z.string() }),
     emits: { entity: 'pnote', entityIdFrom: 'noteId', type: 'pnote.edited', schemaVersion: 1, piiClass: 'none' },
+  },
+  'proc/undo-note': {
+    summary: "Undo a note's edit, and retitle the document it names — an undo whose target is not all it writes",
+    permission: note,
+    input: z.object({ noteId: z.string(), docId: z.string(), title: z.string() }),
+    output: z.object({ noteId: z.string() }),
   },
   'proc/restore-doc': {
     summary: "Put a document's title back — a draft's compensation, refused while jammed",
@@ -300,6 +308,14 @@ export const processMod: ModuleRegistration = {
         const entity: EntityRef = { entityType: 'pnote', entityId: i.noteId };
         assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY), entity));
         ctx.emit({ type: 'pnote.edited', schemaVersion: 1, entity, piiClass: 'none', payload: { noteId: i.noteId } });
+        return { noteId: i.noteId };
+      }) as Handler,
+      'proc/undo-note': (async (ctx, i: { noteId: string; docId: string; title: string }) => {
+        const entity: EntityRef = { entityType: 'pnote', entityId: i.noteId };
+        assertAllowed(await ctx.check(P(PROCESS_WRITE_KEY), entity));
+        ctx.emit({ type: 'pnote.edited', schemaVersion: 1, entity, piiClass: 'none', payload: { noteId: i.noteId } });
+        ctx.sql.exec('UPDATE process_docs SET title = ? WHERE id = ?', [i.title, i.docId]);
+        ctx.emit({ type: 'pdoc.renamed', schemaVersion: 1, entity: ref(i.docId), piiClass: 'none', payload: { docId: i.docId } });
         return { noteId: i.noteId };
       }) as Handler,
       'proc/read-doc': (async (ctx, i: { docId: string }) => {

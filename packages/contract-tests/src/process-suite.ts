@@ -197,6 +197,13 @@ export function processContractSuite(
             undefined,
             { compensate: () => ({ operation: 'proc/edit-note', input: { noteId: 'n1' } }) },
           );
+          // Declared against the note, the undo also retitles the document: what it announces is judged.
+          await pass.step(
+            'cross',
+            async () => (await pass.scope()).invoke('proc/edit-note', { noteId: 'n2' }),
+            undefined,
+            { compensate: () => ({ operation: 'proc/undo-note', input: { noteId: 'n2', docId, title: 'undone over C' } }) },
+          );
           const signed = await pass.approval('sign');
           await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
         }),
@@ -287,13 +294,15 @@ export function processContractSuite(
       await call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'C' });
       await answer(s, signer, true, 'proc-admits');
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
-      // The approved step never ran. Restoring the draft's 'A' would replace 'C', so that undo is left
-      // for a person; the note's undo addresses another entity, and ran (it is not named).
+      // The approved step never ran. Restoring the draft's 'A' would replace 'C', and so would the
+      // note undo that also retitles the document, so both are left for a person; the plain note undo
+      // addresses another entity, and ran (it is not named).
       expect(await lastRun(s)).toMatchObject({
         status: 'failed',
         lastError:
           `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'; ${PROCESS_NEEDS_ACTION_NOTE}: ${PROCESS_UNDO_NOT_APPLIED_NOTE} ` +
-          `(step 'draft': proc/restore-doc on pdoc:d1, changed by 'proc/touch-doc')`,
+          `(step 'cross': proc/undo-note on pdoc:d1, changed by 'proc/touch-doc'; ` +
+          `step 'draft': proc/restore-doc on pdoc:d1, changed by 'proc/touch-doc')`,
       });
       expect(await title(s)).toBe('C');
     });
