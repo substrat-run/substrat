@@ -183,15 +183,21 @@ moves the environment's data there once, leased and fenced, with the route and t
 flipped in one write. That is necessary rather than clever: a scope's Durable Object belongs to
 the script that serves it, so an environment on another version than production cannot share
 production's script. The checkpoints are judged against what *that environment* serves, not
-against production, and a serve whose digests differ is refused before anything is uploaded.
+against production. A serve that changes its permission or migration digest is refused before
+anything is uploaded, and the refusal prints the diffs and a review token. It goes through once
+that environment's review is acknowledged: run the serve again with `--ack-permissions`,
+`--ack-migrations` or both, and `--review <token>`.
 
 **An environment causes no outside effects unless you give it some.** It never inherits
 production's connections. `substrat environment effects <name> own-connections` lets it connect
 accounts of its own; `none` keeps it inert. Most of what an environment then does with its own
 connections, its own mail, its queued calls into the same environment of another app, its own
-lake, is built behind switches that are off. `substrat environment rm --delete-data` deletes the
-environment's own script, past a guard that keeps it while anything still needs it, and cannot be
-undone.
+lake, is built behind switches that are off.
+
+`substrat environment rm <name>` takes the name off and leaves the preview behind it.
+`substrat environment rm <name> --delete-data` deletes the preview and its data first, whether
+or not the environment serves from a script of its own, and then deletes that script too, past a
+guard that keeps it while anything still needs it. Neither half can be undone.
 
 Everything an app does today is unchanged: `substrat push`, `push --promote prod`, `promote` and
 `preview create` take the flags they took before, and a call that names no environment means
