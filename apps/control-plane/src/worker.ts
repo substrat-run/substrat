@@ -1571,7 +1571,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
    * its routes reach takes a person (the router signs version 2 for `STORE_CALLER_ENVELOPE_V2_SCRIPT`
    * alone) and every scope it serves has a recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
-   * refuses the person's call rather than making it as the app. Takes effect at the app's next upload.
+   * refuses the person's call rather than making it as the app. Takes effect at the app's next upload,
+   * and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
+   * calls stay the app's.
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**

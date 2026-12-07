@@ -6,7 +6,9 @@
  * Exact registry app IDs, comma-separated, and nothing fleet-wide. The router signs the actor
  * envelope (version 2) for one selected store script only (`STORE_CALLER_ENVELOPE_V2_SCRIPT`) and
  * refuses a person's call to every other store, so an app is listed only once every store its routes
- * reach takes a person. A route of an app that is not listed keeps making the app's call.
+ * reach takes a person. A route of an app that is not listed keeps making the app's call, and so does
+ * one whose entry a model-emit older than the door's `storeCalls` rendered: name an app once it is
+ * re-pushed on a newer one.
  */
 import { REGISTRY_APP } from './broker-delivery-lake.js';
 
