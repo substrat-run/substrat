@@ -124,7 +124,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('publishRouteReadModel', ROUTING, 'every', 'none', 'The backfill: marks every key the object can publish dirty.'),
   row('constructor', MIRROR, 'retired', 'projection',
     'The transaction `directory-mirror.ts` installs its triggers and reads each flush batch in, and the one `directory-cutover.ts` ' +
-    '(step 3e) flips a tenant, takes a first write’s version and applies its fallback in. Both are the old directory’s side of ' +
+    '(step 3e) flips a tenant, takes a first write’s version, applies its fallback and fences a registry rewind in. Both are the old directory’s side of ' +
     'the split: they exist only while both are written (3b–3e), and 3f’s reverse copy replaces them.', 2),
 
   row('writeAndAudit', '`writeAndAudit`', 'both', 'none', 'Split by caller: `WRITE_AND_AUDIT_CALLERS`.'),
