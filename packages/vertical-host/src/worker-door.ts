@@ -140,7 +140,7 @@ import {
 import { mountOwnerClaim, type OwnerClaimRouteDeps } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session-route';
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
-import { DelegatedTokenError, delegatedToken } from '@substrat-run/vertical-auth/delegate';
+import { DelegatedTokenError, delegatedToken, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
@@ -561,8 +561,14 @@ export interface DoorStoreCall {
    * the token; a token it cannot verify refuses the call (`substrat.person_refused`), and so does an
    * app with no recorded issuer, which is every app until the platform records one. Absent, the call
    * is the app's, as before.
+   *
+   * `'session'` has the door obtain that token itself: the signed-in session's own live `id_token`,
+   * bought with its kept refresh token at this app's issuer (`sessionToken` in vertical-auth), so a
+   * route never handles a token. It needs `refreshTokens: true`; without it, the call is refused
+   * before anything is minted. A session that keeps no refresh token is 401 (sign in again), an
+   * issuer that refuses is 403, and one that cannot be reached 503, all before the mint.
    */
-  onBehalf?: { token: string };
+  onBehalf?: { token: string } | 'session';
 }
 
 export interface WorkerDoor<E extends object> {
@@ -918,16 +924,35 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
   /** The caller, bound here, with their stub — 401 for nobody. */
   const signedIn = async (c: Context<{ Bindings: E }>, options?: ScopeStubOptions) => {
-    const { node, subject, principal } = await callerOf(c.env, c.req.raw);
+    const { node, subject, principal, instance } = await callerOf(c.env, c.req.raw);
     if (!principal || !subject) throw new HTTPException(401, { message: 'unauthorized' });
     const who = principalId.parse(principal);
-    return { node, subject, principal: who, scope: await scopeFor(c.env, node, who, subject, options) };
+    return { node, subject, principal: who, instance, scope: await scopeFor(c.env, node, who, subject, options) };
+  };
+  /** A failure to obtain a token for the person, as the error the route answers. Names the step and the issuer's code, never a token. */
+  const tokenFailure = (err: unknown): never => {
+    if (!(err instanceof DelegatedTokenError)) throw err;
+    throw substratError(err.kind === 'reauth' ? 'unauthenticated' : err.kind === 'refused' ? 'forbidden' : 'unavailable', err.message);
+  };
+  /** K-67: the signed-in session's own live token at this app's issuer, for `storeCall`'s `onBehalf: 'session'`. */
+  const sessionTokenOf = async (env: E, node: DoorNode, subject: AuthSubject, instance: InstanceAuth): Promise<string> => {
+    if (!deps.refreshTokens) throw new Error("workerDoor: storeCall's onBehalf 'session' needs `refreshTokens: true`, or no session keeps what it needs");
+    if (!subject.sid) throw substratError('unauthenticated', 'sign in again to make this call as yourself');
+    const own = clientOf(instance);
+    if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot make a call as a person');
+    try {
+      return (await sessionToken({ ...own, store: identityRefreshStore(deps.directory(env, node)), fetch: globalFetch }, { sid: subject.sid })).token;
+    } catch (err) {
+      return tokenFailure(err);
+    }
   };
   /** K-64's common store call as the caller, once they have arrived as `scope` has them arrive (#3378). */
   const storeCallOf = async (c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown> => {
     // One resolution: the mint and the call are made as this principal, on this scope.
-    const { node, subject, principal, scope } = await signedIn(c);
+    const { node, subject, principal, instance, scope } = await signedIn(c);
     await arrive(c.env, node, principal, subject, scope);
+    // K-67: the person's own token first, so a session that must sign in again mints nothing.
+    const onBehalf = call.onBehalf === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : call.onBehalf;
     // Check and mint: the vertical's operation, in a transaction of its own that commits first.
     const minted = (await scope.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
     if (!minted || !isStoreProofShape(minted.proof) || minted.binding !== call.binding || minted.operation !== call.operation) {
@@ -941,8 +966,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const host = deps.hostFor(c.env);
     if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
     // K-67: options only for a person's call, so a call without a token reaches the door exactly as before.
-    const store = call.onBehalf
-      ? await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding, { onBehalf: call.onBehalf })
+    const store = onBehalf
+      ? await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding, { onBehalf })
       : await host.getScopeStore(principal, node.tenantId, node.scopeId, call.binding);
     return store.invoke(call.operation, call.input, minted.proof);
   };
@@ -1277,9 +1302,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           { sid: subject.sid, audience, ...(options?.scope ? { scope: options.scope } : {}) },
         ));
       } catch (err) {
-        if (!(err instanceof DelegatedTokenError)) throw err;
         // The error names the step and the issuer's code, never what was sent.
-        throw substratError(err.kind === 'reauth' ? 'unauthenticated' : err.kind === 'refused' ? 'forbidden' : 'unavailable', err.message);
+        return tokenFailure(err);
       }
       return peerClient(vertical).invoke<O>(operation, input, {
         onBehalf: { token },
