@@ -1017,6 +1017,7 @@ import {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
   JOB_STEPS_DROP_SQL,
   type JobLedgerRow,
   PROCESS_NO_STARTER_NOTE,
@@ -8856,7 +8857,8 @@ export class SqliteScopeHost implements ScopeHost {
       const st = jobRunEndedOutbox(ended, stamp);
       if (!st) return;
       // §6 row 30: a process run's step ledger goes out first, so its end is the last word.
-      for (const rec of jobRunLedgerOutbox(ended, readLedger.all(id) as JobLedgerRow[], stamp)) {
+      const ledger = ended.started_by ? (readLedger.all(id, JOB_STEP_RECORDS_MAX) as JobLedgerRow[]) : [];
+      for (const rec of jobRunLedgerOutbox(ended, ledger, stamp)) {
         db.prepare(rec.sql).run(...rec.params);
       }
       db.prepare(st.sql).run(...st.params);
@@ -8923,10 +8925,11 @@ export class SqliteScopeHost implements ScopeHost {
       // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
-      dropSteps.run(id, id);
       const at = now();
       closePass.run(at, at, 'committed', id, owner);
       if (p.status !== 'running') announceEnd(id);
+      // After the end is announced (§6 row 30): the announcement reads the steps this drops.
+      dropSteps.run(id, id);
       return true;
     });
     const patchTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {

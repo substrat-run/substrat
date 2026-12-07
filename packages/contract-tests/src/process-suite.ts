@@ -341,8 +341,8 @@ export function processContractSuite(
       await answer(s, signer, true);
       expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
 
-      // Kept in the scope, the kernel's bookkeeping with it.
-      expect((await ledger(s, runId)).map((r) => r.step)).toEqual([':approval:sign', ':compensations', 'draft', 'publish']);
+      // Kept in the scope: the row that names a person. The memos and the kernel's bookkeeping go as before.
+      expect((await ledger(s, runId)).map((r) => r.step)).toEqual([':approval:sign']);
       // And on the outbox: one record per act, the run's end last, every one under the starting call's trace.
       const events = await runEvents(s, runId);
       expect(events.map((e) => e.type)).toEqual(['job.step-recorded', 'job.step-recorded', 'job.step-recorded', 'job.run-ended']);
@@ -363,10 +363,19 @@ export function processContractSuite(
         });
       }
 
-      // Erasing the approver blanks what was said about them, on the outbox and in the kept ledger.
+      // Erasing the approver blanks what was said about them exactly as it blanks any pseudonymous row about
+      // them (`noted`, the app's own): the payload goes, the envelope stays. On the outbox and in the kept ledger.
+      await call(s, signer, 'proc/note-person', { subject: signer });
+      const noted = async () =>
+        (await host.admin.readUndrainedEvents(staff, t, s, 500)).find((e) => e.type === 'pperson.noted' && e.subjectId === signer)!;
+      const shape = (e: { actor: unknown; piiClass: string; subjectId?: unknown; payload?: unknown }) =>
+        ({ actor: e.actor, piiClass: e.piiClass, subjectId: e.subjectId, erased: (e.payload ?? null) === null });
+      expect(shape(step(':approval:sign')!)).toEqual({ ...shape(await noted()), erased: false });
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(signer));
       const after = await runEvents(s, runId);
-      expect(after.filter((e) => e.subjectId === signer).map((e) => e.payload ?? null)).toEqual([null]);
+      const approvalAfter = after.find((e) => e.subjectId === signer)!;
+      expect(shape(approvalAfter)).toEqual({ actor: signer, piiClass: 'pseudonymous', subjectId: signer, erased: true });
+      expect(shape(approvalAfter)).toEqual(shape(await noted()));
       expect(after.filter((e) => e.subjectId === starter && e.payload != null)).toHaveLength(2);
       expect((await ledger(s, runId)).find((r) => r.step === ':approval:sign')?.result).toContain('_substratRedacted');
     });

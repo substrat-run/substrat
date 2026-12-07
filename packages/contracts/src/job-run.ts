@@ -110,6 +110,15 @@ export const jobStepRecordedPayload = z.discriminatedUnion('kind', [
     /** The person it acted for: the process's starter. */
     onBehalfOf: z.string().min(1),
   }),
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('omitted'),
+    /**
+     * How many records the run's end left out: it writes a bounded number (the kernel's
+     * `JOB_STEP_RECORDS_MAX`), those naming a person first, and counts the rest here.
+     */
+    count: z.number().int().positive(),
+  }),
 ]);
 export type JobStepRecordedPayload = z.infer<typeof jobStepRecordedPayload>;
 

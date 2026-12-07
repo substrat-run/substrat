@@ -66,8 +66,9 @@ import { ulid } from './ulid.js';
  * ledger that accumulated across an hour-long walk would be the unbounded table this
  * design exists to avoid. The cursor carries progress BETWEEN passes; the ledger
  * carries it WITHIN one. A process run is the exception (§6 row 30): it never commits
- * part-way, its one pass's ledger is the record of who acted in it, and it is kept when the run
- * ends `done` as when it fails, and written to the outbox as `job.step-recorded` (`job-start.ts`).
+ * part-way, and its ledger is the record of who acted in it. When it ends `done` it keeps the rows
+ * that name a person (approvals, compensations), and its end writes its acts to the outbox as
+ * `job.step-recorded`, a bounded number of them (`job-start.ts`).
  *
  * ## The determinism rule, and the half of it that is mechanical
  *
@@ -267,8 +268,8 @@ export const JOB_RUN_DDL = `
   -- between "it got nowhere" and "it got three quarters of the way and then the
   -- provider went down", which the run row's single last_error cannot say. Still
   -- bounded -- one pass's worth per failed run -- because a restart is a NEW run
-  -- with a new id and therefore its own ledger. An ended process run keeps its ledger too
-  -- (§6 row 30): one pass's worth per run, the record of who acted, and the outbox carries it out.
+  -- with a new id and therefore its own ledger. A process run that ends done keeps the rows that
+  -- name a person, approvals and compensations (§6 row 30), and the outbox carries its acts out.
   CREATE TABLE IF NOT EXISTS _substrat_job_steps (
     run_id TEXT NOT NULL,
     step TEXT NOT NULL,
@@ -1552,7 +1553,8 @@ export interface JobPassOutcome {
  *
  * - A committed pass writes the new cursor and counters, clears `attempts` and
  *   `last_error`, and DROPS the step ledger — a new pass is new work. A process's
- *   commit, which only ever ends it `done`, keeps it (`JOB_STEPS_DROP_SQL`, §6 row 30).
+ *   commit, which only ever ends it `done`, keeps the rows that name a person
+ *   (`JOB_STEPS_DROP_SQL`, §6 row 30).
  * - A failed pass writes NOTHING the handler produced: the cursor and counters stay
  *   where the last commit left them, so a partially-walked chunk is never mistaken
  *   for a committed one. The step ledger SURVIVES, which is what stops the next pass

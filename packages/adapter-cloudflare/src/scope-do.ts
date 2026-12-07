@@ -509,6 +509,7 @@ import {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
   JOB_STEPS_DROP_SQL,
   type JobLedgerRow,
   JOB_DEFER_MS,
@@ -8544,7 +8545,9 @@ function scopeClass(
           const st = jobRunEndedOutbox(run, stamp);
           if (!st) return;
           // §6 row 30: a process run's step ledger goes out first, so its end is the last word.
-          const ledger = this.sql.exec(JOB_LEDGER_READ_SQL, id).toArray() as unknown as JobLedgerRow[];
+          const ledger = run.started_by
+            ? (this.sql.exec(JOB_LEDGER_READ_SQL, id, JOB_STEP_RECORDS_MAX).toArray() as unknown as JobLedgerRow[])
+            : [];
           for (const rec of jobRunLedgerOutbox(run, ledger, stamp)) this.sql.exec(rec.sql, ...rec.params);
           this.sql.exec(st.sql, ...st.params);
           ended = true;
@@ -8711,10 +8714,11 @@ function scopeClass(
         // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
-        // §6 row 30: an ended process keeps its ledger, the record of who acted (`JOB_STEPS_DROP_SQL`).
-        this.sql.exec(JOB_STEPS_DROP_SQL, id, id);
         this.closePassRecord(id, owner, 'committed');
         if (patch.status !== 'running') announce(id);
+        // §6 row 30: after the end is announced, which reads the steps this drops; an ended process
+        // keeps the rows that name a person (`JOB_STEPS_DROP_SQL`).
+        this.sql.exec(JOB_STEPS_DROP_SQL, id, id);
         return true;
       });
     }
