@@ -58,7 +58,7 @@ interface Row {
  * plane's registration builds them (`apps/control-plane/src/connectors.ts`), so a suite exercises the
  * connector and the wiring together. The connector itself is never handed the host.
  */
-function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions, byCall?: true) {
+function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnectorOptions, { byCall, carried }: { byCall?: true; carried?: true } = {}) {
   /** Each call the platform made of the connector over the contract, as it was made. */
   const served: { role: string; scopeId?: string; record?: string; config?: Record<string, string> }[] = [];
   const inspection = keyedInspection({ provider: 'stripe', serve: (request, io) => runStripeCall(request, { ...io, options }) }, { fetch });
@@ -93,9 +93,12 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
     /** As the control plane sweeps: each checkout row one `reconcile` call over the connection the pass opened. */
     sweep: (id: ConnectionId) => {
       const pass = stripeSweepPass(options);
-      const calls = stripeReturnCalls(pass);
-      const door = firstPartyPassReturnDoor(firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 }), 'stripe', {
+      // Carried, as the control plane sweeps with `stripe` in CONNECTOR_STATE_IN_CALL.
+      const opened = firstPartyConnectionDoor(host, id, 'stripe', { fetch, timeoutMs: 30_000 });
+      const calls = stripeReturnCalls(pass, carried ? { carried, live: opened.state } : {});
+      const door = firstPartyPassReturnDoor(opened, 'stripe', {
         config: calls.config,
+        ...(calls.carriedState ? { carriedState: calls.carriedState } : {}),
         serve: (request, io) => {
           served.push({ role: request.role, ...('scopeId' in request ? { scopeId: request.scopeId } : {}), ...('record' in request ? { record: request.record } : {}) });
           return calls.serve(request, io);
@@ -132,6 +135,8 @@ export async function world(
     keyed?: true;
     /** #3377: each checkout is one call of the contract's `checkout` role, as with `stripe` in `CONNECTOR_CHECKOUT_CALL`. */
     byCall?: true;
+    /** #3377: each sweep call carries its rows and answers its write as a swap, as with `stripe` in CONNECTOR_STATE_IN_CALL. */
+    carried?: true;
   } = {},
 ) {
   // D-81: every call the suite makes is held to the host the connector declares for its key, so a
@@ -186,7 +191,10 @@ export async function world(
   const options: StripeConnectorOptions = { fetch, now: () => clock.ms, sleep: async () => {}, ...(callbackBase ? { callbackBase } : {}) };
   const connection: Row = { id: connId, tenantId: t, vertical: 'shop', externalAccountRef: keyedOn(mock) };
   // Read per call: a test swaps `options.fetch` to hold Stripe's answer mid-call.
-  const via = doors(host, (input, init) => options.fetch(input, init), options, opts.byCall);
+  const via = doors(host, (input, init) => options.fetch(input, init), options, {
+    ...(opts.byCall ? { byCall: true as const } : {}),
+    ...(opts.carried ? { carried: true as const } : {}),
+  });
   const order = (over: Record<string, unknown> = {}) =>
     connectionCheckoutRequest.parse({
       tenantId: t,

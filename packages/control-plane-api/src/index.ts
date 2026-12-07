@@ -477,6 +477,7 @@ export type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  PublicReadRow,
   ScopeWorkDay,
   RequestFacetKey,
   RequestWhere,
@@ -503,6 +504,7 @@ export type {
 export {
   TENANT_SERIES_SCOPE_CAP,
   TENANT_METRICS_LIMIT,
+  PUBLIC_READ_ROWS_MAX,
   REQUEST_FACET_KEYS,
   LINE_FACET_KEYS,
   REQUEST_FACET_TOP,

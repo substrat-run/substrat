@@ -214,6 +214,28 @@ export type ConnectorCallState = z.infer<typeof connectorCallState>;
 export const connectorCallStateWrites = stateEntries('connector state writes');
 export type ConnectorCallStateWrites = z.infer<typeof connectorCallStateWrites>;
 
+/**
+ * #3377 (D-73): the connector's compare-and-swap writes as a call carries them out. Each writes `value`
+ * (`null` deletes) only while the row still holds `expected`, the value the call was carried; `null` or
+ * absent means no live row. Each lands on its own, and one that lost (the row moved since the call was
+ * carried) is dropped, as a swap that lost in process is. So a connector answers one only where losing
+ * it is safe, because whoever moved the row read at least what this call did.
+ *
+ * Applied only to a call that carried its state (control-plane-api's `withCarriedState`), and only over
+ * the rows it carried. Every other caller applies none: it reads them as lost, never as plain writes.
+ */
+export const connectorCallStateSwaps = z
+  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown(), value: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_STATE_MAX_KEYS, { message: `connector state swaps carry at most ${CONNECTOR_CALL_STATE_MAX_KEYS} keys` })
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state swaps name a key twice' });
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector state swaps are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallStateSwaps = z.infer<typeof connectorCallStateSwaps>;
+
 const useTiming = {
   durationMs: z.number().nonnegative().optional(),
   status: z.number().int().optional(),
@@ -651,7 +673,7 @@ export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
 }
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, uses }).strict(),
+  z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, swaps: connectorCallStateSwaps.optional(), uses }).strict(),
   connectorCallFailure,
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;

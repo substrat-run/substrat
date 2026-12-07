@@ -16,11 +16,14 @@ import {
   PROCESS_APPROVAL_DENIED_NOTE,
   PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_DEADLINE_NOTE,
+  PROCESS_ENTITY_CHANGED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
+  PROCESS_UNDO_NOT_APPLIED_NOTE,
   ulid,
   type JobPassContext,
   type JobStarted,
@@ -37,6 +40,10 @@ import { PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_K
  * waits for the starter when its outcome is unknown.
  * The hold covers the entities its declaration `holds`, admits what the lifecycle admits while it
  * waits, and sees a write that announces nothing.
+ *
+ * Both fixtures run with process v1's resume switch on (`processResume`, `SUBSTRAT_PROCESS_RESUME=on`):
+ * a write the hold admitted fails the process at its next step, and one that holds nothing has a
+ * deadline. With it off a process behaves as v0, which is the path every host ran before.
  *
  * A scope per test: `runDueJobs` drives a whole scope.
  */
@@ -84,7 +91,7 @@ export function processContractSuite(
     };
     const call = async (s: ScopeId, as: PrincipalId, op: string, input: Record<string, unknown>) =>
       (await host.getScope(as, t, s)).invoke(op, input);
-    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string; noteId?: string }, as: PrincipalId = starter) =>
+    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string; noteId?: string; holdless?: boolean }, as: PrincipalId = starter) =>
       call(s, as, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', ...input }) as Promise<JobStarted>;
     const refusal = async (fn: () => Promise<unknown>) => {
       try {
@@ -95,7 +102,8 @@ export function processContractSuite(
       throw new Error('not refused');
     };
     const title = async (s: ScopeId) => ((await call(s, other, 'proc/read-doc', { docId: 'd1' })) as { title: string }).title;
-    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', docId: 'd1', approved });
+    const answer = (s: ScopeId, as: PrincipalId, approved: boolean, job = 'proc-signed') =>
+      call(s, as, 'proc/answer', { job, instance: 'i1', docId: 'd1', approved });
     const resolve = (s: ScopeId, as: PrincipalId, outcome: 'retry' | 'abandon') =>
       call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
     const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
@@ -121,6 +129,17 @@ export function processContractSuite(
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-pair', rename);
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-unheld-brief', rename);
+      // The step's re-check has passed when its body runs; an admitted retitle commits before its invoke.
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-raced', async (pass) => {
+        const { docId, title: next } = pass.payload as { docId: string; title: string };
+        await pass.step('rename', async () => {
+          const door = await pass.scope();
+          await call(door.scopeId, other, 'proc/touch-doc', { docId, title: 'C' });
+          return door.invoke('proc/rename-doc', { docId, title: next });
+        });
+        return { done: true };
+      });
       /**
        * Rename the document to a draft as the starter, undone by restoring it as the app; then `finish`.
        * The door is opened, and read through, BEFORE the first step, deliberately: a pass refused
@@ -160,6 +179,7 @@ export function processContractSuite(
         });
       });
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-unheld', signedOff);
       host.registerJob(
         PROCESS_MODULE_ID as never,
         'proc-twice',
@@ -174,6 +194,29 @@ export function processContractSuite(
           await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
         }),
         { baseDelayMs: 0 },
+      );
+      // `proc-signed` with a second undoable step, on the note: its undo addresses another entity than
+      // the document, so a change the hold admitted on the document does not hold it back.
+      host.registerJob(
+        PROCESS_MODULE_ID as never,
+        'proc-admits',
+        drafted(async (pass, docId, next) => {
+          await pass.step(
+            'note',
+            async () => (await pass.scope()).invoke('proc/edit-note', { noteId: 'n1' }),
+            undefined,
+            { compensate: () => ({ operation: 'proc/edit-note', input: { noteId: 'n1' } }) },
+          );
+          // Declared against the note, the undo also retitles the document: what it announces is judged.
+          await pass.step(
+            'cross',
+            async () => (await pass.scope()).invoke('proc/edit-note', { noteId: 'n2' }),
+            undefined,
+            { compensate: () => ({ operation: 'proc/undo-note', input: { noteId: 'n2', docId, title: 'undone over C' } }) },
+          );
+          const signed = await pass.approval('sign');
+          await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        }),
       );
       host.registerJob(
         PROCESS_MODULE_ID as never,
@@ -234,18 +277,69 @@ export function processContractSuite(
       expect(await title(s)).toBe('C');
     });
 
-    it('holds the entities its declaration names beside the addressed one, and admits what the lifecycle admits while it waits', async () => {
+    it('holds the entities its declaration names beside the addressed one, admits what the lifecycle admits while it waits, and does not go on over what that changed', async () => {
       const s = await newScope();
       await start(s, { job: 'proc-pair', noteId: 'n1' });
       expect((await host.jobRuns(t, s))[0]).toMatchObject({ heldAlso: [{ entityType: 'pnote', entityId: 'n1' }] });
       // `admits` names `proc/edit-note` (the document's lifecycle), which frees the document only, never the note.
       expect(await refusal(() => call(s, other, 'proc/edit-note', { noteId: 'n1' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
-      await call(s, other, 'proc/comment-doc', { docId: 'd1' });
+      // An admitted retitle that announces nothing passes the hold, and the run sees it all the same.
+      await call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'C' });
       // Another process on another document is refused for the note alone.
       const second = { job: 'proc-pair', instance: 'i2', docId: 'd2', title: 'B', noteId: 'n1' };
       expect(await refusal(() => call(s, starter, 'proc/start', second))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
-      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      // Process v1: the version is checked on resume, so the rename never lands over the retitle.
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'` });
+      expect(await title(s)).toBe('C');
       await call(s, other, 'proc/edit-note', { noteId: 'n1' });
+    });
+
+    it('takes its failure path when a write it admitted changed the entity while it waited, and never undoes over that write', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-admits' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+      expect(await title(s)).toBe('B (draft)');
+      // A retitle is legal while the document waits, so the hold lets it through, and records it.
+      await call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'C' });
+      await answer(s, signer, true, 'proc-admits');
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      // The approved step never ran. Restoring the draft's 'A' would replace 'C', and so would the
+      // note undo that also retitles the document, so both are left for a person; the plain note undo
+      // addresses another entity, and ran (it is not named).
+      expect(await lastRun(s)).toMatchObject({
+        status: 'failed',
+        lastError:
+          `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'; ${PROCESS_NEEDS_ACTION_NOTE}: ${PROCESS_UNDO_NOT_APPLIED_NOTE} ` +
+          `(step 'cross': proc/undo-note on pdoc:d1, changed by 'proc/touch-doc'; ` +
+          `step 'draft': proc/restore-doc on pdoc:d1, changed by 'proc/touch-doc')`,
+      });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('refuses its own step when an admitted write committed after the step was re-checked, and never writes over it', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-raced' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'` });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('bounds a process that holds nothing by a deadline: due again by it while it waits, and failed once it passed', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-unheld', holdless: true });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+      const waiting = (await host.jobRuns(t, s)).find((r) => r.job === 'proc-unheld')!;
+      // It holds nothing, and its next re-check is its deadline — the declared minute — not the hourly one.
+      expect(waiting).toMatchObject({ status: 'running', hold: null });
+      expect(Date.parse(waiting.nextAttemptAt!)).toBe(Date.parse(waiting.startedAt) + 60_000);
+
+      // Another, whose declared deadline is one millisecond, fails at its first step past it.
+      await start(s, { job: 'proc-unheld-brief', instance: 'i2', holdless: true });
+      await new Promise((r) => setTimeout(r, 5));
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      const brief = (await host.jobRuns(t, s)).find((r) => r.job === 'proc-unheld-brief');
+      expect(brief).toMatchObject({ status: 'failed', lastError: PROCESS_DEADLINE_NOTE });
     });
 
     it('takes a hold only for someone who may write the entity, once per entity, and never joins another person’s process', async () => {

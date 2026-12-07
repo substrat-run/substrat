@@ -727,6 +727,16 @@ export const connectorCallsView = z.object({
     durationP50: z.number(), durationP95: z.number(),
   })),
 });
+/**
+ * D-86: this team's public reads per app and host. `available: false` when the plane has no egress
+ * dataset to read (the route 501s there), which the screen shows as nothing rather than as "no reads".
+ */
+export const publicReadsView = z.object({
+  available: z.boolean(),
+  rows: z.array(z.object({
+    app: z.string(), host: z.string(), reads: z.number(), bytes: z.number(), capped: z.number(), overBudget: z.number(),
+  })),
+});
 export const businessVolumesView = z.object({
   window: z.object({ since: z.string(), until: z.string() }), bucketMinutes: z.number(),
   rows: z.array(z.object({
@@ -1984,6 +1994,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ hours: z.string().optional(), since: z.string().optional(), until: z.string().optional() }),
     output: connectorCallsView,
     http: { method: 'GET', path: '/observability/connector-calls' },
+  },
+  'dashboard/public-reads': {
+    summary: "This team's public reads per app and host (D-86)",
+    input: z.object({ hours: z.string().optional(), since: z.string().optional(), until: z.string().optional() }),
+    output: publicReadsView,
+    http: { method: 'GET', path: '/observability/public-reads' },
   },
   'dashboard/business-volumes': {
     summary: "Lifecycle move volumes for this team's installed apps",

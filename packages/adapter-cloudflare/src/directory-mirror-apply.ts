@@ -140,8 +140,9 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Ou
   // A change keyed before its table took a declared key (a directory on the previous build, or one parked
   // then): keyed as the table is now, or, for a delete, nothing left to apply.
   const change = rekeyedMirrorChange(sent);
-  // Parked under the key it was sent with, it is settled here, whatever the re-keyed change does.
-  const unparked = change === sent ? 0 : target.transaction(() => sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ?', sent.table, sent.key).rowsWritten);
+  // Parked under the key it was sent with, at this version or an older one, it is settled here, whatever
+  // the re-keyed change does. A newer one parked under that key stays, to be tried again after this.
+  const unparked = change === sent ? 0 : target.transaction(() => sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ? AND version <= ?', sent.table, sent.key, version).rowsWritten);
   if (change === null) return { kind: 'stale', rowsWritten: unparked };
   try {
     return target.transaction((): Outcome => {

@@ -1,5 +1,6 @@
 import {
   connectorCallState,
+  connectorCallStateSwaps,
   connectorCallStateWrites,
   type ConnectorCallResponse,
   type ConnectorCallState,
@@ -29,6 +30,12 @@ import type { FirstPartyConnectionState } from './first-party-connections.js';
  *   it carried and keys under them (`<key>:…`); anything else refuses the whole answer. The writes
  *   land in one transaction fenced on the lease (`putFenced`), so none of them lands once another
  *   call has taken it. A read (no lease) that answers a write is refused.
+ * - **A call that holds no lease may still write by compare and swap** (the answer's `swaps`, #3377):
+ *   each lands only while its row still holds what the call was carried, and one that lost is dropped,
+ *   as a swap that lost in process is (Stripe's reconcile: whoever moved the row read at least what
+ *   this call did). Over carried rows and rows under them only, and never over a projected read, whose
+ *   rows are not what the store holds. A call under a lease writes by put, fenced on it, and answers no
+ *   swap.
  * - **A failed answer writes nothing**, as the contract says: the writes a call made before it failed
  *   are not applied, where a live door had already written them.
  *
@@ -112,11 +119,23 @@ export async function withCarriedState(
     const response = await call(carried);
     if (!response.ok) return response;
     const writes = connectorCallStateWrites.parse(response.state);
-    if (writes.length === 0) return response;
+    const swaps = connectorCallStateSwaps.parse(response.swaps ?? []);
+    const { swaps: _answered, ...answer } = response;
+    if (writes.length === 0 && swaps.length === 0) return { ...answer, state: [] };
+    const keys = selection.keys ?? [];
+    if (swaps.length > 0) {
+      if (leaseKey !== undefined) throw new Error(`a call under a lease writes by put, fenced on it, and this one answered a swap of '${swaps[0]!.key}'; nothing was written`);
+      if (writes.length > 0) throw new Error(`a call that holds no lease writes by compare and swap alone, and this one answered a write to '${writes[0]!.key}'; nothing was written`);
+      if (selection.project) throw new Error(`a projected read writes nothing, and this one answered a swap of '${swaps[0]!.key}'; nothing was written`);
+      const carriedKeys = [...keys, ...carried.map((r) => r.key)];
+      const strayed = swaps.find((w) => !admitted(carriedKeys, w.key));
+      if (strayed) throw new Error(`the connector answered a swap of '${strayed.key}', which this call did not carry; nothing was written`);
+      for (const w of swaps) await swapOne(state, w.key, w.expected, w.value === undefined ? null : w.value);
+      return { ...answer, state: [] };
+    }
     if (leaseKey === undefined || mine === undefined) {
       throw new Error(`the connector answered state writes to a read, which writes nothing: ${writes[0]!.key}`);
     }
-    const keys = selection.keys ?? [];
     const stray = writes.find((w) => !admitted(keys, w.key));
     if (stray) throw new Error(`the connector answered a write to '${stray.key}', which this call did not carry; nothing was written`);
     const landed = await state.putFenced(
@@ -124,11 +143,21 @@ export async function withCarriedState(
       writes.map((w) => ({ key: w.key, value: w.value === undefined ? null : w.value })),
     );
     if (!landed) throw new Error(`the lease on '${selection.lease}' passed to another call before the answer was written; nothing was written`);
-    return { ...response, state: [] };
+    return { ...answer, state: [] };
   } finally {
     // Given back only while it is still this call's; a failed release just runs out.
     if (leaseKey !== undefined && mine !== undefined) await state.swap(leaseKey, mine, null).catch(() => false);
   }
+}
+
+/**
+ * One answered swap, against the store: `expected` is what the call was carried, and a call carries no
+ * tombstone, so `null` (or nothing) matches a row that does not exist and a tombstone alike. Whether it
+ * landed is not reported: one that lost is dropped, as the contract says.
+ */
+async function swapOne(state: FirstPartyConnectionState, key: string, expected: unknown, value: unknown): Promise<boolean> {
+  if (expected !== null && expected !== undefined) return state.swap(key, expected, value);
+  return (await state.swap(key, undefined, value)) || state.swap(key, null, value);
 }
 
 /** The rows a selection names, as the call carries them: tombstones left out, parsed against the contract's bounds. */
