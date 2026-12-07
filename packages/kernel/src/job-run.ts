@@ -1460,6 +1460,29 @@ export async function runJobPass(options: {
   const inert = <T extends object>(): T =>
     new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
   const opened = <T extends object>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.resolve(inert<T>()) : open());
+  // A handler may already hold a door when the pass stops. Re-check at each call through it.
+  const guardedScope = async (opening: Promise<ScopeStub>, approval?: string): Promise<ScopeStub> => {
+    const stub = await opening;
+    if (!proc) return stub;
+    return {
+      tenantId: stub.tenantId,
+      scopeId: stub.scopeId,
+      subjectKind: stub.subjectKind,
+      heldPermissions: stub.heldPermissions?.bind(stub),
+      invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+        if (halt.by) throw halt.by;
+        try {
+          return await stub.invoke<O, I>(operation, input, options);
+        } catch (err) {
+          if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
+            throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
+          }
+          throw err;
+        }
+      },
+    };
+  };
+  const openStarter = () => (scope ??= guardedScope(openScope(passToken)));
   const approverDoors = new Map<string, Promise<ScopeStub>>();
   /** Process: the starter and the hold, re-checked before a step acts. */
   const refuseStep = async (): Promise<void> => {
@@ -1570,10 +1593,10 @@ export async function runJobPass(options: {
       count: (name, by = 1) => {
         counters[name] = (counters[name] ?? 0) + by;
       },
-      scope: () => opened(() => (scope ??= openScope(passToken))),
+      scope: () => opened(openStarter),
       systemScope: () =>
         opened(() =>
-          options.openSystemScope ? (systemScope ??= options.openSystemScope(passToken)) : (scope ??= openScope(passToken)),
+          options.openSystemScope ? (systemScope ??= guardedScope(options.openSystemScope(passToken))) : openStarter(),
         ),
       attachments: () =>
         opened(() => (files ??= options.openAttachments
@@ -1605,23 +1628,7 @@ export async function runJobPass(options: {
             opened(() => {
               let door = approverDoors.get(name);
               if (!door) {
-                door = proc.openAs(by, passToken, name).then((stub) => ({
-                  tenantId: stub.tenantId,
-                  scopeId: stub.scopeId,
-                  subjectKind: stub.subjectKind,
-                  heldPermissions: stub.heldPermissions?.bind(stub),
-                  invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
-                    if (halt.by) throw halt.by;
-                    try {
-                      return await stub.invoke<O, I>(operation, input, options);
-                    } catch (err) {
-                      if (errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
-                        throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${name}'`));
-                      }
-                      throw err;
-                    }
-                  },
-                }));
+                door = guardedScope(proc.openAs(by, passToken, name), name);
                 approverDoors.set(name, door);
               }
               return door;
@@ -1736,7 +1743,6 @@ export async function runJobPass(options: {
           held(await store.recordStep(run.id, name, null, attempts, cause, at, owner, leaseMs));
           throw new JobStepFailure(name, attempts, policy, cause);
         }
-        if (halt.by) throw halt.by;
         // `undefined` becomes the JSON text 'null', not SQL NULL: a step done purely
         // for its effect must still read as completed on the next pass.
         const stored = JSON.stringify(value) ?? 'null';
@@ -1752,6 +1758,8 @@ export async function runJobPass(options: {
         }
         const at = now();
         held(await store.recordStep(run.id, name, stored, attempts, null, at, owner, leaseMs));
+        // A callback that caught a halt may already have committed work. Keep its compensation.
+        if (halt.by) throw halt.by;
         // RETURNED THROUGH THE STORED FORM, not as the raw value. The resume path
         // returns `JSON.parse(row.result)`, so returning `value` here would hand the
         // handler a `Date` on the first pass and the string `"2026-01-01T…"` on the

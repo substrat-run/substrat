@@ -40,7 +40,11 @@ import { PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_K
  *
  * A scope per test: `runDueJobs` drives a whole scope.
  */
-export function processContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+export function processContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<ScopeHostFixture>,
+  options?: { simulateOldApprovalRpc(scope: ScopeId): void },
+): void {
   describe(`process v0 (Track C): ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
@@ -57,6 +61,8 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
     /** `proc-once`'s step not safe to repeat: whether it fails without saying if it took effect, and how often it ran. */
     let flaky = false;
     let sends = 0;
+    const losePublishResult = new Set<ScopeId>();
+    const catchHaltAfterDraft = new Set<ScopeId>();
 
     const newScope = async (): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
@@ -116,7 +122,18 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
         await door.invoke('proc/read-doc', { docId });
         await pass.step(
           'draft',
-          () => door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` }),
+          async () => {
+            const draft = await door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` });
+            if (catchHaltAfterDraft.has(door.scopeId)) {
+              try {
+                await pass.approval('sign');
+              } catch {
+                // Job code may catch the halt. Its cached starter door must still stop new calls.
+                try { await door.invoke('proc/rename-doc', { docId, title: 'wrote after halt' }); } catch { /* expected */ }
+              }
+            }
+            return draft;
+          },
           undefined,
           { compensate: (draft) => ({ operation: 'proc/restore-doc', input: { docId, title: draft.previous ?? '' } }) },
         );
@@ -125,7 +142,12 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       };
       const signedOff = drafted(async (pass, docId, next) => {
         const signed = await pass.approval('sign');
-        await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        await pass.step('publish', async () => {
+          const door = await signed.scope();
+          const result = await door.invoke('proc/rename-doc', { docId, title: next }, { idempotencyKey: `${pass.run.id}:publish` });
+          if (losePublishResult.delete(door.scopeId)) throw new Error('test: publish committed, step result lost');
+          return result;
+        });
       });
       host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
       host.registerJob(
@@ -313,6 +335,42 @@ export function processContractSuite(adapterName: string, makeFixture: () => Pro
       expect(await title(s)).toBe('A');
       await call(s, signer, 'proc/rename-doc', { docId: 'd1', title: 'C' });
       expect(await title(s)).toBe('C');
+    });
+
+    it('replays a committed approved invoke after revocation without running the operation again', async () => {
+      const s = await newScope();
+      losePublishResult.add(s);
+      await start(s, { job: 'proc-signed' });
+      await answer(s, signer, true);
+      expect(await host.runDueJobs(t, s, { maxPasses: 1 })).toMatchObject({ retrying: 1 });
+      expect(await title(s)).toBe('B');
+      await host.admin.unassignRole(staff, { principalId: signer, roleKey: 'signer', node: { tenantId: t, scopeId: s } });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1, failed: 0 });
+      expect(await renamedBy(s)).toEqual([starter, signer]);
+    });
+
+    if (options) {
+      it('does not send an approved step through the old RPC when the new RPC is unavailable', async () => {
+        const s = await newScope();
+        options.simulateOldApprovalRpc(s);
+        await start(s, { job: 'proc-signed' });
+        expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+        await answer(s, signer, true);
+        expect(await host.runDueJobs(t, s, { maxPasses: 1 })).toMatchObject({ completed: 0, retrying: 1 });
+        expect(await renamedBy(s)).toEqual([starter]);
+        expect(await title(s)).toBe('B (draft)');
+      });
+    }
+
+    it('stops a cached starter door and compensates a write that committed before a caught halt', async () => {
+      const s = await newScope();
+      catchHaltAfterDraft.add(s);
+      await start(s, { job: 'proc-signed' });
+      await answer(s, signer, false);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1, retrying: 0 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+      expect(await title(s)).toBe('A');
     });
 
     it('never runs the approved step as an approver who was erased before it ran', async () => {

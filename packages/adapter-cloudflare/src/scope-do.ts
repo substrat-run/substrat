@@ -3791,6 +3791,24 @@ function scopeClass(
       return this.revokeTuple(subject, relation, object, at);
     }
 
+    /** The coordinator uses this name so an older deployment refuses before running the operation. */
+    async invokeApprovedProcess(
+      operation: string,
+      input: unknown,
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      approvalPass: ProcessPass & { approval: string },
+      requiredEntitlement?: string,
+      invokeOptions?: InvokeOptions,
+    ) {
+      if (typeof approvalPass?.approval !== 'string') throw substratError('forbidden', 'approved process invoke requires a named approval');
+      return this.invoke(
+        operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
+        invokeOptions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, approvalPass,
+      );
+    }
+
     async invoke(
       operation: string,
       input: unknown,
@@ -4308,17 +4326,6 @@ function scopeClass(
               processPass,
               answers,
             );
-            if (processPass?.approval !== undefined) {
-              await assertProcessApproval(
-                doSpineSql(this.sql), processPass,
-                idempotencySubjectRef.kind === 'principal' ? idempotencySubjectRef.id : undefined,
-                (job, moduleId) => {
-                  const declared = this.declaredJobs.get(job);
-                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
-                },
-                ctx.check,
-              );
-            }
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
             // it. Keyed by SUBJECT, so a caller only ever reaches its own
@@ -4336,6 +4343,17 @@ function scopeClass(
                 replayed = true;
                 return;
               }
+            }
+            if (processPass?.approval !== undefined) {
+              await assertProcessApproval(
+                doSpineSql(this.sql), processPass,
+                idempotencySubjectRef.kind === 'principal' ? idempotencySubjectRef.id : undefined,
+                (job, moduleId) => {
+                  const declared = this.declaredJobs.get(job);
+                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
+                },
+                ctx.check,
+              );
             }
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the

@@ -8147,16 +8147,6 @@ export class SqliteScopeHost implements ScopeHost {
           rt.db.exec('BEGIN IMMEDIATE');
           let result: O;
           try {
-            if (processPass?.approval !== undefined) {
-              await assertProcessApproval(
-                spineSql(rt.db), processPass, subject.kind === 'principal' ? subject.id : undefined,
-                (job, moduleId) => {
-                  const declared = this.declaredJobs.get(job);
-                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
-                },
-                ctx.check,
-              );
-            }
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
             // it. The row is keyed by SUBJECT, so a caller can only ever reach a
@@ -8176,6 +8166,16 @@ export class SqliteScopeHost implements ScopeHost {
                 replayed = true;
                 return replay.result as O;
               }
+            }
+            if (processPass?.approval !== undefined) {
+              await assertProcessApproval(
+                spineSql(rt.db), processPass, subject.kind === 'principal' ? subject.id : undefined,
+                (job, moduleId) => {
+                  const declared = this.declaredJobs.get(job);
+                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
+                },
+                ctx.check,
+              );
             }
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.

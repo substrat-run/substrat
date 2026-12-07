@@ -1801,6 +1801,17 @@ interface ScopeStubRpc {
   enqueueSweepRuns(payload: string, requestedBy: string): Promise<PlatformRequestId | null>;
   /** The migration that failed on this instance, read on `migrate()`'s reject path. */
   migrationFailure(): Promise<{ version: string; error: string; applied: number } | null>;
+  /** Approved steps use an RPC unavailable on scope objects from before the approval re-check. */
+  invokeApprovedProcess(
+    operation: string,
+    input: unknown,
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    approvalPass: ProcessPass & { approval: string },
+    requiredEntitlement?: string,
+    options?: InvokeOptions,
+  ): ReturnType<ScopeStubRpc['invoke']>;
   invoke(
     operation: string,
     input: unknown,
@@ -8585,8 +8596,15 @@ export class CloudflareScopeHost implements ScopeHost {
         // stamps it on every event the call emits.
         const traceId = callTraceIdOf(invokeOptions?.traceId);
         const carried: InvokeOptions | undefined = traceId === null ? invokeOptions : { ...invokeOptions, traceId };
-        const send = (systemDoorInstance?: string) =>
-          stub.invoke(
+        const send = (systemDoorInstance?: string) => {
+          if (processPass?.approval !== undefined) {
+            // An older scope object cannot silently drop the check and commit the step.
+            return stub.invokeApprovedProcess(
+              operation, input, asPrincipalId, tenantId, scopeId,
+              { ...processPass, approval: processPass.approval }, requiredKey, carried,
+            );
+          }
+          return stub.invoke(
             operation,
             input,
             asPrincipalId,
@@ -8606,6 +8624,7 @@ export class CloudflareScopeHost implements ScopeHost {
             signedPeer,
             processPass,
           );
+        };
         // #1834: through the door (a module's, or #2029 a peer's), pinned to the instance its gate
         // read. A missed pin comes back as an answer, which `through` re-gates on.
         const envelope = door
