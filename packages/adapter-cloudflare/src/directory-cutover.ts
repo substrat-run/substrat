@@ -979,7 +979,7 @@ function walkIn(sql: SqlStorage): Walk {
 
 function setWalkIn(sql: SqlStorage, walk: Walk): void {
   sql.exec(
-    `INSERT INTO ${WALK} (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
+    `INSERT INTO directory_mirror_cutover_walk (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, rewinding = excluded.rewinding,
        wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
     walk.epoch, walk.fenced, walk.rewinding, walk.wanted_at, walk.tenant_id,
