@@ -606,14 +606,14 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
     return refuse(
       'forbidden',
       'peer call refused: this call carries no caller identity. A peer call is made from a ' +
-        "vertical's request handler, through the platform — not from inside a Durable Object, " +
+        "app's request handler, through the platform — not from inside a Durable Object, " +
         'and not from a script the router did not dispatch (#1706).',
       { [EGRESS_HEADER]: 'refused' },
     );
   }
   const parsed = peerCallRequest.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return refuse('validation_failed', 'peer call refused: the body names a target vertical and an operation (#1706)');
+    return refuse('validation_failed', 'peer call refused: the body names the target app in `vertical` and the `operation` to call (#1706)');
   }
   // #2192: the calling request's id, so the target's line can name it as its parent. The
   // caller's claim, never part of WHO is calling: passed beside the caller, and only as one ULID.
@@ -834,7 +834,7 @@ export default {
       'refused',
       hostname,
       policy.slug,
-      `'${hostname}' is not in this vertical's declared outbound surface. ` +
+      `'${hostname}' is not in this app's declared outbound surface. ` +
         `Add it to package.json substrat.outbound (e.g. ["${hostname}"]) and push a new ` +
         'version — the declaration is reviewed at the admit checkpoint ' +
         '(self-serve-deploy.md §4.2, #303).',
