@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
  * K-72 follow-up: judge the router's own peer log lines (`router: 'peer-read-model'`) from a person's
- * shell: `PEER_READ_MODEL=compare`'s for parity with the directory, and `on`'s (#3707) for where each
- * answer came from. It sends nothing and changes nothing: the lines
+ * shell: `on`'s (#3707) for where each answer came from, and, for a window from before the router's
+ * modes were removed, `PEER_READ_MODEL=compare`'s for parity with the directory. The router reads
+ * peer answers from the read model wherever `ROUTES` is bound, so it writes `on` lines only. It sends
+ * nothing and changes nothing: the lines
  * are collected read-only by whoever holds the account, and piped in.
  *
  *   # a live window, until Ctrl-C (a tail session reads; it changes no setting)
