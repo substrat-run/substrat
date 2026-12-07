@@ -309,6 +309,72 @@ describe('the platform delivers a scope lifecycle to the deployment serving it (
       }
     });
 
+    it('a fork carrying an expiry files a standing failure once, across transitions, until its error changes', async () => {
+      try {
+        const { t, s } = await stuck();
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec(
+            "UPDATE scopes SET forked_from = ?, expires_at = '2999-01-01T00:00:00.000Z' WHERE scope_id = ?",
+            scopeId.parse(ulid()),
+            s,
+          );
+        });
+        expect(await rowsOf(t, s)).toBe(1);
+        // A transition wants a newer receipt: delivered at once, failed the same way, not filed again.
+        await platform().admin.setTenantStatus(actor, t, 'suspended');
+        expect(await failureOf(s)).toMatchObject({ failures: 1 });
+        expect(await rowsOf(t, s)).toBe(1);
+        // Had that row's write failed, the error is not on the ledger: the next transition files it.
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec('DELETE FROM _substrat_ops_failures WHERE scope_id = ?', s);
+        });
+        await platform().admin.setTenantStatus(actor, t, 'active');
+        expect(await rowsOf(t, s)).toBe(1);
+        // A delivery lands, ending the streak; the same error comes back and its row's write fails. The
+        // row from before the landing acknowledges nothing now: the next transition files the error.
+        failing = false;
+        await waitOver(s);
+        await platform().healLifecycles(actor, { limit: 1000 });
+        expect(await failureOf(s)).toBeUndefined();
+        failing = true;
+        await platform().admin.setTenantStatus(actor, t, 'suspended');
+        expect(await rowsOf(t, s)).toBe(2);
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec(
+            'DELETE FROM _substrat_ops_failures WHERE scope_id = ? AND at >= (SELECT first_at FROM scope_lifecycle_failures WHERE scope_id = ?)',
+            s,
+            s,
+          );
+        });
+        expect(await rowsOf(t, s)).toBe(1);
+        await platform().admin.setTenantStatus(actor, t, 'active');
+        expect(await rowsOf(t, s)).toBe(2);
+        // Another error is still news.
+        await waitOver(s);
+        failText = 'deployment answered 500';
+        await platform().healLifecycles(actor, { limit: 1000 });
+        expect(await rowsOf(t, s)).toBe(3);
+        // The first error again, on the same receipt: a new streak. Its row's write fails, and the row the
+        // first error left before the change acknowledges nothing: the next transition files it.
+        await waitOver(s);
+        failText = 'deployment unreachable';
+        await platform().healLifecycles(actor, { limit: 1000 });
+        expect(await rowsOf(t, s)).toBe(4);
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec(
+            'DELETE FROM _substrat_ops_failures WHERE scope_id = ? AND at = (SELECT MAX(at) FROM _substrat_ops_failures WHERE scope_id = ?)',
+            s,
+            s,
+          );
+        });
+        await platform().admin.setTenantStatus(actor, t, 'suspended');
+        expect(await rowsOf(t, s)).toBe(4);
+      } finally {
+        failing = false;
+        failText = 'deployment unreachable';
+      }
+    });
+
     it('a transition, or another deployment serving the scope, is delivered without waiting', async () => {
       try {
         // The tenant's suspension wants another receipt; its own fan-out delivers it.
