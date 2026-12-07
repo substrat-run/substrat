@@ -403,10 +403,16 @@ target app's answers (`substrat environment record <name> <app> <file>`, kept in
 peer_recordings` and audited without its content), the directory hands it to a router that asks
 (`environmentPeerRecordingIn`, only beside `not-installed` for a named environment's caller), and the
 router answers a call whose operation and scrubbed input match an entry exactly, dispatching nothing.
-Anything else, a call made for a person included, is refused as before. A preview no environment names, a fork, a snapshot,
-and an environment's scope that is suspended, archived or expiring still call nothing. Not built
-either: a pairing between two environments of different names, the relay between two environments'
-brokers (refused as before), and cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
+Anything else, a call made for a person included, is refused as before. A person may instead pair an
+environment with an environment of **another** name of the target app (`substrat environment pair
+<name> <app> <env>`, kept per target app in `app_environments.peer_pairs`, audited): the same kernel rule
+then looks for that environment in place of the one of its own name, on every path that resolves a peer
+(both adapters, the hosted directory, the queued leg), and never falls back to the same-named one or to
+production; `prod` is refused as a pair. Making a pairing is off unless the control plane is switched to
+(`ENVIRONMENT_PAIRED_PEER_CALLS`, the API's `environmentPeerPairs`), and taking one away never is. A
+preview no environment names, a fork, a snapshot, and an environment's scope that is suspended, archived
+or expiring still call nothing. Not built either: the relay between two environments' brokers (refused
+as before), and cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
 on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the

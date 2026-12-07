@@ -213,7 +213,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -849,6 +849,13 @@ export interface ControlPlaneApiOptions {
    * accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * D-83 (#3530): let a person pair a named environment with an environment of another name of a target
+   * app (`PUT /verticals/:slug/environments/:name/peer-pairs/:target`). Absent ⇒ off: the `PUT` is
+   * refused and every environment stays paired by name. Taking a pairing away (`DELETE`) is never refused,
+   * so one made while it was on can always be undone.
+   */
+  environmentPeerPairs?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
@@ -17046,6 +17053,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const target = c.req.param('target');
     const out = await c.var.admin.setEnvironmentPeerRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
     return c.json({ name, target, recorded: false, changed: out.changed });
+  });
+
+  // D-83 (#3530): pair a named environment's calls to `target` with `target`'s environment of another
+  // name, or by name again. A choice the app's owner makes per environment, audited
+  // (`setEnvironmentPeerPair`), and every peer resolution applies it at once. Never production at either
+  // end. Making one is off unless this control plane is switched on (`environmentPeerPairs`); taking one
+  // away is not.
+  app.put('/verticals/:slug/environments/:name/peer-pairs/:target{.+}', async (c) => {
+    if (options.environmentPeerPairs !== true) {
+      return refuseStatus(c, 422, 'this control plane does not pair environments of different names yet: an environment is paired by its name');
+    }
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentPeerPairBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerPair(
+      c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, parsed.data.environment);
+    return c.json({ name, target, pair: parsed.data.environment, changed: out.changed, before: out.before });
+  });
+  app.delete('/verticals/:slug/environments/:name/peer-pairs/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerPair(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
+    return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts

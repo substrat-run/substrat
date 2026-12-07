@@ -36,6 +36,8 @@ interface DirectoryShape {
   targetScope?: string;
   /** D-83 (#3530 step 5): the named environment the caller is the scope of; absent for an install. */
   environment?: string;
+  /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
+  pair?: string;
   /** D-83 (#3530): the recording the directory hands a router that asks for one. */
   recorded?: unknown;
 }
@@ -61,6 +63,7 @@ function directory(shape: DirectoryShape = {}) {
             status: shape.callerStatus ?? 'active',
             ...(shape.tenantSlug === undefined ? {} : { tenantSlug: shape.tenantSlug }),
             ...(shape.environment === undefined ? {} : { environment: shape.environment }),
+            ...(shape.pair === undefined ? {} : { pair: shape.pair }),
           },
           outcome,
           count: shape.count ?? 0,
@@ -419,6 +422,20 @@ describe('the router’s peer entrypoint (#1706)', () => {
     const message = (outcome as { message: string }).message;
     expect(message).toContain("has no environment 'qa'");
     expect(message).toContain('nothing but production calls production');
+    expect(d.seen()).toHaveLength(0);
+  });
+
+  it('names the environment a person paired the caller with when the target app lacks it (D-83, #3530)', async () => {
+    const d = dispatch();
+    const outcome = await entrypoint({
+      CONTROL_PLANE: directory({ environment: 'qa', pair: 'staging', outcome: 'not-installed' }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(outcome).toMatchObject({ ok: false, status: 404 });
+    const message = (outcome as { message: string }).message;
+    expect(message).toContain("calling from its environment 'qa'");
+    expect(message).toContain("has no environment 'staging'");
+    expect(message).toContain('substrat environment pair');
     expect(d.seen()).toHaveLength(0);
   });
 

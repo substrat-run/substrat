@@ -1153,6 +1153,10 @@ export interface ControlPlaneStub {
   setEnvironmentPeerRecordingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, recording: PeerRecording | null, audit: AdminEntry,
   ): Promise<{ changed: boolean; had: boolean }>;
+  /** D-83 (#3530): an environment paired with an environment of another name of a target app; called through `reply`. */
+  setEnvironmentPeerPairAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, target: string, pair: string | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; before: string | null }>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -10158,6 +10162,14 @@ export class CloudflareScopeHost implements ScopeHost {
         // Judged in the directory's write (kernel `setEnvironmentPeerRecordingIn`), in the pure host's words.
         return this.directory('setEnvironmentPeerRecordingAndAudit', { ...input, vertical }, target, recording,
           this.adminEntry(actor, 'setEnvironmentPeerRecording', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      // D-83 (#3530): an environment paired with an environment of another name of a target app.
+      setEnvironmentPeerPair: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        target: string, pair: string | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Judged in the directory's write (kernel `setEnvironmentPeerPairIn`), in the pure host's words.
+        return this.directory('setEnvironmentPeerPairAndAudit', { ...input, vertical }, target, pair,
+          this.adminEntry(actor, 'setEnvironmentPeerPair', { tenantId: input.tenantId, vertical }, null, null));
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),

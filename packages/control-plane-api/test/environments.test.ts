@@ -96,6 +96,32 @@ describe('an app\'s environments over the API (D-83)', () => {
     expect(await host.admin.connectionReach(staff, t, prod)).toBe('all');
   });
 
+  it('pairs a named environment with another of a target app only on a plane switched to, and undoes one on any (D-83, #3530)', async () => {
+    const on = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { desk: fakeVertical },
+      platformBaseDomains: ['global.substrat.run'],
+      environmentPeerPairs: true,
+    });
+    const path = '/verticals/desk/environments/staging/peer-pairs/acme/ledger';
+    const pair = (api: typeof app, environment: string) => api.request(path, { headers, method: 'PUT', body: JSON.stringify({ environment }) });
+    const peerPairs = async () => (await environments()).find((e) => e.name === 'staging')?.peerPairs;
+
+    // Off: refused, and the environment stays paired by name.
+    expect((await pair(app, 'qa')).status).toBe(422);
+    expect(await peerPairs()).toBeUndefined();
+
+    // On: paired, with the target's tenant-qualified name taken whole; production is never a pair.
+    expect(await (await pair(on, 'qa')).json()).toEqual({ name: 'staging', target: 'acme/ledger', pair: 'qa', changed: true, before: null });
+    expect(await peerPairs()).toEqual({ 'acme/ledger': 'qa' });
+    expect((await pair(on, 'prod')).status).toBe(400);
+
+    // Undone on the plane that is off.
+    expect(await (await app.request(path, { headers, method: 'DELETE' })).json()).toEqual({ name: 'staging', target: 'acme/ledger', pair: null, changed: true, before: 'qa' });
+    expect(await peerPairs()).toBeUndefined();
+  });
+
   it('keeps an environment\'s preview pinned and unreaped until the name is taken off', async () => {
     const withTtl = await call('/verticals/desk/previews', {
       method: 'POST', body: JSON.stringify({ tag: 'staging', versionId, empty: true, ttlHours: 24 }),

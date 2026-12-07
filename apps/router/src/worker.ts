@@ -1007,7 +1007,7 @@ function answerRecordedPeerCall(
       ok: false, status: 404, code: 'not_found',
       message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
         `from a recording, and the recording holds no call to '${request.operation}' with this input. Nothing was sent to ` +
-        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.environment}'.`,
+        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.pair}'.`,
     };
   }
   return { ok: true, result: answer.result };
