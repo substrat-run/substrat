@@ -430,7 +430,8 @@ export const ScopeDO = defineScopeDO([], {});
  */
 export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
   run: (env, producer) => runCrossVerticalPass(env, producer),
-  onError: (err) => console.error('cross-app kick: the pass failed; the sweep is the backstop', err),
+  // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
+  onError: (err) => console.error('cross-vertical kick: the pass failed; the sweep is the backstop', err),
 });
 
 /**
@@ -764,7 +765,8 @@ async function runCrossVerticalPass(env: Env, producer: { tenantId: TenantId; sc
     producer,
   );
   await Promise.allSettled(recorded);
-  if (out.errors.length > 0) console.log('cross-app kick', { scopeId: producer.scopeId, errors: out.errors });
+  // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
+  if (out.errors.length > 0) console.log('cross-vertical kick', { scopeId: producer.scopeId, errors: out.errors });
 }
 
 /**
@@ -792,7 +794,8 @@ export async function kickCrossVertical(
     const stub = ns.get(ns.idFromName(kickCoalescerName(producer.tenantId, producer.scopeId))) as unknown as KickCoalescerDo;
     return await stub.kick(producer.tenantId, producer.scopeId);
   } catch (err) {
-    console.warn('cross-app kick lost; the sweep is the backstop', { scopeId: producer.scopeId, err });
+    // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
+    console.warn('cross-vertical kick lost; the sweep is the backstop', { scopeId: producer.scopeId, err });
     return 'lost';
   }
 }
