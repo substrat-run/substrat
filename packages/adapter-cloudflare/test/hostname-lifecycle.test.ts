@@ -309,6 +309,32 @@ describe('the platform delivers a scope lifecycle to the deployment serving it (
       }
     });
 
+    it('a fork carrying an expiry files a standing failure once, across transitions, until its error changes', async () => {
+      try {
+        const { t, s } = await stuck();
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec(
+            "UPDATE scopes SET forked_from = ?, expires_at = '2999-01-01T00:00:00.000Z' WHERE scope_id = ?",
+            scopeId.parse(ulid()),
+            s,
+          );
+        });
+        expect(await rowsOf(t, s)).toBe(1);
+        // A transition wants a newer receipt: delivered at once, failed the same way, not filed again.
+        await platform().admin.setTenantStatus(actor, t, 'suspended');
+        expect(await failureOf(s)).toMatchObject({ failures: 1 });
+        expect(await rowsOf(t, s)).toBe(1);
+        // Another error is still news.
+        await waitOver(s);
+        failText = 'deployment answered 500';
+        await platform().healLifecycles(actor, { limit: 1000 });
+        expect(await rowsOf(t, s)).toBe(2);
+      } finally {
+        failing = false;
+        failText = 'deployment unreachable';
+      }
+    });
+
     it('a transition, or another deployment serving the scope, is delivered without waiting', async () => {
       try {
         // The tenant's suspension wants another receipt; its own fan-out delivers it.

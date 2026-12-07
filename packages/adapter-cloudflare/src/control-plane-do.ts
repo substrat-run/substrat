@@ -8630,6 +8630,12 @@ export class ControlPlaneDO extends DurableObject {
    * first against this receipt and deployment, or another error than the last — which is when the
    * host files an ops-failure row. The first failure waits for nothing, so a passing outage heals on
    * the next pass as before. Each repeat waits twice as long as the one before, up to the cap.
+   *
+   * A fork carrying an expiry (a snapshot or a preview, which the reap removes at that expiry) files a
+   * standing failure once: a newer receipt or another deployment is not news on its own, only another
+   * error, or a failure after a delivery landed (which clears the count). A snapshot its deployment
+   * never held fails every delivery the same way, and re-filing it on each of its tenant's transitions
+   * said nothing new. The count and its back-off are unchanged.
    */
   recordLifecycleFailure(
     scopeId: string,
@@ -8658,7 +8664,10 @@ export class ControlPlaneDO extends DurableObject {
       retryAt,
       scopeId,
     );
-    return { failures, news: !same || prev.error !== text, retryAt };
+    const fork = this.sql
+      .exec('SELECT 1 FROM scopes WHERE scope_id = ? AND forked_from IS NOT NULL AND expires_at IS NOT NULL', scopeId)
+      .toArray().length > 0;
+    return { failures, news: prev === undefined || prev.error !== text || (!same && !fork), retryAt };
   }
 
   recordOpsFailure(row: OpsFailureRow): void {
