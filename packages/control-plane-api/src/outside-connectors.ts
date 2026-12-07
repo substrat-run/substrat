@@ -14,14 +14,25 @@
  * be read refuses (503) and never reads as approved. Only a person's staff sign-in writes either
  * (the routes in `api.ts`), and the approval records the isolation review beside the reason.
  *
- * Nothing here runs a release. `admitOutsideConnectorRelease` is the check a selection or an
- * invocation is to make before it uses one; neither exists yet, and neither does the worker that
- * would serve it (the RFC's §3–§4 and its open questions).
+ * `admitOutsideConnectorRelease` is the check a selection or an invocation makes before it uses a
+ * release, and `callOutsideConnector` is the invocation: one call of the connector worker protocol
+ * (contracts' `outsideConnectorCallRequest`) to the release's entry, through a transport its caller
+ * supplies. Nothing calls it in a deployment: no connection selects a release (RFC Q2), and where the
+ * entry runs (Q1) is the transport's, not this file's.
  */
 import {
+  connectorCallResponse,
   OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS,
   OUTSIDE_CONNECTOR_MANIFEST_MODULE,
+  OUTSIDE_CONNECTOR_PROTOCOL_HEADER,
   OUTSIDE_CONNECTOR_PROTOCOL_MAJORS,
+  OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES,
+  outsideConnectorCallPath,
+  outsideConnectorCallRequest,
+  outsideConnectorResultOf,
+  type ConnectorCallResponse,
+  type OutsideConnectorCallRequest,
+  type OutsideConnectorRole,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES,
   outsideConnectorManifest,
@@ -341,4 +352,115 @@ export async function admitOutsideConnectorRelease(input: {
     throw substratError('forbidden', `release ${input.digest} of outside connector '${input.provider}' has no live approval`, { reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON });
   }
   return { release, approval };
+}
+
+/** The `reason` on a refusal of a call for a role the release's manifest does not declare (RFC §1). */
+export const OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON = 'outside_connector_role_not_declared';
+
+/**
+ * How a call reaches a release's entry: handed the admitted release and the protocol's request, it
+ * answers what the entry answered. Which worker that is, and what it may reach, is the RFC's Q1: a
+ * worker of its own per digest behind a narrow relay, a loaded isolate, or the control plane's own.
+ * Whichever it is, this is its whole interface, so the protocol is the same under every answer.
+ */
+export type OutsideConnectorTransport = (release: OutsideConnectorRelease, request: Request) => Promise<Response>;
+
+/** An answer's body, read no further than `max` bytes. Null when it is longer. */
+async function boundedText(response: Response, max: number): Promise<string | null> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
+/**
+ * One call of the connector worker protocol into an approved release (RFC §1, §3; contracts'
+ * `outsideConnectorCallRequest`). In order, and nothing is sent unless every step passes:
+ *
+ * 1. the call is the protocol's (422): a role a release may serve, for this provider, carrying no
+ *    credential value, no configuration and nothing opened;
+ * 2. the release is admitted on this call, with nothing cached (`admitOutsideConnectorRelease`): its
+ *    bytes are its digest's (409) and a live approval names it (403), or the approvals cannot be read
+ *    (503);
+ * 3. its manifest declares the call's role (403, {@link OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON}).
+ *
+ * Then the call is posted to the entry through `transport`, and the answer is held to the protocol: a
+ * 200 whose body, at most `OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES`, is `connectorCallResponse`, with the
+ * role's `result` on success. An entry that cannot be reached, or answers anything else, is a 502; a
+ * failure it answers (`ok: false`) is returned as it came, for the caller to settle as any connector's.
+ *
+ * Who may make the call, and for which connection, is the caller's: no connection selects a release yet.
+ */
+export async function callOutsideConnector(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+  digest: string;
+  call: unknown;
+  transport: OutsideConnectorTransport;
+}): Promise<ConnectorCallResponse> {
+  const parsed = outsideConnectorCallRequest.safeParse(input.call);
+  if (!parsed.success) {
+    throw new ControlPlaneError(422, `not a call of the connector worker protocol: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(call)'}: ${i.message}`).join('; ')}`);
+  }
+  const call: OutsideConnectorCallRequest = parsed.data;
+  if (call.provider !== input.provider) throw new ControlPlaneError(422, `the call is for provider '${call.provider}', not '${input.provider}'`);
+  // The protocol admits only an outside role (`outsideConnectorCallRequest`), so this names one.
+  const role = call.role as OutsideConnectorRole;
+  const { release } = await admitOutsideConnectorRelease(input);
+  if (!release.manifest.roles.includes(role)) {
+    throw substratError('forbidden', `release ${input.digest} of outside connector '${input.provider}' does not declare the '${role}' role`, {
+      reason: OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+    });
+  }
+  const request = new Request(`https://${input.provider}.outside-connector.invalid${outsideConnectorCallPath(role)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', [OUTSIDE_CONNECTOR_PROTOCOL_HEADER]: String(release.manifest.protocolMajor) },
+    body: JSON.stringify(call),
+  });
+  let response: Response;
+  try {
+    response = await input.transport(release, request);
+  } catch (e) {
+    throw new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' could not be reached: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+  }
+  const broken = (why: string) => new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw broken(`status ${response.status}`);
+  }
+  const text = await boundedText(response, OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES);
+  if (text === null) throw broken(`an answer over ${OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES} bytes`);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw broken('an answer that is not JSON');
+  }
+  const answer = connectorCallResponse.safeParse(json);
+  if (!answer.success) throw broken(answer.error.issues.map((i) => `${i.path.join('.') || '(answer)'}: ${i.message}`).join('; '));
+  if (answer.data.ok) {
+    const result = outsideConnectorResultOf(role).safeParse(answer.data.result);
+    if (!result.success) throw broken(`a ${role} result: ${result.error.issues.map((i) => `${i.path.join('.') || '(result)'}: ${i.message}`).join('; ')}`);
+    return { ...answer.data, result: result.data };
+  }
+  return answer.data;
 }

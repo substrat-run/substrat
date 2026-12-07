@@ -312,6 +312,7 @@ import {
   unreachablePlatformScopeStores,
   type PlatformScopeStores,
   type PreviewAuthDeps,
+  type OutsideConnectorReleaseBytes,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -856,6 +857,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * wrangler.jsonc. Absent ⇒ the release routes answer 501 and a push finds no release to upload.
    */
   STORE_RELEASES?: R2Bucket;
+  /**
+   * #2614 (target §8 row 40): `on` keeps an outside connector's release bytes in `STORE_RELEASES`, under
+   * their own keys (`outside-connectors/<provider>/<digest>`), so a person may upload and approve one.
+   * Unset, or the bucket absent, the outside-connector routes answer 501 as before. Nothing runs a
+   * release either way: no connection selects one.
+   */
+  OUTSIDE_CONNECTOR_RELEASES?: string;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
   /**
@@ -1944,6 +1952,27 @@ function storeReleasesFor(env: Env) {
       callPlatformScopeStoreAt(dispatch, target, operation, input),
   };
 }
+/**
+ * #2614: where an outside connector's release bytes are kept, behind `OUTSIDE_CONNECTOR_RELEASES=on`:
+ * the store-release bucket, whose keys a release's never meet (`outsideConnectorReleaseKey`). Off, or
+ * no bucket, none, and the routes answer 501.
+ */
+function outsideConnectorReleasesFor(env: Env): { bytes: OutsideConnectorReleaseBytes } | undefined {
+  const bucket = env.STORE_RELEASES;
+  if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
+  return {
+    bytes: {
+      get: async (key: string) => {
+        const object = await bucket.get(key);
+        return object ? new Uint8Array(await object.arrayBuffer()) : undefined;
+      },
+      put: async (key: string, bytes: Uint8Array) => {
+        await bucket.put(key, bytes);
+      },
+    },
+  };
+}
+
 /** `STORE_REBUILD_SETTLE_MINUTES` as the rebuild's settle window, or nothing for the default. */
 function settleOf(env: Env): { settleMs?: number } {
   const minutes = parseNonNegativeInteger(env.STORE_REBUILD_SETTLE_MINUTES);
@@ -6761,6 +6790,7 @@ export default {
         ...(wireSettings ? { wireSettings } : {}),
         ensureScopeStores: ensureScopeStoresFor(env),
         storeReleases: storeReleasesFor(env),
+        outsideConnectorReleases: outsideConnectorReleasesFor(env),
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
