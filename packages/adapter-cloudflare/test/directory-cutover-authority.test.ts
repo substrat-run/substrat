@@ -205,7 +205,7 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused' });
   });
 
-  it('keeps a refusal the registry did not take and sends it again, without asking the gate again, after a restart', async () => {
+  it('keeps a refusal decided but not delivered across a restart, and delivers it without asking the gate again', async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);
     let asked = 0;
@@ -226,6 +226,21 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await flagsOf(directory, t)).toEqual([]);
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'refused', refusal: expect.stringContaining('parked change') });
     expect(await adoptionOf(directory, t)).toEqual([{ seq: 1, refusal: expect.stringContaining('parked change'), delivered: 1 }]);
+  });
+
+  it("orders a tenant's wants across a restart by the verdict it recorded: an older want read late is not applied", async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    await directory.cutOverTenantDirectory(t, 'on', 'staff:first');
+    const first = (await wantOf(t))!;
+    await directory.cutOverTenantDirectory(t, 'off', 'staff:second');
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'off' }]);
+
+    // A new instance (the directory restarted between the two wants' adoptions and this read), handed the
+    // first want late, as a registry read delayed past the second would: it knows nothing in memory.
+    await withSender(directory, () => ({ pendingWants: async () => [{ ...first, outcome: 'pending' as const }] }), (cutover) => cutover.retry());
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'off' }]);
+    expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', outcome: 'adopted' });
   });
 
   it("arms its alarm before the registry records a want, so a want whose reply was lost is adopted by the alarm's pass", async () => {
