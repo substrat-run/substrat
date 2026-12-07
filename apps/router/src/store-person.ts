@@ -6,22 +6,22 @@ import { StoreActorKeyError, storePersonActor } from '@substrat-run/contracts';
  *
  * The app's worker presents the person's token with the call (`storeCallRequest.onBehalf`): the
  * access token the issuer gave the app for the person's session there. This module verifies it
- * against the issuer the platform records for that app and tenant, checks that it was issued to the
+ * against the issuer the platform records for that app's instance, checks that it was issued to the
  * app's own client and has not expired, and answers the pseudonymous actor (`storePersonActor` in
  * contracts). The caller strips the token before the store is called.
  *
- * **Where the issuer comes from.** The router's setting `STORE_PERSON_ISSUERS`, a JSON object from
- * `<tenant id>:<app slug>` to `{ issuer, clientId }`, the same exact-pair form the control plane's
- * snapshot selector uses. It is set nowhere, so the platform records no issuer for any app, and by
- * K-67 a call carrying a token is refused while a call without one is made as `app`, as before. The
- * directory recording an app's sign-in issuer, which K-67 names as the source, is not built: an
- * install's issuer lives in its scope's `substrat:auth` today, which the router cannot read.
+ * **Where the issuer comes from.** The directory, per scope: the control plane records the issuer
+ * and client an instance's `substrat:auth` names when it delivers it (behind a control-plane setting,
+ * off by default, nothing backfilled), the route carries the record, this router hands it to the
+ * egress worker with the dispatch, and the egress worker passes it back as the store call's caller
+ * (`StoreCallCaller.signIn`). Nothing a dispatched script does can change it. A scope with none
+ * recorded refuses a call carrying a token, and a call without one is made as `app`, as before.
  *
  * Never turns a token into `app`: every failure is a refusal (`refused`), or `unavailable` when the
  * issuer could not be reached, which retrying may fix. Nothing here logs a token or a claim.
  */
 
-/** What the platform records for one app's sign-in at one tenant. */
+/** What the platform records for one instance's sign-in: the issuer and the app's own client there. */
 export interface RecordedIssuer {
   readonly issuer: string;
   readonly clientId: string;
@@ -41,25 +41,13 @@ const KEYS_TTL_MS = 10 * 60_000;
 const CLOCK_TOLERANCE_SECONDS = 60;
 
 /**
- * The recorded issuer for `<tenantId>:<app>`, or undefined. A setting that does not parse, or an
- * entry that is not two non-empty strings with an https (or loopback http) issuer, records nothing:
- * the call is then refused if it carries a token, which is the fail-closed reading.
+ * The recorded issuer the caller carries, or undefined. A record that is not two non-empty strings
+ * with an https (or loopback http) issuer records nothing: the call is then refused if it carries a
+ * token, which is the fail-closed reading.
  */
-export function recordedIssuerOf(setting: string | undefined, tenantId: string, app: string): RecordedIssuer | undefined {
-  if (!setting?.trim()) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(setting);
-  } catch {
-    console.warn('store person: STORE_PERSON_ISSUERS is not JSON, so no app has a recorded issuer');
-    return undefined;
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-  const key = `${tenantId}:${app}`;
-  if (!Object.hasOwn(parsed, key)) return undefined;
-  const entry: unknown = (parsed as Record<string, unknown>)[key];
-  if (entry === null || typeof entry !== 'object') return undefined;
-  const { issuer, clientId } = entry as { issuer?: unknown; clientId?: unknown };
+export function recordedIssuerOf(signIn: unknown): RecordedIssuer | undefined {
+  if (signIn === null || typeof signIn !== 'object') return undefined;
+  const { issuer, clientId } = signIn as { issuer?: unknown; clientId?: unknown };
   if (typeof issuer !== 'string' || typeof clientId !== 'string' || clientId.length === 0 || !allowedIssuer(issuer)) return undefined;
   return { issuer, clientId };
 }

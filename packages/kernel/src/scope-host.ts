@@ -243,7 +243,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type PersonProfile, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -3043,6 +3043,48 @@ export interface HostAdmin {
     scopeId: ScopeId,
     expiresAt: string | null,
   ): Promise<void>;
+
+  /**
+   * K-67: record the sign-in a scope's instance was delivered (`substrat:auth`): its issuer and the
+   * app's own client there, or `null` to clear it. The router reads it with the route and verifies
+   * a person's token on a store call against it. Audited when it changes; recording what is already
+   * recorded writes nothing. `not_found` for a scope the tenant does not hold, or one reaped, whose
+   * record a reap clears.
+   *
+   * Optional: only a host whose router reads it records it (`@substrat-run/adapter-cloudflare`).
+   * A host without it records nothing, and a person's token is then refused on every store call.
+   */
+  recordScopeSignIn?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    signIn: ScopeSignIn | null,
+    /**
+     * The hold `beginScopeSignIn` gave the delivery this records, released by this call. Under a
+     * hold another delivery took after this one's lapsed, or one taken tainted, null is recorded
+     * instead of `signIn`: which of the two deliveries the instance applied last is not known.
+     */
+    hold?: string,
+  ): Promise<void>;
+
+  /**
+   * K-67: hold the scope for one delivery of `substrat:auth` naming `signIn`, so two deliveries
+   * cannot record out of the order the instance applied them. Taken before the delivery and released
+   * by its `recordScopeSignIn`; it lapses on its own after a minute. A delivery that changes what is
+   * recorded clears the record here first (audited), so a record that then fails leaves none. Null
+   * while another delivery holds the scope. `not_found` for a scope the tenant does not hold, or one
+   * reaped. After a hold left unreleased, every delivery for ten minutes records null.
+   *
+   * Optional, with `abandonScopeSignIn`: a host that records sign-ins and has no hold records them
+   * in the order they arrive.
+   */
+  beginScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, signIn: ScopeSignIn | null): Promise<string | null>;
+
+  /**
+   * K-67: the delivery under `hold` failed. The hold lapses at once; the next delivery may start,
+   * and records null, since the failed one may still land at the instance.
+   */
+  abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
 
   /** Keep a preview alive only while the same copy move and scope state are pending.
    * Returns false when another poll changed the expiry or the move was settled. Audited on change. */

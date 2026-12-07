@@ -124,6 +124,12 @@ export interface RouteEntry {
   primary: boolean;
   scope_hostnames: string[];
   /**
+   * K-67: the sign-in recorded for the scope, which a person's token on a store call is verified
+   * against. Present only when one is recorded, so a route with none publishes the entry it always
+   * did, and an entry published before the field reads as none.
+   */
+  sign_in?: { issuer: string; client_id: string };
+  /**
    * Where the dispatch goes and whose policy it runs under:
    * - `serving`: the scope's data lives in a stable serving script (`scopes.serving_ref`). The
    *   policy is the vertical's serving version's, read from `v/<vertical>`; `vertical` null means
@@ -206,6 +212,8 @@ export function assembleRouteRow(
     ...policy,
     primary: route.primary,
     scope_hostnames: route.scope_hostnames,
+    sign_in_issuer: route.sign_in?.issuer ?? null,
+    sign_in_client_id: route.sign_in?.client_id ?? null,
   };
 }
 

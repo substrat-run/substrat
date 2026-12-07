@@ -152,6 +152,11 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit', 'claimEnvironmentServe',
     'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentPeerPairAndAudit'].map((m) =>
     row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
+  row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
+    'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
+    '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction.'),
+  row('beginScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
+    'K-67: a delivery that changes the scope’s sign-in clears it, with its admin row, as it takes the hold.'),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),

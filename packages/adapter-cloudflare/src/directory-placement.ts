@@ -48,6 +48,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   },
   scopes: { to: 'tenant', rfc: 'D; the routing columns to KV' },
   scope_script_copies: { to: 'tenant', rfc: 'D, claimed by the tenant object’s alarm' },
+  scope_sign_in_holds: {
+    to: 'tenant',
+    rfc: 'not covered (K-67, after the RFC)',
+    ambiguous: 'A transient hold on one scope’s sign-in delivery, beside the scope row it records on. Assumed: D, and never mirrored.',
+  },
   hostnames: {
     to: 'tenant',
     rfc: 'G owns uniqueness; D owns the binding; KV serves it',
@@ -234,6 +239,8 @@ const SCOPE_COLUMNS = [
   'retirements_finished_version_id TEXT', 'bound_shapes TEXT', 'migration_failed_version TEXT', 'migration_error TEXT',
   'migration_attempts INTEGER NOT NULL DEFAULT 0', 'migration_last_attempt_at TEXT', 'forked_from TEXT', 'forked_at TEXT',
   'expires_at TEXT', 'serving_ref TEXT', 'archived_at TEXT', 'archived_from_status TEXT', 'scope_type TEXT',
+  // K-67: the sign-in a scope's instance was delivered.
+  'sign_in_issuer TEXT', 'sign_in_client_id TEXT',
 ];
 export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column: string])[] = [
   ...SCOPE_COLUMNS.map((c) => ['scopes', c] as const),

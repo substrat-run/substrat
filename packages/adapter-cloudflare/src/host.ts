@@ -729,7 +729,7 @@ import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, u
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
-import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
@@ -1263,6 +1263,11 @@ export interface ControlPlaneStub {
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
+  /** K-67: false for a scope the tenant does not hold, or one reaped. */
+  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string): Promise<boolean>;
+  /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`). */
+  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry): Promise<{ hold: string } | { refused: 'busy' | 'not_found' }>;
+  abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
@@ -11012,6 +11017,26 @@ export class CloudflareScopeHost implements ScopeHost {
           this.adminEntry(actor, 'setScopeExpiresAt', { tenantId, scopeId },
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
+      },
+      recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold) => {
+        const next = signIn === null ? null : scopeSignIn.parse(signIn);
+        // The directory judges the hold, compares with what is recorded (writing nothing, and leaving
+        // no admin row, when they agree) and audits what it recorded: its before and after replace these.
+        const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold);
+        if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      beginScopeSignIn: async (actor, tenantId, scopeId, signIn) => {
+        const next = signIn === null ? null : scopeSignIn.parse(signIn);
+        // A delivery that changes the record clears it first (the directory's before replaces this one).
+        const begun = await this.cp.beginScopeSignIn(tenantId, scopeId, next,
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }));
+        if ('hold' in begun) return begun.hold;
+        if (begun.refused === 'busy') return null;
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
+        await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
       },
       keepAlivePendingScopeCopy: async (actor, tenantId, scopeId, moveId, status, expectedExpiresAt, expiresAt) => {
         return this.cp.keepAlivePendingScopeCopy(

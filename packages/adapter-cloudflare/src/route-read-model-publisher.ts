@@ -196,6 +196,15 @@ const ENVIRONMENT_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_app_environments_ad', `AFTER DELETE ON app_environments BEGIN ${routesOnEnvironmentScript('OLD')} END`],
 ];
 
+/**
+ * K-67: the sign-in recorded for a scope is in each of its routes, so a record written or cleared
+ * re-marks them. A new name rather than a column added to `rrm_scopes_au`, which `install` would
+ * never re-create. A peer answer holds no sign-in.
+ */
+const SIGN_IN_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_scopes_sign_in_au', `AFTER UPDATE OF sign_in_issuer, sign_in_client_id ON scopes BEGIN ${hostnamesOfScope('NEW.scope_id')} END`],
+];
+
 /** New names, never an edit of a route trigger: `install` creates a trigger only when its name is missing. */
 const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_scopes_ai', `AFTER INSERT ON scopes BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
@@ -226,11 +235,11 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
 
-export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS, ...ENVIRONMENT_TRIGGERS].map(([name]) => name);
+export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS, ...ENVIRONMENT_TRIGGERS, ...SIGN_IN_TRIGGERS].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
 const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id,
        ae.serving_ref IS NOT NULL AS environment_script,
        vv.id AS version_id, vv.deployment_ref AS version_ref,
        json_extract(vv.manifest_json, '$.outbound') AS outbound_json,
@@ -258,7 +267,7 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
  * two to the same entries, so a drift between them reads as a difference there.
  */
 export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id,
        ae.serving_ref IS NOT NULL AS environment_script,
        EXISTS (SELECT 1 FROM hostnames INDEXED BY hostnames_scope
                 WHERE scope_id = s.scope_id AND status = 'active' AND region IS NOT NULL) AS scope_has_pinned,
@@ -371,6 +380,9 @@ export interface RouteSourceFields {
   scope_hostnames: string[];
   /** Any active hostname of the scope is region-pinned: its NAME would be in this route's value. */
   scopeHasPinnedHostname: boolean;
+  /** K-67: the sign-in recorded for the scope. Optional: a source read from before it records none. */
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
 }
 
 type PolicyFields = Pick<ServingPolicyEntry, 'outbound_json' | 'calls_json' | 'scope_stores_json' | 'public_read_json'>;
@@ -418,6 +430,8 @@ export function routeEntryOf(f: RouteSourceFields): RouteEntry | RefusedRouteEnt
     region: null,
     primary: isPrimaryScopeRow({ kind: f.kind, forked_from: f.forked_from }),
     scope_hostnames: f.scope_hostnames,
+    // K-67: only when one is recorded, so a route with none keeps the entry (and digest) it had.
+    ...(f.sign_in_issuer && f.sign_in_client_id ? { sign_in: { issuer: f.sign_in_issuer, client_id: f.sign_in_client_id } } : {}),
     dispatch,
   };
 }
@@ -602,6 +616,8 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
     version,
     scope_hostnames: JSON.parse(r['scope_hostnames_json'] as string) as string[],
     scopeHasPinnedHostname: Number(r['scope_has_pinned']) === 1,
+    sign_in_issuer: (r['sign_in_issuer'] as Text | undefined) ?? null,
+    sign_in_client_id: (r['sign_in_client_id'] as Text | undefined) ?? null,
   });
 }
 
@@ -731,6 +747,10 @@ export class RouteReadModelPublisher {
     // #3530 step 4: no environment served from a script of its own before these existed, so their
     // arrival re-marks nothing either.
     for (const [name, ddl] of ENVIRONMENT_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
+    // K-67: no scope held a recorded sign-in before this trigger existed, so its arrival re-marks nothing.
+    for (const [name, ddl] of SIGN_IN_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
     }
     return fresh;

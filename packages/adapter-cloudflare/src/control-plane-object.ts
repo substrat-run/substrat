@@ -52,7 +52,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'updateVerticalEmailSender', 'updateVerticalTraceSampling', 'countScopesForVertical', 'deleteVertical',
   'listVerticalOwners', 'listVerticals', 'readVersion', 'insertVersion', 'verticalScopeStores',
   'readVersionMigrations', 'setVerticalServing', 'setEarlierMajorServing', 'readMigrationsExtracted',
-  'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'setScopeServingRef', 'setScopeExpiresAt',
+  'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'setScopeServingRef', 'setScopeExpiresAt', 'recordScopeSignIn', 'beginScopeSignIn', 'abandonScopeSignIn',
   'keepAlivePendingScopeCopy', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion', 'setVersionRetirement',
   'bindScopeVersionJudged', 'bindScopeVersion', 'servesNow', 'putTenantStoreAndAudit', 'putBlobStoreAndAudit',
   'recordStoreDriverReleaseAndAudit', 'beginStoreDriverRolloutAndAudit', 'finishStoreDriverRolloutAndAudit',

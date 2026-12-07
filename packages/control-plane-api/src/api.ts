@@ -315,6 +315,7 @@ import {
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
+import { deliverSignIn } from './sign-in-record.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -1102,6 +1103,13 @@ export interface ControlPlaneApiOptions {
    * `issuerConfig: true` has been deployed.
    */
   requireIssuerConfigClaim?: boolean;
+  /**
+   * K-67: record in the directory the sign-in each delivery of `substrat:auth` names (its issuer and
+   * the app's own client, never the secret), which the router verifies a person's token on a store
+   * call against (`sign-in-record.ts`). Off by default: nothing is recorded, nothing backfilled, and
+   * a store call naming a person is refused. Turned on, each instance is recorded at its next delivery.
+   */
+  recordSignIns?: boolean;
   /**
    * Keys the pseudonymizer behind a masked export (#1034, `pseudonymize.ts`). The salt
    * never reaches the dump and no mapping is stored, so it is not a decryption key —
@@ -3361,6 +3369,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
   };
+
+  // K-67: a held sign-in delivery (`deliverSignIn` hands it a deadline) gets one attempt inside that
+  // budget. An attempt that failed may still land at the instance, so a retry that succeeded would
+  // release the hold as if nothing else could; failing instead abandons the hold, which taints the
+  // deliveries after it. An unheld one retries as before.
+  const retryUnlessHeld = <T>(deadlineMs: number | undefined, fn: (deadlineMs: number | undefined) => Promise<T>): Promise<T> =>
+    deadlineMs === undefined ? retryTransient(() => fn(undefined)) : fn(deadlineMs);
 
   // One error boundary for every route: adapters throw plain Errors, and each
   // one is a fail-closed refusal that must reach the caller as a status, not a
@@ -8511,7 +8526,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }
     try {
-      await vertical.configureInstance({ tenantId, scopeId, entries: input.entries });
+      // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
+      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries,
+        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -16227,7 +16244,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
-        await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+        await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+          (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })));
       }
     };
 
@@ -16250,7 +16268,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           deliver: async (entries) => {
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+            await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+              (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })));
           },
         });
       } catch (e) {
@@ -16298,13 +16317,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         };
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
-      await retryTransient(() =>
-        seedInto.configureInstance({
-          tenantId,
-          scopeId: previewId,
-          entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }],
-        }),
-      );
+      const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
+      await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth,
+        (deadline) => retryUnlessHeld(deadline, (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })));
       const offered = personas.filter((p) => p.sub);
       return {
         status: 'personas',

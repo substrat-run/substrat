@@ -97,6 +97,7 @@ export const adminAction = z.enum([
   'setVerticalServing',
   'setScopeServingRef',
   'setScopeExpiresAt', // preview-and-snapshots.md §9 — push a fork's GC deadline forward on reuse, or pin it (null)
+  'recordScopeSignIn', // K-67 — the sign-in issuer and client an instance was delivered, which the router verifies a person against
   'resolveKeptCopy', // #1722 — a staff resolution of a copy a carry kept for a write it never copied: discarded or restored forward
   // #1722 — a copy made before the copy ledger existed, recorded `retained` by the staff backfill. Its id is
   // the backfill's clock: a subject erased in that scope before it never reached the recorded copy.

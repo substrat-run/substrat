@@ -120,6 +120,8 @@ beforeAll(async () => {
             tenant: TENANT,
             scope: SCOPE,
             stores: [{ binding: 'GRAPH', driver: 'graph' }],
+            // K-67: the sign-in the router resolved with the route, which egress passes back.
+            signIn: { issuer: ISSUER, clientId: CLIENT },
           },
         },
         serviceBindings: {
@@ -134,7 +136,6 @@ beforeAll(async () => {
           STORE_CALLER_KEY: callerKey,
           STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT,
           STORE_ACTOR_KEY: ACTOR_KEY,
-          STORE_PERSON_ISSUERS: JSON.stringify({ [`${TENANT}:docs`]: { issuer: ISSUER, clientId: CLIENT } }),
         },
         serviceBindings: { STORE: SCRIPT, ISSUER: 'issuer' },
       },
