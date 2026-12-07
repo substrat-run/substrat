@@ -269,6 +269,7 @@ export interface JobVerbDeps {
    * its deadline when it starts. Off (the default), it has none, as in v0.
    */
   processResume?: boolean;
+  /**
    * §6 row 30: the W3C trace id of the call, recorded on a run it starts, so the events the run's end
    * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
    */
