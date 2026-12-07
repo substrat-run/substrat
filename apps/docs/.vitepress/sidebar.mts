@@ -121,7 +121,7 @@ export function bookChapters(): { text: string; link: string }[] {
     { text: '4. What a handler can and cannot do', link: '/book/04-inside-an-operation' },
     { text: '5. The life of one event', link: '/book/05-one-event' },
     { text: '6. Permissions and identity', link: '/book/06-permissions-and-identity' },
-    { text: '7. Engines, verticals, composition', link: '/book/07-engines-and-verticals' },
+    { text: '7. Published modules, apps, composition', link: '/book/07-engines-and-verticals' },
     { text: '8. Apps made of other apps', link: '/book/08-apps-made-of-apps' },
     { text: '9. Screens', link: '/book/09-screens' },
     { text: '10. The life of one deploy', link: '/book/10-one-deploy' },

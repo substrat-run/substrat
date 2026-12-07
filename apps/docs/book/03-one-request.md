@@ -12,13 +12,13 @@ Each describes its own hop well and none of them describes the joins, so here th
 browser
   │  https://acme-north.example.com/api/invoke
   ▼
-[1] router worker            hostname → (tenant, scope, vertical, surface)
+[1] router worker            hostname → (tenant, scope, app, surface)
   │  x-substrat-tenant / -scope / -surface / -vertical / -router
   ▼
 [2] dispatch                 env.DISPATCH.get(deploymentRef)
   │
   ▼
-[3] the vertical's door      readRoutedNode → authenticate → principal → join
+[3] the app's door           readRoutedNode → authenticate → principal → join
   │
   ▼
 [4] CloudflareScopeHost      lifecycle gates → lazy migrate → mint stub
@@ -36,34 +36,47 @@ response                      x-substrat-request-id: <the request's id>
 ## [1] The router finds the door
 
 > **Target architecture.** The shared secret this section describes is being replaced by a signed
-> envelope, with public keys only in the app, and the router's read of the directory by an edge
-> copy of the routes.
+> envelope, with public keys only in the app.
 > [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency).
 
-One worker sits in front of every vertical. Its entire job is: turn a hostname into a
-`(tenant, scope, vertical, surface)` target, and forward.
+One worker sits in front of every app. Its entire job is: turn a hostname into a
+`(tenant, scope, app, surface)` target, and forward.
 
-It resolves that against the control-plane directory, uncached, once per request. Not
-caching a route is a deliberate choice rather than an omission: a cached route that keeps
-serving a suspended tenant blunts suspension, and suspension is a live weapon — it is
-what you reach for when a customer must stop being served *now*. The cost is a directory
-read per request; the alternative is a suspension that takes effect eventually.
+**It reads the route from a copy at the edge, not from the directory.** The directory publishes
+every route, and every app's serving policy, to a key-value namespace the router reads: first its
+own memory, then the edge, and only then the directory itself. That order is the whole design,
+and it was measured into place. A router far from the one object that holds the directory paid
+about 290 ms at the median to resolve a route, and the directory was taking about twenty requests
+of bookkeeping for every one it served. Reading the edge costs at most two reads on a cold
+request and nothing on a warm one.
 
-Only `active` hostname bindings resolve. A domain still validating its DNS, or one whose
-certificate failed, is simply unknown and gets "No application is configured for this
-hostname."
+The copy is never trusted, only recomputed. Triggers on the tables a route is read from append the
+affected keys to an outbox in the same transaction as the write, so a write path added later is
+captured without anybody remembering to. A flush recomputes each key from the directory, compares
+it with what it last published, and writes or deletes at the edge only on a change. A restored
+directory re-publishes what it restored and deletes what it no longer holds.
+
+Not caching a route used to be a deliberate choice, because a cached route that keeps serving a
+suspended tenant blunts suspension, and suspension is a live weapon — it is what you reach for
+when a customer must stop being served *now*. So the cache has a bound, and the bound is the
+design's: **about four minutes** (three in the router's memory, one in the edge's cache, and a
+publish under a second), inside a five-minute promise for any routing change or suspension to be
+felt. A hostname whose tenant or scope is suspended, archived or being deleted is published as a
+refusal, so the router refuses it without asking anyone. And the app does not wait four minutes: the platform delivers the new lifecycle to
+the deployment serving the scope, which refuses the scope's work from then on, typically within a
+second. The read model is the backstop.
+
+Two kinds of route never reach the edge. A route whose data is pinned to a jurisdiction is read
+from the directory every time, because the edge has no jurisdiction. And a hostname that is not
+active, such as a domain still validating its DNS, has no entry at all, so it is simply unknown and
+gets "No application is configured for this hostname."
 
 Notice what the router deliberately cannot do. It binds what forwarding needs — the
-control-plane directory it reads, the dispatch namespace it forwards into — and **no
+route copy and the directory it reads, the dispatch namespace it forwards into — and **no
 `SCOPE` namespace**. It resolves names; it has no way to open a scope's database.
 That boundary is a deployment fact written into its wrangler config rather than a rule
 somebody follows. Handing the router the full scope host would have saved a file and
 given the name-resolution worker authority over every tenant's data.
-
-It also does not re-check tenant suspension, even though it reads the directory and
-could. `getScope` owns that, inside the vertical. A second enforcement point is a second
-thing that can disagree with the first; the router's job is to find the door, not to
-decide who may open it.
 
 ### The trust boundary
 
@@ -77,12 +90,12 @@ x-substrat-vertical: fsm
 x-substrat-router:   <shared secret>
 ```
 
-The vertical trusts these **absolutely** — they name whose data it is about to serve. Two
+The app trusts these **absolutely** — they name whose data it is about to serve. Two
 things make that safe, and both are required:
 
-1. **Vertical workers have no public route.** `workers_dev: false`, no route; reachable
+1. **App workers have no public route.** `workers_dev: false`, no route; reachable
    only by service binding or dispatch from the router.
-2. **`ROUTER_SECRET`** — the same value on the router and every vertical, presented as
+2. **`ROUTER_SECRET`** — the same value on the router and every app, presented as
    `x-substrat-router` and verified by `readRoutedNode` in `@substrat-run/vertical-host`.
 
 The second exists because the first is a deployment fact and `workers.dev` is on by
@@ -90,7 +103,7 @@ default. One forgotten toggle makes (1) false with nothing in the code noticing,
 consequence is a cross-tenant read.
 
 Both halves **fail closed**. A router with no `ROUTER_SECRET` answers 500 to everything.
-A vertical deployed without one refuses any asserted node with a `RouterAssertionError`
+An app deployed without one refuses any asserted node with a `RouterAssertionError`
 rather than trusting unsigned headers — this used to be a trust-by-default, which meant a
 worker missing its secret would accept a forged tenant from anyone who could reach the
 script directly. The only opt-out is `ALLOW_DEV_NODE`, which names an un-routed local
@@ -98,7 +111,16 @@ instance and authenticates nobody.
 
 And the router **strips every inbound `x-substrat-*` header by prefix** before setting its
 own, so a client cannot forge a node by simply sending one. Stripping by prefix rather
-than by name is why adding a sixth asserted header later cannot reopen the hole.
+than by name is why adding an asserted header later cannot reopen the hole. Three were added
+since: `x-substrat-geo-country`, `-region` and `-continent`, a coarse location for the request
+that a dispatched worker cannot read for itself, and never finer than a region. They are set after
+the strip, so a caller's own copy never reaches the app, and they carry no authority.
+
+The router also starts a **trace**. A request carries a standard `traceparent`, and its trace id
+is written on the log line of every app the request touches, through peer, store and connector
+calls (chapter 12). A well-formed incoming trace is continued under a span of the router's own;
+anything malformed starts a fresh one. Nothing decides anything by it: it is a correlation id, not
+signed, and no call to a third party carries it.
 
 ## [2] Dispatch
 
@@ -106,7 +128,7 @@ With a target in hand, the router picks the worker.
 
 If the resolved route carries a `deploymentRef` — the Workers-for-Platforms handle for the
 scope's bound version — it dispatches into the namespace: `env.DISPATCH.get(deploymentRef)`.
-This is how customer-pushed verticals are reached, and it is the normal path. If there is
+This is how customer-pushed apps are reached, and it is the normal path. If there is
 no bound version, it falls back to a static `VERTICAL_<SLUG>` service binding, the
 original shape, kept for routes that predate the registry.
 
@@ -115,33 +137,41 @@ allowlist from its manifest — handed to the egress worker through the dispatch
 outbound parameters. The router never inspects that list; resolution produced it and the
 egress worker enforces it. Chapter 5 picks this up where connectors do.
 
-Two facts fall out of dispatching on `deploymentRef` rather than on the vertical's name.
-Each scope is bound to a *version*, so two scopes of the same vertical can be running
+Two facts fall out of dispatching on `deploymentRef` rather than on the app's name.
+Each scope is bound to a *version*, so two scopes of the same app can be running
 different code at the same time — which is what makes previews and staged rollouts
 possible at all (chapter 10). And the router does not re-check jurisdiction: residency is
 pinned by configuration ahead of this worker and by the scope's DO placement below it,
 and a third enforcement point here could only ever disagree with those two.
 
-## [3] The vertical's door lets a person in
+## [3] The app's door lets a person in
 
-Now we are inside the vertical's own worker, an ordinary Hono app. The first thing registered
+Now we are inside the app's own worker, an ordinary Hono app. The first thing registered
 on it is the invocation log, which writes one tenant-stamped line for this request under the
 request's **request id**: the id every event the request emits will carry, and the one its
 response hands back in an `x-substrat-request-id` header (chapter 12). The log is first because
 Hono runs handlers in registration order, and a log mounted below a route cannot see that route.
 
-Everything between that line and the scope is the **door**. A worker no longer writes it: it
-composes `workerDoor` from `@substrat-run/vertical-host` and supplies only what is its own, its
-bindings, how a request routes to a `(tenant, scope)`, and its settings. The door then does the
-same few things for every vertical, in order.
+Everything between that line and the scope is the **door**, `workerDoor` from
+`@substrat-run/vertical-host`. An app does not write this file. Its worker entry is **generated**
+from the model it already declares, the last link of the chain that emits its migrations, its
+OpenAPI document and its client: the scope class with its permissions, the invocation log mounted
+first, sign-in through the standard door, the declared operations, and a refusal for any other
+platform path. Every app in the platform's own repository and the scaffold `npm create substrat`
+hands out run on one, and `substrat push` refuses a declared entry that differs from what the
+pinned generator would render. A hand-written `src/worker.ts` still deploys: refusing one is
+opt-in for now. An app that needs a route an operation cannot describe, such as a file download,
+declares a route module, which the entry mounts after the log and the sign-in door and before
+the operations. That route is outside the client, the OpenAPI document and every gate that reads
+the model, which is its price. The door then does the same few things for every app, in order.
 
 **It reads the asserted node.** `readRoutedNode(request.headers, { expectedSecret })`
-returns `(tenantId, scopeId, surface, verticalSlug)` or throws. This is the vertical's
-side of the router contract, and it lives in shared code because every vertical needs it
+returns `(tenantId, scopeId, surface, verticalSlug)` or throws. This is the app's
+side of the router contract, and it lives in shared code because every app needs it
 and none of them should re-derive how to trust it.
 
 **It authenticates the caller.** This is where OIDC happens: a session cookie, or a sign-in
-redirect to the issuer the dashboard delivered for this install, and back. The vertical is a
+redirect to the issuer the dashboard delivered for this install, and back. The app is a
 relying party and runs no credential store of its own. What it gets back is a subject, and,
 when the issuer verified one, an email address.
 
@@ -149,7 +179,7 @@ when the issuer verified one, an email address.
 this scope. The tenant's identity directory resolves it to a `PrincipalId`, or to nothing, in
 which case this person has authenticated successfully and may still do nothing at all. Chapter
 6 is about that line. Three ways a person gets from "nobody" to a principal now happen here,
-at the door, rather than in each vertical's own code:
+at the door, rather than in each app's own code:
 
 - **The owner** takes the owner seat, once, with the address provisioning reserved it for or a
   claim link from the dashboard.
@@ -159,16 +189,20 @@ at the door, rather than in each vertical's own code:
   verification is the proof.
 - **A person owned by another app** is admitted by asking that app who they are. That is the
   plugin's door, and chapter 8 follows it.
+- **Someone signing themselves up**, where the app declares it. `substrat.entry.signUp` names one
+  role, and a person whose issuer verified their address may seat themselves in it, but only when
+  nothing else admits them: no existing binding, no open owner seat, no invite. Sign-up runs
+  last, so an invite still decides the role it was sent with.
 
-**It joins a person the first time they arrive.** If the vertical names its join operation,
+**It joins a person the first time they arrive.** If the app names its join operation,
 `workerDoor({ join })`, the door runs it the first time a person reaches the scope, then gives
-them the entity-grant shapes the vertical declares for a person's own record, once. This was
+them the entity-grant shapes the app declares for a person's own record, once. This was
 invisible locally for a long time, because the dev server's seed did it, so a deployed owner
-could sign in and then create nothing. The builder studio's gates now refuse a generated vertical
+could sign in and then create nothing. The builder studio's gates now refuse a generated app
 that declares a join and does not name it in the door. The join must be idempotent. "First time" is remembered per
 isolate, so it can run twice for one person.
 
-The important thing about all of this is that it is the *vertical's* worker, not the kernel.
+The important thing about all of this is that it is the *app's* worker, not the kernel.
 Substrat has an opinion about authorization and only a seam for authentication.
 [Authentication & identity](/concepts/identity) is that seam, and the door is the one shared
 implementation of it.
@@ -195,11 +229,13 @@ const stub = await host.getScope(principal, tenantId, scopeId);
 `CloudflareScopeHost` is the coordinator. It is **stateless**, rebuilt per request, and it
 does two things before it will hand back a stub.
 
-**Lifecycle gates.** `validateScopeAccess(tenantId, scopeId)` is evaluated durably in the
-control-plane DO. It refuses a scope that is not servable and a tenant that is not
-servable — suspended, deleting, archived, reaped, or simply not in this tenant. This is
-the K-3 fail-closed path, and it is where suspension actually bites. A throw here
-propagates out; there is no degraded mode.
+**Lifecycle gates.** `validateScopeAccess(tenantId, scopeId)` refuses a scope that is not
+servable and a tenant that is not servable — suspended, deleting, archived, reaped, or simply not
+in this tenant. Where the host has the directory beside it, the directory answers. A pushed app's
+host has none, so it reads the lifecycle the platform last delivered into the scope's own storage,
+judged by the same kernel rule in the directory's words. This is the fail-closed path, and it is
+where suspension actually bites: it is the only gate a timer, a retry or a schedule ever meets. A
+throw here propagates out; there is no degraded mode.
 
 **Lazy migration.** `migrateAndRecord(scopeId)` asks the scope to bring itself to the
 current migration frontier. Migrations are not run at deploy time across the fleet; each
@@ -231,7 +267,7 @@ The structured-clone boundary is that RPC hop. What happens on the other side, i
    back on a throw *across awaits*.
 3. **The operation resolves.** A name like `workorder/create` is looked up in the module
    registry. A module whose entitlement the tenant does not hold did not register at all,
-   so its operations simply do not resolve — there is no half-loaded engine and no
+   so its operations simply do not resolve — there is no half-loaded published module and no
    operation that exists but refuses.
 4. **The input is parsed.** The host applies the module's declared Zod schema before any
    guard and before the handler. Handlers do not hand-parse. This happens on *every* path
@@ -257,11 +293,12 @@ its own transaction and still inside this operation's turn in the queue. That is
 it is where most of the system's interesting behaviour lives.
 
 Back on the coordinator, outside the scope, any executors and connectors due for the new events
-run next. If the operation raised platform intents, the vertical flags its response so the
+run next. If the operation raised platform intents, the app flags its response so the
 router can ask the control plane to act on them straight away (chapter 5, "the kick").
 
-Then the result travels back out: clone boundary, coordinator, vertical worker, JSON,
-router, browser.
+Then the result travels back out: clone boundary, coordinator, app worker, JSON,
+router, browser. On the way, the router writes its own line for the request, with the status, the
+duration and, where it can tell without reading the body, the response's size in bytes.
 
 A refusal travels the same way, as a **problem document**: `application/problem+json` with a
 `code` from one closed list, the request id, and a `type` URI that resolves to a page about that
@@ -276,15 +313,26 @@ text stays where only the platform's staff can read it (chapter 13).
 
 Nothing that matters, which is the point.
 
-Locally, a scope is a SQLite file instead of a Durable Object, the coordinator is in-process
-instead of across an RPC, and there is no router — you address the instance directly with
-`ALLOW_DEV_NODE`. The queue, the clone boundary, the transaction semantics, the lazy
-migration, the fail-closed addressing and the stamped envelopes are the same, because the
-same [conformance suite](/reference/contract-tests) runs green on both, unchanged, in Node
-and in real `workerd` against real Durable Objects. Neither side is a mock.
+There are two local runs, and they answer different questions.
+
+`substrat serve` runs the app's generated worker entry in **workerd**, under the project's own
+wrangler and the deploy configuration `substrat push` derives, so the code that answers on a
+laptop is the code that answers hosted, and nobody writes a node server. It then does the
+platform's part itself, over the entry's own `/internal/*` routes, in the order a seeded preview
+gets it: it provisions one scope, seats the sample world, and points sign-in at the dev issuer,
+so signing in is the full OpenID round-trip a deployment makes. `substrat serve --peer ../todo`
+serves two apps side by side and carries calls between them.
+
+Underneath both runs, the scope host has two adapters. On the pure SQLite adapter a scope is a
+file instead of a Durable Object, the coordinator is in-process instead of across an RPC, and there
+is no router — you address the instance directly with `ALLOW_DEV_NODE`. The queue, the clone
+boundary, the transaction semantics, the lazy migration, the fail-closed addressing and the
+stamped envelopes are the same, because the same [conformance suite](/reference/contract-tests)
+runs green on both, unchanged, in Node and in real `workerd` against real Durable Objects.
+Neither side is a mock.
 
 That equivalence is what makes local development deterministic and CI cloud-free, and it
-is the reason a vertical moves from a laptop to Cloudflare with no code change.
+is the reason an app moves from a laptop to Cloudflare with no code change.
 
 ---
 

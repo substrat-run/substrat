@@ -6,7 +6,7 @@ description: "Sampled router traffic, tenant-stamped request lines, the request 
 
 The last chapter ended on reports that background work returns so that something can read
 them. This chapter is about the reading. It covers what the platform records about a running
-vertical, where each record lives, and which question each one can answer.
+app, where each record lives, and which question each one can answer.
 
 There are four instruments, at four different grains, and the most common mistake is to ask
 one of them a question only another can answer:
@@ -14,7 +14,7 @@ one of them a question only another can answer:
 | Instrument | Grain | Exact or sampled | Answers |
 |---|---|---|---|
 | **Traffic** | one datapoint per request, at the router | sampled | how much, how fast, how many errors |
-| **Invocation logs** | one line per request, written by the vertical | exact while retained | what this request did, and what it printed |
+| **Invocation logs** | one line per request, written by the app | exact while retained | what this request did, and what it printed |
 | **Traces** | spans the runtime produces | sampled, opt-in | where outbound time went |
 | **The spine** | one row per mutation, per delivery, per denial | exact; retention depends on the record | what happened to the data, who did it, and what it set off |
 
@@ -36,10 +36,10 @@ doubles: [durationMs, status, responseBytes, responseSize]
 
 The router knows the tenant, scope, surface and status by itself. Which operation ran, how it
 failed, who it ran as, which entity types it touched, which declared route answered and which
-lifecycle moves it made are known only inside the vertical, so the platform's entry hands them
+lifecycle moves it made are known only inside the app, so the platform's entry hands them
 back on a response header, which the router writes into the datapoint and removes before the
 response leaves. The Requests histogram and its facet counts are read from these fields. The
-route is the vertical's declared route, never the raw path, so ids in a path cannot explode a
+route is the app's declared route, never the raw path, so ids in a path cannot explode a
 facet.
 
 The last two doubles are the response's size, when the router could tell it without reading the
@@ -56,23 +56,23 @@ through the Analytics Engine SQL API.
 wrong one for anything that has to be exact, such as an invoice (chapter 14) or proof that a
 particular request happened. A sampled count is an estimate, and it presents itself as one.
 
-## Logs: the vertical writes its own line
+## Logs: the app writes its own line
 
 This is the instrument with the least obvious design, and the reason for it is a platform fact.
 
-Workers observability is keyed on the **worker script**. A vertical's script serves *every*
+Workers observability is keyed on the **worker script**. An app's script serves *every*
 tenant that installed it. And a trace does not cross the router's dispatch hop into the
-vertical. So the router knows the tenant and cannot label the vertical's log lines with it,
-and the vertical's log lines, unlabelled, belong to nobody in particular. A tenant's
+app. So the router knows the tenant and cannot label the app's log lines with it,
+and the app's log lines, unlabelled, belong to nobody in particular. A tenant's
 Observability page would be either empty or someone else's.
 
-So a line carrying the tenant is written from inside the vertical's script, and the platform
+So a line carrying the tenant is written from inside the app's script, and the platform
 puts it there. At upload, the control plane adds its own entry module in front of the
-vertical's. That module wraps the vertical's default export with `@substrat-run/vertical-host`'s
+app's. That module wraps the app's default export with `@substrat-run/vertical-host`'s
 `withInvocationLog`, so every request the script's `fetch` handler serves is stamped, whether or
 not its author thought about logging. Two kinds of script are uploaded unwrapped: one whose default
 export has no `fetch` to wrap, and one built on an older kernel that writes the line itself (see
-below). A vertical may also mount the same thing as middleware, first on its app,
+below). An app may also mount the same thing as middleware, first on its app,
 and the scaffold does:
 
 ```ts
@@ -100,6 +100,7 @@ eventCount, eventTypes, entities   // what the operation itself emitted
 logLines              // how many ctx.log lines it wrote
 entityTypes, transitions, processStates   // what it touched, and the lifecycle moves it made
 versionId             // the pushed version that served it
+traceId               // the trace the request belongs to, across apps (below)
 ```
 
 That makes the line a record of the request as well as its proof of tenancy, and the
@@ -110,8 +111,8 @@ field, `kind`. A consumer's delivery is `consumer`, with the event type, the att
 ended: delivered, retrying, dead-lettered, or held inert on a copy of the scope. A schedule run
 is `schedule`, with how late it started. A request's line has no `kind` at all, so every older
 line still reads as what it was. The line keeps a failure's error code and none of its text,
-since an error message can quote the event it failed on. This part ships inside the vertical's
-own adapter, so a vertical writes it once it upgrades and pushes again.
+since an error message can quote the event it failed on. This part ships inside the app's
+own adapter, so an app writes it once it upgrades and pushes again.
 
 Workers Logs indexes JSON fields, so `tenantId` becomes a filter. Reading a tenant's logs takes
 two phases. The first finds that tenant's invocation lines. The second uses Cloudflare's own
@@ -169,6 +170,23 @@ line. Outbound calls appear on the request's timeline with host, path, status an
 the egress hop marks a refusal of its own, so "the call never left" and "the call failed" stop
 looking alike. The header is opaque, a ULID and nothing else, with no tenant or scope in it.
 
+### One trace, across every hop
+
+The request id stops at the app's edge. A **trace id** does not. Every request carries a
+standard `traceparent`: the router continues a well-formed one under a span of its own and starts
+a fresh one for anything malformed. Its trace id is written on the router's line, the app's line,
+and the line of every peer call, store call and connector call the request makes, and a message
+the delivery broker holds keeps the trace it was committed under. It is a correlation id and
+nothing more: it is not signed, nothing decides anything by it, and no call to a third party
+carries it.
+
+**Follow its trace**, in Logs, answers one trace's hops inside one tenant, read
+from where each is recorded: the router's and the apps' lines, the events in the lake those
+lines name (and the events those caused, a few links further), and the broker's delivery points.
+Each source says whether it was read, a hop that is owed but has not arrived is listed, and a
+trace older than the logs' retention says *expired* rather than looking empty. One gap is named:
+a connector call made from a platform intent is not yet joined to the request that raised it.
+
 ### The Logs view, as built
 
 The dashboard's Logs page reads those lines in two modes. **Requests** draws a histogram you
@@ -190,7 +208,7 @@ The lifecycle moves come from `assertTransition`. Given the operation's context,
 legal move, and the host reports at most eight entities per call after the commit, each from the
 first state it left to the last it reached. Read `null` as **not recorded**, not "moved nothing":
 a module that does not pass its context cannot be told apart from one that moved nothing. The
-workorder and booking engines pass theirs, so a vertical composing them gets the moves free.
+workorder and booking published modules pass theirs, so an app composing them gets the moves free.
 
 **Locally, `substrat dev` records the same shape.** It runs the project's own dev script, prints
 one compact line per completed request (id, operation, principal, outcome, problem code,
@@ -199,9 +217,11 @@ parameter values and request and response bodies are deliberately not stored.
 
 ## Traces: opt-in, and narrower than the word suggests
 
-Automatic tracing is set per push, from a sampling rate the control plane holds. Today that rate
-is on in the test environment and off in production. Nothing in the platform emits a span per
-operation, permission check or engine call. What reaches the trace data is what the runtime
+Automatic tracing is set per push, from a sampling rate the control plane holds. In the test
+environment everything is traced. In production an app is traced only when its owner sets a
+rate for it, which is a setting per app. The platform measures each app's log and trace volume
+per installation, which is what makes that a choice with a known cost (chapter 14). Nothing in the platform emits a span per
+operation, permission check or published module call. What reaches the trace data is what the runtime
 generates on its own, mainly outbound `fetch` and the Durable Object entry hop. The platform
 reads it for one purpose: comparing a version's *observed* egress with its *declared*
 allowlist (chapter 10).
@@ -231,7 +251,7 @@ which consumers an event reached, whether each one handled it, is retrying, or g
 many attempts it took. This is where `_substrat_deliveries` shows up in the dashboard. It is not
 a raw table of deliveries but the delivery rows hanging off the event that caused them.
 
-**Same call.** This joins a data change to a request. The vertical host mints the
+**Same call.** This joins a data change to a request. The app host mints the
 `invocationId` that the log line carries, passes it into `invoke`, and the kernel stamps it
 on every event the call emits, including events that consumers emit in that call's
 post-commit tail. `readInvocation` returns everything one call did. The same id is on the log
@@ -239,7 +259,7 @@ line and on the response, so a record's call and the request that made it are on
 
 That join has limits, and they are exact:
 
-- It exists only for operations reached over the vertical host's HTTP operation route. Seeds,
+- It exists only for operations reached over the app host's HTTP operation route. Seeds,
   internal calls and events from before the column existed carry `null`.
 - The router's datapoint carries Cloudflare's `rayId`, not the `invocationId`, so traffic does
   not join to events.
@@ -259,7 +279,7 @@ field, so an event classed `none` that carries personal data anyway is still gro
 browse sit behind the same access and are deliberately not narrowed this way. They read the app's
 data as stored, personal event payloads included, for the team that owns it, and every query is
 recorded in the access log (chapter 13). Grouping by actor lists principals, which are
-pseudonymous ids (#1821).
+pseudonymous ids.
 
 **Flow.** `substrat push` records what each module *declares* it emits and consumes. The dashboard
 compares that with what the outbox *shows* happening. Triggers lead to modules, modules to event
@@ -352,8 +372,10 @@ which is where the next chapter starts.
 
 - **A raw outbox or delivery-journal browser.** Events are reached through facets and through
   records, and deliveries through the event that caused them. The spine's tables appear under
-  *System* in the table browser, but there is no dead-letter list across a scope. Finding every
-  consumer that gave up this week is a query nobody has built into a view.
+  *System* in the table browser, but on today's drain there is no dead-letter list across a
+  scope. Finding every consumer that gave up this week is a query nobody has built into a view.
+  An app whose deliveries run on the broker (chapter 5) has one: *Data › Dead letter*, per
+  receiver.
 - **Exact request counts.** Traffic is sampled.
 - **Cross-scope event questions.** Every read above is one scope. "Across all forty branches" is
   forty reads, or it is the lake.
