@@ -140,6 +140,7 @@ export {
   writeStoreDump,
   writeStoreDumpPages,
   proofCheckedStoreInvoke,
+  storeOnBehalfUnverifiable,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
   type ReservedStoreCall,
@@ -1335,13 +1336,30 @@ export type {
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
 export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
-export type { DeclaredJob, JobDeclaration, JobDeclarations, JobRunScope, JobStartInput, JobStarted, JobVerbs } from './job-start.js';
+export type {
+  DeclaredJob,
+  JobApproveInput,
+  JobDeclaration,
+  JobDeclarations,
+  JobResolveInput,
+  JobRunScope,
+  JobStartInput,
+  JobStarted,
+  JobVerbs,
+} from './job-start.js';
 export {
   ENTITY_HELD,
+  PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_HOLD_MAX_MS,
+  PROCESS_NEEDS_ACTION_NOTE,
+  PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_NO_STARTER_NOTE,
   PROCESS_STARTER_REFUSED_NOTE,
+  PROCESS_STEP_ABANDONED_NOTE,
+  PROCESS_UNFINISHED_NOTE,
+  PROCESS_WAIT_RECHECK_MS,
   admittedIn,
   holdTermsOf,
   holdingRunOf,
@@ -1350,7 +1368,16 @@ export {
   refuseHeldEntity,
   watchHeldTarget,
 } from './process.js';
-export type { HeldTargetWatch, HoldTerms, ProcessDeclaration, ProcessHold, ProcessPass } from './process.js';
+export type {
+  HeldTargetWatch,
+  HoldTerms,
+  ProcessApproval,
+  ProcessDeclaration,
+  ProcessHold,
+  ProcessPass,
+  ProcessPassHooks,
+  ProcessStepOptions,
+} from './process.js';
 // D-85 (#3752): a declared job's pass, detached from the drive and run in a container. Only what
 // the adapters and the contract suites reach is a value here; the placement vocabulary is contracts'.
 export type { DetachedPassTicket, DetachedStepBegun } from './job-run.js';
@@ -1387,6 +1414,7 @@ export {
   UNREADABLE_SCOPE_ROWS_NAMED,
   startPlatformSweeper,
   StorageReadUnsupported,
+  takeScopeStorageReading,
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
@@ -1446,6 +1474,8 @@ export type {
   StartPlatformSweeperOptions,
   StorageGaugeSweepOptions,
   StorageGaugeSweepReport,
+  StorageGaugeOwner,
+  ScopeStorageReadOutcome,
   RequestRollupSweepOptions,
   RequestRollupSweepReport,
   CostRollupSweepOptions,

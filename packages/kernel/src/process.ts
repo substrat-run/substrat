@@ -32,30 +32,71 @@
  *    the hold. A lapsed hold fails rather than continues because v0 has no version check on resume
  *    (§5.5): a process must not act on an entity others were free to change while it waited.
  *
+ * 4. **A step another person approves** (broker RFC §5.7). A process declares named `approvals`,
+ *    each with the key that may answer it. A person holding that key on the held entity answers with
+ *    `ctx.jobs.approve` from an operation of their own; the starter may not answer their own. The
+ *    handler asks `pass.approval(name)`: unanswered, the pass PARKS (the run stays `running`, no
+ *    attempt is spent, the hold stands, and it is re-checked at most every `PROCESS_WAIT_RECHECK_MS`
+ *    or as soon as the answer lands); denied, the process fails; approved, the answer names the
+ *    approver and opens THEIR door (`approval.scope()`), so the approved step runs as them, with
+ *    their own checks, and is the second writer the hold lets through.
+ * 5. **Compensations, as the app on the person's behalf** (§5.6, §5.7). A step may declare how to
+ *    undo it (`pass.step(name, fn, retry, { compensate })`): an operation and its input, from the
+ *    step's result. When the process fails for good — a refusal, a denial, a step out of retries —
+ *    the kernel runs the compensations of the steps that completed — listed on the ledger as each
+ *    completed, so the handler need not reach them again — in reverse, skipping any already done,
+ *    through the module's
+ *    SYSTEM door (`system:<module>`, so a person's revoked role never stops the cleanup), marked with
+ *    the pass so it may write the held entity, each keyed to the run so a replay is answered from
+ *    the record. Each one done is written to the run's step ledger with the starter it acted for;
+ *    the approval is written there with its approver. A compensation that fails keeps the run
+ *    `running` and is tried again on the backoff, and the run is marked compensating first
+ *    (`PROCESS_COMPENSATING_STEP`), so every later pass only finishes the undoing and fails with
+ *    the original reason: cleanup is never dropped, and a process half undone never goes on. A
+ *    process whose hold has lapsed undoes nothing more (`PROCESS_NOT_COMPENSATED_NOTE`, naming the
+ *    steps not undone and, apart from them, any an earlier pass undid under the hold): a compensation writes from what the process last saw, and others were free to change
+ *    the entity since, so undoing could replace their change — the rule a lapsed hold follows for
+ *    every step. Erasing the approver or
+ *    the starter tombstones those rows and stops a live run there (`redactSubjectJobRuns`), as
+ *    erasure stops any run holding the person's data: it compensates nothing.
+ * 6. **Needs action** (§5.6). A step declared `repeatSafe: false` is marked started before it runs.
+ *    If a pass ends without knowing whether it took effect — the process stopped mid-step, or the
+ *    step threw with no error code that says it did not run — the run PARKS with
+ *    `PROCESS_NEEDS_ACTION_NOTE` on its record and does not repeat the step. The starter answers
+ *    with `ctx.jobs.resolve`: `retry` runs the step again, `abandon` fails the process (and
+ *    compensates what came before it).
+ *
+ * A process pass ends `done`, waiting, or failed: it never commits a cursor part-way, because a
+ * commit drops the step ledger the approvals and the memos live in.
+ *
+ * Approve and resolve are refused (`process_busy`) while a pass holds the run's live lease: an
+ * answer either lands before the pass that will read it is claimed, or after the pass that did not
+ * see it has parked and released the run — never in between, where the park would bury it.
+ *
  * The hold is complete (broker RFC §5.5) in three more rules:
  *
- * 4. **Beyond the addressed entity** (`ProcessDeclaration.holds`): each entry names an entity, the
+ * 7. **Beyond the addressed entity** (`ProcessDeclaration.holds`): each entry names an entity, the
  *    payload field carrying its id, and the key the caller must pass on it. A run holds every one of
  *    them beside the addressed entity, on the same terms and until the same expiry. The extra
  *    entities live in the run's `hold_terms` column (JSON), beside the three columns of the first.
- * 5. **What the lifecycle admits while it waits** (`ProcessDeclaration.admits`): the operations the
+ * 8. **What the lifecycle admits while it waits** (`ProcessDeclaration.admits`): the operations the
  *    hold on the ADDRESSED entity lets through, derived from that entity's declared lifecycle with
  *    `admittedIn(…, waitingState)`. It never lifts the hold on an entity held through `holds`. An admitted operation still runs its own check and its own `assertTransition`,
  *    so the lifecycle, not the hold, judges what it may do in the waiting state. Snapshotted on the
  *    run when it starts, so a run keeps the terms it started under.
- * 6. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
+ * 9. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
  *    addresses a held entity by its declared target, and changes any row while it runs, is refused
  *    like an event would be, even when it emitted nothing. A read changes no row and passes. What is
  *    still not seen: a write through an operation that addresses no held entity, and announces
  *    nothing — the kernel knows no table for an entity, only the target an operation declares.
  *
  * What it does NOT do, stated so an absence reads as intent (target §6 rows): the operation that
- * starts a process answers as it did (no 200/202 with a status address); there is no compensation
- * and no version check on resume; and the kernel still serialises per operation (K-6), so a step is
- * one ordinary invoke.
+ * starts a process answers as it did (no 200/202 with a status address); there is no version check
+ * on resume; a process without a hold waits for an answer with no deadline but its start key; and
+ * the kernel still serialises per operation (K-6), so a step is one ordinary invoke.
  */
-import { substratError, type EntityRef, type LifecycleDef, type OperationTarget } from '@substrat-run/contracts';
-import type { ScopedSql } from './scope-host.js';
+import { substratError, type EntityRef, type LifecycleDef, type OperationTarget, type PermissionKey } from '@substrat-run/contracts';
+import type { ScopedSql, ScopeStub } from './scope-host.js';
 
 /** What a process declares, beside the job's `version`, `start` and `payload`. */
 export interface ProcessDeclaration {
@@ -77,6 +118,12 @@ export interface ProcessDeclaration {
    * transition assertion; every other writer is refused.
    */
   readonly admits?: readonly string[];
+  /**
+   * The steps another person approves, by name (a lowercase slug): each with the key that may answer
+   * it, checked as the approver on the entity the run holds (scope-wide when it holds none). A key
+   * the module's manifest declares.
+   */
+  readonly approvals?: Readonly<Record<string, { readonly permission: PermissionKey }>>;
 }
 
 /** One entity a process holds beside the one its operation addresses. */
@@ -120,6 +167,40 @@ export function holdTermsOf(raw: string | null | undefined): HoldTerms {
   }
 }
 
+/** An answered approval, as `pass.approval(name)` hands it to the step that needs it. */
+export interface ProcessApproval {
+  /** Who approved: the principal the approved step runs as. */
+  readonly by: string;
+  /** The approver's door for this pass: their checks, and the hold's exemption. */
+  scope(): Promise<ScopeStub>;
+}
+
+/** What a process step may declare beside its name, body and retry policy. */
+export interface ProcessStepOptions<T> {
+  /**
+   * How to undo the step once it completed, should the process fail for good: an operation of this
+   * host and its input, from the step's result. Run as `system:<module>`, so the job's declared
+   * `permissions` hold its key.
+   */
+  compensate?: (result: T) => { readonly operation: string; readonly input: unknown };
+  /**
+   * False when running the step twice is not safe. A pass that ends without knowing whether it took
+   * effect then parks the run for a person (`PROCESS_NEEDS_ACTION_NOTE`) instead of repeating it.
+   * Default true.
+   */
+  repeatSafe?: boolean;
+}
+
+/** What a host hands the job driver for one process run (`runDueJobRuns`'s `process`). */
+export interface ProcessPassHooks {
+  /** The approvals the run's job declares, by name. */
+  readonly approvals: ReadonlySet<string>;
+  /** `principal`'s door for this pass, marked with it (an approved step's). */
+  openAs(principal: string, pass: object): Promise<ScopeStub>;
+  /** The run module's system door, marked with this pass: where compensations run. */
+  openCompensation(pass: object): Promise<ScopeStub>;
+}
+
 /** The longest hold a process may declare: a week, the longest an approval is asked to wait. */
 export const PROCESS_HOLD_MAX_MS = 7 * 24 * 60 * 60_000;
 
@@ -134,6 +215,70 @@ export const PROCESS_HOLD_EXPIRED_NOTE = 'the hold on the entity this process ad
 
 /** The run's `last_error` when a process run carries no starter (erased, or written by hand). */
 export const PROCESS_NO_STARTER_NOTE = 'this process run records no starter, so no step can run as anyone';
+
+/** The run's `last_error` when a person denied one of its approvals. */
+export const PROCESS_APPROVAL_DENIED_NOTE = 'an approval this process waited for was denied';
+
+/**
+ * The run's `last_error` while it waits for a person to say what became of a step that is not safe
+ * to repeat (`ctx.jobs.resolve`). Followed by `: step '<name>'` and what the pass knew.
+ */
+export const PROCESS_NEEDS_ACTION_NOTE = 'needs action';
+
+/** The run's `last_error` when its starter abandoned a step that needed action. */
+export const PROCESS_STEP_ABANDONED_NOTE = 'a step whose outcome was not known was abandoned by the person who started this process';
+
+/** The run's `last_error` when a process pass returned without finishing: a process does not commit part-way. */
+export const PROCESS_UNFINISHED_NOTE = 'a process pass ended without finishing or waiting; a process does not commit part-way';
+
+/**
+ * Added to the run's `last_error` when it failed with its hold already lapsed, followed by the steps
+ * left as they are (`not undone: …`) and any an earlier pass undid while it still held the entity
+ * (`already undone: …`), so a person never undoes one of those twice. A compensation writes from what the process last saw; once the hold lapsed,
+ * others were free to change the entity, and undoing would replace their change. A person judges.
+ */
+export const PROCESS_NOT_COMPENSATED_NOTE = 'undoing stopped, because the hold had lapsed and others were free to change the entity since';
+
+/** The run's `last_error` while a compensation could not run; followed by its error. Retried on the backoff. */
+export const PROCESS_COMPENSATION_FAILED_NOTE = 'a compensation failed and will be tried again';
+
+/** The longest a parked process waits before its next re-check (start key, hold), when nothing wakes it. */
+export const PROCESS_WAIT_RECHECK_MS = 60 * 60_000;
+
+/**
+ * The prefix of the step ledger rows the kernel writes for a process. A process step's own name may
+ * not start with it (`process_step_name_reserved`), so no step reads or overwrites one.
+ */
+export const PROCESS_LEDGER_PREFIX = ':';
+
+/** The step ledger row an approval's answer is written to. */
+export const processApprovalStep = (name: string): string => `:approval:${name}`;
+
+/** The step ledger row a compensation that ran is recorded in. */
+export const processCompensatedStep = (step: string): string => `:compensated:${step}`;
+
+/**
+ * The step ledger row that lists a process's compensations, in the order their steps completed:
+ * `[{ step, operation, input }]`. Written as each compensatable step completes, BEFORE its result,
+ * so what to undo never depends on the handler reaching the step again; dropped with the ledger
+ * when the run ends `done`.
+ */
+export const PROCESS_COMPENSATIONS_STEP = ':compensations';
+
+/**
+ * The step ledger row a process writes before its first compensation, holding why it is failing.
+ * While it stands, every pass only finishes the compensations and fails the run with that reason,
+ * whatever it finds then: a process half undone never goes on.
+ */
+export const PROCESS_COMPENSATING_STEP = ':compensating';
+
+/** A step's ledger `last_error` while it is running and not safe to repeat. */
+export const PROCESS_STEP_STARTED = ':started';
+
+/** A step's ledger `last_error` once its starter abandoned it (`ctx.jobs.resolve`). */
+export const PROCESS_STEP_ABANDONED = ':abandoned';
+
+const APPROVAL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
 /**
  * What a process step's invoke carries into the scope: the run, and the lease the pass holds on it.
@@ -158,6 +303,10 @@ export function assertProcessDeclaration(where: string, declaration: ProcessDecl
   }
   for (const operation of declaration.admits ?? []) {
     if (typeof operation !== 'string' || operation.length === 0) throw new Error(`${where}: a process admits operations by name`);
+  }
+  for (const [name, approval] of Object.entries(declaration.approvals ?? {})) {
+    if (!APPROVAL_NAME.test(name)) throw new Error(`${where}: approval '${name}' is not a lowercase slug (${APPROVAL_NAME.source})`);
+    if (typeof approval?.permission !== 'string') throw new Error(`${where}: approval '${name}' names the key that answers it`);
   }
 }
 

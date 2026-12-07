@@ -243,6 +243,26 @@ describe('the counter behind the store entry (#2289)', () => {
     expect((await call({ op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
   });
 
+  it('lets a driver tie a session to the actor on first use, and refuse another actor or none on it (K-67)', async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
+    const session = async (id: string, c: Call): Promise<unknown> => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), ...c });
+      const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+      return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+    };
+    expect([
+      await session('k67-person', { v: 2, actor: person }),
+      await session('k67-person', { v: 2, actor: person }),
+      await session('k67-person', { v: 2, actor: other }),
+      await session('k67-person', { v: 2, actor: 'app' }),
+      await session('k67-person', {}),
+      await session('k67-v1', {}),
+      await session('k67-v1', { v: 2, actor: 'app' }),
+      await session('k67-v1', { v: 2, actor: person }),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+  });
+
   it('refuses each forged, stale, edited or misaddressed call before the driver runs', async () => {
     const before = (await counter()).result;
     const now = Math.floor(Date.now() / 1000);

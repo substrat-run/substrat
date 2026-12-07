@@ -419,6 +419,10 @@
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",
+				// #3530 step 6: offer the loopback mail connector, a test-only fixture whose sends reach
+				// this worker's log alone (src/loopback-mail.ts). Production never sets it, and there
+				// every loopback credential is refused.
+				"LOOPBACK_MAIL": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.

@@ -43,9 +43,18 @@ export const storeCallRequest = z
      * already redeemed it against the scope's record when it gets here (see the router).
      */
     proof: storeProofSecret.optional(),
+    /**
+     * K-67: the person this call is made for, as the access token the issuer gave the app for the
+     * person's session at that app. Opaque here. The router verifies it against the issuer the
+     * platform records for the app and tenant, signs the pseudonymous person on the store envelope's
+     * version 2 actor line, and strips it: a store never sees a token. A call without it is made as
+     * the app. A token the router cannot verify is refused, never made as the app instead.
+     */
+    onBehalf: z.object({ token: z.string().min(1).max(8192) }).strict().optional(),
   })
   .strict();
 export type StoreCallRequest = z.infer<typeof storeCallRequest>;
+export type StoreOnBehalf = NonNullable<StoreCallRequest['onBehalf']>;
 
 /** Who the signature was made for. A reserved operation accepts only the platform's. */
 export const storeCallAudience = z.enum(['caller', 'platform']);

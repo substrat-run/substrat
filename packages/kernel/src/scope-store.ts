@@ -184,6 +184,26 @@ export type StoreCallReport = StoreCallLine;
  */
 export interface ScopeStoreStubOptions {
   readonly onStoreCall?: (report: StoreCallReport) => void;
+  /**
+   * K-67: the person this stub's calls are made for, as the access token the issuer gave the app for
+   * the person's session at that app. It is carried, not believed: on the platform transport the
+   * router verifies it against the issuer the platform records for the app, signs the pseudonymous
+   * person for the store and strips the token, or refuses the call. A host with no verifier in front
+   * of its store (a direct binding, an in-process runner, the SQLite host) refuses a stub asked for
+   * with one, since it would otherwise make the call as the app. Without it, calls are made as the app.
+   */
+  readonly onBehalf?: { readonly token: string };
+}
+
+/**
+ * K-67: the refusal of a host that cannot verify a person's token, for a stub asked for with one.
+ * Thrown before any proof is spent.
+ */
+export function storeOnBehalfUnverifiable(transport: string): Error {
+  return substratError(
+    'forbidden',
+    `a store call made for a person needs the platform transport, where the router verifies the token; ${transport} has no verifier, and the call is not made as the app instead (K-67)`,
+  );
 }
 
 /**
