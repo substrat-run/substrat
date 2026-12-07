@@ -469,7 +469,7 @@ async function sweepBinding(
       const outcome = await applyConnectorCall(deps, connection.id, scopeId, resolved.target, {
         role: 'sweep',
         provider: connection.provider,
-        connection: callConnectionFor(resolved.declaration, await opened()),
+        connection: callConnectionFor(resolved.declaration, 'sweep', await opened()),
         binding: binding.data,
         state,
       }, held);
@@ -598,7 +598,7 @@ async function sweepWholeConnection(
     const answered = await answerOf(deps, connection.id, level.target, {
       role: 'sweep-connection',
       provider: connection.provider,
-      connection: callConnectionFor(level.declaration, open),
+      connection: callConnectionFor(level.declaration, 'sweep-connection', open),
       bindings: carried,
       state,
     }, held);
@@ -706,7 +706,7 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
       outcome = await applyConnectorCall(deps, connection.id, scopeId, resolved.target, {
         role: 'bind',
         provider: connection.provider,
-        connection: callConnectionFor(resolved.declaration, await openFor(deps, connection)),
+        connection: callConnectionFor(resolved.declaration, 'bind', await openFor(deps, connection)),
         scopeId,
         options: raw,
       }, held);
@@ -812,7 +812,7 @@ export function verticalConnectorInspector(
         const opened = await openFor(deps, connection);
         const state = await stateOf(host, connection.id, null);
         return probeOf(
-          await applyConnectorCall(deps, connection.id, null, resolved.target, { role: 'probe', provider: connection.provider, connection: callConnectionFor(resolved.declaration, opened), state }),
+          await applyConnectorCall(deps, connection.id, null, resolved.target, { role: 'probe', provider: connection.provider, connection: callConnectionFor(resolved.declaration, 'probe', opened), state }),
         );
       } catch (e) {
         return probeFailure(`the probe could not run: ${message(e)}`);
@@ -907,7 +907,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
       outcome = await applyConnectorCall(deps, row.id, ctx.scopeId, resolved.target, {
         role: 'dispatch',
         provider,
-        connection: callConnectionFor(resolved.declaration, opened),
+        connection: callConnectionFor(resolved.declaration, 'dispatch', opened),
         scopeId: ctx.scopeId,
         binding,
         event: payload.event,

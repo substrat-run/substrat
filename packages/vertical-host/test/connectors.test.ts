@@ -302,27 +302,29 @@ describe('runConnectorCall', () => {
 describe('injectedConnector (Track D, #3476)', () => {
   const injectedFields = [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] }, injectAs: { as: 'bearer' as const } }];
 
-  it('declares credential: injected, and hands every hook a context without a secret, whatever the call carried', async () => {
-    const seen: string[][] = [];
+  it('declares credential: injected, hands a scoped hook no secret whatever the call carried, and keeps it for the probe', async () => {
+    const seen: Record<string, string[]> = {};
     const c = injectedConnector({
       label: 'docbox',
       description: 'A document box.',
       fields: injectedFields,
       probeCandidate: async () => PROBED,
-      probe: async (ctx) => (seen.push(Object.keys(ctx)), PROBED),
+      probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
       sweep: async (ctx) => {
-        seen.push(Object.keys(ctx));
+        seen.sweep = Object.keys(ctx);
         await ctx.land({ file: 'a.pdf' });
         return { landed: 1 };
       },
     });
     expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, fields: injectedFields });
     const { run, calls } = harness(c);
-    expect(await run({ role: 'probe', provider: P, connection: { ...connection, secret: {} }, state: [] })).toMatchObject({ ok: true });
-    // A platform that still sends the credential: the hook is not handed it either.
+    // A connection-level call serves no scope, so nothing can be injected for it: the probe holds the credential.
+    expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
+    // A platform that still sends the credential on a scoped call: the hook is not handed it.
     expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
-    expect(seen).toHaveLength(2);
-    for (const keys of seen) expect(keys).not.toContain('secret');
+    expect(seen.probe).toContain('secret');
+    expect(seen.sweep).toBeDefined();
+    expect(seen.sweep).not.toContain('secret');
     expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
   });
 

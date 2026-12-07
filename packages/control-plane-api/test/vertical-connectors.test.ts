@@ -375,17 +375,22 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(uses.mock.calls.at(-1)![1]).toEqual({ ok: true });
   });
 
-  it('sends a connector whose running version holds no credential (credential: injected) a call with no secret (#3476)', async () => {
+  it('sends a connector whose running version holds no credential (credential: injected) its scoped calls with no secret, its probe with it (#3476)', async () => {
     const inspector = verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null });
-    answer = async () => ok({ result: { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null } });
     const secretSent = () => (calls.at(-1)!.request as { connection: { secret: Record<string, string> } }).connection.secret;
-    await inspector.probe(host, row);
-    expect(Object.keys(secretSent())).toEqual(['token']);
     declaration = declare({
       credential: 'injected',
+      binds: true,
       fields: [{ key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } }],
     });
+    // A probe serves no scope, so nothing could be injected for it: it carries the credential.
+    answer = async () => ok({ result: { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null } });
     await inspector.probe(host, row);
+    expect(calls.at(-1)!.request.role).toBe('probe');
+    expect(Object.keys(secretSent())).toEqual(['token']);
+    answer = async () => ok({ result: { options: {} } });
+    await verticalConnectorBinder(deps()).bind(host, row, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'docs/land', permission: LAND });
+    expect(calls.at(-1)!.request.role).toBe('bind');
     expect(secretSent()).toEqual({});
   });
 

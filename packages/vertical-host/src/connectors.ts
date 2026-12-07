@@ -105,23 +105,23 @@ export interface ConnectorDefinition {
   credential?: 'injected';
 }
 
-/** What a connector that holds no credential is handed: the context without `secret`. */
-export type InjectedConnectionContext = Omit<ConnectionContext, 'secret'>;
+/** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
 export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'secret'>;
-export type InjectedConnectionSweepContext = Omit<ConnectionSweepContext, 'secret'>;
 
 /**
- * A connector whose code needs only injected credentials (broker RFC §8.5, Track D, #3476; D-64):
- * its hooks are handed no `secret`. Each secret field declares `injectAs`, and the code names it by
- * reference (`x-substrat-credential`) on a request to a host its `sentTo` admits, for the platform to
- * inject. `probeCandidate` is still handed what the tenant typed, until the platform runs that probe
- * through the fence itself.
+ * A connector whose code needs only injected credentials on its scoped calls (broker RFC §8.5, Track
+ * D, #3476; D-64): `bind`, `sweep` and `dispatch` are handed no `secret`. Each secret field declares
+ * `injectAs`, and the code names it by reference (`x-substrat-credential`) on a request to a host its
+ * `sentTo` admits, for the platform to inject for the call's scope.
+ *
+ * The connection-level hooks keep the credential: `probe` and `sweepConnection` serve no scope, so
+ * the fence has no caller to inject for, and the probe every connector must answer could otherwise
+ * never succeed. So does `probeCandidate`, which is handed what the tenant typed. Each loses it once
+ * the platform can run those calls through the fence itself.
  */
-export interface InjectedConnectorDefinition extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential'> {
-  probe(ctx: InjectedConnectionContext): Promise<ConnectionProbeInput>;
+export interface InjectedConnectorDefinition extends Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch' | 'credential'> {
   bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
-  sweepConnection?(ctx: InjectedConnectionSweepContext): Promise<ConnectionSweepOutput>;
   dispatch?(ctx: InjectedScopedConnectionContext, event: DomainEvent): Promise<void>;
 }
 
@@ -132,19 +132,17 @@ function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 
 }
 
 /**
- * Define a connector whose code holds no credential: `credential: 'injected'` on its declaration, so
- * the platform sends its calls none, and every hook handed a context without `secret`. A push refuses
- * it while a secret field declares no `injectAs`.
+ * Define a connector whose code holds no credential on a scoped call: `credential: 'injected'` on its
+ * declaration, so the platform sends its scoped calls none, and `bind`, `sweep` and `dispatch` are
+ * handed a context without `secret`. A push refuses it while a secret field declares no `injectAs`.
  */
 export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
-  const { probe: _probe, bind, sweep, sweepConnection, dispatch, ...declared } = def;
+  const { bind, sweep, dispatch, ...rest } = def;
   return {
-    ...declared,
+    ...rest,
     credential: 'injected',
-    probe: (ctx) => def.probe(withoutSecret(ctx)),
     ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
     ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
-    ...(sweepConnection ? { sweepConnection: (ctx: ConnectionSweepContext) => sweepConnection.call(def, withoutSecret(ctx)) } : {}),
     ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
   };
 }
