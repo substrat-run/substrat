@@ -122,6 +122,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
   SUBSTRAT_DELIVERY_HANDOFF?: string;
   SUBSTRAT_PURGE_DUE?: string;
+  SUBSTRAT_PASS_RECORDS?: string;
   SWEEPER?: DurableObjectNamespace;
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
@@ -276,7 +277,7 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
 
 /**
  * Where a forwarded `invoke` names what a peer call's check reads (`ScopeDO.invoke`'s positions):
@@ -502,6 +503,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
     ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+    ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     sweeper: env.SWEEPER !== undefined,
     wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
   };

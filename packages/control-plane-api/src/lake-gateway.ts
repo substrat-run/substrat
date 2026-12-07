@@ -240,6 +240,31 @@ export function compileLakeTraceEvents(
 }
 
 /**
+ * Target architecture §11: a trace's events in one tenant, oldest first, as SQL, found by the
+ * `trace_id` each event carries rather than by the invocations log lines name. The same closed
+ * shape as `compileLakeTraceEvents`: `tenant_id` the first conjunct, the trace id a checked literal,
+ * the `occurred_at` window bounding the scan. Only against an events table that HAS the column,
+ * which is why the trace read asks it only when the host says so (`traceEvents: 'lake'`).
+ */
+export function compileLakeTraceIdEvents(
+  tenantId: TenantId,
+  traceId: string,
+  window: { since: string; until: string },
+  limit: number = LAKE_TRACE_EVENTS_MAX,
+): string {
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `trace_id = ${literal(traceId)}`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  return (
+    `SELECT ${COLUMNS.join(', ')}, (impersonation IS NOT NULL) AS impersonated ` +
+    `FROM ${LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${Math.max(1, limit) + 1}`
+  );
+}
+
+/**
  * #3628: how many rounds of `caused_by` a trace read follows past its invocations' own events.
  * The lake keeps, for every event, the event it was emitted because of (#1237): a consumer's
  * emission, in its own scope or another app's, points at the event that set it off. That link is
@@ -283,14 +308,21 @@ export function compileLakeCausedEvents(
  * engine answers any query with another tenant's row. `more` says the lake held more than was
  * read: more invocations or causes than one query names, more events than the budget, or a chain
  * of causes longer than the rounds. `caused` counts the events reached only through `caused_by`.
+ *
+ * Target architecture §11: given `traceId`, the events carrying that trace id are read too (after
+ * the invocations' own, within the same budget), so a trace whose lines are gone or were never read
+ * still finds its events, and their causes are followed the same way. `byTrace` counts the events
+ * only that read found. An event recorded before the lake carried trace ids is found only through
+ * an invocation a line names.
  */
 export async function queryLakeTraceEvents(
   engine: LakeQueryEngine,
   tenantId: TenantId,
   invocationIds: readonly string[],
   window: { since: string; until: string },
-): Promise<{ events: LakeEvent[]; more: boolean; caused: number }> {
-  if (invocationIds.length === 0) return { events: [], more: false, caused: 0 };
+  opts: { traceId?: string } = {},
+): Promise<{ events: LakeEvent[]; more: boolean; caused: number; byTrace: number }> {
+  if (invocationIds.length === 0 && opts.traceId === undefined) return { events: [], more: false, caused: 0, byTrace: 0 };
   const seen = new Set<string>();
   const events: LakeEvent[] = [];
   /** Decode and keep a query's rows, after the tenant check over all of them; answer the new ones. */
@@ -306,9 +338,26 @@ export async function queryLakeTraceEvents(
     }
     return fresh;
   };
-  const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
-  let frontier = take(first, LAKE_TRACE_EVENTS_MAX);
-  let more = first.length > LAKE_TRACE_EVENTS_MAX || new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  let frontier: LakeEvent[] = [];
+  let more = new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  if (invocationIds.length > 0) {
+    const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
+    frontier = take(first, LAKE_TRACE_EVENTS_MAX);
+    if (first.length > LAKE_TRACE_EVENTS_MAX) more = true;
+  }
+  let byTrace = 0;
+  if (opts.traceId !== undefined) {
+    const budget = LAKE_TRACE_EVENTS_MAX - events.length;
+    if (budget <= 0) {
+      more = true;
+    } else {
+      const rows = await engine.query(compileLakeTraceIdEvents(tenantId, opts.traceId, window, budget));
+      if (rows.length > budget) more = true;
+      const fresh = take(rows, budget);
+      byTrace = fresh.length;
+      frontier = [...frontier, ...fresh];
+    }
+  }
   let caused = 0;
   for (let round = 0; frontier.length > 0; round += 1) {
     const budget = LAKE_TRACE_EVENTS_MAX - events.length;
@@ -324,7 +373,7 @@ export async function queryLakeTraceEvents(
     frontier = take(rows, budget);
     caused += frontier.length;
   }
-  return { events, more, caused };
+  return { events, more, caused, byTrace };
 }
 
 /**
