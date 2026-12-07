@@ -905,9 +905,12 @@ export class VerticalClient {
    * hands it settings; the vertical owns what they mean. Idempotent upserts, so the
    * reconciliation sweep can re-run it. A vertical that has no live-config support
    * answers 501, which the caller may treat as "authored but not delivered".
+   *
+   * `deadlineMs` bounds the whole exchange and aborts it on expiry (504): a held sign-in delivery
+   * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
    */
-  async configureInstance(input: ConfigureInstanceInput): Promise<void> {
-    await this.postInternal<unknown>('/internal/configure', input, 'configure');
+  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
+    await this.postInternal<unknown>('/internal/configure', input, 'configure', options.deadlineMs);
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */

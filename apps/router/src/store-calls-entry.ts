@@ -15,7 +15,6 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
         STORE_CALLER_KEY: this.env.STORE_CALLER_KEY,
         STORE_CALLER_ENVELOPE_V2_SCRIPT: this.env.STORE_CALLER_ENVELOPE_V2_SCRIPT,
         STORE_ACTOR_KEY: this.env.STORE_ACTOR_KEY,
-        STORE_PERSON_ISSUERS: this.env.STORE_PERSON_ISSUERS,
         DISPATCH: dispatch
           ? { get: (scriptName) => ({ fetch: (req) => dispatch.get(scriptName).fetch(req) }) }
           : undefined,
