@@ -936,7 +936,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   };
   /** K-67: the signed-in session's own live token at this app's issuer, for `storeCall`'s `onBehalf: 'session'`. */
   const sessionTokenOf = async (env: E, node: DoorNode, subject: AuthSubject, instance: InstanceAuth): Promise<string> => {
-    if (!deps.refreshTokens) throw new Error("workerDoor: storeCall's onBehalf 'session' needs `refreshTokens: true`, or no session keeps what it needs");
+    // The route's wiring, not the caller's request: an internal error, never one read from the sentence.
+    if (!deps.refreshTokens) throw substratError('internal', "workerDoor: storeCall's onBehalf 'session' needs `refreshTokens: true`, or no session keeps what it needs");
     if (!subject.sid) throw substratError('unauthenticated', 'sign in again to make this call as yourself');
     const own = clientOf(instance);
     if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot make a call as a person');
