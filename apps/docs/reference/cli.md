@@ -882,9 +882,11 @@ environment's data there once, and later ones (and `preview create --tag <name>`
 version. A permission or migration change against what the environment serves is refused until
 acknowledged on this command (`--ack-permissions`, `--ack-migrations`, `--review <token>`);
 production's acknowledgement does not count. `rm --delete-data` reaps the preview first and then
-deletes the script the environment served from, which cannot be undone; a script something else
-still needs is kept, and the answer says so. Without `--delete-data`, an environment that serves from
-its own script keeps its name.
+deletes the script the environment served from, which cannot be undone. If another scope, a copy or
+a rollback point (one left on a script kept for a newer major included) still needs that script, the
+whole removal is refused before anything is reaped; run it again once that is cleared. A script that
+cannot go after the reap (storage that could not be wiped) is kept, and the answer names it. Without
+`--delete-data`, an environment that serves from its own script keeps its name.
 
 `effects` gives the environment connections of its own (a provider's sandbox account) or takes that
 back; it never uses production's. `record <name> <app> <file>|--remove` and

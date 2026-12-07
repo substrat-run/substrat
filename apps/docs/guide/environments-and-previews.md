@@ -396,8 +396,11 @@ the refusal prints), and production's acknowledgement does not count.
 **Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
 environment that serves from its own script keeps its name until you remove it with its data:
 `substrat environment rm test --delete-data` reaps the preview and then **deletes the environment's
-own script**. That cannot be undone. A script something else still needs is kept, and the command
-says so.
+own script**. That cannot be undone. If another scope or a copy still needs that script, or a script
+the environment left for a newer major still holds a rollback point, the whole removal is refused
+*before* anything is reaped: nothing is deleted, and you run it again once what holds the script is
+gone (a rollback point once it has expired or been deleted). A script that cannot go even after the
+reap, because some of the preview's storage could not be wiped, is kept, and the answer names it.
 
 Everything else is unchanged: `substrat push`, `push --promote prod`, `promote` and `preview create`
 take the flags they took before, and a call that names no environment means production.
