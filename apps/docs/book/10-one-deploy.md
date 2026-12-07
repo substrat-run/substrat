@@ -197,9 +197,13 @@ lake, is built behind switches that are off.
 `substrat environment rm <name>` takes the name off and leaves the preview behind it, except for
 an environment that serves from a script of its own: that one keeps its name, since taking it off
 would leave the preview on a script nothing names. `substrat environment rm <name> --delete-data`
-deletes the preview and its data first, whether or not the environment has a script of its own,
-and then deletes that script too. A script something else still needs is kept, and the command
-says so. None of it can be undone.
+first checks every script the environment served from, its own and any it left behind for a
+newer major. If another scope, a copy or a rollback point still needs one, the whole removal is
+refused **before any data is deleted**, with what holds it; once that is cleared (a rollback
+point expires or is deleted), run the command again. Otherwise it deletes the preview and its
+data, whether or not the environment has a script of its own, and then those scripts. A script
+that still cannot go after that, for instance because storage was left behind, is kept and named
+in the answer. None of it can be undone.
 
 Everything an app does today is unchanged: `substrat push`, `push --promote prod`, `promote` and
 `preview create` take the flags they took before, and a call that names no environment means
