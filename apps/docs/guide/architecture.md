@@ -58,7 +58,9 @@ An app may declare **scope types** (`scopeTypes` on `definePermissions`). A scop
 named when it is provisioned and fixed for the scope's life: a re-provision naming another type is
 refused. The scope runs only its type's modules and holds only its type's roles, and it answers
 another type's operation `not_found`. An app that declares no types has one, `home`, which
-runs every module.
+runs every module. A type may name the role its owner is seated in (`ownerRole`, one of its own
+roles): provisioning and the owner hand-over seat that role on a scope of the type, and a type that
+names none uses the app's one owner role, which is seated only where the type holds it.
 
 A type may name **child** types, one level deep. A child scope has a parent of the same tenant and
 app. A request never supplies the link, and the link is fixed once written. A parent is named only by

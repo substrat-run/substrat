@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { SignJWT, generateKeyPair } from 'jose';
 import { TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
-import { DelegatedTokenError, delegatedToken, type DelegatedTokenDeps } from '../src/delegate.js';
+import { DelegatedTokenError, delegatedToken, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshStore } from '../src/session-refresh.js';
 import type { RegistrySql } from '../src/site-registry.js';
 
@@ -285,5 +285,35 @@ describe('delegatedToken', () => {
   ])('is unavailable when %s', async (_name, arrange, step) => {
     arrange();
     expect(await failure(ask())).toEqual({ kind: 'unavailable', step, code: null });
+  });
+});
+
+describe('sessionToken (K-67)', () => {
+  it("answers the session's own fresh id_token, by one refresh and no exchange, and keeps it for delegatedToken too", async () => {
+    const own = await sessionToken(w.deps, { sid });
+    expect(own).toEqual({ token: expect.stringMatching(/^eyJ/), expiresAt: new Date(NOW + 300_000).toISOString() });
+    expect(grants()).toEqual(['refresh_token']);
+    expect(await sessionToken(w.deps, { sid })).toEqual(own);
+    await ask();
+    // The kept id_token is the exchange's subject token: still one refresh.
+    expect(grants()).toEqual(['refresh_token', TOKEN_EXCHANGE_GRANT_TYPE]);
+    expect(w.state.seen[1]!.form['subject_token']).toBe(own.token);
+  });
+
+  it('uses an id_token delegatedToken kept, and refreshes again 30 s before it expires', async () => {
+    await ask();
+    await sessionToken(w.deps, { sid });
+    expect(grants()).toEqual(['refresh_token', TOKEN_EXCHANGE_GRANT_TYPE]);
+    w.state.now = NOW + 270_000;
+    await sessionToken(w.deps, { sid });
+    expect(grants()).toEqual(['refresh_token', TOKEN_EXCHANGE_GRANT_TYPE, 'refresh_token']);
+  });
+
+  it('is reauth for a session whose refresh token the issuer refuses, and unavailable for an id_token with no expiry', async () => {
+    w.state.live.clear();
+    expect(await failure(sessionToken(w.deps, { sid }))).toEqual({ kind: 'reauth', step: 'refresh', code: 'invalid_grant' });
+    await w.store.put(sid, { sub: 'ada', refreshToken: 'rt-9' });
+    w.state.refresh = { status: 200, body: { id_token: await new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(ISSUER).setSubject('ada').sign(key) } };
+    expect(await failure(sessionToken(w.deps, { sid }))).toEqual({ kind: 'unavailable', step: 'refresh', code: null });
   });
 });
