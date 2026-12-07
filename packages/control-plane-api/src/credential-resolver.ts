@@ -52,6 +52,10 @@ export interface CredentialResolverDeps {
 
 const refuse = (status: number, reason: string): CredentialResolution => ({ ok: false, status, reason });
 
+/** `openConnection`'s refusal of an unselected read with several live connections, as both hosts word it. */
+const isSeveralLive = (e: unknown, provider: string): boolean =>
+  e instanceof Error && e.message.includes(`has multiple live '${provider}' connections`);
+
 /** Answer one reference for one caller. Never throws for a refusal; a read that fails throws, and the fence answers it as no answer. */
 export async function resolveInjectedCredential(deps: CredentialResolverDeps, rawCaller: unknown, rawRef: unknown): Promise<CredentialResolution> {
   const caller = credentialResolutionCaller.safeParse(rawCaller);
@@ -96,10 +100,15 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
   let open: OpenConnection | undefined;
   try {
     open = await deps.open(tenant.data, vertical, provider, account, owner);
-  } catch {
-    // The one throw `openConnection` documents: several live connections and no account named.
-    // Its message is not passed on; the reason below names nothing the caller did not.
-    return refuse(409, `more than one ${provider} connection is live${account ? '' : '; name the account in the reference'}`);
+  } catch (e) {
+    // The one refusal `openConnection` throws: several live connections and no account named. Any
+    // other throw (an unseal, the directory's RPC) is a failure, not an answer, and is rethrown, so
+    // the fence answers it as no answer rather than handing the app a permanent refusal. Matched on
+    // the message both hosts write, since an error class does not survive the Durable Object hop.
+    if (account === undefined && isSeveralLive(e, provider)) {
+      return refuse(409, `more than one ${provider} connection is live; name the account in the reference`);
+    }
+    throw e;
   }
   if (!open) return refuse(404, `no live ${provider} connection${account ? ` for that account` : ''}`);
   if (open.expiresAt !== null && Date.parse(open.expiresAt) <= Date.parse(deps.now())) {
