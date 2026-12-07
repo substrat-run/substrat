@@ -92,6 +92,17 @@ import {
   type DirectoryObjectExportState,
   type DirectoryObjectIdentity,
 } from './directory-object-export.js';
+import {
+  bookmarkBeforeSchema,
+  directoryObjectBookmarksOn,
+  listDirectoryObjectBookmarks,
+  recordDirectorySchema,
+  rewindDirectoryObjectStorage,
+  schemaDigestOf,
+  type DirectoryObjectBookmarks,
+  type DirectoryObjectRewindInput,
+  type DirectoryObjectRewound,
+} from './directory-object-rewind.js';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -137,7 +148,9 @@ abstract class DirectoryObjectBase extends DurableObject {
     // Every statement is `IF NOT EXISTS` and every column tolerated, so a construction after the
     // first runs the same list and changes nothing. One transaction: a construction that fails
     // half-way leaves the object as it was, never a table without its later columns.
-    ctx.storage.transactionSync(() => {
+    const build = (schema: { digest: string; bookmark: string | null } | null): void => ctx.storage.transactionSync(() => {
+      // D-78: the schema built, and the bookmark of the storage before it, where bookmarks are on.
+      if (schema) recordDirectorySchema(this.sql, schema.digest, schema.bookmark, new Date().toISOString());
       for (const step of directoryObjectSchema(kind)) {
         if ('exec' in step) this.sql.exec(step.exec);
         else addColumn(this.sql, step.addColumn[0], step.addColumn[1]);
@@ -152,6 +165,37 @@ abstract class DirectoryObjectBase extends DurableObject {
       // D-78: the export's state row and the triggers that count changes, only where it is on.
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
     });
+    if (!directoryObjectBookmarksOn(env)) {
+      build(null);
+      return;
+    }
+    // D-78: before the object's own schema changes, the bookmark of its storage as it was (K-33's rule
+    // for a scope's migration pass). Reading it is asynchronous, so the object takes no call until built.
+    void ctx.blockConcurrencyWhile(async () => {
+      const digest = await schemaDigestOf(this.schemaStatements());
+      build({ digest, bookmark: await bookmarkBeforeSchema(ctx.storage, digest) });
+    });
+  }
+
+  /** Every statement the object builds its schema with: a change to any of them is a schema change. */
+  private schemaStatements(): unknown {
+    return [
+      directoryObjectSchema(this.kind), DIRECTORY_SELF_DDL, MIRROR_TARGET_DDL,
+      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : CUTOVER_REGISTRY_DDL,
+    ];
+  }
+
+  /** D-78: the bookmarks this object recorded before its schema changes, and its storage's bookmark now. */
+  bookmarks(): Promise<DirectoryObjectBookmarks> {
+    return listDirectoryObjectBookmarks(this.ctx.storage);
+  }
+
+  /**
+   * D-78: restore this object's whole storage to a point in time (`rewindDirectoryObjectStorage`). The
+   * directory's staff door is the caller, and audits first (`ControlPlaneDO.rewindDirectoryObject`).
+   */
+  rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> {
+    return rewindDirectoryObjectStorage(this.ctx, input, Date.now());
   }
 
   /**
