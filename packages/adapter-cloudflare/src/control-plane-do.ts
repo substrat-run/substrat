@@ -5259,9 +5259,19 @@ export class ControlPlaneDO extends DurableObject {
    * of the caller's tenant import `type` from the caller's app, each with the receiver policy its
    * running version declares (`readRelaySubscribers`). A read, in two SQL statements. The router asks
    * it only for a binding it admits, which no deployment is given yet (#3491).
+   *
+   * `environments` (D-83, #3530) is a router switched to relay between two environments' brokers
+   * (`ENVIRONMENT_BROKER_RELAY`): only it is answered for a named environment's caller, with the apps
+   * whose pair of that environment imports the type.
    */
-  relaySubscribers(tenantId: string, callerScopeId: string, callerVertical: string, type: string): RelaySubscribersRow {
-    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type);
+  relaySubscribers(
+    tenantId: string,
+    callerScopeId: string,
+    callerVertical: string,
+    type: string,
+    opts?: { environments?: boolean },
+  ): RelaySubscribersRow {
+    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type, { environments: opts?.environments === true });
   }
 
   /**
