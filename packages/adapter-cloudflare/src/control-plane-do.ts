@@ -8657,7 +8657,8 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec('SELECT 1 FROM scopes WHERE scope_id = ? AND forked_from IS NOT NULL AND expires_at IS NOT NULL', scopeId)
         .toArray().length > 0;
-    const firstAt = same || fork ? prev!.first_at : at;
+    // The streak's start moves with the error, never with the retry count: A, B, A again is a new streak.
+    const firstAt = prev !== undefined && prev.error === text && (same || fork) ? prev.first_at : at;
     const failures = same ? prev.failures + 1 : 1;
     const wait = failures < 2 ? 0 : Math.min(LIFECYCLE_RETRY_BASE_MS * 2 ** (failures - 2), LIFECYCLE_RETRY_MAX_MS);
     const retryAt = new Date(Date.parse(at) + wait).toISOString();
