@@ -1,4 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
+import {
+  decodeWireEnvelope,
+  WIRE_AUDIENCE_VAR,
+  WIRE_ENVELOPE_HEADER,
+  WIRE_ROUTER_KEYS_VAR,
+  WIRE_SIGNATURE_HEADER,
+  WIRE_STATE_VAR,
+  type WireVerificationLine,
+} from '@substrat-run/contracts/wire-signing';
+import { readRoutedNode } from '@substrat-run/vertical-host';
 import { MCP_LINE_RESOURCE_HEADER, mcpLineCaller, routeTarget, type McpLineCaller, type RouteTarget } from '@substrat-run/contracts';
 import { decideMcpLine, type McpLineRefusal } from '../src/mcp-line.js';
 import { handleMcpLine, type Env } from '../src/worker.js';
@@ -67,7 +79,36 @@ describe('decideMcpLine — every gate (#3360)', () => {
   });
 });
 
-/** A directory over `ROUTES`, counting reads, and a namespace recording what it dispatched. */
+/** The deployments' signing pair: the router signs with the private half, each entry holds the public. */
+let pair: { privateKey: string; publicKey: string };
+
+type Gate = <E>(
+  worker: { fetch(request: Request, env: E, ctx: unknown): unknown },
+  options: {
+    routedNode: (headers: Headers, env: E) => { tenantId: string; scopeId: string; surface: string; verticalSlug: string | null } | null;
+    routerSecret: (env: E) => string | undefined;
+    platformSecret: (env: E) => string | undefined;
+    log?: (line: string) => void;
+  },
+) => { fetch?(request: Request, env: E, ctx: unknown): unknown };
+let withWireGate: Gate;
+
+afterEach(() => vi.restoreAllMocks());
+
+beforeAll(async () => {
+  pair = await generateScopeStoreKeyPair();
+  const gatePath = fileURLToPath(new URL('../../../packages/control-plane-api/platform-entry/wire-gate.ts', import.meta.url).href);
+  ({ withWireGate } = (await import(/* @vite-ignore */ gatePath)) as { withWireGate: Gate });
+});
+
+/** The router's v2 signer, which the line requires. */
+const V2 = { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: '', WIRE_SIGN_VERSION: '2' };
+
+/**
+ * A directory over `ROUTES`, counting reads, and a namespace whose every deployment sits behind the
+ * platform entry's real verifier in `signed-only`, so only a valid envelope admits a request. Its
+ * vertical reads the routed node the way every vertical does, against the deployment's own value.
+ */
 function world() {
   let reads = 0;
   const CONTROL_PLANE = {
@@ -90,17 +131,56 @@ function world() {
       },
     }),
   } as unknown as DurableObjectNamespace;
-  const dispatched: { name: string; policy: Record<string, unknown>; request: Request }[] = [];
+  const sent: Request[] = [];
+  const handed: { request: Request; node: unknown; body: string }[] = [];
+  const lines: WireVerificationLine[] = [];
   const DISPATCH = {
-    get: (name: string, _args: unknown, opts: { outbound: { OUTBOUND_POLICY: Record<string, unknown> } }) => ({
-      fetch: async (request: Request) => {
-        dispatched.push({ name, policy: opts.outbound.OUTBOUND_POLICY, request });
-        return new Response('{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}', { headers: { 'content-type': 'application/json' } });
-      },
-    }),
+    get: (name: string, _args: unknown, opts: { outbound: { OUTBOUND_POLICY: Record<string, unknown> } }) => {
+      const deployment = {
+        ROUTER_SECRET: 'deployment-held-value',
+        [WIRE_ROUTER_KEYS_VAR]: pair.publicKey,
+        [WIRE_AUDIENCE_VAR]: name,
+        [WIRE_STATE_VAR]: 'signed-only',
+      };
+      const gate = withWireGate<typeof deployment>(
+        {
+          fetch: async (request: Request, e: typeof deployment) => {
+            const node = readRoutedNode(request.headers, { expectedSecret: e.ROUTER_SECRET });
+            handed.push({ request, node, body: await request.text() });
+            return new Response('{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}', { headers: { 'content-type': 'application/json' } });
+          },
+        },
+        {
+          routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e.ROUTER_SECRET }),
+          routerSecret: (e) => e.ROUTER_SECRET,
+          platformSecret: () => undefined,
+          log: (line) => lines.push(JSON.parse(line) as WireVerificationLine),
+        },
+      );
+      return {
+        fetch: (request: Request) => {
+          sent.push(request);
+          return gate.fetch!(request, deployment, {}) as Promise<Response>;
+        },
+      };
+    },
   };
-  const env = { ROUTER_SECRET: 'shhh', MCP_LINE: 'on', CONTROL_PLANE, DISPATCH } as unknown as Env;
-  return { env, dispatched, reads: () => reads };
+  const policies: Record<string, unknown>[] = [];
+  const recordingDispatch = {
+    get: (name: string, args: unknown, opts: { outbound: { OUTBOUND_POLICY: Record<string, unknown> } }) => {
+      policies.push(opts.outbound.OUTBOUND_POLICY);
+      return DISPATCH.get(name, args, opts);
+    },
+  };
+  const env = {
+    ROUTER_SECRET: 'router-held-value',
+    MCP_LINE: 'on',
+    ...V2,
+    WIRE_ROUTER_KEY: pair.privateKey,
+    CONTROL_PLANE,
+    DISPATCH: recordingDispatch,
+  } as unknown as Env;
+  return { env, sent, handed, lines, policies, reads: () => reads };
 }
 
 const forward = (resource: string, authorization: string, extra: Record<string, string> = {}) =>
@@ -111,15 +191,19 @@ const forward = (resource: string, authorization: string, extra: Record<string, 
   });
 
 describe('handleMcpLine (#3360)', () => {
-  it('is closed unless switched on: nothing is resolved or dispatched', async () => {
+  it.each([
+    ['the line is not switched on', { MCP_LINE: undefined }],
+    ['the router does not sign version 2', { WIRE_SIGN_VERSION: undefined }],
+    ['the router does not sign at all', { WIRE_SIGN: undefined }],
+  ])('is closed when %s: nothing is resolved or dispatched', async (_why, over) => {
     const w = world();
-    const res = await handleMcpLine({ ...w.env, MCP_LINE: undefined }, caller(), forward(CRM, bearer({ aud: CRM })));
+    const res = await handleMcpLine({ ...w.env, ...over } as Env, caller(), forward(CRM, bearer({ aud: CRM })));
     expect(res.status).toBe(503);
     expect(w.reads()).toBe(0);
-    expect(w.dispatched).toHaveLength(0);
+    expect(w.sent).toHaveLength(0);
   });
 
-  it('delivers on the public path: the target is asserted by the router, and only the MCP headers go', async () => {
+  it('delivers on the version 2 envelope alone: no shared credential leaves the router, and the target’s entry admits it', async () => {
     const w = world();
     const token = bearer({ aud: CRM });
     const res = await handleMcpLine(
@@ -130,32 +214,51 @@ describe('handleMcpLine (#3360)', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
-    expect(w.dispatched).toHaveLength(1);
-    const { name, policy, request } = w.dispatched[0]!;
-    expect(name).toBe('crm-01');
-    expect(policy).toMatchObject({ tenant: TENANT, scope: CRM_SCOPE, depth: 2, primary: true });
+    // What left the router: signed as a version 2 route for the target's deployment and scope, and
+    // carrying no shared credential at all.
+    const out = w.sent[0]!;
+    expect([...out.headers.keys()].filter((h) => h.startsWith('x-substrat-')).sort()).toEqual([WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER].sort());
+    expect(decodeWireEnvelope(out.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({
+      v: 2,
+      iss: 'router',
+      kind: 'route',
+      aud: 'crm-01',
+      tenantId: TENANT,
+      scopeId: CRM_SCOPE,
+    });
+    expect(w.policies[0]).toMatchObject({ tenant: TENANT, scope: CRM_SCOPE, depth: 2, primary: true });
+    // What the target was handed: admitted on the envelope alone, as the router resolved it.
+    expect(w.lines[0]).toMatchObject({ outcome: 'signed-accepted', legacy: 'absent', envelope: 2 });
+    const { request, node, body } = w.handed[0]!;
+    expect(node).toMatchObject({ tenantId: TENANT, scopeId: CRM_SCOPE });
     expect(request.method).toBe('POST');
     expect(request.url).toBe(CRM);
-    expect(await request.text()).toBe('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+    expect(body).toBe('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
     expect(request.headers.get('authorization')).toBe(token);
     expect(request.headers.get('mcp-protocol-version')).toBe('2025-06-18');
-    expect(request.headers.get('x-substrat-tenant')).toBe(TENANT);
-    expect(request.headers.get('x-substrat-scope')).toBe(CRM_SCOPE);
     expect(request.headers.get('cookie')).toBeNull();
     expect(request.headers.get(MCP_LINE_RESOURCE_HEADER)).toBeNull();
+  });
+
+  it('a delivery the router cannot sign is refused, never sent on the legacy credential', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const w = world();
+    const res = await handleMcpLine({ ...w.env, WIRE_ROUTER_KEY: 'not-a-key' } as Env, caller(), forward(CRM, bearer({ aud: CRM })));
+    expect(res.status).toBe(503);
+    expect(w.sent).toHaveLength(0);
   });
 
   it('refuses another tenant’s app and dispatches nothing', async () => {
     const w = world();
     const res = await handleMcpLine(w.env, caller(), forward(RIVAL, bearer({ aud: RIVAL })));
     expect(res.status).toBe(404);
-    expect(w.dispatched).toHaveLength(0);
+    expect(w.sent).toHaveLength(0);
   });
 
   it('refuses a token for another resource than the one named, and dispatches nothing', async () => {
     const w = world();
     const res = await handleMcpLine(w.env, caller(), forward(CRM, bearer({ aud: HUB })));
     expect(res.status).toBe(403);
-    expect(w.dispatched).toHaveLength(0);
+    expect(w.sent).toHaveLength(0);
   });
 });

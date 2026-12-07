@@ -365,17 +365,34 @@ function verticalFor(
 function assertNode(
   request: Request,
   target: RouteTarget,
-  { secret, fieldCoverageId, trace }: { secret?: string; fieldCoverageId?: string | null; trace?: RequestTrace },
+  {
+    secret,
+    fieldCoverageId,
+    trace,
+    legacy = true,
+  }: {
+    secret?: string;
+    fieldCoverageId?: string | null;
+    trace?: RequestTrace;
+    /**
+     * #3360: whether the legacy node goes at all. `false` for a request that goes on the envelope
+     * alone: its node is the envelope's to say, and a node without the credential would read to the
+     * entry as a legacy credential presented and wrong.
+     */
+    legacy?: boolean;
+  },
 ): Request {
   const headers = new Headers();
   for (const [k, v] of request.headers) {
     if (!k.toLowerCase().startsWith(ASSERTED_PREFIX)) headers.set(k, v);
   }
-  headers.set('x-substrat-tenant', target.tenantId);
-  headers.set('x-substrat-scope', target.scopeId);
-  headers.set('x-substrat-surface', target.surface);
-  if (target.verticalSlug) headers.set('x-substrat-vertical', target.verticalSlug);
-  if (secret) headers.set('x-substrat-router', secret);
+  if (legacy) {
+    headers.set('x-substrat-tenant', target.tenantId);
+    headers.set('x-substrat-scope', target.scopeId);
+    headers.set('x-substrat-surface', target.surface);
+    if (target.verticalSlug) headers.set('x-substrat-vertical', target.verticalSlug);
+    if (secret) headers.set('x-substrat-router', secret);
+  }
   // #1923: this request is in the field-coverage sample, and the value is its dispatch id. Under
   // the stripped prefix like the rest, so the only copy a vertical ever sees is this one.
   if (fieldCoverageId) headers.set(FIELD_COVERAGE_HEADER, fieldCoverageId);
@@ -771,6 +788,12 @@ async function dispatch(
   trace?: RequestTrace,
   /** The chain position the target runs at (`verticalFor`). */
   depth = 0,
+  /**
+   * #3360: the request goes on the envelope alone — version 2, and WITHOUT the shared router
+   * credential, which K-58 retires and to which the MCP line must add no caller. One that cannot be
+   * signed so is never sent: no fallback to the legacy headers, and no version 1.
+   */
+  signedOnly = false,
 ): Promise<Response> {
   const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
@@ -788,7 +811,7 @@ async function dispatch(
   // jurisdiction pins storage and execution (K-7). Both halves are configuration.
   // Re-checking it in code would be a third enforcement point that can disagree.
   const { fetcher: vertical, aud } = reached;
-  const assertion = { secret: env.ROUTER_SECRET, fieldCoverageId, ...(trace ? { trace } : {}) };
+  const assertion = { secret: env.ROUTER_SECRET, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
   // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the
   // request is dispatched to (`aud`), minted again for the retry. Only a dispatch into the namespace
@@ -797,9 +820,13 @@ async function dispatch(
   const signer = aud === null ? null : routerSignerOf(env);
   // K-66: on version 2 a route changes only its tag, since it names no caller and no actor in either
   // version; one the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`).
-  const version = routerWireVersionOf(env.WIRE_SIGN_VERSION);
+  // A signed-only request is version 2 whatever the setting, and is refused rather than sent unsigned.
+  const version = signedOnly ? 2 : routerWireVersionOf(env.WIRE_SIGN_VERSION);
   const forward = async (): Promise<Request> => {
-    if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') return make();
+    if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
+      if (signedOnly) throw new WireVersionRefused(aud === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
+      return make();
+    }
     const result = await signer(make(), {
       ...(version === 2 ? { v: 2 as const } : {}),
       iss: 'router',
@@ -811,9 +838,19 @@ async function dispatch(
       vertical: target.verticalSlug,
     });
     signing.outcome = result.outcome;
+    if (signedOnly && result.outcome === 'failed') {
+      console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'route', aud, v: 2, reason: result.reason }));
+      throw new WireVersionRefused(result.reason);
+    }
     return sent(result, 'route', aud);
   };
-  const forwarded = await forward();
+  let forwarded: Request;
+  try {
+    forwarded = await forward();
+  } catch (e) {
+    if (!(e instanceof WireVersionRefused)) throw e;
+    return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
+  }
 
   try {
     return await vertical.fetch(forwarded);
@@ -884,6 +921,8 @@ async function serveRouted(
     depth?: number;
     /** The rate-limit address in place of the client's IP (`enforceRateLimits`). */
     address?: string;
+    /** #3360: on the envelope alone, never the shared credential (`dispatch`). */
+    signedOnly?: boolean;
   } = {},
 ): Promise<Response> {
   const startedAt = Date.now();
@@ -915,7 +954,7 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
-    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth);
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1232,6 +1271,13 @@ export async function handlePeerCall(
  * all run as for a request off the internet — one chain hop deeper than the caller. The answer is
  * the target's response as the public path hands it back.
  *
+ * It goes on the K-66 envelope ALONE: a version 2 route the router signs for the target's deployment
+ * and scope, with no shared router credential and no legacy node beside it, so the line is no new
+ * caller of the credential K-58 retires. The target's entry admits it in `dual` and `signed-only`
+ * (a deployment still `legacy-only` refuses it), and a delivery the router cannot sign so is refused,
+ * never sent another way. The route row names no caller (K-66's closed table); the tenant check is
+ * the router's, on the caller the dispatch proved.
+ *
  * `rawCaller` is the egress worker's reading of the dispatch parameters this router set when it
  * dispatched the master; nothing in the request says who is calling.
  */
@@ -1245,9 +1291,11 @@ export async function handleMcpLine(
     sizedJson(toProblem(substratError(code, detail)), { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
   // Off is first, before anything is parsed or read: with the switch off the line does not exist.
   if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
-  if (!env.ROUTER_SECRET) {
-    console.error('router: ROUTER_SECRET is not configured — refusing every MCP line delivery');
-    return refuse(503, 'unavailable', 'this router is not configured for the MCP line');
+  // The line delivers on the K-66 envelope alone, never the shared credential K-58 retires, so it
+  // opens only where the router signs version 2 for everything it sends (a person's switch, read off
+  // the readiness report). Asked here as well as at the dispatch, so a closed router reads nothing.
+  if (routerWireVersionOf(env.WIRE_SIGN_VERSION) !== 2 || routerSignerOf(env) === null) {
+    return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it does not (#3360)');
   }
   const caller = mcpLineCaller.safeParse(rawCaller);
   if (!caller.success) {
@@ -1285,6 +1333,7 @@ export async function handleMcpLine(
     depth: decision.depth,
     // Counted per calling instance, never in the target's one anonymous budget.
     address: `mcp-line:${caller.data.tenantId}:${caller.data.scopeId}`,
+    signedOnly: true,
   });
 }
 

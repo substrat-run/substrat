@@ -18,7 +18,8 @@ import { scopeId, tenantId, verticalSlug } from './ids.js';
  * 3. The **router** decides the call in one place (`apps/router/src/mcp-line.ts`): the resource
  *    resolves to an app in the caller's own tenant, and the token is for exactly that resource.
  *    Then it delivers the request on its public path, as if the request had come off the
- *    internet to that hostname, one chain hop deeper.
+ *    internet to that hostname, one chain hop deeper, signed as a K-66 version 2 route and with
+ *    no shared router credential beside it (K-58 retires that credential).
  *
  * Not the peer door (`/internal/vertical-invoke`), which admits at the worker door and skips
  * the app's wrapper; and not public HTTP through egress, which needs an outbound declaration
