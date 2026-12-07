@@ -361,7 +361,7 @@ export interface UnderlagListRow {
   total: string;
 }
 
-/** Every operation this vertical binds to HTTP, one method each. */
+/** Every operation this app binds to HTTP, one method each. */
 export interface HandlebarClient {
   /**
    * Close a completed repair at pickup

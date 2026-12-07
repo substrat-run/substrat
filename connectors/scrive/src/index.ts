@@ -748,7 +748,7 @@ function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
         throw new Error(
           `instance ${payload.instanceId} was frozen bound to attachment ` +
             `${payload.documentAttachmentId}, which this scope no longer holds — refusing to ` +
-            `send an attestation sheet in place of the document the vertical bound`,
+            `send an attestation sheet in place of the document the app bound`,
         );
       }
     }
@@ -1856,7 +1856,7 @@ export async function scriveConnectionActivity(
         {
           label: 'Document sent',
           value: state.documentAttachmentId
-            ? 'the vertical’s own document'
+            ? 'the app’s own document'
             : 'attestation sheet (no document was bound)',
         },
         ...(state.withdrawn

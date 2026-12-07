@@ -8,7 +8,13 @@
   // NULL-when-unconfigured half lives in adapter-sqlite's twin test instead.
   // D-85: the pass-record switch, on for the container-pass contract suite (contract-data.test.ts).
   // Only a container-placed pass opens a record, so no other suite meets it.
-  "vars": { "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA", "SUBSTRAT_PASS_RECORDS": "on" },
+  // Process v1: the resume switch, on for the process contract suite (contract-switch.test.ts), whose
+  // fixture is the only one that declares a process; adapter-sqlite's runs it on the same way.
+  "vars": {
+    "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA",
+    "SUBSTRAT_PASS_RECORDS": "on",
+    "SUBSTRAT_PROCESS_RESUME": "on"
+  },
   // #2498: a real R2 bucket, so a streamed upload meets R2's own known-length rule —
   // attachment-stream.test.ts. Every other suite fakes the bucket at its interface.
   "r2_buckets": [{ "binding": "STREAM_BUCKET", "bucket_name": "substrat-stream-test" }],

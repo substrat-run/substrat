@@ -312,13 +312,20 @@ export const INDEX_VALUE_EXPORTS = [
   'PROCESS_APPROVAL_DENIED_NOTE',
   'PROCESS_APPROVER_REFUSED_NOTE',
   'PROCESS_COMPENSATION_FAILED_NOTE',
+  'PROCESS_DEADLINE_NOTE',
+  'PROCESS_DEADLINE_PASSED',
+  'PROCESS_ENTITY_CHANGED',
+  'PROCESS_ENTITY_CHANGED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
   'PROCESS_NEEDS_ACTION_NOTE',
   'PROCESS_NOT_COMPENSATED_NOTE',
   'PROCESS_NO_STARTER_NOTE',
+  'PROCESS_RESUME_BINDING',
+  'PROCESS_RESUME_ON',
   'PROCESS_STARTER_REFUSED_NOTE',
   'PROCESS_STEP_ABANDONED_NOTE',
+  'PROCESS_UNDO_NOT_APPLIED_NOTE',
   'PROCESS_UNFINISHED_NOTE',
   'PROCESS_WAIT_RECHECK_MS',
   'PROVISIONED_VERSIONS_SQL',
@@ -512,6 +519,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
   'assertProcessApproval',
+  'assertProcessUnchanged',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
   'assertRebindReviewCurrent',
@@ -608,6 +616,8 @@ export const INDEX_VALUE_EXPORTS = [
   'clearedEmailPayload',
   'clearedIntentPayload',
   'clearedMailInPayload',
+  // D-85, K-70: a pass record's close, its loss at a takeover and its egress, announced as job.pass-ended; both adapters' job stores call them.
+  'closeJobPass',
   'closeVerticalOwnerRow',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
@@ -927,6 +937,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   'localContainerPasses',
+  'loseVanishedJobPasses',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
   'majorEndsAt',
@@ -1053,6 +1064,8 @@ export const INDEX_VALUE_EXPORTS = [
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
+  'processDeadlineOf',
+  'processDueBy',
   'processPassHolds',
   'processStepRefusal',
   'projectDirectoryLakeRow',
@@ -1146,6 +1159,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordCostDayRows',
   // K-68 (directory split), step 3a: a crossing's intent, run by both directory objects.
   'recordCrossingIn',
+  'recordJobPassEgress',
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
@@ -1413,6 +1427,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tooManyResultColumns',
   'tooManyTableColumns',
   'topUpEntityGrantShapes',
+  'totalChanges',
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',

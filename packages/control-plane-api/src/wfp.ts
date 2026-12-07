@@ -12,6 +12,8 @@ import {
   BROKER_TELEMETRY_BINDING,
   PASS_RECORDS_BINDING,
   PASS_RECORDS_ON,
+  PROCESS_RESUME_BINDING,
+  PROCESS_RESUME_ON,
   PURGE_DUE_BINDING,
   PURGE_DUE_BY_EVENT,
   SCOPE_WORK_BINDING,
@@ -157,6 +159,13 @@ export interface WfpUploaderOptions {
    * pass is recorded. Plain text, so it follows the environment's setting at each upload and serve.
    */
   passRecords?: typeof PASS_RECORDS_ON;
+  /**
+   * Process v1: `on` binds `SUBSTRAT_PROCESS_RESUME` on every pushed script, so its scopes check a
+   * process's entity on resume and bound a process that holds nothing by a deadline. Undefined binds
+   * nothing: processes behave as v0. Plain text, so it follows the environment's setting at each
+   * upload and serve.
+   */
+  processResume?: typeof PROCESS_RESUME_ON;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -390,6 +399,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
+      ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
-import { connectionLandingOptions } from './connection-landing.js';
+import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
-import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
+import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
 /**
  * Vertical-defined connectors (docs/architecture/vertical-connectors.md): the vocabulary a
@@ -214,6 +214,76 @@ export type ConnectorCallState = z.infer<typeof connectorCallState>;
 export const connectorCallStateWrites = stateEntries('connector state writes');
 export type ConnectorCallStateWrites = z.infer<typeof connectorCallStateWrites>;
 
+/**
+ * #3377 (D-73): the connector's compare-and-swap writes as a call carries them out. Each writes `value`
+ * (`null` deletes) only while the row still holds `expected`, the value the call was carried; `null` or
+ * absent means no live row. Each lands on its own, and one that lost (the row moved since the call was
+ * carried) is dropped, as a swap that lost in process is. So a connector answers one only where losing
+ * it is safe, because whoever moved the row read at least what this call did.
+ *
+ * Applied only to a call that carried its state (control-plane-api's `withCarriedState`), and only over
+ * the rows it carried. Every other caller applies none: it reads them as lost, never as plain writes.
+ */
+export const connectorCallStateSwaps = z
+  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown(), value: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_STATE_MAX_KEYS, { message: `connector state swaps carry at most ${CONNECTOR_CALL_STATE_MAX_KEYS} keys` })
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state swaps name a key twice' });
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector state swaps are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallStateSwaps = z.infer<typeof connectorCallStateSwaps>;
+
+/** Landings one `reconcile` answer may carry (`connectorCallLandings`). */
+export const CONNECTOR_CALL_MAX_LANDINGS = 16;
+
+/**
+ * #3377 (D-73, Stripe first): what a `reconcile` call answers it lands, when it was handed no door into
+ * its scope. Each is one invocation of `operation` with `input`, made by the platform after the call, as
+ * the connection, in the call's one scope, in order. So a reconcile that crosses a hop lands what an
+ * in-process one invoked through its scope door, and its connection's grants decide what it may land,
+ * exactly as they decide what the door admits. A landing must be safe to repeat: one that fails stops
+ * the rest, nothing the answer writes is applied, and the record is reconciled again.
+ *
+ * Applied only to a call that carried its state and was handed no scope door (control-plane-api's
+ * `withCarriedState`, with a landing). A `reconcile` or `checkout` caller that applies none refuses an
+ * answer that carries one, since a landing dropped is a payment outcome lost; no other role answers one.
+ */
+export const connectorCallLandings = z
+  // The binding's own rule, uncapped as it is: what a landing names is what a binding admitted. The
+  // answer's bytes are bounded below.
+  .array(z.object({ operation: connectionLandingOperation, input: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a reconcile answers at most ${CONNECTOR_CALL_MAX_LANDINGS} landings` })
+  .superRefine((entries, ctx) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector landings are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallLandings = z.infer<typeof connectorCallLandings>;
+
+/**
+ * #3377 (D-73): rows a call's landings hold to. Each names a row the call carried and the value it was
+ * carried (`expected`, `null` for none). The platform reads each live just before it lands anything, and
+ * one that no longer holds stops the call: nothing lands and nothing is written, and the record is
+ * reconciled again. So what a landing was decided against (Stripe: the binding naming the operation it
+ * lands through) cannot have moved while the provider was read. Compare only: a hold writes nothing.
+ * Over carried rows only, applied with the call's landings.
+ */
+export const connectorCallStateHolds = z
+  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a call holds at most ${CONNECTOR_CALL_MAX_LANDINGS} rows` })
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state holds name a key twice' });
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector state holds are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallStateHolds = z.infer<typeof connectorCallStateHolds>;
+
 const useTiming = {
   durationMs: z.number().nonnegative().optional(),
   status: z.number().int().optional(),
@@ -231,7 +301,7 @@ export type ConnectionUseOutcomeWire = z.infer<typeof connectionUseOutcome>;
 export const verticalConnectorBinding = z
   .object({
     scopeId,
-    operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/, 'operation is `module/operation`'),
+    operation: connectionLandingOperation,
     permission: permissionKey,
     /** The options the connector sees: what its `bind` hook normalised them to. */
     options: connectionLandingOptions,
@@ -436,13 +506,20 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
         })
         .strict(),
     ])
-    .superRefine((parsed, ctx) => {
-      // Read structurally: the provider rule is generic here, which narrows nothing.
-      const req = parsed as { provider: string; connection?: { provider: string } };
-      if (req.connection && req.connection.provider !== req.provider) {
-        ctx.addIssue({ code: 'custom', path: ['connection', 'provider'], message: `the connection is for ${req.connection.provider}, not ${req.provider}` });
-      }
-    });
+    .superRefine(connectionIsForProvider);
+}
+
+/**
+ * A call's connection is for the provider the call names: a credential for one provider is never
+ * labelled and served as another's. A check on the union, so a union rebuilt from its members
+ * (`connectorScriptCallRequest`) applies it again.
+ */
+function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
+  // Read structurally: the provider rule is generic here, which narrows nothing.
+  const req = parsed as { provider: string; connection?: { provider: string } };
+  if (req.connection && req.connection.provider !== req.provider) {
+    ctx.addIssue({ code: 'custom', path: ['connection', 'provider'], message: `the connection is for ${req.connection.provider}, not ${req.provider}` });
+  }
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
@@ -526,13 +603,42 @@ export const connectorScriptConfig = z
  * configuration of its own.
  *
  * A dispatch may also carry what the platform opened for it (`opened`, #3377): see {@link connectorCallOpened}.
+ *
+ * A first-party call has one role a vertical's has not: `checkout` (#3377, Stripe first), see
+ * {@link connectorCheckoutCall}.
  */
-export const connectorScriptCallRequest = connectorCallRequestOf(
+const firstPartyCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
 );
+
+/**
+ * #3377 (D-73, Stripe first): a checkout opened inside a vertical's request. The vertical asks the
+ * platform to open a payment for one of its records (`connectionCheckoutRequest`, through the relay);
+ * the platform opens the connection the install pays through and makes this call, carrying the
+ * credential, the scope the payment lands in and the request (`checkout`: the vertical's reference, the
+ * lines, the return addresses). The answer's `result` is `connectionCheckoutResult`. Scoped, like a
+ * `reconcile`: reopening a reference may land the outcome of the checkout it replaces in that scope.
+ * `state` is the connection's. A first-party role only: a vertical-defined connector opens no checkout.
+ */
+export const connectorCheckoutCall = z
+  .object({
+    role: z.literal('checkout'),
+    provider: firstPartyConnectorProvider,
+    connection: connectorCallConnectionOf(firstPartyConnectorProvider),
+    scopeId,
+    checkout: connectionCheckoutRequest.omit({ tenantId: true, scopeId: true, provider: true }),
+    state: connectorCallState,
+    config: connectorScriptConfig.optional(),
+  })
+  .strict();
+
+// The members alone carry no union-level check: the provider rule is applied again, and reaches `checkout` too.
+export const connectorScriptCallRequest = z
+  .discriminatedUnion('role', [...firstPartyCallRequest.options, connectorCheckoutCall])
+  .superRefine(connectionIsForProvider);
 export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallRequest>;
 
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
@@ -615,7 +721,17 @@ export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
 }
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, uses }).strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      result: z.unknown(),
+      state: connectorCallStateWrites,
+      swaps: connectorCallStateSwaps.optional(),
+      land: connectorCallLandings.optional(),
+      holds: connectorCallStateHolds.optional(),
+      uses,
+    })
+    .strict(),
   connectorCallFailure,
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;

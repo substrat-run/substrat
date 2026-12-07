@@ -1,5 +1,30 @@
 # @substrat-run/router
 
+## 0.9.19
+
+### Patch Changes
+
+- f676c00: D-86: an app's worker may declare a public read (`substrat.publicRead`: `true` or `{ maxBytes }`). The push carries it on the manifest, the route read lifts it beside the outbound hosts (`RouteTarget.publicRead`), and the router hands it to the egress worker, which admits a `GET` or `HEAD` to an undeclared public host as a public read only behind `PUBLIC_READ=on`, off in every environment.
+- 12e44f8: Routes and peer-call answers are read from the routing read model wherever the `ROUTES` namespace is bound, with the directory as the fallback for a key not published yet; the `ROUTE_READ_MODEL`, `ROUTE_READ_MODEL_DEFAULT` and `PEER_READ_MODEL` switches are removed and no longer read.
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [7ce32ea]
+- Updated dependencies [539bd9d]
+- Updated dependencies [e04d5dc]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+- Updated dependencies [913465f]
+- Updated dependencies [f76a56d]
+  - @substrat-run/contracts@0.242.0
+  - @substrat-run/adapter-cloudflare@0.249.0
+
 ## 0.9.18
 
 ### Patch Changes

@@ -115,7 +115,7 @@ export interface Access {
   created_at: string;
 }
 
-/** Every operation this vertical binds to HTTP, one method each. */
+/** Every operation this app binds to HTTP, one method each. */
 export interface TodoClient {
   /**
    * Add an item to a list

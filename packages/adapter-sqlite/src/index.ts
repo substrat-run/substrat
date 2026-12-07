@@ -603,7 +603,6 @@ import {
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
   JOB_PASS_STAMP_SQL,
-  JOB_PASS_CLOSE_SQL,
   JOB_PASS_LIST_SQL,
   jobPassOf,
   jobPassPageArgs,
@@ -1016,6 +1015,11 @@ import {
   createJobVerbs,
   declaredJobsOf,
   jobRunEndedOutbox,
+  closeJobPass,
+  loseVanishedJobPasses,
+  recordJobPassEgress,
+  type JobPassEndedStamp,
+  type JobPassSql,
   jobRunLedgerOutbox,
   JOB_LEDGER_READ_SQL,
   JOB_STEP_RECORDS_MAX,
@@ -1024,9 +1028,11 @@ import {
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   assertProcessApproval,
+  assertProcessUnchanged,
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  totalChanges,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -1525,6 +1531,13 @@ export interface SqliteScopeHostOptions {
    * `SUBSTRAT_PASS_RECORDS=on`. Default off: no record is written.
    */
   passRecords?: boolean;
+  /**
+   * Process v1 (`process.ts` rules 10 and 11): a write a process's hold admitted on the entity it
+   * addresses is recorded on the run, and the process takes its failure path at its next step rather
+   * than go on over it; a process that holds nothing fails once its deadline passes. The hosted switch
+   * is the scope object's `SUBSTRAT_PROCESS_RESUME=on`. Default off: a process behaves as v0.
+   */
+  processResume?: boolean;
   /**
    * Wrap each per-tenant attachment store this host opens (#2314): the per-tenant directory it
    * would use is handed in with its ref, and what comes back is used instead. For a deployment
@@ -2881,6 +2894,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly containerPasses: ContainerPassLauncher | undefined;
   /** D-85: whether container passes are recorded (`SqliteScopeHostOptions.passRecords`). */
   private readonly passRecords: boolean;
+  /** Process v1: `SqliteScopeHostOptions.processResume`. */
+  private readonly processResume: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly fetchImpl: FetchLike;
@@ -2931,6 +2946,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
     this.passRecords = options.passRecords === true;
+    this.processResume = options.processResume === true;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
@@ -8205,6 +8221,10 @@ export class SqliteScopeHost implements ScopeHost {
                 ctx.check,
               );
             }
+            // Process v1 (rule 10): a process's invoke — a step's, or a compensation's — re-reads the
+            // change mark in its own transaction, so an admitted write that committed after the step's
+            // re-check stops it here, and a compensation addressing that entity never undoes over it.
+            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8255,7 +8275,7 @@ export class SqliteScopeHost implements ScopeHost {
             checks.calls = 0;
             // Process holds: an operation addressing a held entity is watched, so a write that
             // changes rows and announces nothing is refused like one that emits (`process.ts`).
-            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers, this.processResume);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
@@ -8776,25 +8796,42 @@ export class SqliteScopeHost implements ScopeHost {
   private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      resume: async () => this.processResume,
       openAs: (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async () => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
         return this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false, undefined, {
           runId: run.id,
           owner: run.lease_owner,
+          compensation: true,
         });
       },
     };
   }
 
-  /** Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's expiry. */
-  private processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
+  /**
+   * Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's
+   * expiry. Process v1, under `processResume`: also a change the hold admitted and the deadline of a
+   * run that holds nothing, off the run's terms read fresh in the scope's turn — other operations
+   * write the change while the pass runs, after the claim this row was read at.
+   */
+  private async processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
     const startKey = this.declaredJobs.get(run.job)?.declaration.start.permission;
-    return processStepRefusal(run, this.clock(), async (principal) =>
-      startKey !== undefined &&
-      (await rt.actor.enqueue(() =>
-        this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId }),
-      )).allowed,
+    const resume = this.processResume;
+    const fresh = resume
+      ? await rt.actor.enqueue(
+          () => rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined,
+        )
+      : undefined;
+    return processStepRefusal(
+      fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
+      this.clock(),
+      async (principal) =>
+        startKey !== undefined &&
+        (await rt.actor.enqueue(() =>
+          this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId }),
+        )).allowed,
+      resume,
     );
   }
 
@@ -8906,7 +8943,31 @@ export class SqliteScopeHost implements ScopeHost {
     // D-85: the pass record rides on the run writes; with no open record each changes nothing.
     const openPassRow = db.prepare(JOB_PASS_OPEN_SQL);
     const stampPass = db.prepare(JOB_PASS_STAMP_SQL);
-    const closePass = db.prepare(JOB_PASS_CLOSE_SQL);
+    // D-85, K-70: a pass record's close (and its loss at a takeover) announced as `job.pass-ended`,
+    // in the transaction of the run write that ends it, while the switch is on (`job-pass-ledger.ts`).
+    const passRecords = this.passRecords;
+    const passDb: JobPassSql = {
+      all: (sql, params) => db.prepare(sql).all(...params) as Record<string, unknown>[],
+      run: (sql, params) => db.prepare(sql).run(...params).changes,
+    };
+    const passStamp = (): JobPassEndedStamp | null => {
+      if (!passRecords) return null;
+      const scope = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(rt.scopeId) as
+        | { vertical: string | null }
+        | undefined;
+      return {
+        tenantId: rt.tenantId,
+        scopeId: rt.scopeId,
+        now: now(),
+        mintEventId: (ms) => rt.mintEventId(ms),
+        version: this.versionId,
+        app: scope?.vertical || null,
+      };
+    };
+    const endPass = (id: string, owner: string, outcome: 'committed' | 'failed'): void => {
+      const stamp = passStamp();
+      if (closeJobPass(passDb, { runId: id, owner, outcome, at: now() }, stamp) > 0 && stamp) endedHere = true;
+    };
     const stepRow = db.prepare(
       'SELECT step, result, attempts, last_error FROM _substrat_job_steps WHERE run_id = ? AND step = ?',
     );
@@ -8927,8 +8988,7 @@ export class SqliteScopeHost implements ScopeHost {
       // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
-      const at = now();
-      closePass.run(at, at, 'committed', id, owner);
+      endPass(id, owner, 'committed');
       if (p.status !== 'running') announceEnd(id);
       // After the end is announced (§6 row 30): the announcement reads the steps this drops.
       dropSteps.run(id, id);
@@ -8937,8 +8997,7 @@ export class SqliteScopeHost implements ScopeHost {
     const patchTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
       // A pass's end that is not a commit is its failure (`failOutcome`).
-      const at = now();
-      closePass.run(at, at, 'failed', id, owner);
+      endPass(id, owner, 'failed');
       if (p.status !== 'running') announceEnd(id);
       return true;
     });
@@ -8948,6 +9007,9 @@ export class SqliteScopeHost implements ScopeHost {
       const before = beganAt.get(id) as { lease_began_at: string | null } | undefined;
       const at = now();
       const claimed = row(claimRun.get(owner, plus(at, leaseMs), at, JOB_LEASE_EXPIRED_NOTE, id, at));
+      // D-85: a pass the claim took the run from vanished; its record closes as lost, announced.
+      const stamp = claimed && passStamp();
+      if (stamp && loseVanishedJobPasses(passDb, id, owner, stamp) > 0) endedHere = true;
       return claimed && { run: claimed, takeover: (before?.lease_began_at ?? null) !== null };
     });
     // #2042 r3, r4: an admission miss — the relative count, then the backoff or failure it calls for.
@@ -8977,14 +9039,13 @@ export class SqliteScopeHost implements ScopeHost {
       stampPass.run(stamp, runId, owner);
       return { held: true, row: (stepRow.get(runId, name) as JobStepRow | undefined) ?? null };
     });
-    const passRecords = this.passRecords;
     // Every store operation takes its own short turn on the scope actor, so no
     // statement here can land inside an `invoke`'s open transaction. `turn` is the
     // one place that happens; adding a method without it reintroduces the bug.
     const turn = <T>(fn: () => T): Promise<T> => rt.actor.enqueue(fn);
     return {
       startOrJoin: (key: JobRunKey, r: JobRunRow) => turn(() => startOrJoinTx(key, r)),
-      claim: (id: string, owner: string, leaseMs: number) => turn(() => claimTx(id, owner, leaseMs)),
+      claim: (id: string, owner: string, leaseMs: number) => turn(() => afterCommit(() => claimTx(id, owner, leaseMs))),
       // #2042 r4: BEGIN, the commitment point, judged by this host's clock as it runs.
       begin: (id: string, owner: string, marginMs: number) =>
         turn(() => {
@@ -9050,6 +9111,9 @@ export class SqliteScopeHost implements ScopeHost {
           return openPassRow.run(open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).changes > 0;
         }),
       listPasses: (page: JobPassPage) => turn(() => db.prepare(JOB_PASS_LIST_SQL).all(...jobPassPageArgs(page)) as JobPassRow[]),
+      // D-85, K-70: off, nothing is counted (no record is open to count it on).
+      recordPassEgress: (runId: string, owner: string, host: string, bytes: number, requests?: number) =>
+        turn(() => passRecords && recordJobPassEgress(passDb, runId, owner, host, bytes, requests)),
     };
   }
 
@@ -17041,7 +17105,7 @@ export class SqliteScopeHost implements ScopeHost {
       assertNoSecret('ctx.emit', input, minted);
       // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
       // that process's own step or an operation the holding run admits.
-      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation);
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation, this.processResume);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -17342,7 +17406,9 @@ export class SqliteScopeHost implements ScopeHost {
         const r = delegatedRevokeSql(principal, permission, `${entity.entityType}:${entity.entityId}`, at);
         rt.db.prepare(r.sql).run(...r.params);
       },
-      atomic: createAtomic(runSub, { passed, signals }),
+      // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
+      // discarded, so a held entity's watch counts only what the operation kept.
+      atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(spineSql(rt.db)) } } : {}) }),
       noteTransition: noteTransitionInto(signals),
       // #3540: the schedule named is due no later than `at`, written in this operation's transaction.
       scheduleDue: (operation: string, due: Instant) => noteScheduleDue(spineSql(rt.db), this.dueSchedules, operation, due),
@@ -17397,6 +17463,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
         minted,
         ...(answers ? { answers } : {}),
+        processResume: this.processResume,
         // §6 row 30: the call's trace, recorded on a run it starts.
         traceId: rt.traceId,
       }),

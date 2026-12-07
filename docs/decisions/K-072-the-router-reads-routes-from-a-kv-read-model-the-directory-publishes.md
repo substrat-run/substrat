@@ -102,9 +102,13 @@ Today's traffic (0.19 requests/s across about 30 colos and 24 scopes) misses nea
 either setting, which is about $1 per million requests, under $0.50 a month. The TTL is what keeps
 the cost from growing with a hot tenant. Publishing writes only on change ($5 per million writes).
 
-**Rollout.** The router's `ROUTE_READ_MODEL` is `off` (default), `compare` (serve from the
+**Rollout.** The router's `ROUTE_READ_MODEL` was `off` (default), `compare` (serve from the
 directory, log every disagreement and miss) or `on`. The control plane's binding and the backfill
-ship before the router reads.
+ship before the router reads. Production ran routes on the read model from 2026-12-03 and peer
+answers from 2026-12-06 (#3707), and the modes were then removed: the router reads the read model
+wherever its `ROUTES` namespace is bound, and the directory is the fallback for every key the read
+model does not hold (not published yet, residency-pinned, a refusal, a failed KV read). Unbound, it
+reads the directory alone.
 
 **Peer-call answers (follow-up, behind their own switch).** A peer call's directory read
 (`peerCallTarget`: may this caller call that vertical, and which instance answers) is published
@@ -129,12 +133,13 @@ not, the router's check is the line, and it holds within the same four minutes. 
 path needs a tighter bound than D-77's, so none was kept on the directory. A grant of new reach (a suspension lifted, a target installed) is never held up by
 the edge, since no refusal is published; the directory answers it, and an isolate keeps a refused
 answer 60 s. Store calls need nothing: the stores a call may reach come from the dispatch
-parameters the route set, so they already follow `ROUTE_READ_MODEL`.
+parameters the route set, so they already follow the route read.
 
-The router reads peer answers only under `PEER_READ_MODEL` (`off` by default, `compare`, `on`),
+The router read peer answers only under `PEER_READ_MODEL` (`off` by default, `compare`, `on`),
 not `ROUTE_READ_MODEL`, because routes already read the read model in production and sharing their
-switch would move every peer call at deploy. In `compare` the directory serves and is asked to
-publish, since an answer exists only once asked for.
+switch would have moved every peer call at deploy. In `compare` the directory served and was asked
+to publish, since an answer exists only once asked for. Both switches are gone now (Rollout,
+above).
 
 ## Why
 
@@ -190,6 +195,8 @@ has, which a ledger restored from the dump would have hidden.
   (`packages/adapter-cloudflare/src/route-read-model.ts`).
 - **Peer-call answers** read the directory on every call (~5,000 a week) until
   `PEER_READ_MODEL` is turned on: `compare` in test, then prod, then `on`. Store calls follow
-  `ROUTE_READ_MODEL` already.
+  the route read already. *Done: production read them from the read model from 2026-12-06, and
+  the switch was removed.*
 - **When to turn it on:** `compare` in test, then prod, then `on`, after the backfill reports an
-  empty outbox.
+  empty outbox. *Done: the switches are removed, and a router bound to `ROUTES` reads the read
+  model.*

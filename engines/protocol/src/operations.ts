@@ -119,7 +119,7 @@ export const protocolOperations = defineOperations(protocolEntities, PROTOCOL_PE
   },
 
   'protocol/bind-document': {
-    summary: 'Bind vertical-owned document content and its hash to an open document protocol',
+    summary: 'Bind app-owned document content and its hash to an open document protocol',
     permission: { key: 'protocol:bind', entity: 'protocol', idFrom: 'instanceId' },
     input: bindDocumentInput,
     output: protocolInstanceRow,

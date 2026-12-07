@@ -7,6 +7,11 @@ import {
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_UNDO_NOT_APPLIED_NOTE,
+  PROCESS_ENTITY_CHANGED,
+  PROCESS_ENTITY_CHANGED_NOTE,
+  PROCESS_DEADLINE_NOTE,
+  PROCESS_DEADLINE_PASSED,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
@@ -19,6 +24,8 @@ import {
   holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
+  processCompensationSkippedStep,
+  processDueBy,
   type ProcessApproval,
   type ProcessPassHooks,
   type ProcessStepOptions,
@@ -305,10 +312,22 @@ export const JOB_RUN_DDL = `
     stamped_at TEXT NOT NULL,
     -- NULL while the pass is open.
     ended_at TEXT,
-    -- 'committed' | 'failed'; NULL while open. 'lost' is never stored, only read.
+    -- 'committed' | 'failed' | 'lost'; NULL while open. 'lost' is stored by the claim that takes a
+    -- vanished pass's run over (JOB_PASS_LOSE_SQL); a record a run's other ends left open is read as it.
     outcome TEXT
   );
   CREATE INDEX IF NOT EXISTS _substrat_job_passes_run ON _substrat_job_passes (run_id, lease_owner);
+  -- D-85: a pass's egress, one row per host it read from through the one exit (rfc/container-passes.md
+  -- §3.9), reported by the pass box while the pass's record is open (JOB_PASS_EGRESS_SQL). At most
+  -- JOB_PASS_EGRESS_MAX_HOSTS hosts per pass; reads of any further host add to the row under '*'.
+  -- Carried on the pass's job.pass-ended event. Public host names and counts only.
+  CREATE TABLE IF NOT EXISTS _substrat_job_pass_egress (
+    pass_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY (pass_id, host)
+  );
 `;
 
 /**
@@ -512,6 +531,61 @@ export const JOB_PASS_LIST_SQL = `SELECT p.id, p.run_id, p.module_id, p.job, p.r
             ELSE 'lost' END AS outcome
      FROM _substrat_job_passes p LEFT JOIN _substrat_job_runs r ON r.id = p.run_id
     WHERE p.id > ? ORDER BY p.id LIMIT ?`;
+
+/**
+ * D-85: the open record of `owner`'s pass on a run, which a close is about to end. Read before
+ * `JOB_PASS_CLOSE_SQL` in the same transaction, so the close's `job.pass-ended` names it.
+ *
+ * Params: run_id, lease_owner.
+ */
+export const JOB_PASS_OPEN_OF_SQL = `SELECT id FROM _substrat_job_passes WHERE run_id = ? AND lease_owner = ? AND ended_at IS NULL`;
+
+/**
+ * D-85: the open records of a run's passes under any lease but `owner`'s: passes whose container
+ * vanished. Read by the claim that took the run over, in its transaction, after it wrote.
+ *
+ * Params: run_id, the claiming lease_owner.
+ */
+export const JOB_PASS_VANISHED_SQL = `SELECT id FROM _substrat_job_passes WHERE run_id = ? AND lease_owner <> ? AND ended_at IS NULL`;
+
+/**
+ * D-85: close a vanished pass's record as `lost`, at its last stamp: the last moment it was known to
+ * run. The same answer `JOB_PASS_LIST_SQL` reads for it, written so the close can be announced.
+ *
+ * Params: id.
+ */
+export const JOB_PASS_LOSE_SQL = `UPDATE _substrat_job_passes SET ended_at = stamped_at, outcome = 'lost' WHERE id = ? AND ended_at IS NULL`;
+
+/** D-85: a closed pass record with what its run adds, for its `job.pass-ended` event. Params: id. */
+export const JOB_PASS_ENDED_ROW_SQL = `SELECT p.id, p.run_id, p.module_id, p.job, p.runtime, p.instance_type, p.started_at,
+       p.ended_at, p.outcome, r.instance, r.definition_version
+     FROM _substrat_job_passes p LEFT JOIN _substrat_job_runs r ON r.id = p.run_id
+    WHERE p.id = ? AND p.ended_at IS NOT NULL`;
+
+/** D-85: a pass's egress per host, the largest first. Params: pass_id, limit. */
+export const JOB_PASS_EGRESS_OF_SQL = `SELECT host, requests, bytes FROM _substrat_job_pass_egress
+    WHERE pass_id = ? ORDER BY bytes DESC, host LIMIT ?`;
+
+/**
+ * D-85: add requests (one, or none for bytes of a request already counted) and bytes to the egress of
+ * `owner`'s OPEN pass on a run, under the host's
+ * own row while the pass has fewer than `JOB_PASS_EGRESS_MAX_HOSTS` named hosts (or already has this
+ * one), else under '*'. A pass whose record is closed, or never opened (the switch off), takes nothing,
+ * and so does one whose run no longer holds its lease (a takeover, or an erasure that settled the run
+ * under it): `JOB_PASS_LIST_SQL` already reads that pass as lost, so a late report must not add to it.
+ *
+ * Params: host, max hosts, host, requests, bytes, run_id, lease_owner.
+ */
+export const JOB_PASS_EGRESS_SQL = `INSERT INTO _substrat_job_pass_egress (pass_id, host, requests, bytes)
+   SELECT p.id,
+          CASE WHEN EXISTS (SELECT 1 FROM _substrat_job_pass_egress e WHERE e.pass_id = p.id AND e.host = ?)
+                 OR (SELECT COUNT(*) FROM _substrat_job_pass_egress e WHERE e.pass_id = p.id AND e.host <> '*') < ?
+               THEN ? ELSE '*' END,
+          ?, ?
+     FROM _substrat_job_passes p
+     JOIN _substrat_job_runs r ON r.id = p.run_id AND r.status = 'running' AND r.lease_owner = p.lease_owner
+    WHERE p.run_id = ? AND p.lease_owner = ? AND p.ended_at IS NULL
+   ON CONFLICT (pass_id, host) DO UPDATE SET requests = requests + excluded.requests, bytes = bytes + excluded.bytes`;
 
 /** How a pass ended. `lost` = it vanished, and is counted to its last stamp. */
 export type JobPassEnd = 'committed' | 'failed' | 'lost';
@@ -1170,6 +1244,13 @@ export interface JobRunStore {
   openPass?(open: JobPassOpen): Promise<boolean>;
   /** D-85: a page of the scope's pass records (`JOB_PASS_LIST_SQL`). Absent: none. */
   listPasses?(page: JobPassPage): Promise<JobPassRow[]>;
+  /**
+   * D-85: add egress to `owner`'s open pass record on a run (`JOB_PASS_EGRESS_SQL`): `requests` (1 by
+   * default; 0 for bytes of a request already counted) and `bytes`. True = counted; false = no open
+   * record under that lease (the switch is off, or the pass ended or lost its run). Absent: egress is
+   * not recorded.
+   */
+  recordPassEgress?(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
 }
 
 /** `conflict` reason: two `step()` calls under one name in one pass. */
@@ -1668,6 +1749,17 @@ export async function runJobPass(options: {
           if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
             throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
           }
+          // Process v1 (rule 10): the scope found the entity changed under the hold inside this
+          // invoke's transaction, so nothing ran. The process takes its failure path.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_ENTITY_CHANGED) {
+            const said = message(err);
+            throw stop(new ProcessStepRefused(said.startsWith(PROCESS_ENTITY_CHANGED_NOTE) ? said : PROCESS_ENTITY_CHANGED_NOTE));
+          }
+          // Process v1 (rule 11): the step's invoke found the deadline of a process that holds nothing
+          // passed, in its own transaction, so nothing ran. The process takes its failure path.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_DEADLINE_PASSED) {
+            throw stop(new ProcessStepRefused(PROCESS_DEADLINE_NOTE));
+          }
           throw err;
         }
       },
@@ -1680,11 +1772,16 @@ export async function runJobPass(options: {
     const note = options.stepRefusal ? await options.stepRefusal() : null;
     if (note !== null) throw stop(new ProcessStepRefused(note));
   };
-  /** Process: park the run until an answer lands, or its next re-check — never past its hold. */
+  /** Process: park the run until an answer lands, or its next re-check — never past its hold or deadline. */
   const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
     const at = now();
     const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
-    const holdUntil = run.hold_until ?? null;
+    // Process v1 (rule 11): a recorded deadline counts only while the scope runs under the resume
+    // switch; the scope is asked only when there is one to count. Unanswered, it is taken as off: the
+    // run then waits for its next re-check, whose step check holds the deadline if the switch is on.
+    const resume =
+      !run.hold_until && holdTermsOf(run.hold_terms).deadline !== undefined && proc?.resume ? await proc.resume().catch(() => false) : false;
+    const holdUntil = processDueBy(run, resume);
     const patched = await settle(store, run, owner, at, {
       status: 'running',
       attempts: run.attempts,
@@ -1728,14 +1825,35 @@ export async function runJobPass(options: {
       // `reason`, even when what stopped the process has cleared in between.
       held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
       const door = await proc.openCompensation(passToken);
+      /** Process v1 (rule 10): undos not applied, for a person — `step: operation on entity, changed by`. */
+      const notApplied: string[] = [];
+      const entity = run.hold_entity_type && run.hold_entity_id ? `${run.hold_entity_type}:${run.hold_entity_id}` : null;
       for (const c of [...compensations].reverse()) {
         // One already done is on the record, and is not run again however long the cleanup took.
         const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
         held(done.held);
         if (done.row?.result != null) continue;
-        await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        try {
+          await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        } catch (err) {
+          // Process v1 (rule 10): a write the hold admitted changed the entity this undo writes, read
+          // in its own transaction, so it did not run: applying it could replace that write. It is
+          // recorded for a person, and the rest of the undoing goes on.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_ENTITY_CHANGED) {
+            const changedBy = /'([^']*)'$/.exec(message(err))?.[1] ?? null;
+            const pending = JSON.stringify({ needsAction: true, operation: c.operation, input: c.input, entity, changedBy });
+            held(await store.recordStep(run.id, processCompensationSkippedStep(c.step), pending, 1, null, now(), owner, leaseMs));
+            notApplied.push(`step '${c.step}': ${c.operation} on ${entity ?? 'an entity it names'}, changed by '${changedBy ?? 'an admitted write'}'`);
+            continue;
+          }
+          throw err;
+        }
         const record = JSON.stringify({ operation: c.operation, as: `system:${run.module_id}`, onBehalfOf: run.started_by ?? null });
         held(await store.recordStep(run.id, processCompensatedStep(c.step), record, 1, null, now(), owner, leaseMs));
+      }
+      if (notApplied.length > 0) {
+        const note = `${reason}; ${PROCESS_NEEDS_ACTION_NOTE}: ${PROCESS_UNDO_NOT_APPLIED_NOTE} (${notApplied.join('; ')})`;
+        return await failOutcome(store, run, owner, note, PROCESS_REFUSAL_POLICY, undefined, now);
       }
       return null;
     } catch (err) {
