@@ -1,7 +1,7 @@
 # What a good API looks like
 
 Substrat is opinionated about API shape on purpose. Not because there is one true REST, but
-because the alternative is that every vertical re-decides pagination, error bodies, time and
+because the alternative is that every app re-decides pagination, error bodies, time and
 identifiers — and then a fleet of them disagrees, forever, in ways that only surface when
 someone tries to write one client against two.
 
@@ -14,7 +14,7 @@ Shipping today: the operation spine, boundary parsing, value types, the context 
 lost-update safety, request idempotency, additive evolution, the generated OpenAPI
 document, and the **error model** — every surface answers `application/problem+json`. The
 **pagination** convention ships in `contracts` and is adopted across the platform's own
-surfaces, but not yet by every engine and vertical. Nothing on this page is aspirational
+surfaces, but not yet by every published module and app. Nothing on this page is aspirational
 without saying so.
 :::
 
@@ -65,11 +65,11 @@ the honest answer is "most, not all":
   entity-narrowed check must say what it narrows to, in one of three forms: `entity` +
   `idFrom` (one type, id in a field), `entityFrom` + `idFrom` (the type comes from a field
   too, its admissible values read off that field's `z.enum`), or `refFrom` (a whole
-  `EntityRef` the caller supplies — the engine case). Naming a field that does not exist
+  `EntityRef` the caller supplies — the published module case). Naming a field that does not exist
   does not compile, and neither does mixing the forms: `entity` beside `refFrom` is a type
   error, not a tie-break. See [Narrowed permissions](/concepts/model#narrowed-permissions).
 - **The permission surface is re-emitted by CI.** `pnpm lint:permissions --check` renders
-  each vertical's `PERMISSIONS.md` from the same objects the code uses, so a widened role
+  each app's `PERMISSIONS.md` from the same objects the code uses, so a widened role
   cannot merge without appearing in the pull-request diff.
 - **The handler's `assertAllowed` line is still a convention.** `tools/boundary-lint.mjs`
   enforces the data, network, spine-write and star-topology boundaries — it does not check
@@ -125,7 +125,7 @@ list that asked for a total.
 
 **Why headers and not a `{ entries, nextCursor }` body.** Because the body is a published
 contract and the walk is not. Wrapping the body renames a live endpoint's response — `[…]`
-becomes `{ "entries": […] }` — so adopting paging broke every consumer a vertical could not
+becomes `{ "entries": […] }` — so adopting paging broke every consumer an app could not
 see, and the rational move was to leave an unbounded list unbounded, which is the opposite
 of the point. It also could not be done at all for a list whose published shape was a bare
 array: a body cannot be an array and an object at once. In headers, adopting paging changes
@@ -228,7 +228,7 @@ element, an object with a `catchall`). What it does not judge is the inside of a
 is accepted, because the operation controls that shape, so a handler can still return a whole table
 there. Routes declared with `defineRoutes` (the dashboard's) are not `defineOperations` and do not
 go through it. The declared filter/sort vocabulary (`paged.over` — the kernel-composed half) is what keeps a
-cursor correct under a caller-chosen sort, and the engines and demos declare it; the
+cursor correct under a caller-chosen sort, and the published modules and demos declare it; the
 control plane, dashboard and console use the same convention on their own reads.
 :::
 
@@ -263,7 +263,7 @@ The codes are a small closed set — `unauthenticated`, `permission_denied`, `fo
 `not_found`, `conflict`, `validation_failed`, `precondition_failed`, `rate_limited`,
 `unavailable`, `internal` — because an open set is a suggestion. A module narrows one with a
 `reason` slug it owns rather than inventing a code, which is the same boundary discipline
-engines follow everywhere else. Each code has a page under [Error codes](/errors/) saying
+published modules follow everywhere else. Each code has a page under [Error codes](/errors/) saying
 what it means, when it is returned and what the caller should do, and that page's address
 is the `type` the document carries.
 
@@ -272,7 +272,7 @@ is by definition one nobody reviewed for what it discloses, and a multi-tenant s
 the wrong place to find out.
 
 **A body with no `code` is telling you something.** When a transport is relaying a status it
-did not raise — a throw nobody typed, a downstream vertical's own refusal — the body is
+did not raise — a throw nobody typed, a downstream app's own refusal — the body is
 RFC 9457's `about:blank` form: the status, the message, and no taxonomy entry. Inventing a
 code there would put our vocabulary on a failure we cannot describe, and a client switching
 on `code` would match it. So the absence is the honest answer, and it is also the signal
@@ -288,7 +288,7 @@ carries the same value as `requestId`. It is the id the dashboard's request view
 person who saw only an error can quote the request that explains it. It is opaque: a ULID,
 nothing about the tenant or the scope. Module code reads it as `ctx.requestId`, a route as
 `requestIdOf(c)`, for its own errors and log lines. A browser on another origin cannot read
-the header unless the response exposes it: a vertical that answers its own CORS lists
+the header unless the response exposes it: an app that answers its own CORS lists
 `REQUEST_ID_EXPOSED_HEADERS` beside the paging and concurrency ones, and the public surface
 exposes it already. A failure needs none of that, since its body carries the id. The control
 plane's `/api` answers carry both too, under an id it mints per request. It names the request to
@@ -303,7 +303,7 @@ hostnames` still prints the bare error), and the client's `ControlPlaneError` ca
 A throw that declares nothing still gets a status from its wording, for now: "permission
 denied" answers 403, "not found" or "unknown scope" 404, "invalid transition" or "immutable"
 409. A later release stops reading the sentence, and such a throw becomes the caller's 400
-like any other unrecognised one. Until then the vertical's own logs carry a
+like any other unrecognised one. Until then the app's own logs carry a
 `vertical-host.untyped-refusal` line naming the code that keeps the status. Each worker
 isolate logs a given code and first 120 characters of the sentence once, cuts a longer
 sentence to those 120 (marked `… (truncated)`), and goes silent after 100 such lines; the
@@ -500,7 +500,7 @@ Two smaller rules follow from the same reasoning:
 
 ### 7c. Too many requests is a 429 you can back off by
 
-Every request to a hosted vertical is counted before it reaches the vertical, against two
+Every request to a hosted app is counted before it reaches the app, against two
 budgets:
 
 - **per credential**: a bearer token, else the browser's session cookie, else the client
@@ -530,12 +530,12 @@ RateLimit-Policy: "credential";q=1200;w=60, "ip";q=6000;w=60
   "code": "rate_limited", "retryAfter": 60, "detail": "Too many requests for this credential: …" }
 ```
 
-A refusal is answered before your vertical runs, so your own CORS policy never sees it. It
+A refusal is answered before your app runs, so your own CORS policy never sees it. It
 carries its own instead: it reflects the requesting origin, allows credentials, and exposes
 the three headers above, so a cross-origin page reads the 429 and its delay rather than a
 network error. That policy applies to the refusal only, whose body is the caller's own rate
-state; every other response keeps your vertical's CORS. A preflight (`OPTIONS`) is never
-counted, so it always reaches your vertical's preflight handler. The client address is counted
+state; every other response keeps your app's CORS. A preflight (`OPTIONS`) is never
+counted, so it always reaches your app's preflight handler. The client address is counted
 first, and a request it refuses is not counted against the credential.
 
 Which budgets count a request is decided by the surface its hostname is bound to, as the
@@ -545,9 +545,9 @@ public feeds, where many listeners share one carrier address. There, a caller wi
 no session cookie is counted only by its client address, against a much larger budget of its
 own, and a caller presenting a credential is still counted per credential as well. The address
 budget is never removed. Every surface is on the default policy unless the platform says
-otherwise, and choosing the policy is not yet something a vertical or a tenant declares.
+otherwise, and choosing the policy is not yet something an app or a tenant declares.
 
-A self-hosted vertical with no router in front mounts the same check itself:
+A self-hosted app with no router in front mounts the same check itself:
 `app.use('*', rateLimit({ nodeOf, clientIp }))` from `@substrat-run/vertical-host`, first on
 the app. It counts in memory, so the budget holds for one process, and it holds at most
 50 000 counters (`maxKeys`), forgetting the oldest first.
@@ -560,18 +560,18 @@ Once shipped, an operation's surface evolves **additively**:
 - emitted event payload fields are frozen — renaming, removing or retyping one means a
   `schemaVersion` bump, which today is a **replace**: consumer dispatch keys on the event
   type alone, so a dual-emit deprecation window is not available. See
-  [the invoicing engine's `underlag-exported` v2 note](/engines/invoicing/events#versioning);
+  [the invoicing module's `underlag-exported` v2 note](/engines/invoicing/events#versioning);
 - permission keys are never renamed.
 
-This is the rule that makes a fleet of independently-deployed verticals survivable. It is
+This is the rule that makes a fleet of independently-deployed apps survivable. It is
 also the rule that makes *deciding conventions early* matter so much: an additive-only
 system is one where the cost of a wrong default compounds.
 
 ### 9. The document is generated, and CI diffs it
 
-Every vertical serves `/api/openapi.json` and a rendered reference at `/api/docs`, both built
+Every app serves `/api/openapi.json` and a rendered reference at `/api/docs`, both built
 from the operation catalog — the same Zod schemas the handlers parse. The same reference
-offers the vertical's event contract beside it (`/api/asyncapi.json`, AsyncAPI 3), built from
+offers the app's event contract beside it (`/api/asyncapi.json`, AsyncAPI 3), built from
 the events its modules declare. The emitted document
 is checked in, and CI re-emits it to fail on drift.
 

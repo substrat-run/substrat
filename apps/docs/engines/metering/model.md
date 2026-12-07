@@ -4,9 +4,9 @@ description: "The append-only meter ledger, the counter and gauge kinds frozen a
 
 # Domain model & invariants
 
-The engine exports its registry as `meteringEntities` — `metering-meter`, `metering-entry`
-and `metering-period` — so a vertical composes it by passing the registry to
-`defineOperations` and never retypes a shape (see [Composing engines](/concepts/model#composing-engines)).
+The module exports its registry as `meteringEntities` — `metering-meter`, `metering-entry`
+and `metering-period` — so an app composes it by passing the registry to
+`defineOperations` and never retypes a shape (see [Composing modules](/concepts/model#composing-engines)).
 
 ## Tables
 
@@ -76,7 +76,7 @@ unit is a new meter key.
 
 ## The invariants
 
-- **Append-only** — nothing in the engine issues `UPDATE` or `DELETE` against
+- **Append-only** — nothing in the module issues `UPDATE` or `DELETE` against
   `metering_entries`. Corrections compensate; history survives.
 - **One observation, one row, one event** — `recordUsage` with a seen
   `(meter, dedupeKey)` and the same qty returns the existing entry and emits nothing;
@@ -102,8 +102,8 @@ unit is a new meter key.
 ## Instants, not days
 
 Windows are **half-open `[from, to)` UTC instants** — the
-[booking engine's](/engines/booking/) convention, deliberately unlike the
-[absence engine's](/engines/absence/) inclusive calendar days. Usage is machine-shaped:
+[booking module's](/engines/booking/) convention, deliberately unlike the
+[absence module's](/engines/absence/) inclusive calendar days. Usage is machine-shaped:
 a month's window is `[2026-08-01T00:00:00Z, 2026-09-01T00:00:00Z)` and an entry at
 exactly the boundary belongs to exactly one period — the next one. The instant **at**
 the horizon is the first legal `occurred_at` after a close.

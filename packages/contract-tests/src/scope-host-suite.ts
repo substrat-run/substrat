@@ -55,6 +55,8 @@ import {
   type ScopeTimelineEntry,
   lakeSealedPayload,
   type DrainedEvent,
+  type OutsideConnectorManifest,
+  type OutsideConnectorReleaseAudit,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -10662,6 +10664,27 @@ export function scopeHostContractSuite(
       expect(rows.every((r) => r.invocation_id === null)).toBe(true);
     });
 
+    it('stamps every event of one call with the trace it carried, and the drain lifts it (§11)', async () => {
+      // The key a trace is followed by into the lake. Read through the drain, so the column, the
+      // stamp and the decode are all on the path: on the hosted adapter the trace crosses into the
+      // object only as carried, since the request's async context does not.
+      const sTrace = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: sTrace, vertical: 'flow-vertical' });
+      await host.admin.activateScope(staff, t1, sTrace);
+      const stub = await host.getScope(alice, t1, sTrace);
+      const first = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const second = 'a'.repeat(32);
+      await stub.invoke('flow/produce', undefined, { invocationId: ulid(), traceId: first });
+      // A second call carries its own: the first's is cleared with the call, not inherited.
+      await stub.invoke('flow/produce', undefined, { invocationId: ulid(), traceId: second });
+      // A value that is not a trace id is recorded as none, never as the text it was.
+      await stub.invoke('flow/produce', undefined, { invocationId: ulid(), traceId: 'not-a-trace' });
+
+      const drained = await host.admin.readUndrainedEvents(staff, t1, sTrace, 200);
+      // Each call's own event and its consumer's, in order.
+      expect(drained.map((e) => e.traceId ?? null)).toEqual([first, first, second, second, null, null]);
+    });
+
     it('walks a real chain back to the operation that started it (#1237)', async () => {
       // The end-to-end half. `walkEventCause`'s own suite pins the five terminals over
       // a hand-built table; this proves the wiring — that a chain produced by an actual
@@ -12183,6 +12206,29 @@ export function scopeHostContractSuite(
     });
 
     // -- the daily request rollup (#2501) ----------------------------------------
+
+    // -- outside connector releases (#2614) ------------------------------------------
+
+    describe('an outside connector release audit (#2614)', () => {
+      it('writes each step as its own action, the row being the record the control plane reads back', async () => {
+        const digest = ulid().toLowerCase().padEnd(64, '0');
+        const manifest = {
+          provider: 'docbox', packageName: '@acme/docbox-connector', packageVersion: '1.2.0', protocolMajor: 1, entry: 'index.js',
+          roles: ['probe', 'sweep'] as ('probe' | 'sweep')[], grants: [], outbound: ['api.docbox.example'], credentialFields: [],
+        } as OutsideConnectorManifest;
+        const steps: OutsideConnectorReleaseAudit[] = [
+          { action: 'upload', provider: 'docbox', digest, manifest, sourceReferences: [] },
+          { action: 'revoke', provider: 'docbox', digest, approvalId: 'A1', reason: 'withdrawn', emergency: true },
+        ];
+        for (const step of steps) await host.admin.recordOutsideConnectorRelease!(staff, step);
+        for (const [action, step] of [['uploadOutsideConnectorRelease', steps[0]], ['revokeOutsideConnectorRelease', steps[1]]] as const) {
+          const rows = (await host.admin.auditLog(staff, { action })).filter((r) => (r.after as { digest?: string }).digest === digest);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.actor).toBe(staff);
+          expect(rows[0]!.after).toEqual(step);
+        }
+      });
+    });
 
     // -- the capability record (RFC wire-signing §7, Q8) ---------------------------
 

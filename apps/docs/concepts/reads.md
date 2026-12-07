@@ -86,8 +86,8 @@ and its projection. A failed consumer can leave the projection behind: its trans
 back while the original write stays committed, and its delivery record is where to investigate. If the scope
 is interrupted inside that gap, the delivery journal hands the event over again. That is why
 consumers are written to be idempotent ([Events & audit](/concepts/events#delivery-semantics)).
-This is the same [side-table pattern](/concepts/modules) verticals already use to extend
-engine entities, applied to read performance.
+This is the same [side-table pattern](/concepts/modules) apps already use to extend
+published module entities, applied to read performance.
 
 ### 2. External read model — the escape hatch
 
@@ -215,7 +215,7 @@ loosen them. Every attachment records how its extraction went: `pending`,
 `indexed`, `empty`, `unsupported` or `failed`, with a reason.
 Module code reads that record with `readAttachmentText(ctx, attachmentId)`, so a file that
 yielded nothing can say so rather than look like a search with no match. The job runs off
-the upload, so a file is not searchable in the same breath it lands. On a hosted vertical,
+the upload, so a file is not searchable in the same breath it lands. On a hosted app,
 the scope sweeper drives it when its `runJobs` option is on. Files uploaded before a scope had
 extraction are queued by the same driver, once per scope, a batch at a time.
 
@@ -269,25 +269,25 @@ are separate capabilities; a change feed does not provide them.
 
 ## Two more surfaces, and neither is a read tier
 
-Distinct from the three read paths, a vertical's manifest can declare stores the platform
+Distinct from the three read paths, an app's manifest can declare stores the platform
 mints and injects for it:
 
 - **A per-tenant relational store** (`tenantStores`, opened at runtime through
   `host.openTenantStore`) — one independent SQL database per tenant. It is an *own-store*
-  concept, the way a vertical might keep an auth database.
+  concept, the way an app might keep an auth database.
 - **A per-tenant blob store** (`blobStores`) — object storage behind the kernel's
   [attachment](/concepts/modules) surface, for the documents and images a scope's rows point
   at rather than contain.
 
 Both follow the same ownership rule, and it is the interesting part: **the builder supplies
-no id**. The vertical declares a *need*; the platform mints the database or bucket, holds the
-cloud credential, and attaches a binding to the serving script. A vertical is handed a store —
+no id**. The app declares a *need*; the platform mints the database or bucket, holds the
+cloud credential, and attaches a binding to the serving script. An app is handed a store —
 it never names one, so it can never name someone else's.
 The physical mint happens before the directory records the binding. The directory's ledger
 row and its admin audit row then commit together; the minted resource cannot join that
 transaction.
 
-Neither is a read-scaling tier. Reach for them when a vertical genuinely needs storage outside
+Neither is a read-scaling tier. Reach for them when an app genuinely needs storage outside
 the per-scope execution domain, not to make scope reads faster. Scope reads still follow the
 three paths above.
 

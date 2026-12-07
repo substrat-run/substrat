@@ -214,10 +214,13 @@ records, and registering the slug again.
 ## The readiness report
 
 **Run it before any flip to `signed-only`, any key drop and any withdrawal of the shared credential,
-and read every page.** It is **advisory**: it tells the person doing the step what still blocks it,
-and no tooling enforces it yet (RFC follow-on 7). It is read-only: it reads the registry, the
-capability records and the walk's `walkWireAuth` rows, and nothing else. It reads no script, makes no
-call to the runtime, walks nothing and writes nothing; its record reads leave their access-log rows.
+and read every page.** Its `signed-only` gate is **enforced** (RFC follow-on 7): the walk and every
+upload give `signed-only` only while that gate holds ([The flip to signed-only](#the-flip-to-signed-only)),
+so the report shows what they will say, with the cutover counts it judged (`counts`) and the flip's
+state (`downChannel`). A key drop and the withdrawal are **advisory**: it tells the person doing the
+step what still blocks it, and no tooling enforces those yet. It is read-only: it reads the registry,
+the capability records, the walk's `walkWireAuth` rows and, once per page, the cutover counts from the
+logs. It reads no script, walks nothing and writes nothing; its record reads leave their access-log rows.
 It takes a staff sign-in, never a service token, and is paged like the walk (`limit` 1 to 50, a value
 outside that is refused rather than clamped; follow `next` until it is `null`):
 
@@ -250,18 +253,20 @@ most a setting or a vertical, never a key, a key id or a tenant.
   standing blocker and reads no setting. The router's switch is its own setting, off by default:
   [The router signing version 2](#the-router-signing-version-2). No signer sends version 2 until a
   person sets it.
-- **Standing blockers of `signed-only`.** Listed on every page until a later step answers them: each
-  route a signer leaves unsigned by design, by method, path and reason (none now: the streamed
+- **What blocks `signed-only` fleet-wide.** No route is left unsigned by design any more (the streamed
   attachment upload, `POST /internal/connector-attachment-stream`, is signed with a stream marker,
-  RFC §3.6, Q5), and the cutover counters (§8), which this report does not read yet. A script whose
-  entry cannot verify a stream marker is named on its own, and blocks `signed-only` until it is
-  re-uploaded. A streamed attachment read (`GET
+  RFC §3.6, Q5). The cutover counts (§8) are blockers of kind `counters` until an applied walk has
+  admitted the flip: each kind of line that holds it, with its count over the last week, or why the
+  counts could not be judged (no reader, unread, sampled, cut short, no signed call accepted). A list
+  with no standby key is a `settings` blocker, beside a rollout that is not `fleet`. A script whose
+  entry cannot verify a stream marker, or whose record does not say its bundle carries the nonce store
+  (`nonceStore`), is named on its own, and blocks `signed-only` until it is pushed again on a release
+  that has it. A streamed attachment read (`GET
   /internal/connector-attachment/:id`) is not among them: its request has no body and is signed like
   any call, and only its response streams.
-- **Standing blockers of the credential withdrawal.** No environment is `signed-only`, and no version
-  carries per-deployment values (Q10). So the withdrawal is blocked today, by design and by name.
-  Everything that blocks `signed-only` but its standing blockers (the unsigned routes, the counters,
-  the nonce store) blocks the withdrawal too: a script that does not carry
+- **The down-channel on the credential withdrawal.** Until an applied walk has given `signed-only`, one
+  fleet-wide blocker says the down-channel is not flipped; after it, each script still `dual` is named.
+  Everything that blocks `signed-only` blocks the withdrawal too: a script that does not carry
   and verify signed calls (one given no lists under a canary or with the rollout off, one without a
   standby, one unconfirmed) still needs the shared credential.
 - **The versions that hold the withdrawal back by their up-calls.** Each upload records the up-calls
@@ -379,6 +384,37 @@ serves the request, as every refusal there does; in `signed-only` it is the one 
   gives it the setting, so the script admits version 1 until its next upload carries the current entry.
 - **Revert.** Unset it, deploy the control plane and walk again: the walk withdraws the setting and
   every script admits both versions.
+
+## The flip to signed-only
+
+RFC step 5 and follow-on 7: an environment's down-channel moves from `dual` to `signed-only`, where a
+deployment accepts a call down only on a valid envelope. **The shared credential stays injected**: the
+up-channel still uses it, and only step 7 withdraws it.
+
+- **The switch** is the control plane's `WIRE_DOWN_CHANNEL`: exactly `signed-only` asks for the flip;
+  unset, empty or `dual` keeps every deployment `dual`; anything else is refused and reads as `dual`.
+  It is plain configuration. No committed config and no env file carries it, and `secrets.mjs` does not
+  push it. Setting it changes nothing by itself: a walk makes the flip.
+- **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
+  settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and the cutover counts over
+  the last week clean: at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
+  no fault and no refusal outside the noise of a client that sent nothing (no envelope and no legacy
+  credential). Counts that are sampled, cut short or unread hold it. A held pass gives `dual`, and its
+  answer and its `walkWireAuth` row say why (`downChannel`, `downChannelHeld`).
+- **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
+  that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
+  the pass names it (`signedOnlyHeld`). The fix is a push on a current release.
+- **Uploads follow the walk.** An upload gives `signed-only` only once the newest applied pass gave it,
+  and never reads the counts itself. Once a pass gave it, later passes and uploads keep giving it
+  without judging the counts again: a refusal after the flip is the page of RFC §8, not a revert.
+- **When.** The readiness report clean on every page, then: set it, deploy the control plane, and run a
+  walk with its confirming pass, test first and production after a week (#3373).
+- **Revert.** Set it back to `dual` (or unset it), deploy the control plane and walk: every upload gives
+  `dual` at once and the walk takes every script back. The signers kept sending the legacy headers, so
+  a reverted script accepts the shared credential again at once.
+- **Not here yet:** the signers' release gate (RFC §7), which refuses turning `sign` off while an
+  environment is `signed-only`. Until it is in each signer's deploy workflow, do not turn signing off
+  in a `signed-only` environment: revert the flip first.
 
 ## Turning signing off
 

@@ -28,6 +28,7 @@ export type {
   LifecycleRetryOwner,
 } from './host.js';
 export { defineScopeDO, defineScopeFacet } from './scope-do.js';
+export type { ScopePersonProfiles } from './scope-do.js';
 // Track B (#3466): the scope supervisor and its facet, switched — only an entry generated with
 // `substrat.entry.scopes: "supervised"` exports them, and no deployed vertical declares it.
 export {
@@ -60,18 +61,23 @@ export {
   BROKER_FACET_KEY,
   BROKER_FACET_MODULE,
   DEFAULT_BROKER_PREARM_MS,
+  brokerCarriedBy,
   type BrokerFacetCode,
   type DeliveryBrokerSupervisorEnv,
   type DeliveryBrokerSupervisorOptions,
 } from './delivery-broker-supervisor-do.js';
-export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet } from './delivery-broker-facet.js';
+export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet, handleTelemetrySink } from './delivery-broker-facet.js';
 export {
   assertBrokerNotSupervised,
+  BROKER_CARRIED,
+  BROKER_CARRIED_KEY,
+  brokerCarriedOf,
   holdsBrokerData,
   brokerRpcMethods,
   BrokerFacetFenced,
   BrokerSupervisedFenced,
   type BrokerAsk,
+  type BrokerCarried,
   type BrokerFacetEnv,
   type BrokerPlatformHandle,
   type BrokerScopeRead,

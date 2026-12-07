@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { scopeStoreObjectName, scopeStoreScriptName } from '@substrat-run/contracts';
+import { scopeStoreObjectName, scopeStoreScriptName, storePersonActor } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, issueScopeStoreEnvelope } from '@substrat-run/contracts/scope-store-envelope';
 import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
 
@@ -35,6 +35,21 @@ const SCRIPT = scopeStoreScriptName('docs', 'graph');
 /** #2996: a proof of the minted shape, which the host's door has already spent. */
 const PROOF = 'sbsp_' + 'A'.repeat(43);
 const compatibilityDate = '2025-01-01';
+/** K-67: the issuer the platform records for this app, stood in for by a worker, and the actor key. */
+const ISSUER = 'https://issuer.example.test';
+const CLIENT = 'docs-client';
+const ACTOR_KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+let signingKey: CryptoKey;
+
+const b64url = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url');
+/** An ES256 access token the stand-in issuer signed for the app's own client. */
+async function personToken(sub: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
+  const input = `${encode({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${encode({ iss: ISSUER, sub, azp: CLIENT, iat: now, exp: now + 300 })}`;
+  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingKey, new TextEncoder().encode(input));
+  return `${input}.${b64url(new Uint8Array(signature))}`;
+}
 
 const VERTICAL = `export default {
   async fetch(request) {
@@ -68,6 +83,17 @@ beforeAll(async () => {
   const caller = await generateScopeStoreKeyPair();
   const platform = await generateScopeStoreKeyPair();
   callerKey = caller.privateKey;
+  const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+  signingKey = pair.privateKey;
+  const jwk = { ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: 'k1', alg: 'ES256', use: 'sig' };
+  const issuerScript = `export default {
+  fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/.well-known/openid-configuration') return Response.json({ issuer: ${JSON.stringify(ISSUER)}, jwks_uri: ${JSON.stringify(`${ISSUER}/jwks`)} });
+    if (path === '/jwks') return Response.json({ keys: [${JSON.stringify(jwk)}] });
+    return new Response('not found', { status: 404 });
+  },
+};`;
   const store = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
     driverMain: 'store-entry/counter.ts',
     className: 'CounterStore',
@@ -104,9 +130,15 @@ beforeAll(async () => {
         name: 'router',
         modules: [{ type: 'ESModule', path: 'worker.mjs', contents: await bundle('./store-hop-entry.ts') }],
         compatibilityDate,
-        bindings: { STORE_CALLER_KEY: callerKey, STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT },
-        serviceBindings: { STORE: SCRIPT },
+        bindings: {
+          STORE_CALLER_KEY: callerKey,
+          STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT,
+          STORE_ACTOR_KEY: ACTOR_KEY,
+          STORE_PERSON_ISSUERS: JSON.stringify({ [`${TENANT}:docs`]: { issuer: ISSUER, clientId: CLIENT } }),
+        },
+        serviceBindings: { STORE: SCRIPT, ISSUER: 'issuer' },
       },
+      { name: 'issuer', modules: true, script: issuerScript, compatibilityDate },
       {
         name: SCRIPT,
         modules: store.modules.map((path) => ({ type: 'ESModule' as const, path: basename(path), contents: readFileSync(path) })),
@@ -151,6 +183,38 @@ async function direct(name: string, operation: string, options: { script?: strin
   });
   return `${res.status} ${await res.text()}`;
 }
+
+describe('a person reaches a store as themselves, verified at the router (K-67)', () => {
+  const result = (answer: { status: number; text: string }): unknown => {
+    const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+    return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+  };
+  const session = async (id: string, token?: string) =>
+    result(await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'session', input: { session: id }, proof: PROOF, ...(token ? { onBehalf: { token } } : {}) }));
+
+  it("the driver is handed the pseudonymous person, and ties a session to them against another person and the app", async () => {
+    const alice = await personToken('user-1');
+    const bob = await personToken('user-2');
+    expect(result(await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'actor', proof: PROOF, onBehalf: { token: alice } }))).toBe(
+      await storePersonActor(ACTOR_KEY, ISSUER, 'user-1'),
+    );
+    // A fresh token for the same person is the same actor: the session resumes.
+    expect([
+      await session('hop-k67', alice),
+      await session('hop-k67', await personToken('user-1')),
+      await session('hop-k67', bob),
+      await session('hop-k67'),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor']);
+  });
+
+  it('a token the router cannot verify is refused, never made as the app', async () => {
+    const forged = `${(await personToken('user-1')).slice(0, -4)}AAAA`;
+    const answer = await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'actor', proof: PROOF, onBehalf: { token: forged } });
+    expect(answer.status).toBe(401);
+    expect(answer.text).toContain('substrat.person_refused');
+    expect(answer.text).not.toContain(forged);
+  });
+});
 
 describe('a vertical reaches only its own scope store (#2207)', () => {
   it('the rebuilt store entry gives the driver the signed app actor and still accepts v1', async () => {

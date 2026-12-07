@@ -63,7 +63,7 @@ person, and neither lets two databases commit atomically.
 The board-room's server asks the CRM for `customer/get`. Three decisions happen in
 different places, which is why “I declared the other app” is only part of the setup.
 
-<CommunicationFlow kind="peer" />
+<CommunicationFlow kind="peer" words="edition" />
 
 First, the **caller** declares `substrat.calls: ['acme/crm']` in its package manifest.
 This says where its host code intends to call. It grants nothing in the CRM.
@@ -119,7 +119,7 @@ it. The consumer declares the producer, type and `schemaVersion` it **imports**,
 registers an import handler. It parses the payload with its own schema and updates
 its own tables. An ordinary emitted event with no export declaration stays local.
 
-<CommunicationFlow kind="events" />
+<CommunicationFlow kind="events" words="edition" />
 
 The important new object is the **watermark**: the last position reached in the
 producer's event stream. It lives in the consumer's database, beside the data derived

@@ -66,10 +66,10 @@ describe('localPeerRouter', () => {
   });
 
   it.each([
-    ['a body that names its caller', 'notes', { vertical: 'todo', operation: 'x', caller: { vertical: 'todo' } }, 400, 'names a target vertical and an operation'],
+    ['a body that names its caller', 'notes', { vertical: 'todo', operation: 'x', caller: { vertical: 'todo' } }, 400, 'names a target app and an operation'],
     ['an undeclared target', 'notes', { vertical: 'shop', operation: 'x' }, 403, undeclaredCallMessage('notes', 'shop')],
     ['a call to itself', 'todo', { vertical: 'todo', operation: 'x' }, 403, "'todo' cannot peer-call itself"],
-    ['a target nobody serves', 'todo', { vertical: 'notes-two', operation: 'x' }, 404, "vertical 'notes-two' is not installed in this tenant"],
+    ['a target nobody serves', 'todo', { vertical: 'notes-two', operation: 'x' }, 404, "app 'notes-two' is not installed in this tenant"],
   ])('refuses %s before any target runs', async (_, from, body, status, words) => {
     const { sent, call } = world(() => Response.json({ result: null }));
     const res = await call(from, body);

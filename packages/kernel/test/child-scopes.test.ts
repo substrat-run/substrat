@@ -7,6 +7,7 @@ import {
   childDoorRefusal,
   childScopeRefusal,
   directAccessRefusal,
+  ownerRoleOfScopeType,
   parentlessScopeRefusal,
   provisionedParent,
   scopeTypePlanOf,
@@ -37,6 +38,34 @@ describe('scopeTypePlanOf, for child types', () => {
         ],
       }),
     ).toThrow(/one level deep/);
+  });
+});
+
+describe('ownerRoleOfScopeType (#3962)', () => {
+  const owned = scopeTypePlanOf({
+    modules: [mod('clinic'), mod('record')],
+    scopeTypes: [
+      { name: 'home', modules: ['clinic'], roles: ['person'], children: ['record'], ownerRole: 'person' },
+      { name: 'record', modules: ['record'], roles: ['owner'] },
+    ],
+  });
+
+  it("seats a type's declared owner role, and the app's one owner role on a type or host that names none", () => {
+    expect(ownerRoleOfScopeType(owned, 'home', 'owner')).toBe('person');
+    expect(ownerRoleOfScopeType(owned, 'record', 'owner')).toBe('owner');
+    expect(ownerRoleOfScopeType(scopeTypePlanOf(undefined), 'home', 'owner')).toBe('owner');
+  });
+
+  it('refuses a plan whose type seats its owner in a role it does not hold', () => {
+    expect(() =>
+      scopeTypePlanOf({
+        modules: [mod('clinic'), mod('record')],
+        scopeTypes: [
+          { name: 'home', modules: ['clinic'], roles: ['person'], children: ['record'], ownerRole: 'owner' },
+          { name: 'record', modules: ['record'], roles: ['owner'] },
+        ],
+      }),
+    ).toThrow(/seats its owner in role 'owner', which it does not hold/);
   });
 });
 

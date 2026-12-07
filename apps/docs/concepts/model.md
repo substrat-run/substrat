@@ -1,6 +1,6 @@
 # The model
 
-A vertical's **model** is one TypeScript module — `spec/model.ts` — declaring what exists:
+An app's **model** is one TypeScript module — `spec/model.ts` — declaring what exists:
 its entities, the operations over them, and the permissions those operations check.
 
 It is not a schema language. It is TypeScript, because the compiler is what checks the joins
@@ -22,9 +22,9 @@ Until #844 this table put state machines under *Prose*, and this paragraph read 
 find yourself inventing a way to declare a state transition, the boundary has slipped."*
 
 That was wrong in a way the codebase had already demonstrated. Six entities across four
-engines and two demos carried a `status` enum, and every one of them described its
+published modules and two demos carried a `status` enum, and every one of them described its
 transitions a second time as hand-written guards in operation bodies — held to the enum by
-nothing. One engine wrote its state *set* out twice, as two independent `z.enum` literals.
+nothing. One published module wrote its state *set* out twice, as two independent `z.enum` literals.
 The boundary had not been holding; it had been quietly redrawn at every call site.
 
 What the old line was protecting is still protected, and now explicitly: a lifecycle
@@ -70,7 +70,7 @@ to disagree.
 
 **Not every table is keyed by `id`.** `primaryKey` defaults to `['id']` and is declared where
 the identity is something else — most often the `vertical_` side table the
-[composition rules](/guide/agent-rules) prescribe for extra data on an engine's entity:
+[composition rules](/guide/agent-rules) prescribe for extra data on a published module's entity:
 
 ```ts
 // Its identity IS the work order's. An `id` of its own would permit two side rows
@@ -208,7 +208,7 @@ Omit `input` entirely for an operation that takes no body.
 A `PATCH` route takes a partial update: every body field must be optional, and none may
 have a Zod default or prefault. A default turns an omitted field into a supplied value
 before the handler sees it. Path parameters may remain required. `defineOperations`
-checks this when the module loads; `defineEngineRoutes` checks it when an engine
+checks this when the module loads; `defineEngineRoutes` checks it when a published module
 operation is bound to its final HTTP method. A full replacement belongs on `PUT`.
 When a PATCH operation deliberately requires a body field, declare
 `patchException: 'reason'` on the operation. The reason must explain why the handler
@@ -474,7 +474,7 @@ That check resolves through `emits.entity`, so it is exact: a `name` marked eras
 A `PATCH` route takes a partial update: every body field must be optional, and none may
 have a Zod default or prefault. A default turns an omitted field into a supplied value
 before the handler sees it. Path parameters may remain required. `defineOperations`
-checks this when the module loads; `defineEngineRoutes` checks it when an engine operation
+checks this when the module loads; `defineEngineRoutes` checks it when a published module operation
 is bound to its final HTTP method. A full replacement belongs on `PUT`. When a PATCH
 operation deliberately requires a body field, declare `patchException: 'reason'` on the
 operation. The reason must explain why the handler preserves the other fields, so a
@@ -499,10 +499,10 @@ such a callback from a validator. Refusing every callback would refuse legitimat
 validation, so they pass the check. Mutating the value inside one is unsupported on a PATCH
 input, and keeping those callbacks to validation is the author's responsibility.
 
-## Composing engines
+## Composing published modules {#composing-engines}
 
-An engine exports its entity registry and its published row schemas. Import them; never
-retype an engine's shape. The registries today: `workorderEntities`, `protocolEntities`,
+A published module exports its entity registry and its published row schemas. Import them; never
+retype a published module's shape. The registries today: `workorderEntities`, `protocolEntities`,
 `bookingEntities`, `meteringEntities` (`metering-meter`, `metering-entry`,
 `metering-period`) and `invitesEntities`.
 
@@ -524,8 +524,8 @@ export const operations = defineOperations(entities, PERMISSIONS, [
 });
 ```
 
-Composing an engine means being gated by the engine's **keys**, not only your own —
-`acme/open-job` above may check `workorder:read`, and the work order engine is what
+Composing a published module means being gated by the published module's **keys**, not only your own —
+`acme/open-job` above may check `workorder:read`, and the work order module is what
 declares that key, describes it and owns its meaning. The manifest says so with
 `manifestOperations` (#889): descriptions are supplied, the key *set* is derived from what
 the operations check, and a key another module owns is listed under
@@ -545,7 +545,7 @@ export const manifest = moduleManifest.parse({
 
 Both directions are errors at load: a key some operation checks that is neither described
 nor listed elsewhere, and a `checksDeclaredElsewhere` entry no operation checks any more.
-Without this the two options were both wrong — restate the engine's key (two modules
+Without this the two options were both wrong — restate the published module's key (two modules
 declaring one key, the prose free to drift) or declare a key of your own that the handler
 does not check, which is how Callout's timeline came to tell a technician they could not
 read what they read every day (#865).
@@ -553,11 +553,11 @@ read what they read every day (#865).
 Two things to know:
 
 **A row is not a return.** `workOrder` is what an operation returns; `workorderRow` is what
-the engine stores, and they differ — the row carries `facility_type`/`facility_id` as two
+the published module stores, and they differ — the row carries `facility_type`/`facility_id` as two
 snake_case columns where the published type carries one `EntityRef` in camelCase. Return the
 published one.
 
-**Some engines are composed by event, not by call.** Check whether the engine exports
+**Some published modules are composed by event, not by call.** Check whether the published module exports
 in-scope functions. `engine-invoicing` exports none — you *emit*, its consumers build the
 invoice basis, and you read it back through its operations or by consuming its events. See
 [Modules & the manifest](/concepts/modules).
@@ -765,8 +765,8 @@ export const manifest = moduleManifest.parse({
 ```
 
 `entityRelations` is **derived** from each entity's `parents` — local edges are never written
-twice. `relations` is only for edges involving a composed engine's entity, and both sides are
-checked against local ∪ engine names.
+twice. `relations` is only for edges involving a composed published module's entity, and both sides are
+checked against local ∪ published module names.
 
 `searchables` is derived in the other direction: you name the entity and the fields, and the
 helper carries the entity's **table and id column** across from the registry, because the
@@ -829,10 +829,10 @@ It is the artifact for consumers that **must not execute your code** (a hosted c
 drawing your model) or that want diffability rather than validators (a breaking-change
 classifier).
 
-An engine's `model.json` also opens with a top-level `version`: `emitModel(entities, { version })`
-carries the engine's `manifest.version` verbatim, which versions the manifest **shape** rather
+A published module's `model.json` also opens with a top-level `version`: `emitModel(entities, { version })`
+carries the published module's `manifest.version` verbatim, which versions the manifest **shape** rather
 than the package and is bumped only when that shape changes. The checked-in artifact is the
-field's reader, so a bump appears in the same diff as the change it announces. A vertical
+field's reader, so a bump appears in the same diff as the change it announces. An app
 passes no `version` and its artifact carries none.
 
 Pass your operations as well, `emitModel(entities, { operations })`, and the artifact gains

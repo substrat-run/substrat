@@ -5,7 +5,7 @@ export const KERNEL_ACTOR: Actor = { system: moduleId.parse('@substrat-run/kerne
 
 /**
  * The outbox write for an event the kernel records OUTSIDE an operation. A reconcile has no
- * operation, no caller and no delivery, so `operation`, `caused_by` and `invocation_id` are null,
+ * operation, no caller and no delivery, so `operation`, `caused_by`, `invocation_id` and `trace_id` are null,
  * which is what each says about such an event; the envelope's own fields are written as given.
  * `version` is the deploy that wrote it.
  */

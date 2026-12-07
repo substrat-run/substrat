@@ -3,7 +3,7 @@
 ## Emitted milestones
 
 All six events have `schemaVersion: 1`. Import the `AssistantEvents` type from
-`@substrat-run/engine-assistant` for a vertical's consumers.
+`@substrat-run/engine-assistant` for an app's consumers.
 
 | Event | Payload |
 |---|---|
@@ -27,4 +27,4 @@ conversation.
 
 ## Consumed events
 
-None. The host drives the engine [by call](./composing).
+None. The host drives the module [by call](./composing).

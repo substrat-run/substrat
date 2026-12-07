@@ -70,6 +70,11 @@ export const SHAPES = [
  * a secret.
  */
 export const ACCEPTED = {
+  'packages/adapter-cloudflare/test/directory-object-export.test.ts': {
+    shape: 'AWS access key id',
+    digests: ['1a5d44a2dca19669d72edf4c4f1c27c4c1ca4b4408fbb17f6ce4ad452d78ddb3'],
+    reason: "the example key id from AWS's published Signature Version 4 example for S3, which the test signs to hold its signer to AWS's documented signature; AWS issues it to nobody",
+  },
   'demos/auth-server/test/providers.test.ts': {
     shape: 'URL with embedded credentials',
     digests: ['a5ddf2ace08192c749698c660b6595116a719a02d1de97f1c8b72f849385c0f8'],

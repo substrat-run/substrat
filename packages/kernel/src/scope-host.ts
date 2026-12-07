@@ -224,6 +224,7 @@ import type {
   NotedTransition,
   VerticalTraceSampling,
   StoreProof,
+  OutsideConnectorReleaseAudit,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -241,7 +242,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -379,6 +380,21 @@ export interface OperationContext {
    * person proving this address.
    */
   readonly verifiedEmail: string | null;
+  /**
+   * The platform's profile copy of a person in this scope (K-63): the name the app that owns the
+   * people gave for them, and the address when it gave one. Null when none is kept for them here.
+   *
+   * For an app that takes its people from another (a dependent): its door asks that app about each
+   * person it lets in and keeps the answer in the tenant's identity directory, which a scope does
+   * not reach with `ctx.sql`. This is the read of that copy. There is no write: the copy is the
+   * platform's, so an erasure at the master removes it, and a name or address module code copied
+   * into its own tables is one no erasure reaches. Read it when it is shown, never store it.
+   *
+   * Scope-bound: it reads the copy kept for this scope and no other. It checks no permission of its
+   * own; the operation's check is what guards what it answers. Null on a host given no reader (an
+   * app that owns its people keeps their names itself).
+   */
+  personProfile(principal: PrincipalId): Promise<PersonProfile | null>;
   /** Seal positions for one filtered list under this scope, caller and operation. */
   pageContinuation(list: string, query: unknown): {
     /** Read-only and copy walks cannot persist a hidden budget-stop position. */
@@ -1059,6 +1075,18 @@ export interface InvokeOptions {
    * a caller inventing one can group its own events and nothing else.
    */
   readonly invocationId?: string;
+  /**
+   * The W3C trace id this call runs under (`traceparent`'s 32 lowercase hex), stamped onto
+   * every event the call emits beside `invocationId` (target architecture §11), so the lake
+   * holds the key a trace is followed by.
+   *
+   * Carried here because the ambient trace (`currentTraceparent`) lives in the request's async
+   * context, which a Durable Object call does not cross: a host that runs the scope elsewhere
+   * fills it from that context before it hands the call on. Absent, a host reads the ambient
+   * trace itself, and a call with neither records none. A value that is not a trace id is
+   * recorded as none, never refused: like `invocationId` it is advisory, never a permission.
+   */
+  readonly traceId?: string;
   /**
    * Called after the operation COMMITS, with the events it emitted itself (#1746).
    *
@@ -2966,6 +2994,15 @@ export interface HostAdmin {
    * its record, in one directory transaction.
    */
   recordWireWalk?(actor: PlatformActorId, entry: WireWalkAudit): Promise<void>;
+  /**
+   * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
+   * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
+   * (`approveOutsideConnectorRelease`) or that approval's revoke (`revokeOutsideConnectorRelease`).
+   * The row is the record: the control plane reads a release's live approval back from the newest of
+   * these rows naming it (`control-plane-api`'s `outside-connectors.ts`), so it writes only the row.
+   * Absent ⇒ the control plane keeps no outside connector releases.
+   */
+  recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
   /**
    * Point a scope's ROUTING at the serving script its data now lives in. Per-scope
    * truth, deliberately not derived from the vertical: rerouting a scope whose DOs

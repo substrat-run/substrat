@@ -1,11 +1,11 @@
 # The MCP surface
 
-A vertical whose routes come from `mountOperations` serves an
+An app whose routes come from `mountOperations` serves an
 [MCP](https://modelcontextprotocol.io) endpoint at `/api/mcp`, and **writes nothing to
 get it** — one tool per operation, derived from the same declarations the route table is.
 
 That is the whole prerequisite, and it is worth stating plainly: this rides on the
-**derived** route table. A vertical that still hand-writes its routes has no operations
+**derived** route table. An app that still hand-writes its routes has no operations
 catalog to render, so it has no tool list either — it gets the endpoint by adopting
 `mountOperations`, not by configuring anything here.
 
@@ -14,7 +14,7 @@ POST https://your-vertical.example/api/mcp
 Authorization: Bearer <token from your issuer>
 ```
 
-The point is not that MCP is fashionable. It is that a vertical already declares
+The point is not that MCP is fashionable. It is that an app already declares
 everything a tool needs, so the surface is a **derivation** rather than a thing you
 maintain. There is no tool registry to keep in step with your routes, and no second file
 that can disagree with your model.
@@ -33,7 +33,7 @@ An operation that declares `http` becomes a tool. One that does not, does not.
 ```
 
 That is the same boundary the [route table](/concepts/api-design) already draws. A
-composed engine's in-scope functions carry no `http` — the engine is entity-agnostic and
+composed published module's in-scope functions carry no `http` — the published module is entity-agnostic and
 does not own a URL shape — so they are not routes and they are not tools either.
 
 There is deliberately **no `mcp: true`**. A flag saying "also expose this" would restate a
@@ -81,11 +81,11 @@ WWW-Authenticate: Bearer resource_metadata="https://desk.example/.well-known/oau
 }
 ```
 
-The default mount discovers the issuer through the vertical's ordinary `/api/auth/*`
+The default mount discovers the issuer through the app's ordinary `/api/auth/*`
 route. `vertical-auth` answers the read-only `/api/auth/mcp-authorization-servers`
 request from the same configuration as normal sign-in. The lookup stays inside the
 app and resolves per request, so one serving script can answer for many scopes and
-issuers. No per-vertical MCP wiring or manual client ID is needed with the team Auth
+issuers. No per-app MCP wiring or manual client ID is needed with the team Auth
 Server, which supports anonymous dynamic client registration. Locally the dev issuer does the
 same, so `claude mcp add --transport http app http://localhost:<port>/api/mcp` signs in with
 its picker.
@@ -109,7 +109,7 @@ An authorization server that enforces resource indicators mints only for resourc
 knows about. It turns anything else away with `invalid_target`, before any login page
 renders.
 
-If the vertical signs in with one of the team's own Auth Server apps, the platform
+If the app signs in with one of the team's own Auth Server apps, the platform
 registers the endpoint there, so there is nothing to configure. When the dashboard binds
 an app to a team Auth Server (at install, or when you change its Identity), it registers
 one resource per hostname the app answers on: `https://<hostname>/api/mcp`. Deleting the
@@ -122,8 +122,8 @@ un-registered when the preview is deleted or expires.
 
 Two cases fall outside this:
 
-- **A vertical that moves its endpoint or pins its identifier.** The platform registers
-  only the convention, `/api/mcp`, the default `mountOperations` uses. A vertical that
+- **An app that moves its endpoint or pins its identifier.** The platform registers
+  only the convention, `/api/mcp`, the default `mountOperations` uses. An app that
   mounts the endpoint elsewhere (`mcp: { path }`) or pins `resource` advertises a string
   nothing registers, and its clients still get `invalid_target`.
 - **An external issuer** (Auth0, Keycloak, Supabase, …). Its resource registry is
@@ -141,12 +141,12 @@ checks.
 The endpoint accepts a bearer token only if its `aud` names this endpoint's resource,
 the same string its document publishes. Anything else gets a `401` with
 `error="invalid_token"` and the challenge that names the document. That covers a token
-another vertical's endpoint asked for from the same issuer, and an `id_token` presented
+another app's endpoint asked for from the same issuer, and an `id_token` presented
 as a bearer, whose audience is the client it was minted for.
 
-It matters because every vertical on one team Auth Server trusts the same issuer, so the
-signature and the issuer alone cannot tell vertical A's token from vertical B's. The check
-only ever refuses. The vertical's own resolver still verifies the signature, the issuer
+It matters because every app on one team Auth Server trusts the same issuer, so the
+signature and the issuer alone cannot tell app A's token from app B's. The check
+only ever refuses. The app's own resolver still verifies the signature, the issuer
 and the expiry, and a token has to pass both.
 
 The rest of the API does not apply this check by default. Setting `OIDC_AUDIENCE` (or
@@ -162,7 +162,7 @@ auth server mints it one by [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693) t
 exchange, and only when the platform has recorded that your app delegates to it, for a
 named set of your permission keys. The token's `sub` is the user, `act` names the acting
 app, `aud` is this endpoint, and `scope` is the keys it may act with. The auth server mints it
-for five minutes, with no refresh, and the vertical refuses a delegated token whose lifetime
+for five minutes, with no refresh, and the app refuses a delegated token whose lifetime
 (`exp − iat`) is longer than that, or whose `iat` is more than 30 seconds ahead of its clock.
 `maxLifetimeSeconds` beside `actors` can lower the bound, never raise it.
 
@@ -178,7 +178,7 @@ and from this release it manages that entry: a grant delivered any other way is 
 next pass. If you delivered one by hand, move it into the host's manifest before you deploy, or
 the acting app loses it.
 
-Nothing accepts such a token until the vertical opts in, in two places:
+Nothing accepts such a token until the app opts in, in two places:
 
 ```ts
 const instance = await instanceAuthFor({ directory, scopeId, envSpec, env, delegation: { actors: [actorClientId] } });
@@ -225,7 +225,7 @@ What each half does:
   bearer carrying `act`, with a `401`, before resolving anyone.
 - **The endpoint is the only route at its path.** A route registered before it that Hono's
   `TrieRouter` would dispatch a request for that path to, by any method but `OPTIONS` (`/mcp`,
-  `/:slug`, `/:slug?`, a regex parameter), stops the vertical from mounting; so does a second
+  `/:slug`, `/:slug?`, a regex parameter), stops the app from mounting; so does a second
   `mountOperations` on the same base path. The path judged is the one the endpoint really
   answers at, an `app.basePath()` prefix included. A `*` is judged as `TrieRouter` reads it,
   so `/api/*`, `/api/mcp/*`, `/*/mcp`, a `GET *` fallback, `/api/mc*` and `/ap*` all stop it
@@ -242,7 +242,7 @@ What each half does:
     or `/*/*/*`. These are not refused.
 
   None of these routes is handed the channel, so none admits a delegated token.
-- **A hand-written MCP surface owns its ceiling.** A vertical that serves its own MCP
+- **A hand-written MCP surface owns its ceiling.** An app that serves its own MCP
   endpoint and passes `delegated` to the verifier itself takes on what the derived endpoint
   does: holding every call to `subject.delegation.scope`. Nothing checks that it does.
 - **The endpoint holds every call to the scope.** A tool runs only when its leading
@@ -256,7 +256,7 @@ What each half does:
   may and what was delegated.
 
 If the endpoint is handed nothing (`mcpScopeOptions` was not called), every tool call
-made with a bearer carrying `act` is refused. That covers a vertical that opted in to the
+made with a bearer carrying `act` is refused. That covers an app that opted in to the
 verifier and forgot the second line. The endpoint cannot see whether the stub carries the
 delegation, so a stub that hands it over with `setMcpDelegation` alone gets the tool check
 and nothing behind it.
@@ -323,7 +323,7 @@ mcp: { description: 'Search the knowledge base. Use before answering any questio
 
 `summary` is written for an API document — it answers *what is this*, where tool
 selection needs *when would I reach for this*. Say more only where the difference bites.
-A new vertical writes neither of these. The third thing `mcp` can say is which output fields
+A new app writes neither of these. The third thing `mcp` can say is which output fields
 are [images](#answering-with-a-picture).
 
 The last is what a write does that its method cannot say. Each tool carries hints a client
@@ -347,7 +347,7 @@ still run it without one.
 Both describe a write, so a `GET` declares neither, and `destructive: false` on a `DELETE` is
 refused: it would take away the hint the method earns. Read-only is the method's
 alone, so no declaration can make a write look like a read. `defineOperations` refuses these
-when the module loads, and `defineEngineRoutes` when a vertical binds an engine's operation to
+when the module loads, and `defineEngineRoutes` when an app binds a published module's operation to
 a method.
 
 ## Answering with a picture
@@ -419,7 +419,7 @@ holds 16 of its 19 permission keys, so the filter barely shortens *its* list.
 
 What is not here yet is **per-consumer app scoping**, which is where a *coherent* toolset
 actually belongs. A triage agent and a reporting agent want different subsets of the same
-vertical while holding the same principal, and that is a fact about the consumer, which
+app while holding the same principal, and that is a fact about the consumer, which
 neither the model file nor the permission spine can express. Filtering `tools/list` is
 invisible to the protocol, so it drops in later without breaking a client.
 

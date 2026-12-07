@@ -82,6 +82,7 @@ import {
   type BrokerCountDay,
   type BrokerDeliveryEventSink,
   type BrokerLakeSink,
+  type BrokerTelemetrySink,
   type BrokerErasure,
   type BrokerErasureTarget,
   type BrokerMessage,
@@ -171,6 +172,13 @@ export interface DeliveryBrokerOptions<Env> {
    * then none is recorded. A test passes a recorder.
    */
   deliveryLake?: (env: Env) => BrokerDeliveryEventSink | null;
+  /**
+   * #3474: where the points and state reports go. Omitted, the `SUBSTRAT_BROKER_TELEMETRY` dataset
+   * when the script binds one; null, nowhere. A facet's sink (Track B) holds what it is given and
+   * hands it on in `flush`, which the broker awaits at the end of each supervised call, while the
+   * call's handle is still held. A failed flush drops its points, as a failed `writeDataPoint` does.
+   */
+  telemetry?: (env: Env) => (BrokerTelemetrySink & { flush?(): Promise<void> }) | null;
 }
 
 /** The broker as a scope reaches it over RPC. */
@@ -262,6 +270,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
     private readonly telemetry: BrokerTelemetry | null;
+    /** Track B: hands a facet's points on through the call's handle; absent for a dataset written directly. */
+    private readonly flushTelemetry: (() => Promise<void>) | undefined;
     private readonly relay: BrokerRelay | null;
     /** A5: the comparison's windows, kept whether or not this broker records, and the recorder when it does. */
     private readonly windows: ShadowRecorder;
@@ -343,9 +353,15 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
           deliveryEvents: this.deliveryLake !== null,
         },
       );
-      // #3474: points and state reports, only when the script binds the dataset.
-      const dataset = brokerTelemetryDataset(env);
-      this.telemetry = dataset ? new BrokerTelemetry(this.store, analyticsBrokerSink(dataset), brokerIdsOf(this.brokerName)) : null;
+      // #3474: points and state reports, only when the script binds the dataset, or as the option says.
+      const dataset = options.telemetry ? null : brokerTelemetryDataset(env);
+      const sink: (BrokerTelemetrySink & { flush?(): Promise<void> }) | null = options.telemetry
+        ? options.telemetry(env)
+        : dataset
+          ? analyticsBrokerSink(dataset)
+          : null;
+      this.telemetry = sink ? new BrokerTelemetry(this.store, sink, brokerIdsOf(this.brokerName)) : null;
+      this.flushTelemetry = sink?.flush ? () => sink.flush!() : undefined;
       const named = brokerIdsOf(this.brokerName);
       this.app = named.app;
       // #3639: a named environment's broker says so in what it ships; production's ships as before.
@@ -580,6 +596,14 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       try {
         value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
       } finally {
+        // #3474: the points the call made, through its handle while it is still held. Never fails the call.
+        if (held && this.flushTelemetry) {
+          try {
+            await this.flushTelemetry();
+          } catch (err) {
+            console.error('substrat: broker facet telemetry could not be handed to its supervisor; dropped', err);
+          }
+        }
         this.#callsInside -= 1;
         if (held) {
           this.#platformCalls.splice(this.#platformCalls.lastIndexOf(held), 1);

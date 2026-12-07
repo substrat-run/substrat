@@ -286,6 +286,12 @@ export const adminAction = z.enum([
   // #2309 — a staff request ran a pass of the platform's rebuild of every script of a driver at the
   // release it runs (after a key list changed). Names the driver and what the pass walked.
   'rebuildStoreDriver',
+  // #2614 (outside-connectors.md §2) — an outside connector's release: its bytes stored under the
+  // digest the control plane took of them, a person's approval of that digest, and its revoke. Each
+  // row names the provider and the digest; the approval and the revoke name the approval's id too.
+  'uploadOutsideConnectorRelease',
+  'approveOutsideConnectorRelease',
+  'revokeOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
@@ -2902,6 +2908,16 @@ export const wireAuthRecord = z
      * report names each such script as blocking `signed-only`. Only beside an envelope version.
      */
     streamMarker: z.literal(1).optional(),
+    /**
+     * `1` when the uploaded bundle carries the scope's nonce store (RFC wire-signing §4): its own
+     * scope host has `claimWireNonceLocal` and builds the nonce tables, which an upload and the fleet
+     * walk read from the vertical's own modules, never the platform's entry. A version without it
+     * answers every signed call that changes state with the `no-nonce-store` fault, which `dual`
+     * counts and serves through the legacy credential and `signed-only` cannot, so the flip gives
+     * `signed-only` only to a script that records it (follow-on 7). Absent on a bundle without it and
+     * on a record written before it was read. Only beside an envelope version.
+     */
+    nonceStore: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -2988,6 +3004,9 @@ export const wireAuthRecord = z
     }
     if (r.streamMarker !== undefined && r.envelope === null) {
       ctx.addIssue({ code: 'custom', path: ['streamMarker'], message: 'the stream marker is verified only by an entry that verifies an envelope' });
+    }
+    if (r.nonceStore !== undefined && r.envelope === null) {
+      ctx.addIssue({ code: 'custom', path: ['nonceStore'], message: 'the nonce store is spent only by an entry that verifies an envelope' });
     }
     if (r.envelopeMin !== undefined && r.withheld !== null) {
       ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });

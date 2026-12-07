@@ -160,6 +160,11 @@ export interface EntrySignUp {
   readonly role: string;
   /** The operation run once as the newcomer, with no input, answering the record made for them. */
   readonly record?: string;
+  /**
+   * A setting the provision module's `envSpec` declares, which opens (`open`, or no value) or closes
+   * (`closed`) sign-up on one install. Absent, sign-up is open on every install.
+   */
+  readonly setting?: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -170,7 +175,8 @@ export interface EntryPeople {
   readonly resolve: string;
   /**
    * The master's profile operation, e.g. `todo/person-profile` (K-63): named, the door keeps each
-   * admitted person's name as the platform's profile copy. Absent, it keeps none.
+   * admitted person's name and address as the platform's profile copy, and the scope class reads it
+   * for `ctx.personProfile`. Absent, it keeps none.
    */
   readonly profile?: string;
   /** How long an answer is kept, `substrat.people.ttlSeconds`; absent is the door's ceiling. */
@@ -194,6 +200,8 @@ const RESERVED = new Set([
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
 const OPERATION = /^[a-z][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/;
+/** A declared setting key, as `envVarSpec` admits one. */
+const SETTING = /^[A-Z][A-Z0-9_]*$/;
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const SPECIFIER = /^\.\.?\/[A-Za-z0-9_./-]+\.js$/;
@@ -241,9 +249,16 @@ export function renderEntry(config: EntryConfig): string {
     if (signUp.role === config.ownerRole) fail(`signUp: '${signUp.role}' is the owner seat's role; a newcomer never takes it`);
     if (signUp.record !== undefined && !OPERATION.test(signUp.record)) fail(`signUp: "${signUp.record}" is not an operation name (<namespace>/<name>)`);
     if (people !== undefined) fail('signUp: a vertical that takes its people from another app owns none, so it opens no sign-up');
+    if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
   }
   const supervisor = config.supervisor;
   if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not a vertical slug`);
+  // K-63: a facet's env is empty, so module code there could not read the profile copy and would see
+  // null for everyone. Refused rather than emitted quietly wrong.
+  if (supervisor !== undefined && people?.profile !== undefined) {
+    fail('people: a supervised scope cannot read the profile copy yet (its facet reaches no store); declare no profile with supervisor');
+  }
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -344,7 +359,15 @@ export function renderEntry(config: EntryConfig): string {
     }
   } else {
     line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
-    line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    if (people?.profile !== undefined) {
+      line('export const ScopeDO = defineScopeDO(MODULES, {}, {');
+      line('  permissions,');
+      line('  // `ctx.personProfile` reads the platform\'s profile copy from the tenant\'s identity directory (K-63).');
+      line('  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),');
+      line('});');
+    } else {
+      line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    }
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
@@ -476,7 +499,7 @@ export function renderEntry(config: EntryConfig): string {
     line(`    master: ${lit(people.master)},`);
     line(`    resolveOperation: ${lit(people.resolve)},`);
     if (people.profile !== undefined) {
-      line('    // Each person\'s name, kept by the platform beside their login and erased with it (K-63).');
+      line('    // Each person\'s name and address, kept by the platform beside their login and erased with it (K-63).');
       line(`    profileOperation: ${lit(people.profile)},`);
     }
     line('    roles: rolesFromMaster,');
@@ -488,8 +511,10 @@ export function renderEntry(config: EntryConfig): string {
   if (signUp !== undefined) {
     line('  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in');
     line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
+    if (signUp.setting !== undefined) line(`  // Each install opens or closes it with its ${signUp.setting} setting: \`open\` (or no value) or \`closed\`.`);
     const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
-    line(`  signUp: { role: ${lit(signUp.role)}${record} },`);
+    const setting = signUp.setting !== undefined ? `, setting: ${lit(signUp.setting)}` : '';
+    line(`  signUp: { role: ${lit(signUp.role)}${record}${setting} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');

@@ -231,6 +231,19 @@ token is not part of it, because it writes. A `substrat-prod-lake-sql` that alre
 reported and left alone: never updated, never rolled. If the file lacks its value, the run stops
 and says so.
 
+**Any one token.** `--only-token <name>` is the same narrow mode for any token the full run
+converges: `deploy`, `control-plane`, `lake-catalog` or `lake-sql` (`--only-lake-read` is
+`--only-token lake-sql`). It mints that token into the env file and nothing else; one that
+exists is reported and left alone. `control-plane` reads `CF_SAAS_ZONE_ID` from the file.
+
+**Prod's deploy token is adopted, not minted.** When no token is named `substrat-prod-deploy`
+but `CF_DEPLOY_TOKEN` in the file verifies — as an account-owned or as a user-owned token, since
+Cloudflare verifies each only under its owner's endpoint — the value is kept and nothing is
+minted. Creating `substrat-prod-deploy` makes a broad token (Workers, R2, D1, KV, Pages,
+Containers and Pipelines write; DNS, certificates and routes on every zone), so it needs
+`--mint-deploy-token`. Without that flag, a run whose file holds no working value stops before the
+features check and changes nothing, and a dry run says a real run would stop there.
+
 A token value it cannot find in the file is **rolled**, because Cloudflare never returns one.
 A generatable secret blank in the file but live on a worker is **kept**, never regenerated,
 because rotating a box key orphans what it sealed (`--rotate KEY` does it deliberately). What

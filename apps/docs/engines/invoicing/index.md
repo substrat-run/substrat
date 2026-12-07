@@ -1,4 +1,4 @@
-# Invoicing engine
+# Invoicing module
 
 `@substrat-run/engine-invoicing` — accumulates **invoice bases** (Swedish: *invoice basis*)
 from billable events and makes them **immutable once exported**.
@@ -18,7 +18,7 @@ orders — with zero imports from either producer.
 | **Consumes** | `workorder.completed`, `commerce.order-placed` — with zero imports from either |
 | **Permissions** | 2 (`invoicing:read` · `invoicing:export`) |
 | **Composed** | **by event** — you emit, it consumes, you read back; [no in-scope functions, by design](./surface#in-scope-functions) |
-| **Status** | product seed (0.x) — surfaces change until the first vertical ships |
+| **Status** | product seed (0.x) — surfaces change until the first app ships |
 
 ## What it owns
 
@@ -39,7 +39,7 @@ Details: [Domain model & invariants](./model).
   provenance, ready to hand to whatever actually invoices.
 - **Bookkeeping.** Not a ledger, not accounts receivable, not payment tracking. That
   territory belongs to accounting systems, reached through connectors.
-- **Pricing.** Prices arrive priced, in the event payload. The engine sums; it never rates.
+- **Pricing.** Prices arrive priced, in the event payload. The module sums; it never rates.
 
 ## Is this a good match?
 
@@ -52,7 +52,7 @@ Details: [Domain model & invariants](./model).
 | Your bookkeeping lives in Fortnox/Visma-class software | You intend to *be* the ledger |
 
 The clarifying question: **do you need the artifact that justifies an invoice, or the
-invoice?** This engine owns the first and deliberately stops at the second.
+invoice?** This module owns the first and deliberately stops at the second.
 
 Cross-domain reuse is proven here, not theoretical: the same immutability and snapshot
 machinery serves a field-service firm (`workorder.completed`) and a coffee roaster

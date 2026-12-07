@@ -4,6 +4,7 @@ import { connectionActivitySource, connectionId, connectionProvider } from './co
 import { connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
+import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
@@ -38,6 +39,13 @@ export const verticalConnectorProvider = connectionProvider.refine(
  * methods and path prefixes. Optional in the schema, so a version pushed before it still parses;
  * a push refuses a secret field without one (`pushedConnectorProblems`), and the `fetch` the
  * connector is handed refuses a request elsewhere that carries the value.
+ *
+ * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
+ * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
+ * bearer token, or alone in one named header. Absent: the field is never injected. Only a secret
+ * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
+ * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
+ * own `sentTo`.
  */
 export const verticalConnectorField = z
   .object({
@@ -47,9 +55,19 @@ export const verticalConnectorField = z
     placeholder: z.string().max(120).optional(),
     optional: z.literal(true).optional(),
     sentTo: credentialBinding.optional(),
+    injectAs: credentialInjectionScheme.optional(),
   })
   .strict();
 export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
+
+/**
+ * How a field's value is injected, or `null` when it is not: a field that is not secret, names no
+ * host or is bound to none (`hosts: []`), or declares no `injectAs` is never injected, whatever a
+ * version stored before the push check holds.
+ */
+export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
+  return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs ? field.injectAs : null;
+}
 
 /**
  * The static half of one `defineConnectors` entry (§5.1), as the push manifest carries it.
@@ -60,6 +78,14 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
  * manifest without it reads as it did before the field existed, and it implies `sweeps`. `dispatches` is true exactly when `events` routes something:
  * a routed event with no handler would fail every delivery, and a handler nothing routes to is
  * dead code the declaration should not advertise.
+ *
+ * `credential: 'injected'` (broker RFC §8.5, Track D, #3476; D-64) says the connector's code holds no
+ * credential on a scoped call (`bind`, `sweep`, `dispatch`): the platform sends those calls none
+ * (`callConnectionFor`), their context has no `secret`, and each secret field is used by reference and
+ * injected by the platform, so every one declares `injectAs`. Absent, the code is handed the credential
+ * as it always was. The connection-level roles (`probe`, `sweep-connection`) still carry it, since a
+ * call that serves no scope has no caller the fence can inject for; so does `probeCandidate`, until
+ * the platform runs those through the fence itself.
  */
 export const verticalConnectorDeclaration = z
   .object({
@@ -83,9 +109,21 @@ export const verticalConnectorDeclaration = z
     sweepsConnection: z.literal(true).optional(),
     binds: z.boolean(),
     dispatches: z.boolean(),
+    credential: z.literal('injected').optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.credential === 'injected') {
+      for (const [i, f] of d.fields.entries()) {
+        if (f.secret && !f.injectAs) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['fields', i, 'injectAs'],
+            message: `a connector whose code holds no credential injects every secret field, and '${f.key}' declares no injectAs`,
+          });
+        }
+      }
+    }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
     }
@@ -234,6 +272,24 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider
 /** The connection a call is made for, with its opened credential. Never anything else's. */
 export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider);
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
+
+/** The roles whose call serves one scope: the only ones a credential can be injected for. */
+const SCOPED_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['bind', 'sweep', 'dispatch']);
+
+/**
+ * The connection as one call carries it: with its opened credential, or, on a scoped call to a
+ * connector its running version declares `credential: 'injected'`, with none. A connection-level call
+ * (`probe`, `sweep-connection`) keeps it: it serves no scope, so the fence has no caller to inject for,
+ * and without the credential the probe every connector must answer could never succeed. Decided per
+ * call, from that call's own declaration, since one connection's bindings may run different versions.
+ */
+export function callConnectionFor(
+  declaration: Pick<VerticalConnectorDeclaration, 'credential'>,
+  role: ConnectorCallRequest['role'],
+  opened: ConnectorCallConnection,
+): ConnectorCallConnection {
+  return declaration.credential === 'injected' && SCOPED_CONNECTOR_ROLES.has(role) ? { ...opened, secret: {} } : opened;
+}
 
 /**
  * An address a sent message names, optionally with a display name. The check is the email adapter's,

@@ -73,7 +73,7 @@ if (CONNECTORS.length === 0) {
 }
 
 type Catalog = Record<string, { grants?: readonly string[]; fields?: readonly { key: string; secret: boolean }[]; sendsMail?: true; accountRefField?: string; accountFromProbe?: true; takesPayments?: true } | undefined>;
-type Connector = Pick<(typeof CONNECTORS)[number], 'provider' | 'grants' | 'mail' | 'inspector' | 'minted' | 'checkout' | 'credentialHosts'>;
+type Connector = Pick<(typeof CONNECTORS)[number], 'provider' | 'grants' | 'mail' | 'inspector' | 'minted' | 'testOnly' | 'checkout' | 'credentialHosts'>;
 type EngineModule = { manifest: { id: string; permissions: readonly { key: string; description: string; holder?: 'system' }[] } };
 
 /**
@@ -106,9 +106,15 @@ function wiringProblems(connectors: readonly Connector[], catalog: Catalog, engi
     const entry = catalog[provider];
     // #2611: a provider whose connections the platform mints has no door by design, and must not
     // grow one — a door is a paste form, and there is nothing to paste.
-    if (connector.minted) {
+    // #3530 step 6: a test-only fixture (loopback mail) has no door either, and must not grow one: a
+    // door would offer every tenant a connector that exists to gather evidence on a test deployment.
+    if (connector.minted || connector.testOnly) {
       if (entry) {
-        problems.push(`${provider}: the platform mints this provider's connections, but the dashboard catalog offers a door to paste one`);
+        problems.push(
+          connector.minted
+            ? `${provider}: the platform mints this provider's connections, but the dashboard catalog offers a door to paste one`
+            : `${provider}: this connector is a test-only fixture, but the dashboard catalog offers a door to connect it`,
+        );
       }
       for (const half of ['probe', 'probeCandidate'] as const) {
         if (typeof connector.inspector({})[half] !== 'function') {
@@ -245,6 +251,13 @@ function wiringProblems(connectors: readonly Connector[], catalog: Catalog, engi
   const boundTwin = wiringProblems([{ ...connector(['x:use']), credentialHosts: () => ({ key: { hosts: ['api.p.example'] } }) } as Connector], door, [engine]);
   if (unbound.length !== 1 || !unbound[0]!.startsWith("p: the dashboard door's secret field `key` names no host") || boundTwin.length !== 0) {
     fail(`connector wiring: the credential-host check does not report what it must (self-test): ${JSON.stringify({ unbound, boundTwin })}`, 2);
+  }
+  // #3530 step 6: a test-only fixture needs no door and is refused one; a regular connector without one is refused.
+  const fixture = { ...connector(['x:use']), testOnly: true } as Connector;
+  const fixtureDoored = wiringProblems([fixture], { p: { grants: ['x:use'] } }, [engine]);
+  const fixtureClean = wiringProblems([fixture], {}, [engine]);
+  if (fixtureDoored.length !== 1 || !fixtureDoored[0]!.startsWith('p: this connector is a test-only fixture') || fixtureClean.length !== 0) {
+    fail(`connector wiring: the test-only check does not report what it must (self-test): ${JSON.stringify({ fixtureDoored, fixtureClean })}`, 2);
   }
 }
 

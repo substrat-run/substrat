@@ -46,9 +46,9 @@ await host.close();
 | `attachmentExtractors` | none | the parsers attachment text is extracted with, e.g. `defaultAttachmentExtractors()` from [`@substrat-run/attachment-extractors`](/reference/attachment-extractors). The adapter parses no file format itself; omitted, every upload records `unsupported`, which is a valid configuration |
 | `logSink` · `invocationLineSink` | the console | where `ctx.log` lines and the per-delivery / per-schedule-run invocation lines go, one JSON line each. A test passes a collector |
 | `connectorCalls` | a no-op | where each connector call's data point goes. Self-host keeps the same shape and writes nothing; the hosted platform records them instead |
-| `versionId` | none | the registry id of the vertical version this host runs, stamped into every outbox row's `version`. Handed in by the harness, never read from the directory; omitted, rows read `NULL` |
+| `versionId` | none | the registry id of the app version this host runs, stamped into every outbox row's `version`. Handed in by the harness, never read from the directory; omitted, rows read `NULL` |
 | `migrationsDigest` | none | the digest of the migration set stored for that version. A migration pass with anything pending applies nothing unless the registered set matches it; omitted, nothing is compared |
-| `permissions` | none | the vertical's declared permission surface, the `definePermissions(...)` value `substrat push` reads. Given, `registerModule` refuses a module it leaves out, since nothing that module declares would be judged by the push or the permission diff. `pnpm lint:host-permissions` refuses a vertical's host that registers modules without it. Its [scope types](#scope-types-and-child-scopes), when it declares any, decide what each scope runs |
+| `permissions` | none | the app's declared permission surface, the `definePermissions(...)` value `substrat push` reads. Given, `registerModule` refuses a module it leaves out, since nothing that module declares would be judged by the push or the permission diff. `pnpm lint:host-permissions` refuses an app's host that registers modules without it. Its [scope types](#scope-types-and-child-scopes), when it declares any, decide what each scope runs |
 | `scopeStores` | none | the runners that answer [scope stores](#scope-stores). Omitted, every store call is refused |
 | `purgeDue` | `'cadence'` | `'event'` makes a derived purge schedule run when its earliest binned row falls due, rather than on its cadence, as the hosted adapter does with `SUBSTRAT_PURGE_DUE=event` |
 | `deliveryBroker` · `brokerTelemetry` · `deliveryHandoff` | off | the delivery broker each scope hands its committed messages to (K-74), where each handoff round is reported, and whether every commit is handed off or only a scope whose mode says so. Omitted, nothing is handed off |
@@ -82,14 +82,14 @@ indistinguishable from a real one.
 | `_substrat_tuples` | scope-local permission tuples |
 | `_substrat_deliveries` | executor delivery attempts, retries, and dead letters |
 | `_substrat_attachments` | attachment records against your entities |
-| `_substrat_platform_requests` | durable [platform intents](/concepts/platform) a vertical enqueued for the platform to execute |
+| `_substrat_platform_requests` | durable [platform intents](/concepts/platform) an app enqueued for the platform to execute |
 | `_substrat_schedule_state` | the platform sweep's gating state, one row per *unit* it sweeps, keyed `(kind, schedule_op)`: `kind = 'schedule'` for an operation keyed `module/verb` (when it last ran, how it ended), `kind = 'freshness'` for an expectation keyed `freshness:<eventType>` (when its verdict was last recorded, and what it was — nothing ran). The `kind` column is what tells the two apart, so a schedule operation that happens to be *named* `freshness:…` gets its own row rather than sharing the evaluator's |
 | `_substrat_idempotency` | recorded responses per `(subject, Idempotency-Key)`, with the request fingerprint that tells a replay from a reuse; pruned after 24 hours |
 | `_substrat_job_runs` | one row per long, resumable run: its status, the resume cursor the last committed pass handed forward, a counter bag, start/end and last error. Retained after the run ends — it is what says afterwards what the walk did |
 | `_substrat_job_steps` | the named steps of the pass a run currently has in flight, with each one's committed result — what makes a resumed pass skip the steps that already succeeded. Dropped when a pass commits; a *failed* run keeps its last pass's rows as the record of how far it got. Either way it holds one pass's worth of steps rather than growing with the length of the walk |
 
 The directory database holds the other half — tenants, scopes (with the type each was
-provisioned as), hostnames, verticals and their versions and channels, an app's named
+provisioned as), hostnames, apps and their versions and channels, an app's named
 [environments](/concepts/deploying) (`app_environments`, with the record of the script each
 serves from once it has one of its own), peer bindings, orgs, roles, entitlements, identity pools
 and links, connections and their sealed secrets, subject keys, impersonation sessions
@@ -118,7 +118,7 @@ operation goes through.
 
 ### Scope types and child scopes
 
-A vertical that declares scope types (`scopeTypes` on `definePermissions`) hands them to this
+An app that declares scope types (`scopeTypes` on `definePermissions`) hands them to this
 host in `permissions`. A scope's type is named when it is provisioned
 (`provisionScope({ …, scopeType })`), recorded in the directory and fixed for the scope's life.
 The scope then runs only its type's modules, holds only its type's roles, and answers another
@@ -132,14 +132,14 @@ whose type accepts `parent` only refuses a direct `getScope` and a direct `getSc
 store is reached through `getChildScopeStore`, which judges the link as `getChildScope` does and
 then spends a proof the same person minted in the child, as every store call does.
 
-As a platform directory with no modules of a vertical's own, the host judges a provision of that
-vertical's typed scope by the types its deployed version declares (the serving version, else
+As a platform directory with no modules of an app's own, the host judges a provision of that
+app's typed scope by the types its deployed version declares (the serving version, else
 `prod`). It also refuses a promote, or an in-place serve, of a version that leaves out a type some
-scope of the vertical holds.
+scope of the app holds.
 
 ### Per-tenant relational stores
 
-A vertical that needs one database per *tenant* rather than per scope gets a handle, never
+An app that needs one database per *tenant* rather than per scope gets a handle, never
 a path: `provisionTenantStore` returns an opaque `ref` — here a `tstore__…​.sqlite`
 filename, in production a minted D1 id — and `openTenantStore` turns it back into a store.
 The prefix exists so a store file can never collide with a scope database.
@@ -147,7 +147,7 @@ The prefix exists so a store file can never collide with a scope database.
 ### Scope stores
 
 A [scope store](/concepts/scope-stores) is answered here by a runner, one per driver, which the
-driver ships. `scopeStoreRunnersFor` reads the bindings from the vertical's own declaration, so
+driver ships. `scopeStoreRunnersFor` reads the bindings from the app's own declaration, so
 the bindings a dev host answers are the ones a push declares:
 
 ```ts
@@ -187,7 +187,7 @@ sqlite3 ./data/_directory.sqlite 'SELECT * FROM scopes;'
   production scale-out is the Cloudflare adapter's job. That is a deliberate split, not a
   gap — the semantics are what the contract tests pin, and they are identical.
 - **One JavaScript thread owns a `dir`.** The first host to open it takes an exclusive lock
-  on `_host.lock`. Further hosts on the same thread share the directory, as two verticals on one
+  on `_host.lock`. Further hosts on the same thread share the directory, as two apps on one
   platform directory do, and the lock is released when the last of them closes, or when the
   process exits however it exits. A host in another process, or on another worker thread of
   the same process, is refused with `conflict` (reason `host_dir_in_use`) naming the directory. The reason: some guarantees read the
@@ -198,7 +198,7 @@ sqlite3 ./data/_directory.sqlite 'SELECT * FROM scopes;'
 - The directory schema is re-applied on every open **and after a restore**, because a dump
   taken before a directory migration carries the old shape and replaying it verbatim would
   roll the schema backwards.
-- Pre-release: interfaces change without notice until the first vertical ships.
+- Pre-release: interfaces change without notice until the first app ships.
 
 ## See also
 

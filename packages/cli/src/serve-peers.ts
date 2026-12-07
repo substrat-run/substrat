@@ -128,7 +128,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
   const peerCall = async (caller: LocalVertical, request: Request): Promise<Response> => {
     const parsed = peerCallRequest.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
-      return byCode('validation_failed', 'peer call refused: the body names a target vertical and an operation (#1706)');
+      return byCode('validation_failed', 'peer call refused: the body names a target app and an operation (#1706)');
     }
     const call = parsed.data;
     const incoming = request.headers.get(TRACEPARENT_HEADER);
@@ -141,7 +141,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     if (!target) {
       return byCode(
         'not_found',
-        `vertical '${call.vertical}' is not installed in this tenant — locally, serve it beside this one: ` +
+        `app '${call.vertical}' is not installed in this tenant — locally, serve it beside this one: ` +
           `substrat serve --peer <its directory>`,
       );
     }
@@ -173,7 +173,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
       });
     } catch (e) {
       log(`peer call ${caller.slug} → ${target.slug}: the entry did not answer: ${e instanceof Error ? e.message : String(e)}`);
-      return byCode('unavailable', `vertical '${target.slug}' is installed in this tenant but its deployment did not answer. Nothing ran; retry.`);
+      return byCode('unavailable', `app '${target.slug}' is installed in this tenant but its deployment did not answer. Nothing ran; retry.`);
     } finally {
       inFlight.delete(flight);
     }
@@ -191,7 +191,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
   return {
     outboundFor(slug) {
       const caller = served.get(slug);
-      if (!caller) throw new Error(`substrat serve: no served vertical '${slug}' to route outbound calls for`);
+      if (!caller) throw new Error(`substrat serve: no served app '${slug}' to route outbound calls for`);
       return async (request) => {
         if (isPeerCallHost(new URL(request.url).hostname)) return peerCall(caller, request);
         // Anything else leaves as it would from `wrangler dev`: the outbound surface is not enforced here.
