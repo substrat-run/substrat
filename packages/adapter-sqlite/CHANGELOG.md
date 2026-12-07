@@ -1,5 +1,34 @@
 # @substrat-run/adapter-sqlite
 
+## 0.249.0
+
+### Minor Changes
+
+- f676c00: D-86: an app's worker may declare a public read (`substrat.publicRead`: `true` or `{ maxBytes }`). The push carries it on the manifest, the route read lifts it beside the outbound hosts (`RouteTarget.publicRead`), and the router hands it to the egress worker, which admits a `GET` or `HEAD` to an undeclared public host as a public read only behind `PUBLIC_READ=on`, off in every environment.
+- e14e07d: A container pass's record goes to the lake (D-85, K-70), behind the pass-record switch that is off by default (`SUBSTRAT_PASS_RECORDS=on`, `passRecords` on the pure host). Each close of a pass record is announced in its own transaction by a kernel-authored `job.pass-ended` event (`jobPassEndedPayload`, frozen at schemaVersion 1: the pass, its run, app and version, runtime and instance type, start, end, duration, outcome and egress per host). The claim that takes a vanished pass's run over closes its record as `lost` at its last stamp in its transaction. The platform's pass box counts each request its container sends out on the open record, by host (`_substrat_job_pass_egress`, at most 100 hosts a pass, the rest under `*`), through the scope host's new `recordContainerPassEgress`. The kernel exports `closeJobPass`, `loseVanishedJobPasses` and `recordJobPassEgress`, which both adapters' job stores run.
+- 211a6f6: A process run that ends `done` keeps the ledger rows that name a person, and its end writes each step, approval and compensation to the outbox as `job.step-recorded` (who acted, never a step's memo; at most 32 per end, then a count of the rest), classified with the person it names, and under the trace of the call that started the run, which `ctx.jobs.start` now records on it.
+- 913465f: Process v1, behind a switch that is off by default (`processResume`, `SUBSTRAT_PROCESS_RESUME=on`): a process checks the entity it holds on resume and fails when a write its hold admitted changed it; it then undoes its steps, except an undo that could replace that write, which is left as needs action while the others run. A process that holds nothing fails once its deadline (its start plus `holdMs`) passes, and undoes its steps.
+
+### Patch Changes
+
+- 0dbdf1d: The kernel's, the contracts' and both adapters' refusals and errors say app instead of vertical and module where they said engine (D-75). A value stored or matched elsewhere keeps its words: the auto-admission note (`auto-admitted: private vertical`), which the staff gate compares with what a version stored, and a log line an operator searches for.
+- f76a56d: A process hold counts only the writes an operation keeps, so a write a rolled-back `ctx.atomic` undid neither refuses the operation nor marks the process changed. Under the resume switch, a step of a process that holds nothing is refused in its own transaction once the deadline has passed, and a parked run waits for a recorded deadline only while the switch is on.
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+- Updated dependencies [913465f]
+- Updated dependencies [f76a56d]
+  - @substrat-run/contracts@0.242.0
+  - @substrat-run/kernel@0.249.0
+
 ## 0.248.0
 
 ### Minor Changes

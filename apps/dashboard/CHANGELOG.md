@@ -1,5 +1,40 @@
 # @substrat-run/dashboard
 
+## 0.52.0
+
+### Minor Changes
+
+- 4fc8ae0: D-86: a team's public reads per app and host — `GET /tenants/:id/public-reads` on the control plane, read from the egress meter when its dataset is named, and a card on the dashboard's Pulse view that shows only when the plane answers. The egress worker meters a public read refused because no budget could count it as `unbudgeted`, so the card's over-budget count is only reads refused for a spent budget.
+
+### Patch Changes
+
+- Updated dependencies [b480646]
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [8c43a57]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [24f2ef9]
+- Updated dependencies [4fc8ae0]
+- Updated dependencies [f676c00]
+- Updated dependencies [7ce32ea]
+- Updated dependencies [539bd9d]
+- Updated dependencies [e04d5dc]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [272116a]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+- Updated dependencies [913465f]
+- Updated dependencies [f76a56d]
+  - @substrat-run/control-plane-api@0.249.0
+  - @substrat-run/contracts@0.242.0
+  - @substrat-run/adapter-cloudflare@0.249.0
+  - @substrat-run/kernel@0.249.0
+  - @substrat-run/vertical-host@0.249.0
+
 ## 0.51.11
 
 ### Patch Changes
