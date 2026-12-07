@@ -152,6 +152,22 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'adopted' });
   });
 
+  it('orders wants by when they were asked, so the first want after the registry was rewound alone is adopted', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    // Three wants, the directory adopting the third (on): it has seen this tenant's want 3.
+    for (const [i, to] of (['on', 'off', 'on'] as const).entries()) await registry().wantTenantCutover({ tenantId: t, to, at: `2000-01-01T00:00:0${i}.000Z`, by: 'staff:test' });
+    await directory.settleDirectoryCutover();
+    expect(await wantOf(t)).toMatchObject({ seq: 3, outcome: 'adopted' });
+    // The registry alone restored to after want 1 (D-78): its next want is numbered 2 again.
+    await runInDurableObject(registry(), (_i, s) =>
+      s.storage.sql.exec(`UPDATE directory_tenant_cutover SET wanted = 'on', wanted_seq = 1, settled_seq = 1, wanted_at = ? WHERE tenant_id = ?`, '2000-01-01T00:00:00.000Z', t),
+    );
+
+    expect(await directory.cutOverTenantDirectory(t, 'off', 'staff:after-rewind')).toMatchObject({ row: { state: 'off' } });
+    expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', by: 'staff:after-rewind', outcome: 'adopted' });
+  });
+
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);

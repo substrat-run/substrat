@@ -399,8 +399,8 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 
   /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want stays pending. */
-  settleTenantCutoverWant(tenantId: string, seq: number, refusal: string | null): void {
-    this.tx(() => settleWantIn(this.sql, tenantId, seq, refusal));
+  settleTenantCutoverWant(tenantId: string, seq: number, at: string, refusal: string | null): void {
+    this.tx(() => settleWantIn(this.sql, tenantId, seq, at, refusal));
   }
 
   /**
@@ -607,7 +607,7 @@ export function durableCutoverSender(env: unknown): CutoverSender | null {
     record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),
     want: async (input) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).wantTenantCutover(input)) as CutoverWant,
     pendingWants: async (limit, after) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).pendingTenantCutoverWants(limit, after)) as CutoverWant[],
-    settleWant: async (tenantId, seq, refusal) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).settleTenantCutoverWant(tenantId, seq, refusal),
+    settleWant: async (tenantId, seq, at, refusal) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).settleTenantCutoverWant(tenantId, seq, at, refusal),
   };
 }
 

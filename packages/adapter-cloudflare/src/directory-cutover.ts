@@ -281,8 +281,11 @@ export interface CutoverSender {
   want(input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): Promise<CutoverWant>;
   /** The wants the directory has not adopted or refused yet, oldest first, at most `limit`, after `after` when given. */
   pendingWants(limit: number, after?: WantCursor): Promise<CutoverWant[]>;
-  /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want is untouched. */
-  settleWant(tenantId: string, seq: number, refusal: string | null): Promise<void>;
+  /**
+   * What the directory made of the want `seq` asked at `at`: adopted (`refusal` null) or refused. A newer
+   * want is untouched, and so is one of the same `seq` asked at another time (after a registry rewind).
+   */
+  settleWant(tenantId: string, seq: number, at: string, refusal: string | null): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +439,7 @@ export function wantCutoverIn(sql: SqlStorage, input: { tenantId: string; to: 'o
     `INSERT INTO directory_tenant_cutover (tenant_id, state, since_version, changed_at, changed_by, wanted, wanted_seq, wanted_at, wanted_by, settled_seq, refusal)
        VALUES (?, 'off', 0, ?, ?, ?, 1, ?, ?, NULL, NULL)
      ON CONFLICT (tenant_id) DO UPDATE SET wanted = excluded.wanted, wanted_seq = COALESCE(directory_tenant_cutover.wanted_seq, 0) + 1,
-       wanted_at = excluded.wanted_at, wanted_by = excluded.wanted_by, refusal = NULL`,
+       wanted_at = MAX(excluded.wanted_at, COALESCE(directory_tenant_cutover.wanted_at, '')), wanted_by = excluded.wanted_by, refusal = NULL`,
     input.tenantId, input.at, input.by, input.to, input.at, input.by,
   );
   return readCutoverIn(sql, input.tenantId)!.want!;
@@ -460,11 +463,22 @@ export function pendingWantsIn(sql: SqlStorage, limit: number, after?: WantCurso
 }
 
 /** Settle want `seq` of `tenantId`: only while it is the tenant's latest, so a newer want stays pending. */
-export function settleWantIn(sql: SqlStorage, tenantId: string, seq: number, refusal: string | null): void {
+export function settleWantIn(sql: SqlStorage, tenantId: string, seq: number, at: string, refusal: string | null): void {
   sql.exec(
-    `UPDATE directory_tenant_cutover SET settled_seq = ?, refusal = ? WHERE tenant_id = ? AND wanted_seq = ?`,
-    seq, refusal === null ? null : refusal.slice(0, 1000), tenantId, seq,
+    `UPDATE directory_tenant_cutover SET settled_seq = ?, refusal = ? WHERE tenant_id = ? AND wanted_seq = ? AND wanted_at = ?`,
+    seq, refusal === null ? null : refusal.slice(0, 1000), tenantId, seq, at,
   );
+}
+
+/**
+ * The order of two wants of one tenant: by when each was asked, then by `seq`. `seq` alone is not an
+ * identity: a registry rewound on its own (D-78) numbers its next want from where it was restored to, so
+ * a want asked after the rewind can carry a lower `seq` than one the directory saw before it. `wanted_at`
+ * does not go back ({@link wantCutoverIn} keeps the later of the two), and a rewind restores it with the
+ * rest, so a want asked after one is ordered after everything asked before.
+ */
+export function compareWants(a: { at: string; seq: number }, b: { at: string; seq: number }): number {
+  return a.at < b.at ? -1 : a.at > b.at ? 1 : a.seq - b.seq;
 }
 
 /** Registry records one parity page reads at most. */
@@ -945,11 +959,11 @@ export class DirectoryCutover {
   /** Adoptions of the registry's wants, one at a time per tenant: the tail of each tenant's queue. */
   private readonly adoptions = new Map<string, Promise<unknown>>();
   /**
-   * The newest want this directory has seen of each tenant: an older one is never applied. Kept for the
-   * instance's life (one number per tenant asked about), since an older want the alarm read before a
-   * newer one was asked can still be queued behind it.
+   * The newest want this directory has seen of each tenant, in {@link compareWants} order: an older one
+   * is never applied. Kept for the instance's life (one entry per tenant asked about), since an older want
+   * the alarm read before a newer one was asked can still be queued behind it.
    */
-  private readonly newestWant = new Map<string, number>();
+  private readonly newestWant = new Map<string, { at: string; seq: number }>();
 
   constructor(readonly options: DirectoryCutoverOptions) {
     this.sql = options.sql;
@@ -1125,11 +1139,13 @@ export class DirectoryCutover {
 
   /** Whether `want` is still the newest of its tenant this directory has seen. */
   private isNewest(want: CutoverWant): boolean {
-    return (this.newestWant.get(want.tenantId) ?? 0) <= want.seq;
+    const newest = this.newestWant.get(want.tenantId);
+    return !newest || compareWants(newest, want) <= 0;
   }
 
   private noteWant(want: CutoverWant): void {
-    if ((this.newestWant.get(want.tenantId) ?? 0) < want.seq) this.newestWant.set(want.tenantId, want.seq);
+    if (!this.isNewest(want)) return;
+    this.newestWant.set(want.tenantId, { at: want.at, seq: want.seq });
   }
 
   private async adoptNow(want: CutoverWant): Promise<CutoverRow> {
@@ -1153,7 +1169,7 @@ export class DirectoryCutover {
   /** Settle a want in the registry; one not settled stays pending, and the alarm adopts it again. */
   private async settle(want: CutoverWant, refusal: string | null): Promise<void> {
     try {
-      await this.options.sender.settleWant(want.tenantId, want.seq, refusal);
+      await this.options.sender.settleWant(want.tenantId, want.seq, want.at, refusal);
     } catch (err) {
       console.error(`directory cutover: settling ${want.tenantId}'s want ${want.seq} in the registry failed; the alarm adopts it again`, err);
       await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
