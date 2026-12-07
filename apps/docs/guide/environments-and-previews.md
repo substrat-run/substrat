@@ -431,7 +431,8 @@ merge, fronted by a custom domain if you want one:
    ([the reap guard](/concepts/tenancy) counts any bound hostname).
 
 3. **A serve on every merge.** In the merge-to-`main` job, after the push, serve the version you
-   just pushed:
+   just pushed. This is a step of your own: the generated workflow's `SUBSTRAT_TEST_SCOPE_ID` step
+   runs `scope bind` on one scope, not this serve.
 
    ```bash
    substrat environment serve test --version <justPushedId>
