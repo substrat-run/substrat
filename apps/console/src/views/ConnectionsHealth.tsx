@@ -130,7 +130,7 @@ function UnboundVersions({ api }: { api: Api }) {
   }, [api]);
   if (cursor === undefined && !error) return null;
   return (
-    <Card padding={0} footer="Vertical-defined connectors whose secret field names no host it may be sent to, in a version that runs (serving, an earlier major, or a channel). Pushed before a push refused one; nothing is refused for them yet.">
+    <Card padding={0} footer="Vertical-defined connectors whose secret field names no host it may be sent to, in a version that runs (serving, an earlier major, or a channel). Pushed before a push refused one; a serve refuses them only where the control plane is set to.">
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '12px 16px', fontSize: 12.5 }}>
         <span style={{ color: 'var(--text-tertiary)' }}>Credentials bound to no host</span>
         {error && <span style={{ color: 'var(--status-danger-fg)' }}>{error}</span>}

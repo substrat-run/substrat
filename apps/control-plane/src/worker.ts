@@ -53,6 +53,8 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type CredentialResolution,
+  type CredentialResolver,
   CONNECT_PROVIDER_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
@@ -203,6 +205,7 @@ import {
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
+  type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
@@ -247,6 +250,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  resolveInjectedCredential,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -567,11 +571,21 @@ function scopeWakeAnswerFor(env: Env) {
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
  */
+/**
+ * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
+ * written only with `LAKE_EVENTS_TRACE_ID=on`, set in the deploy that binds a stream recreated from
+ * the current `outbox-stream-schema.generated.json`: a stream created before the column refuses a
+ * row that carries it, and the drain would stall on every scope.
+ */
+function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape {
+  return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
+}
+
 async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
   const owned = await brokerOwnsLakeFor(env, t, s);
   if (!owned && scopeWakeAnswerFor(env).events !== 'scope') return 0;
   const holdFrom = owned ? brokerHoldFrom('live', opts.byBroker, Date.now()) : undefined;
-  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!), {
+  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -826,6 +840,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * the default, ships payloads as before. Read by the pass and by a scope's kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
+  /**
+   * Target architecture §11: `on` once the bound events stream was recreated from the schema that
+   * carries `trace_id`, so the drain writes the call's trace id into the lake. Unset, it writes the
+   * shape every earlier stream has (`eventRowShapeOf`).
+   */
+  LAKE_EVENTS_TRACE_ID?: string;
   /**
    * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
    * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
@@ -1085,6 +1105,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * each is armed. Unset, the default, or `pass`: the pass sweeps them as before.
    */
   CONNECTOR_SWEEP_OWNER?: string;
+  /**
+   * Track D (#3476): `on` lets `CredentialResolverCalls` open a connection's credential for the
+   * egress worker to inject. Unset, the default in every environment, it refuses every call, and no
+   * environment binds the egress worker's `CREDENTIALS` to it yet.
+   */
+  CREDENTIAL_RESOLVER?: string;
   /**
    * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
    * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
@@ -1384,6 +1410,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * upload from an archive script logs what it found, and nothing is refused on this account.
    */
   BUNDLE_ADMISSION?: string;
+  /**
+   * D-81: `refuse` refuses a serve of a version whose vertical-defined connector holds a secret field
+   * naming no host, pushed before a push refused one (`unboundCredentialServe` in control-plane-api).
+   * Unset, such a version is named by `GET /connectors/unbound-credentials` and served as before.
+   */
+  UNBOUND_CREDENTIAL_SERVE?: string;
   /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
@@ -2226,6 +2258,9 @@ const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
 const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR');
+// The actor the credential resolver reads the directory and registry as (Track D, #3476): its
+// reads land in the access log under this id, apart from the connector calls it mirrors.
+const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -4173,6 +4208,33 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
   }
 }
 
+/**
+ * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
+ * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
+ * connection, of a vertical-defined connector its running version declares, and answers the value
+ * with the field's D-81 binding, or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`,
+ * and bound by no environment yet. The injection scheme is not declared yet, so every field is
+ * refused as declaring none until a connector can say how its credential rides.
+ */
+export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
+  async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
+    if (this.env.CREDENTIAL_RESOLVER !== 'on') {
+      return { ok: false, status: 503, reason: 'credential injection is not available in this environment (#3476)' };
+    }
+    const host = hostFor(this.env);
+    return resolveInjectedCredential(
+      {
+        reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
+        open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        scheme: () => null,
+        now: () => new Date().toISOString(),
+      },
+      caller,
+      ref,
+    );
+  }
+}
+
 /** Use the same capability decision before telling a scope live, holding intents or handing off its lake. */
 export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
   const switches = deliveryBrokerSwitchesOf(env);
@@ -4981,7 +5043,7 @@ export default {
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
-          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
+          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, eventRowShapeOf(env)), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
@@ -6495,6 +6557,7 @@ export default {
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
+        ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

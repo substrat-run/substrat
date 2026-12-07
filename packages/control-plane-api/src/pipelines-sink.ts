@@ -66,7 +66,7 @@ function tooLarge(event: DrainedEvent, bytes: number): Error {
  *   optional fields; the stream's columns are nullable and JSON drops an undefined value
  *   entirely. Omitting a declared column and stating it is null are different rows.
  */
-function toRow(e: DrainedEvent): Record<string, unknown> {
+function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> {
   return {
     id: e.id,
     type: e.type,
@@ -97,7 +97,27 @@ function toRow(e: DrainedEvent): Record<string, unknown> {
     // this mapper is. A column declared and never written is null on every row in the
     // lake, which reads as "no call was ever recorded" rather than as a gap.
     invocation_id: e.invocationId,
+    // §11 — the call's W3C trace id, the key a trace read follows into the lake once Workers
+    // Logs have expired. `?? null` because the field is optional on a drained event a deployed
+    // app older than it sends; written here for the reason the comment above gives. Only into a
+    // stream provisioned with the column: see `EventRowShape`.
+    ...(shape.traceId ? { trace_id: e.traceId ?? null } : {}),
   };
+}
+
+/**
+ * Which columns the bound stream was provisioned with, where the generated schema has grown past
+ * a stream already live. A stream's schema cannot be updated, and it refuses a row carrying a key
+ * it does not declare as surely as one missing a key it does, so the sink writes exactly the shape
+ * the stream has: a column added to `outbox-stream-schema.generated.json` is written only once the
+ * stream has been recreated from that file, which is a step per environment.
+ *
+ * `traceId` (target architecture §11): `trace_id`. Off by default, the shape every stream created
+ * before the column has; the control plane turns it on with `LAKE_EVENTS_TRACE_ID=on`, set in the
+ * same deploy that binds the recreated stream.
+ */
+export interface EventRowShape {
+  readonly traceId?: boolean;
 }
 
 /**
@@ -131,8 +151,8 @@ function toRow(e: DrainedEvent): Record<string, unknown> {
  * the size of the event's own data and excludes itself, which is both computable and the
  * quantity anyone would actually want to be charged for.
  */
-function toSizedRow(e: DrainedEvent): Record<string, unknown> {
-  const row = toRow(e);
+function toSizedRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> {
+  const row = toRow(e, shape);
   return { ...row, bytes: byteLength(row) };
 }
 
@@ -193,7 +213,7 @@ export async function sendPacked(
  * resolves early, "the lake has everything" silently stops being checkable. It is stated
  * here so that a change to it is a change to something written down.
  */
-export function createPipelinesEventSink(stream: unknown): EventSink {
+export function createPipelinesEventSink(stream: unknown, shape: EventRowShape = {}): EventSink {
   return {
     async ship(scope, events) {
       const first = events[0];
@@ -204,7 +224,7 @@ export function createPipelinesEventSink(stream: unknown): EventSink {
         throw new Error('event sink: refusing to ship an empty batch');
       }
 
-      const requests = await sendPacked(stream, events.map((event) => ({ row: toSizedRow(event), refuse: (bytes: number) => tooLarge(event, bytes) })));
+      const requests = await sendPacked(stream, events.map((event) => ({ row: toSizedRow(event, shape), refuse: (bytes: number) => tooLarge(event, bytes) })));
 
       // Not addressable, and shaped so it cannot be mistaken for something that is: a
       // stream has no key to hand back the way an R2 object does. What the caller's

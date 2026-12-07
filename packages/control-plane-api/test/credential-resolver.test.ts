@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import {
+  connectionId,
+  credentialResolution,
+  verticalConnectorDeclaration,
+  type ConnectionReach,
+  type CredentialInjectionScheme,
+  type OpenConnection,
+  type VerticalConnectorDeclaration,
+} from '@substrat-run/contracts';
+import { resolveInjectedCredential, type CredentialResolverDeps, type VerticalConnectorReads } from '../src/index.js';
+
+/**
+ * The resolver credential injection asks (Track D, #3476): it opens the caller's own connection's
+ * credential and answers the value with the field's D-81 binding and its scheme, or a refusal that
+ * names no value. The reads are fakes shaped as `verticalConnectorReadsOf` returns them.
+ */
+describe('resolveInjectedCredential', () => {
+  const TENANT = '01JZ00000000000000000000T1';
+  const OTHER_TENANT = '01JZ00000000000000000000T2';
+  const SCOPE = '01JZ00000000000000000000S1';
+  const PREVIEW = '01JZ00000000000000000000S2';
+  const SLUG = 'acme-docs';
+  const PROVIDER = 'acme.box';
+  const SECRET_VALUE = 'sk_live_abc123';
+  const NOW = '2026-12-07T12:00:00.000Z';
+  const BEARER: CredentialInjectionScheme = { as: 'bearer' };
+
+  const declaration: VerticalConnectorDeclaration = verticalConnectorDeclaration.parse({
+    provider: PROVIDER,
+    label: 'Box',
+    description: '',
+    fields: [
+      { key: 'apiKey', label: 'API key', secret: true, sentTo: { hosts: ['api.box.example'], methods: ['GET', 'POST'] } },
+      { key: 'legacyKey', label: 'Legacy key', secret: true },
+      { key: 'region', label: 'Region', secret: false },
+    ],
+    grants: [],
+    events: [],
+    sweeps: false,
+    binds: false,
+    dispatches: false,
+  });
+
+  interface World {
+    scopes?: Record<string, { vertical: string; kind: string; forkedFrom: string | null }>;
+    reach?: ConnectionReach;
+    connectors?: VerticalConnectorDeclaration[];
+    open?: OpenConnection | undefined | 'several' | 'broken';
+    scheme?: CredentialInjectionScheme | null;
+  }
+
+  function deps(world: World = {}) {
+    const opened: unknown[][] = [];
+    const scopes = world.scopes ?? { [SCOPE]: { vertical: SLUG, kind: 'install', forkedFrom: null } };
+    const reads: VerticalConnectorReads = {
+      scope: async (tenantId, scopeId) => {
+        const s = tenantId === TENANT ? scopes[scopeId] : undefined;
+        return s ? ({ ...s, verticalVersionId: 'v1', servingRef: null } as never) : null;
+      },
+      serving: async () => null,
+      prodVersionId: async () => 'v1',
+      version: async () => ({ deploymentRef: 'dep-v1', outbound: ['api.box.example'] }),
+      connectors: async () => ({ kind: 'connectors', rows: world.connectors ?? [declaration] }),
+      reach: async () => world.reach ?? 'none',
+    };
+    const d: CredentialResolverDeps = {
+      reads,
+      open: async (...args) => {
+        opened.push(args);
+        const scripted = world.open;
+        if (scripted === 'several') throw new Error(`tenant ${TENANT} has multiple live '${PROVIDER}' connections for vertical '${SLUG}' — pass externalAccountRef to select one`);
+        if (scripted === 'broken') throw new Error('the directory did not answer');
+        return 'open' in world
+          ? scripted
+          : { id: connectionId.parse('01JZ00000000000000000000C7'), tenantId: TENANT, vertical: SLUG, provider: PROVIDER, secret: { apiKey: SECRET_VALUE, region: 'eu' }, expiresAt: null };
+      },
+      scheme: () => ('scheme' in world ? (world.scheme ?? null) : BEARER),
+      now: () => NOW,
+    };
+    return { d, opened };
+  }
+
+  const caller = (over: Record<string, string> = {}) => ({ vertical: SLUG, tenantId: TENANT, scopeId: SCOPE, ...over });
+  const ref = (over: Record<string, string> = {}) => ({ provider: PROVIDER, field: 'apiKey', ...over });
+
+  it('answers the value of the caller own connection, with the field binding and the declared scheme', async () => {
+    const { d, opened } = deps();
+    const answer = await resolveInjectedCredential(d, caller(), ref({ account: 'acct-1' }));
+    expect(answer).toEqual({ ok: true, value: SECRET_VALUE, binding: { hosts: ['api.box.example'], methods: ['GET', 'POST'] }, scheme: BEARER });
+    // The install's connection is the tenant's: no owner scope is named.
+    expect(opened).toEqual([[TENANT, SLUG, PROVIDER, 'acct-1', undefined]]);
+  });
+
+  it('opens only a named environment own connection, never the tenant one', async () => {
+    const scopes = { [PREVIEW]: { vertical: SLUG, kind: 'environment', forkedFrom: SCOPE } };
+    const own = deps({ scopes, reach: 'own' });
+    expect((await resolveInjectedCredential(own.d, caller({ scopeId: PREVIEW }), ref())).ok).toBe(true);
+    expect(own.opened).toEqual([[TENANT, SLUG, PROVIDER, undefined, PREVIEW]]);
+
+    const inherits = deps({ scopes, reach: 'none' });
+    const refused = await resolveInjectedCredential(inherits.d, caller({ scopeId: PREVIEW }), ref());
+    expect(refused).toMatchObject({ ok: false, status: 403 });
+    expect(inherits.opened).toEqual([]);
+  });
+
+  it.each([
+    ['a caller with no scope', caller({ scopeId: '' }), ref(), {}, 400],
+    ['a reference that is no reference', caller(), { provider: PROVIDER }, {}, 400],
+    ['a platform connector', caller(), ref({ provider: 'fortnox' }), {}, 403],
+    ['another tenant', caller({ tenantId: OTHER_TENANT }), ref(), {}, 403],
+    ['another app', caller({ vertical: 'other-app' }), ref(), {}, 403],
+    ['a connector the running version does not declare', caller(), ref({ provider: 'acme.other' }), {}, 403],
+    ['an undeclared field', caller(), ref({ field: 'nope' }), {}, 404],
+    ['a field that is not secret', caller(), ref({ field: 'region' }), {}, 409],
+    ['a secret field bound to no host', caller(), ref({ field: 'legacyKey' }), {}, 409],
+    ['a field with no declared scheme', caller(), ref(), { scheme: null }, 409],
+    ['several live connections and no account', caller(), ref(), { open: 'several' as const }, 409],
+    ['no live connection', caller(), ref(), { open: undefined }, 404],
+  ] as const)('refuses %s, opening nothing it should not and naming no value', async (_name, c, r, world, status) => {
+    const { d } = deps(world as World);
+    const answer = await resolveInjectedCredential(d, c, r);
+    expect(answer).toMatchObject({ ok: false, status });
+    expect(credentialResolution.parse(answer)).toEqual(answer);
+    expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(answer)).not.toContain(TENANT);
+  });
+
+  it('rethrows a failure to open, with or without an account named, so it never reads as a refusal', async () => {
+    for (const r of [ref(), ref({ account: 'acct-1' })]) {
+      await expect(resolveInjectedCredential(deps({ open: 'broken' }).d, caller(), r)).rejects.toThrow('the directory did not answer');
+    }
+    // An account named makes the several-live refusal impossible, so even that wording is a failure.
+    await expect(resolveInjectedCredential(deps({ open: 'several' }).d, caller(), ref({ account: 'acct-1' }))).rejects.toThrow(/multiple live/);
+  });
+
+  it.each([
+    ['has expired', { expiresAt: '2026-12-07T11:59:59.000Z', secret: { apiKey: SECRET_VALUE } }, 409],
+    ['holds no value for the field', { expiresAt: null, secret: { region: 'eu' } }, 404],
+    ['holds a value that could end a header line', { expiresAt: null, secret: { apiKey: `${SECRET_VALUE}\r\nx-evil: 1` } }, 422],
+    ['holds a value a header would trim', { expiresAt: null, secret: { apiKey: ` ${SECRET_VALUE} ` } }, 422],
+  ] as const)('refuses a connection whose credential %s', async (_name, over, status) => {
+    const open = { id: connectionId.parse('01JZ00000000000000000000C7'), tenantId: TENANT, vertical: SLUG, provider: PROVIDER, ...over } as OpenConnection;
+    const answer = await resolveInjectedCredential(deps({ open }).d, caller(), ref());
+    expect(answer).toMatchObject({ ok: false, status });
+    expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
+  });
+});
