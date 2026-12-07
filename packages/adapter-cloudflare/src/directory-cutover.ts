@@ -141,7 +141,6 @@ import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { substratError, type RoleDefinition, type ScopeStatus } from '@substrat-run/contracts';
 import type { ScopeCopyMoveConfirmation } from '@substrat-run/kernel';
 import {
-  MIRROR_CLAIMS_DUE_TABLE,
   MIRRORED_TABLES,
   mirrorKeyWhereSql,
   mirrorOwnerRowsSql,
@@ -671,7 +670,7 @@ export function scopeTenantIn(sql: SqlStorage, id: string): string | null {
  */
 export function routeHostnameIn(sql: SqlStorage, hostname: string, tenantId: string, at: string): boolean {
   return sql.exec(
-    `INSERT INTO ${HOSTNAME_ROUTES} (hostname, tenant_id, at) VALUES (?, ?, ?)
+    `INSERT INTO directory_mirror_cutover_hostnames (hostname, tenant_id, at) VALUES (?, ?, ?)
        ON CONFLICT (hostname) DO UPDATE SET tenant_id = excluded.tenant_id, at = excluded.at WHERE tenant_id != excluded.tenant_id`,
     hostname, tenantId, at,
   ).rowsWritten > 0;
@@ -1119,7 +1118,7 @@ export class DirectoryCutover {
           this.sql.exec(`UPDATE ${FLAGS} SET applied_seq = ? WHERE tenant_id = ?`, fresh.at(-1)!.seq, tenantId);
           // Due in the same transaction as the rows, as the mirror records an acknowledged batch's claims.
           if (claimsDue && this.options.mirror) {
-            this.sql.exec(`INSERT OR IGNORE INTO ${MIRROR_CLAIMS_DUE_TABLE} (owner, since) VALUES (?, ?)`, owner, this.iso());
+            this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, owner, this.iso());
           }
           return claimsDue;
         } finally {
