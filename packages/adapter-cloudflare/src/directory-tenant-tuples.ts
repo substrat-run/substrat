@@ -256,7 +256,7 @@ export function applyMembershipIn(
 
 /**
  * One unit of a cut-over family (tuples and fences, then orgs, then entitlements, then identity links,
- * then connect links, then a connection's record, credential, keys and state), as the directory hands it to a cut-over
+ * then connect links, then a connection's record, credential, keys and state, then its grants), as the directory hands it to a cut-over
  * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
  * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
  * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
@@ -285,7 +285,7 @@ export type TupleOp =
   | { kind: 'consumeConnectLink'; input: ConnectLinkConsumeInput; now: string; audit: TupleAdminEntry }
   | { kind: 'restoreConnectLink'; key: ConnectLinkKeyRow; now: string; audit: TupleAdminEntry }
   // The seventh family: a connection's record, sealed credential, sealing keys and connector state
-  // (`directory-tenant-connections.ts`), judged in the object. Its grants stay the directory's.
+  // (`directory-tenant-connections.ts`), judged in the object; the eighth, its grants, the same way.
   | { kind: 'connection'; op: ConnectionOp };
 
 /**
@@ -396,7 +396,9 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       sameTenant(tenantId, op.key.tenantId);
       return { connectLink: restoreConnectLinkIn(store, op.key, op.now, op.audit) ?? null };
     case 'connection':
-      return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op);
+      return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
+        writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
+      );
     default:
       // An op this build does not know (a newer directory against an older object) writes nothing.
       throw new Error(`unknown tuple op ${(op as { kind: string }).kind}`);

@@ -320,8 +320,14 @@ import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type Verif
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
 import { connectionTenantIn, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
+  CONNECTION_GRANTS,
   CONNECTIONS,
   getConnectorStateIn,
+  judgeGrantConnection,
+  listConnectionGrantsIn,
+  recordConnectionGrantIn,
+  revokeConnectionGrantIn,
+  scopeVerticalRefusal,
   insertConnectionIn,
   insertConnectionKeyIn,
   listConnectionsIn,
@@ -7194,12 +7200,22 @@ export class ControlPlaneDO extends DurableObject {
   // K-68 step 3e (the seventh family): a tenant whose flip froze a connection's record, sealed
   // credential, sealing keys and connector state in reads them from, and writes them first in, its own
   // object, with the same units (`directory-tenant-connections.ts`). They are addressed by connection id,
-  // so the dispatch first routes the id to its tenant (`connectionTenantIn`). A connection's grants stay
-  // here: a revocation's cascade to them rides the object's write (`CarriedWrite`'s `connectionRevoked`).
+  // so the dispatch first routes the id to its tenant (`connectionTenantIn`). A connection's grants are the
+  // eighth family (`grantsCutOver`), keyed by (connection, permission, target) in both stores. For a tenant
+  // flipped before it they stay here: a revocation's cascade to them rides the object's write
+  // (`CarriedWrite`'s `connectionRevoked`).
 
   /** Whether the tenant's connections are read from, and first written to, its own object (the seventh family). */
   private connectionsCutOver(tenantId: string): boolean {
     return this.directoryCutover?.cutOverFor(tenantId, CONNECTIONS) ?? false;
+  }
+
+  /**
+   * Whether the tenant's connection grants are its object's (the eighth family). A flip freezes every
+   * family of its build, so a tenant with its grants in has its connections and tuples in too.
+   */
+  private grantsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, CONNECTION_GRANTS) ?? false;
   }
 
   /** The cut-over tenant connection `id` is routed to, or null when its tenant's connections are read here. */
@@ -7339,11 +7355,12 @@ export class ControlPlaneDO extends DurableObject {
   revokeConnection(id: string, at: string, audit?: AdminEntryInput): boolean | Promise<boolean> {
     const cut = this.connectionCutOverTenant(id);
     if (cut !== null) {
-      return this.connectionFirst(
-        cut,
-        { kind: 'revokeConnection', id, at, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null },
-        [{ kind: 'connectionRevoked', connectionId: id, at }],
-      ).then((r) => {
+      const auditRow = (audit ?? null) as unknown as ConnectionAdminEntry | null;
+      // The eighth family: the grant records tombstone with it in the object; before it, here, carried.
+      const unit = this.grantsCutOver(cut)
+        ? this.connectionFirst(cut, { kind: 'revokeConnectionWithGrants', id, at, audit: auditRow })
+        : this.connectionFirst(cut, { kind: 'revokeConnection', id, at, audit: auditRow }, [{ kind: 'connectionRevoked', connectionId: id, at }]);
+      return unit.then((r) => {
         if ('missing' in r) throw new Error(r.missing);
         return 'changed' in r && r.changed;
       });
@@ -7453,20 +7470,7 @@ export class ControlPlaneDO extends DurableObject {
     grantedBy: string;
     grantedAt: string;
   }): void {
-    this.sql.exec(
-      `INSERT OR REPLACE INTO _substrat_connection_grants
-         (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-          granted_by, granted_at, revoked_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-      row.connectionId,
-      row.tenantId,
-      row.vertical,
-      row.permission,
-      row.scopeId,
-      row.expiresAt,
-      row.grantedBy,
-      row.grantedAt,
-    );
+    recordConnectionGrantIn({ sql: this.sql }, row);
   }
 
   /**
@@ -7481,6 +7485,7 @@ export class ControlPlaneDO extends DurableObject {
     row: ConnectionGrantInput,
     audit: AdminEntryInput,
   ): { vertical: string } | Promise<{ vertical: string }> {
+    if (this.grantsCutOver(row.tenantId)) return this.grantConnectionGrantFirst(row, audit);
     if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
       return this.grantConnectionFirst(row, audit);
     }
@@ -7489,14 +7494,9 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The connection a grant names, judged: live, and in the grant's tenant. */
   private judgedConnection(row: ConnectionGrantInput, conn: ConnectionDoRow | undefined): ConnectionDoRow {
-    if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
-    if (conn.revoked_at) throw new Error(`connection ${row.connectionId} is revoked — grant nothing to it`);
-    if (conn.tenant_id !== row.tenantId) {
-      throw new Error(
-        `connection ${row.connectionId} belongs to tenant ${conn.tenant_id} and cannot be granted anything in ${row.tenantId}`,
-      );
-    }
-    return conn;
+    const judged = judgeGrantConnection(row, conn);
+    if ('refused' in judged) throw new Error(judged.refused);
+    return judged.conn;
   }
 
   /**
@@ -7509,16 +7509,12 @@ export class ControlPlaneDO extends DurableObject {
     if (row.scopeId) {
       const scope = this.getScopeRecord(row.tenantId, row.scopeId);
       if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
-      if (scope.vertical !== conn.vertical) {
-        throw new Error(
-          `connection ${row.connectionId} is for vertical '${conn.vertical}' and scope ` +
-            `${row.scopeId} runs '${scope.vertical ?? 'none'}'`,
-        );
-      }
+      const refused = scopeVerticalRefusal(row.connectionId, conn, row.scopeId, scope.vertical ?? null);
+      if (refused) throw new Error(refused);
     }
     this.recordConnectionGrant({ ...row, vertical: conn.vertical });
     const here = readConnectionIn(this.sql, row.connectionId);
-    if (here?.revoked_at) tombstoneConnectionGrantsIn(this.sql, row.connectionId, here.revoked_at);
+    if (here?.revoked_at) tombstoneConnectionGrantsIn({ sql: this.sql }, row.connectionId, here.revoked_at);
     if (!row.scopeId) {
       writeTenantTupleIn(this.tupleStore(), row.tenantId, `connection:${row.connectionId}`, `granted:${row.permission}`, `tenant:${row.tenantId}`, row.expiresAt);
     }
@@ -7564,6 +7560,39 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * K-68 step 3e, the eighth family: a grant of a tenant whose flip froze its connection grants in (and
+   * with them its connections and tuples, which moved before them), judged and written first in its
+   * object: the connection as the object holds it, the record, at a tenant node the tuple, and the admin
+   * row, in one transaction there, then the fallback here. Only a scope node's scope is still this
+   * directory's: it is read here and handed in, in one exclusive step (`exclusive`), so no move of the
+   * scope lands between the read and the object's write. A connection this directory routes to another
+   * tenant is refused here, in the words the object would use if it held it.
+   */
+  private grantConnectionGrantFirst(row: ConnectionGrantInput, audit: AdminEntryInput): Promise<{ vertical: string }> {
+    return this.exclusive(async () => {
+      const routed = connectionTenantIn(this.sql, row.connectionId);
+      if (routed !== null && routed !== row.tenantId) {
+        throw new Error(`connection ${row.connectionId} belongs to tenant ${routed} and cannot be granted anything in ${row.tenantId}`);
+      }
+      let scopeVertical: string | null = null;
+      if (row.scopeId) {
+        const scope = this.getScopeRecord(row.tenantId, row.scopeId);
+        if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
+        scopeVertical = scope.vertical ?? null;
+      }
+      const answer = await this.connectionFirst(row.tenantId, {
+        kind: 'grantConnection',
+        row: { connectionId: row.connectionId, tenantId: row.tenantId, permission: row.permission, scopeId: row.scopeId ?? null, expiresAt: row.expiresAt, grantedBy: row.grantedBy, grantedAt: row.grantedAt },
+        scopeVertical,
+        audit: audit as unknown as ConnectionAdminEntry,
+      });
+      if ('refused' in answer) throw new Error(answer.refused);
+      if (!('granted' in answer)) throw new Error(`tenant object answered grantConnection with ${JSON.stringify(answer)}`);
+      return answer.granted;
+    });
+  }
+
+  /**
    * K-68 step 3e: a write the directory still owns that rode a first write (`CarriedWrite`), in the
    * fallback's transaction. A connection revoked since the grant was judged tombstones the record at
    * its revoke time (#592's cascade): the grant came first, and the revoke took it. A connection the
@@ -7571,7 +7600,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   private applyCarried(write: CarriedWrite): void {
     if (write.kind === 'connectionRevoked') {
-      tombstoneConnectionGrantsIn(this.sql, write.connectionId, write.at);
+      tombstoneConnectionGrantsIn({ sql: this.sql }, write.connectionId, write.at);
       return;
     }
     if (write.kind !== 'connectionGrant') throw new Error(`directory cutover: no carried write ${(write as { kind: string }).kind}`);
@@ -7599,6 +7628,13 @@ export class ControlPlaneDO extends DurableObject {
     row: { connectionId: string; tenantId: string; permission: string; scopeId: string; revokedAt: string; tupleChanged: boolean },
     audit: AdminEntryInput,
   ): { changed: boolean } | Promise<{ changed: boolean }> {
+    // The eighth family: a cut-over tenant's grant records are its object's, judged and tombstoned there.
+    if (this.grantsCutOver(row.tenantId)) {
+      return this.connectionFirst(row.tenantId, { kind: 'revokeConnectionGrant', row, audit: audit as unknown as ConnectionAdminEntry }).then((r) => {
+        if ('missing' in r) throw new Error(r.missing);
+        return { changed: 'changed' in r && r.changed };
+      });
+    }
     const cut = this.connectionCutOverTenant(row.connectionId);
     if (cut !== null && !readConnectionIn(this.sql, row.connectionId)) {
       return this.directoryCutover!.drain(cut).then(() => {
@@ -7609,16 +7645,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.ctx.storage.transactionSync(() => {
       const conn = readConnectionIn(this.sql, row.connectionId);
       if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
-      const changed =
-        this.sql.exec(
-          `UPDATE _substrat_connection_grants SET revoked_at = ?
-           WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
-          row.revokedAt,
-          row.connectionId,
-          row.tenantId,
-          row.permission,
-          row.scopeId,
-        ).rowsWritten > 0;
+      const changed = revokeConnectionGrantIn({ sql: this.sql }, row);
       if (changed || row.tupleChanged) {
         const after = (audit.after ?? {}) as Record<string, unknown>;
         this.recordAdmin({ ...audit, vertical: conn.vertical, after: { ...after, provider: conn.provider } });
@@ -7714,16 +7741,10 @@ export class ControlPlaneDO extends DurableObject {
     clearSwitchOwed(this.kernelSql, kind, tenantId, scopeId, key, fence);
   }
 
-  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read. */
-  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] {
-    return this.sql
-      .exec(
-        `SELECT * FROM _substrat_connection_grants
-         WHERE tenant_id = ? AND revoked_at IS NULL
-         ORDER BY connection_id, permission`,
-        tenantId,
-      )
-      .toArray() as unknown as ConnectionGrantDoRow[];
+  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from its object. */
+  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
+    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants' });
+    return listConnectionGrantsIn(this.sql, tenantId);
   }
 
   /**

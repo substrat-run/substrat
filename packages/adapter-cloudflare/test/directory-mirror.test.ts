@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { durableDirectoryObjects, durableMirrorSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { DIRECTORY_PLACEMENT } from '../src/directory-placement.js';
-import { MIRRORED_TABLES, mirrorKeyColumns, mirrorTargetsSql, type MirrorBatch } from '../src/directory-mirror.js';
+import { MIRRORED_TABLES, mirrorKeyColumns, mirrorKeySql, mirrorTargetsSql, type MirrorBatch } from '../src/directory-mirror.js';
 
 /**
  * K-68 (directory split), step 3b: the directory's dual-write to the registry and the tenant
@@ -39,7 +39,7 @@ describe('directory dual-write (K-68 step 3b)', () => {
         const keys = mirrorKeyColumns(state.storage.sql, table);
         const targets = mirrorTargetsSql(table, 't');
         // Prepared against the built table, so a column a route or key names that is not there throws here.
-        state.storage.sql.exec(`SELECT json_array(${keys.map((k) => `t."${k}"`).join(', ')}), ${targets.join(', ')} FROM "${table}" t LIMIT 0`);
+        state.storage.sql.exec(`SELECT ${mirrorKeySql(keys, 't')}, ${targets.join(', ')} FROM "${table}" t LIMIT 0`);
         const to = DIRECTORY_PLACEMENT[table]!.to;
         const text = targets.join(' ');
         if (text.includes(`'registry'`)) expect({ table, to }).toEqual({ table, to: expect.stringMatching(/^(registry|both)$/) });

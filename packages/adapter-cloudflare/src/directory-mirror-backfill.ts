@@ -56,6 +56,7 @@ import {
   MIRRORED_TABLES,
   mirrorKeyColumns,
   mirrorKeySql,
+  mirrorKeyTermSql,
   mirrorOwnerRowsSql,
   mirrorTargetsSql,
   objectKindOfOwner,
@@ -266,7 +267,7 @@ export function readOwnerRows(
     const filter = mirrorOwnerRowsSql(table, 't', kind);
     if (!filter) throw new Error(`directory backfill: ${table} holds no row of a ${kind} object`);
     const targets = mirrorTargetsSql(table, 't');
-    const keyExprs = keys.map((k) => (k === 'rowid' ? 't.rowid' : `t.${quoteIdent(k)}`));
+    const keyExprs = keys.map((k) => mirrorKeyTermSql(k, 't'));
     const cursor = after === null ? null : (JSON.parse(after) as MirrorValue[]);
     if (cursor && cursor.some((v) => v === null)) throw new Error(`directory backfill: ${table} has a key holding NULL (${after}), which no cursor can resume after`);
     const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
