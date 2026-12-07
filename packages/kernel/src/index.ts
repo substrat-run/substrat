@@ -1162,6 +1162,7 @@ export {
 export {
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
+  APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
   APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
@@ -1177,6 +1178,7 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerPairIn,
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
@@ -1187,6 +1189,7 @@ export {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
+  setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
   scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
