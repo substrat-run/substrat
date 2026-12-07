@@ -125,6 +125,8 @@ describe('jobRunEndedOutbox (D-85)', () => {
       row(':approval:sign', { result: JSON.stringify({ by: approver, approved: true, at: 'a' }), total: 3 }),
       row(':approval:other', { result: '{"_substratRedacted":{}}', total: 3 }),
       row('send', { completed: 0, last_error: ':abandoned', total: 3 }),
+      // A deferral before the call left this placeholder: the step never ran, so it is no act.
+      row('later', { completed: 0, attempts: 0, last_error: null, total: 3 }),
     ];
     const written = jobRunLedgerOutbox(run({ started_by: starter, trace_id: 'a'.repeat(32) }), ledger, stamp);
     expect(payloads(written)).toMatchObject([

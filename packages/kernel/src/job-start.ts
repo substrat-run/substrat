@@ -630,8 +630,15 @@ export const JOB_STEP_RECORDS_MAX = 32;
 const NAMES_A_PERSON = `(substr(step, 1, 10) = ':approval:' OR substr(step, 1, 13) = ':compensated:')`;
 
 /**
- * §6 row 30: a process run's step ledger, read for its end — the rows that record an act (every step,
- * and the rows that name a person; never the kernel's bookkeeping), those naming a person first, then
+ * A step row that records an act: it finished (a memo) or says why not (an error, or the kernel's
+ * `:started` / `:abandoned` marks). A row with neither is a placeholder for a step that never ran — a
+ * door deferral before the call (`runJobPass`) takes its started mark back that way — and is no act.
+ */
+const RAN = `(result IS NOT NULL OR last_error IS NOT NULL)`;
+
+/**
+ * §6 row 30: a process run's step ledger, read for its end — the rows that record an act (every step
+ * that ran, and the rows that name a person; never the kernel's bookkeeping or a step that never ran), those naming a person first, then
  * oldest first, at most `JOB_STEP_RECORDS_MAX`, each with how many there are in all. A step's memo is
  * never read: `result` is returned only for a row that names a person, and `completed` says whether a
  * step finished. Both adapters read it in the transaction that ends the run, before `jobRunLedgerOutbox`.
@@ -641,7 +648,7 @@ const NAMES_A_PERSON = `(substr(step, 1, 10) = ':approval:' OR substr(step, 1, 1
 export const JOB_LEDGER_READ_SQL = `SELECT step, CASE WHEN ${NAMES_A_PERSON} THEN result END AS result,
      (result IS NOT NULL) AS completed, attempts, last_error, recorded_at, COUNT(*) OVER () AS total
    FROM _substrat_job_steps
-  WHERE run_id = ? AND (substr(step, 1, 1) != ':' OR ${NAMES_A_PERSON})
+  WHERE run_id = ? AND ((substr(step, 1, 1) != ':' AND ${RAN}) OR ${NAMES_A_PERSON})
   ORDER BY ${NAMES_A_PERSON} DESC, recorded_at, step
   LIMIT ?`;
 
@@ -712,8 +719,10 @@ function ledgerRecordOf(row: JobLedgerRow, moduleId: string, starter: string): L
       fields: { kind: 'compensation', of: row.step.slice(COMPENSATED_PREFIX.length), operation: done.operation, as: done.as, onBehalfOf: done.onBehalfOf },
     };
   }
-  // The kernel's own bookkeeping (`:compensations`, `:compensating`) records no act.
+  // The kernel's own bookkeeping (`:compensations`, `:compensating`) records no act, and neither does a
+  // step that never ran (a placeholder a deferral left: no memo, no error). The read leaves both out.
   if (row.step.startsWith(PROCESS_LEDGER_PREFIX)) return null;
+  if (!row.completed && row.last_error === null) return null;
   const outcome =
     row.completed ? 'completed'
     : row.last_error === PROCESS_STEP_ABANDONED ? 'abandoned'
