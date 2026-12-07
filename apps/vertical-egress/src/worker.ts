@@ -481,7 +481,7 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
     logRefusal(env, 'peer', hostname, policy?.slug ?? null);
     return refuse(
       'forbidden',
-      'peer call refused: this call carries no caller identity. A peer call is made from a ' +
+      'peer call refused: this call carries no caller identity. A peer call is made from an ' +
         "app's request handler, through the platform — not from inside a Durable Object, " +
         'and not from a script the router did not dispatch (#1706).',
       { [EGRESS_HEADER]: 'refused' },
