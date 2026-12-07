@@ -16847,6 +16847,10 @@
                                         "parent"
                                       ]
                                     }
+                                  },
+                                  "ownerRole": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -17334,6 +17338,10 @@
                                         "parent"
                                       ]
                                     }
+                                  },
+                                  "ownerRole": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [

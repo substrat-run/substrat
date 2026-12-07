@@ -346,6 +346,7 @@ export {
   directAccessRefusal,
   HOME_SCOPE_TYPE,
   operationNotInScopeType,
+  ownerRoleOfScopeType,
   PARENT_SCOPE_META_KEY,
   parentlessScopeRefusal,
   provisionedParent,
