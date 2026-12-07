@@ -8834,6 +8834,13 @@ export class ControlPlaneDO extends DurableObject {
    * first against this receipt and deployment, or another error than the last — which is when the
    * host files an ops-failure row. The first failure waits for nothing, so a passing outage heals on
    * the next pass as before. Each repeat waits twice as long as the one before, up to the cap.
+   *
+   * A fork carrying an expiry (a snapshot or a preview, which the reap removes at that expiry) files a
+   * standing failure once: a newer receipt or another deployment is not news on its own, only another
+   * error, or a failure after a delivery landed (which clears the count), or an error the ledger does
+   * not hold yet (its row's write failed). A snapshot its deployment never held fails every delivery
+   * the same way, and re-filing it on each of its tenant's transitions said nothing new. The count and
+   * its back-off are unchanged.
    */
   recordLifecycleFailure(
     scopeId: string,
@@ -8847,6 +8854,15 @@ export class ControlPlaneDO extends DurableObject {
       .exec('SELECT wanted, deployment, error, failures, first_at FROM scope_lifecycle_failures WHERE scope_id = ?', scopeId)
       .toArray()[0] as { wanted: string; deployment: string; error: string; failures: number; first_at: string } | undefined;
     const same = prev !== undefined && prev.wanted === wanted && prev.deployment === deployment;
+    // A fork carrying an expiry: one failing the same way across receipts and deployments is one streak,
+    // begun at `first_at`. A delivery that lands drops the row and another error starts afresh, so a
+    // streak is exactly one standing failure, and the ledger's row for it is its filing acknowledgement.
+    const fork = prev !== undefined && prev.error === text && !same &&
+      this.sql
+        .exec('SELECT 1 FROM scopes WHERE scope_id = ? AND forked_from IS NOT NULL AND expires_at IS NOT NULL', scopeId)
+        .toArray().length > 0;
+    // The streak's start moves with the error, never with the retry count: A, B, A again is a new streak.
+    const firstAt = prev !== undefined && prev.error === text && (same || fork) ? prev.first_at : at;
     const failures = same ? prev.failures + 1 : 1;
     const wait = failures < 2 ? 0 : Math.min(LIFECYCLE_RETRY_BASE_MS * 2 ** (failures - 2), LIFECYCLE_RETRY_MAX_MS);
     const retryAt = new Date(Date.parse(at) + wait).toISOString();
@@ -8858,11 +8874,26 @@ export class ControlPlaneDO extends DurableObject {
       deployment,
       text,
       failures,
-      same ? prev.first_at : at,
+      firstAt,
       retryAt,
       scopeId,
     );
-    return { failures, news: !same || prev.error !== text, retryAt };
+    // Quiet only once this streak's error is on the ledger: a row filed at or after the streak began
+    // (the host stamps both, filing after counting). A row from an earlier streak, before a delivery
+    // landed, does not count, and a write that failed leaves the error news until one lands.
+    // `instr`, not LIKE: the text is input.
+    const filed = () =>
+      this.sql
+        .exec(
+          `SELECT 1 FROM _substrat_ops_failures
+            WHERE scope_id = ? AND operation = 'scope.lifecycle' AND stage = 'deliver' AND at >= ? AND instr(message, ?) > 0
+            LIMIT 1`,
+          scopeId,
+          firstAt,
+          text,
+        )
+        .toArray().length > 0;
+    return { failures, news: prev === undefined || prev.error !== text || (!same && !(fork && filed())), retryAt };
   }
 
   recordOpsFailure(row: OpsFailureRow): void {

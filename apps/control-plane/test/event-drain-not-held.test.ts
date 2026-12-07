@@ -9,16 +9,22 @@ const ACTOR = 'actor' as PlatformActorId;
 const gone = (id: string) => ({ tenantId: T, scopeId: id as ScopeId });
 const S = 'scope-1' as ScopeId;
 
-/** A ledger that remembers what was filed, as the directory does across isolates. */
-function ledger(opts: { failWrites?: number } = {}) {
-  const rows: OpsFailureInput[] = [];
+/** A ledger that remembers what was filed, and when, as the directory does across isolates. */
+function ledger(opts: { failWrites?: number; clock?: () => Date; scopes?: Record<string, Partial<Scope> | 'fails'> } = {}) {
+  const rows: (OpsFailureInput & { at: string })[] = [];
   let failWrites = opts.failWrites ?? 0;
+  const clock = opts.clock ?? (() => new Date());
   const admin = {
-    listOpsFailures: vi.fn(async (_a: PlatformActorId, f?: { scopeId?: string; operation?: string }) =>
-      rows.filter((r) => r.scopeId === f?.scopeId && r.operation === f?.operation) as unknown as OpsFailureEntry[]),
+    listOpsFailures: vi.fn(async (_a: PlatformActorId, f?: { scopeId?: string; operation?: string; since?: string }) =>
+      rows.filter((r) => r.scopeId === f?.scopeId && r.operation === f?.operation && (!f?.since || r.at >= f.since)) as unknown as OpsFailureEntry[]),
     recordOpsFailure: vi.fn(async (r: OpsFailureInput) => {
       if (failWrites-- > 0) throw new Error('ledger down');
-      rows.push(r);
+      rows.push({ ...r, at: clock().toISOString() });
+    }),
+    getScopeRecord: vi.fn(async (_a: PlatformActorId, _t: TenantId, id: ScopeId) => {
+      const rec = opts.scopes?.[id];
+      if (rec === 'fails') throw new Error('directory down');
+      return rec as Scope | undefined;
     }),
   };
   return { admin, rows };
@@ -71,6 +77,17 @@ describe('fileNotHeld (#2544)', () => {
     expect(admin.listOpsFailures).toHaveBeenCalledWith(ACTOR, expect.objectContaining({
       since: new Date(now.getTime() - NOT_HELD_REFILE_MS).toISOString(),
     }));
+  });
+
+  it('files an expiring snapshot fork once in its life; a primary, and a fork it cannot read, weekly', async () => {
+    let now = new Date('2026-11-30T21:17:00.000Z');
+    const fork = { forkedFrom: 'source' as ScopeId, expiresAt: '2026-12-30T21:08:00.000Z' as Scope['expiresAt'] };
+    const { admin, rows } = ledger({ clock: () => now, scopes: { fork, primary: { forkedFrom: null, expiresAt: null }, unread: 'fails' } });
+    const scopes = [gone('fork'), gone('primary'), gone('unread')];
+    await fileNotHeld({ admin, actor: ACTOR, recorded: new Set(), notHeld: scopes, now: () => now });
+    now = new Date(now.getTime() + NOT_HELD_REFILE_MS + 60_000);
+    await fileNotHeld({ admin, actor: ACTOR, recorded: new Set(), notHeld: scopes, now: () => now });
+    expect(rows.map((r) => r.scopeId)).toEqual(['fork', 'primary', 'unread', 'primary', 'unread']);
   });
 });
 
