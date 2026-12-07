@@ -1,4 +1,4 @@
-import { isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -814,10 +814,11 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     });
 
   /** A drain context whose state lives in a map, holding a Scrive connection or not. */
-  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string>; env?: Record<string, string> } = {}) {
+  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string>; env?: Record<string, string>; attachment?: Uint8Array } = {}) {
     const mock = new ScriveMock(opts.failWith === undefined ? {} : { failWith: opts.failWith });
     const state = new Map<string, unknown>();
     const unsealed: string[] = [];
+    const attached: string[] = [];
     // Compared as the host compares: the stored JSON, `undefined` for no row.
     const holds = (key: string, expected: unknown) => (state.has(key) ? JSON.stringify(state.get(key)) === JSON.stringify(expected) : expected === undefined);
     const ctx = {
@@ -850,13 +851,16 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
             unsealed.push(cell.ciphertext);
             return opts.unseal ? opts.unseal() : JSON.stringify({ email: 'anstalld@example.se' });
           },
-          openAttachmentStream: async () => null,
+          openAttachmentStream: async (id: string) => {
+            attached.push(id);
+            return opts.attachment ? { record: { id, filename: 'avtal.pdf' }, body: bytesStream(opts.attachment), contentType: 'application/pdf' } : null;
+          },
           grants: async () => [],
         };
       },
     };
     const run = (e: ReturnType<typeof event>) => CONNECTORS.find((c) => c.provider === 'scrive')!.dispatch!({ ...ENV, ...opts.env }, null as never)(ctx as never, e as never);
-    return { mock, state, unsealed, run };
+    return { mock, state, unsealed, attached, run };
   }
 
   it('sends through the delivery\'s own doors and keeps its ledger live, so a redelivery sends nothing', async () => {
@@ -917,6 +921,22 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     w.state.set(LEASE, null);
     await w.run(event('protocol.voided', { instanceId: INSTANCE }));
     expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ withdrawn: { by: 'protocol.voided', providerStatus: 'canceled' } });
+  });
+
+  // D-73's delivery half: with Scrive in CONNECTOR_DELIVERY_IN_CALL this process opens the contacts and the bound
+  // document the connector names, off the ledger the call carries, and the call carries them; a redelivery opens nothing.
+  it('opens the contacts and the bound document here and carries them in the call when the switch names Scrive, a redelivery opening nothing', async () => {
+    const pdf = new TextEncoder().encode('%PDF-1.7 the bound contract');
+    const w = world(true, { env: { CONNECTOR_STATE_IN_CALL: 'scrive', CONNECTOR_DELIVERY_IN_CALL: 'scrive' }, attachment: pdf });
+    const bound = () => event('protocol.signatures-requested', { ...(requested().payload as object), documentAttachmentId: 'att-1' });
+    await w.run(bound());
+    expect([...w.mock.documents.values()].map((d) => d.file)).toEqual([{ name: 'avtal.pdf', bytes: pdf.byteLength }]);
+    expect(w.unsealed).toEqual(['sealed']);
+    expect(w.attached).toEqual(['att-1']);
+    await w.run(bound());
+    expect(w.mock.documents.size).toBe(1);
+    expect(w.unsealed).toEqual(['sealed']);
+    expect(w.attached).toEqual(['att-1']);
   });
 
   it('passes over a withdrawal for a tenant with no Scrive connection, and fails a request without one', async () => {

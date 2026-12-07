@@ -449,6 +449,51 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
 export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {});
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
 
+/** The sealed cells one first-party dispatch may carry opened (`connectorCallOpened`). */
+export const CONNECTOR_CALL_MAX_OPENED_CELLS = 256;
+/** The attachments one first-party dispatch may declare opened (`connectorCallOpened`). */
+export const CONNECTOR_CALL_MAX_OPENED_ATTACHMENTS = 8;
+
+/**
+ * #3377 (D-73): what the platform opened for one first-party dispatch, carried in the call rather than
+ * handed beside it as the delivery's doors. A sealed cell's private key never leaves the platform, so
+ * the platform opens each cell the connector names and the call carries its value beside the cell it
+ * came from (`keyId` and `ciphertext`, which the connector matches against the cell it reads). An
+ * attachment is opened by the platform too, as the delivery: the call declares each one (its id, the
+ * filename and content type of its record, and the length of its bytes), and the bytes travel with the
+ * call, in the order declared, never inside it. Optional on a first-party dispatch; a vertical's call
+ * carries none, since its connector is handed no sealed cell.
+ */
+export const connectorCallOpened = z
+  .object({
+    cells: z
+      .array(
+        z
+          .object({
+            keyId: z.string().min(1).max(200),
+            ciphertext: z.string().min(1).max(8_192),
+            value: z.string().max(4_096),
+          })
+          .strict(),
+      )
+      .max(CONNECTOR_CALL_MAX_OPENED_CELLS),
+    attachments: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(200),
+            filename: z.string().min(1).max(1024),
+            contentType: z.string().min(1).max(255),
+            length: z.number().int().nonnegative(),
+          })
+          .strict(),
+      )
+      .max(CONNECTOR_CALL_MAX_OPENED_ATTACHMENTS)
+      .refine((as) => new Set(as.map((a) => a.id)).size === as.length, { message: 'a call declares an attachment once' }),
+  })
+  .strict();
+export type ConnectorCallOpened = z.infer<typeof connectorCallOpened>;
+
 /** Keys a connector script's per-call configuration may carry. */
 export const CONNECTOR_SCRIPT_CONFIG_MAX_KEYS = 16;
 
@@ -479,12 +524,14 @@ export const connectorScriptConfig = z
  * options are resolved against). Optional on each, so
  * a call that carries none parses as before. A vertical's call carries none: it has no deployment
  * configuration of its own.
+ *
+ * A dispatch may also carry what the platform opened for it (`opened`, #3377): see {@link connectorCallOpened}.
  */
 export const connectorScriptCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional() },
-  { config: connectorScriptConfig.optional() },
+  { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
 );
 export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallRequest>;
 

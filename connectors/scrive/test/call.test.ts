@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
-import { ScriveMock, runScriveCall, scriveCallState } from '../src/index.js';
+import { bytesStream, ulid } from '@substrat-run/kernel';
+import { ScriveMock, runScriveCall, scriveCallState, scriveDeliveryOpens } from '../src/index.js';
 
 /**
  * Scrive over the one call contract (#3377): what `runScriveCall` admits, and what it answers. The
@@ -152,6 +152,45 @@ describe('scrive over the call contract', () => {
     const withdrawn = await runScriveCall({ ...dispatch, event: voided, state: carry({ role: 'dispatch', event: voided }), config: { baseUrl: BASE } }, { fetch: mock.fetch, delivery, options });
     expect(withdrawn).toMatchObject({ status: 200, body: { ok: true, state: [{ key: 'scrive:dispatch:inst-1', value: { withdrawn: { by: 'protocol.voided', providerStatus: 'canceled' } } }] } });
     expect(mock.documents.get(doc!.id)!.status).toBe('canceled');
+  });
+
+  // #3377, D-73's delivery half: the platform opens what `scriveDeliveryOpens` names, and the call carries it, the
+  // bound document's bytes beside it; the dispatch is handed no door. A redelivery names nothing to open.
+  it('serves a dispatch from what the call carries opened, the bound bytes beside it, and names nothing for its redelivery', async () => {
+    const mock = new ScriveMock();
+    const pdf = new TextEncoder().encode('%PDF-1.7 the vertical’s own contract');
+    const event = {
+      ...dispatch.event,
+      type: 'protocol.signatures-requested',
+      payload: {
+        instanceId: 'inst-1',
+        templateKey: 'anstallningsavtal',
+        templateVersion: 1,
+        contentHash: 'ab'.repeat(32),
+        method: 'scrive',
+        documentAttachmentId: 'att-1',
+        parties: [{ requestId: 'req-1', label: 'Anställd', kind: 'external', ref: null, signatureKind: 'primary', contact: { keyId: 'k1', ciphertext: 'sealed' } }],
+      },
+    };
+    const stored = new Map<string, unknown>();
+    const ledger = { get: async (key: string) => stored.get(key) };
+    expect(await scriveDeliveryOpens(event, ledger)).toEqual({ cells: [{ keyId: 'k1', ciphertext: 'sealed' }], attachments: ['att-1'] });
+
+    const opened = {
+      cells: [{ keyId: 'k1', ciphertext: 'sealed', value: JSON.stringify({ email: 'anstalld@example.se' }) }],
+      attachments: [{ id: 'att-1', filename: 'avtal.pdf', contentType: 'application/pdf', length: pdf.byteLength }],
+    };
+    const call = { ...dispatch, event, opened, config: { baseUrl: BASE } };
+    const sent = await runScriveCall(call, { fetch: mock.fetch, attachments: [bytesStream(pdf).stream] });
+    expect(sent).toMatchObject({ status: 200, body: { ok: true, state: [{ key: 'scrive:dispatch:inst-1', value: { documentAttachmentId: 'att-1' } }] } });
+    if (sent.status !== 200 || !sent.body.ok) throw new Error('unreachable');
+    expect([...mock.documents.values()].map((d) => d.file)).toEqual([{ name: 'avtal.pdf', bytes: pdf.byteLength }]);
+
+    for (const w of sent.body.state) stored.set(w.key, w.value);
+    expect(await scriveDeliveryOpens(event, ledger)).toEqual({ cells: [], attachments: [] });
+    // Handed the doors as well, the call is refused before anything is sent.
+    const delivery = { unseal: async () => '', openAttachmentStream: async () => null };
+    expect(await runScriveCall(call, { fetch: mock.fetch, delivery })).toEqual({ status: 400, body: { error: expect.stringMatching(/never both/) } });
   });
 
   // #3377: the drain decides a dispatch's terminality from the status and who refused (#841) from the

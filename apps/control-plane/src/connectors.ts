@@ -36,6 +36,7 @@ import {
   scriveConnectionActivity,
   scriveCredentialSummary,
   scriveCredentialHosts,
+  scriveDeliveryOpens,
   scriveReturnCalls,
   sweepScriveReconciliations,
   type ScriveConnectorOptions,
@@ -187,6 +188,7 @@ import {
 import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
 import {
   carriesState,
+  opensDelivery,
   placedActivity,
   placedBind,
   placedDispatch,
@@ -532,10 +534,12 @@ function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
  * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
  * plane makes into `runScriveCall`, in this process, and its code is handed one connection per call
  * and never the platform. A dispatch is handed the delivery's doors (a party's sealed address, the
- * bound document's bytes), which no hop carries, so it runs here whatever `REMOTE_CONNECTORS` says.
- * Its ledger is handed live, or, with `scrive` in `CONNECTOR_STATE_IN_CALL` (unset everywhere), carried
- * in the call as `scriveCallState` names it, with the writes answered and applied here: the state a
- * hop would carry. Scrive has no script.
+ * bound document's bytes), or, with `scrive` in `CONNECTOR_DELIVERY_IN_CALL` (unset everywhere) and in
+ * `CONNECTOR_STATE_IN_CALL`, carries what the platform opened for it as `scriveDeliveryOpens` names it,
+ * the bytes beside the call. It runs
+ * here whatever `REMOTE_CONNECTORS` says. Its ledger is handed live, or, with `scrive` in
+ * `CONNECTOR_STATE_IN_CALL` (unset everywhere), carried in the call as `scriveCallState` names it, with
+ * the writes answered and applied here: the state a hop would carry. Scrive has no script.
  */
 function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -550,6 +554,7 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
     guard: guardFor(env, 'scrive'),
     carriedState: scriveCallState,
+    deliveryOpens: scriveDeliveryOpens,
   };
 }
 
@@ -559,7 +564,9 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
  */
 function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
   const placed = placedDispatch(scriveSpec(env), {
-    delivery: true,
+    // Opened: the platform opens the sealed contacts and the bound document and the call carries them, when
+    // the call carries its ledger too; otherwise the delivery's doors are handed beside the call.
+    ...(opensDelivery(env, 'scrive') ? { opened: true as const } : { delivery: true as const }),
     quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
     ...(opts?.own ? { own: true as const } : {}),
     ...(carriesState(env, 'scrive') ? { carried: true as const } : {}),
