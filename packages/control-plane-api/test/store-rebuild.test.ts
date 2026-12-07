@@ -235,6 +235,11 @@ describe('the fleet rebuild (#2309)', () => {
     expect(await storePlatformFingerprint({ callerPublicKeys: [keysB.caller], platformPublicKeys: [keysB.platform] })).not.toBe(a);
     // A key added beside the one in use is a change too: the list is what a script verifies with.
     expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller, keysB.caller], platformPublicKeys: [keysA.platform] })).not.toBe(a);
+    // K-67: naming the script that refuses version 1 moves it, and so does naming another; unnamed, it stays.
+    const named = await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: 'substrat-store-graph-va' });
+    expect(named).not.toBe(a);
+    expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: 'substrat-store-graph-vb' })).not.toBe(named);
+    expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: undefined })).toBe(a);
   });
 
   it('a revoked key leaves every script without a push, at the release each runs, and a second pass does nothing', async () => {

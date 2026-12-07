@@ -1322,8 +1322,22 @@ export {
   runDueJobRuns,
   runJobPass,
   startJobRun,
+  // D-85: the pass record.
+  PASS_RECORDS_BINDING,
+  PASS_RECORDS_ON,
+  JOB_PASS_OPEN_SQL,
+  JOB_PASS_STAMP_SQL,
+  JOB_PASS_CLOSE_SQL,
+  JOB_PASS_LIST_SQL,
+  jobPassOf,
+  jobPassPageArgs,
 } from './job-run.js';
 export type {
+  JobPass,
+  JobPassEnd,
+  JobPassOpen,
+  JobPassPage,
+  JobPassRow,
   JobDueKey,
   JobDriveReport,
   JobHandler,
@@ -1359,6 +1373,7 @@ export type {
 export {
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_HOLD_MAX_MS,
@@ -1370,6 +1385,7 @@ export {
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
   admittedIn,
+  assertProcessApproval,
   holdTermsOf,
   holdingRunOf,
   processPassHolds,

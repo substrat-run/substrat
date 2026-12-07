@@ -118,6 +118,7 @@ import {
   type DirectoryLakeDataset,
   type DirectoryLakeSweepReport,
   PURGE_DUE_BY_EVENT,
+  PASS_RECORDS_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -873,15 +874,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUBSTRAT_OUTBOX_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
-   * #3464: `on` seals each drained event's personal data under its subject's own key before it
+   * #3464: seals each drained event's personal data under its subject's own key before it
    * reaches `SUBSTRAT_OUTBOX_STREAM`, so an erasure reaches the lake copy (`lake-seal.ts`). Unset,
-   * the default, ships payloads as before. Read by the pass and by a scope's kicked drain.
+   * the default, seals; `off` ships payloads in the clear as before. With no wrapping key a batch
+   * carrying personal data ships nothing, rather than clear. Read by the pass and by a scope's
+   * kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
   /**
    * Target architecture §11: `on` once the bound events stream was recreated from the schema that
-   * carries `trace_id`, so the drain writes the call's trace id into the lake. Unset, it writes the
-   * shape every earlier stream has (`eventRowShapeOf`).
+   * carries `trace_id`, so the drain writes the call's trace id into the lake, and a trace read finds
+   * a trace's events there by it (`traceEvents`). Unset, the drain writes the shape every earlier
+   * stream has (`eventRowShapeOf`) and the trace read finds the lake's events through its lines alone.
    */
   LAKE_EVENTS_TRACE_ID?: string;
   /**
@@ -1509,6 +1513,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PURGE_DUE?: string;
   /**
+   * D-85: `on` makes every pushed vertical's scopes record each container pass
+   * (`SUBSTRAT_PASS_RECORDS`, bound at upload), read back per scope with `jobPasses`. Unset ⇒ no pass
+   * is recorded. Takes effect for a script at its next upload or serve.
+   */
+  VERTICAL_PASS_RECORDS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1606,6 +1616,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   STORE_PLATFORM_KEY?: string;
   /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
   STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
+  /**
+   * K-67: the exact store script whose upload refuses a version 1 envelope. Setting it moves the
+   * store rebuild's fingerprint, so the walk re-uploads that script. Unset (the default), every
+   * store admits both versions. Set only once both signers have sent that script only version 2
+   * for a week.
+   */
+  STORE_ENVELOPE_MIN_SCRIPT?: string;
   /**
    * K-67: the store actor keys, base64url, comma-separated, newest first: the router's key, and every
    * older one a session may still be bound under. A subject erasure that names the person's sign-ins
@@ -1753,6 +1770,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    // D-85: off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -1845,7 +1864,15 @@ function storeEnsurerOptionsOf(env: Env) {
     } catch (e) {
       throw new ControlPlaneError(503, `a scope store is declared and the store public keys are not usable: ${(e as Error).message}`);
     }
-    return { accountId, namespace: dispatchNamespaceOf(env), apiToken, callerPublicKeys: keys.caller, platformPublicKeys: keys.platform };
+    const envelopeMinScript = env.STORE_ENVELOPE_MIN_SCRIPT?.trim() || undefined;
+    return {
+      accountId,
+      namespace: dispatchNamespaceOf(env),
+      apiToken,
+      callerPublicKeys: keys.caller,
+      platformPublicKeys: keys.platform,
+      ...(envelopeMinScript ? { envelopeMinScript } : {}),
+    };
   };
 }
 
@@ -6687,6 +6714,9 @@ export default {
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
+        // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
+        // drain writes only into a stream provisioned with the column: the same setting gates both.
+        traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
