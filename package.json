@@ -167,10 +167,10 @@
     "concurrently": "^9.0.0",
     "esbuild": "^0.28.2",
     "npm-package-arg": "^13.0.2",
-    "oxlint": "1.95.0",
+    "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "tsx": "^4.19.0",
     "typescript": "^7.0.0",
-    "wrangler": "^4.169.1"
+    "wrangler": "^4.171.0"
   }
 }

@@ -27,10 +27,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ai-sdk/provider": "4.0.39",
-    "@ai-sdk/provider-utils": "5.0.86",
+    "@ai-sdk/provider": "4.0.40",
+    "@ai-sdk/provider-utils": "5.0.88",
     "@substrat-run/builder-workspace": "workspace:*",
-    "ai": "7.0.185",
+    "ai": "7.1.0",
     "zod": "^3.23.0"
   },
   "devDependencies": {
