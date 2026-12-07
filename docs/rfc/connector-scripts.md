@@ -256,11 +256,14 @@ sees.
 **Proposal.** Before the hop, the platform claims a nonce by compare and swap in the **connection's
 own state** (the store every connector already has, under a platform-reserved key such as
 `substrat:send-nonce:<id>`, the way a carried call's lease is kept), with an expiry no shorter than
-the signature's window, and carries it in the call. The script refuses a call whose nonce it has seen
-within the window (an in-memory set is enough for one isolate; the platform's claim is what makes it
-hold across isolates), and the platform deletes the claim when the call answers. A replay then finds
-the nonce either claimed by a live call or already spent. No new table, column or permission key is
-needed: the claim lives in a store that exists, under a reserved prefix like the lease's.
+the signature's window, and carries it in the call. A script cannot read that store, so the replay
+check is the platform's, on the way in: the call is signed over its nonce, and the script's door asks
+the platform to **consume** it, one compare and swap from `claimed` to `spent`, before anything is
+sent; a nonce that is not `claimed` (absent, or already `spent`) is refused. The `spent` record is
+kept until the signature's window has passed, and only then removed, so a replay that reaches any
+isolate inside the window finds it spent. An in-memory set in the script is only a fast path. No new
+table, column or permission key is needed: the record lives in a store that exists, under a reserved
+prefix like the lease's.
 
 **Open questions.**
 
@@ -270,6 +273,9 @@ needed: the claim lives in a store that exists, under a reserved prefix like the
    `sweep-connection`) or only for those that cause an effect outside the platform?
 3. Should a send also carry an idempotency key the provider honours (where it has one), so a replay
    that gets past the nonce is still deduplicated by the provider?
+4. Consuming the nonce is a call back from the script's door to the platform before every send: is
+   that round trip affordable, and who removes `spent` records once their window has passed (the
+   connection's own alarm, or a sweep of the reserved prefix)?
 
 Until these are decided, `send` stays in process, and the call contract's `send` role is served only
 where no wire is crossed.

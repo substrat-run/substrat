@@ -796,9 +796,7 @@ async function reconcileOver<R>(
       : await withCarriedState(conn.state, selection, (carried) => connector.serve(requestWith(carried), doors));
   if (!response.ok) throw new ConnectorCallFailed(response);
   // Taken off by `withCarriedState` once landed; still on the answer, nothing landed them.
-  if ((response.land?.length ?? 0) > 0 || (response.holds?.length ?? 0) > 0) {
-    throw new Error(`the ${provider} connector answered a landing, and was handed the door to land it itself`);
-  }
+  refuseUnlanded(response, provider);
   if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
   return response.result as R;
 }
@@ -865,6 +863,16 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
   };
 }
 
+/**
+ * Refuse an ok answer that still carries landings or holds: a caller that lands nothing it was answered
+ * must not report the call a success, since a landing dropped is an outcome lost (#3377).
+ */
+function refuseUnlanded(response: Extract<ConnectorCallResponse, { ok: true }>, provider: string): void {
+  if ((response.land?.length ?? 0) > 0 || (response.holds?.length ?? 0) > 0) {
+    throw new Error(`the ${provider} connector answered a landing or a hold, and this call lands nothing it answers; it was handed the door to land itself`);
+  }
+}
+
 /** What a vertical's checkout asks the provider for: the relay's request, less what the call carries elsewhere. */
 export type FirstPartyCheckoutAsk = Omit<ConnectionCheckoutRequest, 'tenantId' | 'scopeId' | 'provider'>;
 
@@ -914,6 +922,8 @@ export async function firstPartyCheckout(
     rethrow: true,
   });
   if (!response.ok) throw new ConnectorCallFailed(response);
+  // A checkout is handed the scope's door and lands through it, so a landing it answered is one nobody lands.
+  refuseUnlanded(response, provider);
   if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
   const result = connectionCheckoutResult.parse(response.result);
   if (result.connectionId !== door.connectionId) {

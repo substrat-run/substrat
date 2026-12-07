@@ -248,8 +248,8 @@ export const CONNECTOR_CALL_MAX_LANDINGS = 16;
  * the rest, nothing the answer writes is applied, and the record is reconciled again.
  *
  * Applied only to a call that carried its state and was handed no scope door (control-plane-api's
- * `withCarriedState`, with a landing): a caller that applies none refuses an answer that carries one,
- * since a landing dropped is a payment outcome lost.
+ * `withCarriedState`, with a landing). A `reconcile` or `checkout` caller that applies none refuses an
+ * answer that carries one, since a landing dropped is a payment outcome lost; no other role answers one.
  */
 export const connectorCallLandings = z
   .array(z.object({ operation: z.string().min(1).max(200), input: z.unknown() }).strict())
