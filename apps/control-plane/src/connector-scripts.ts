@@ -88,6 +88,12 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * A provider whose spec names no `carriedState` is ignored.
    */
   CONNECTOR_STATE_IN_CALL?: string;
+  /**
+   * #3377 (D-73's delivery half): providers whose dispatch carries what this process opened for it (its
+   * sealed cells, its attachments declared and their bytes beside the call) instead of being handed the
+   * delivery's doors, comma-separated (`scrive`). Only where the provider is in `CONNECTOR_STATE_IN_CALL`
+   * too; otherwise the doors are handed as before. Unset in every environment.
+   */
   CONNECTOR_DELIVERY_IN_CALL?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
@@ -555,8 +561,10 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  *
  * #3377 (D-73's delivery half): `opened`, with a spec that names `deliveryOpens`, opens the sealed cells
  * and attachments the connector names here and carries them in the call (`opened`, the bytes beside it)
- * instead of handing the delivery's doors (`delivery`). The names are read off the same ledger the call
- * is handed, inside a carried call's lease, so a redelivery opens nothing.
+ * instead of handing the delivery's doors (`delivery`). Only on a call that also carries its ledger
+ * (`carried`): the names are read off the rows the call carries, inside its lease, so a redelivery opens
+ * nothing and the dispatch reads the same rows that decided what was opened. With the ledger live, the
+ * two reads could part, so `opened` hands the delivery's doors instead, as `delivery` does.
  */
 export function placedDispatch(
   spec: ConnectorScriptSpec,
@@ -613,19 +621,24 @@ export function placedDispatch(
       ...(deps.config ? { config: spec.config() } : {}),
       ...(opened ? { opened } : {}),
     });
+    // Opened only on a call that carries its ledger: what to open and whether the dispatch sends are then read
+    // off the same rows, inside the lease. Over a live ledger a concurrent write could land between the two
+    // reads, and the dispatch would find a cell nobody opened, so the delivery's doors are handed instead.
+    const opens = Boolean(deps.opened && deps.carried && spec.carriedState && spec.deliveryOpens);
+    const doors = Boolean(deps.delivery || (deps.opened && !opens));
     const io: InProcessCall = {
       // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
       fetch: spec.guard
         ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
         : conn.fetch,
       ...(deps.scope ? { scope: deps.scope } : {}),
-      ...(deps.delivery ? { delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) } } : {}),
+      ...(doors ? { delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) } } : {}),
       rethrow: true,
     };
-    // Opened: the platform opens what the connector names for this delivery, read off the same ledger the
-    // call is handed, and the call carries it; no door into the connection goes beside it.
+    // Opened: the platform opens what the connector names for this delivery, read off the rows the call
+    // carries, and the call carries it; no door into the connection goes beside it.
     const serve = async (carried: ConnectorCallState, ledger: Pick<ConnectionContext['state'], 'get'>, live: InProcessCall) => {
-      if (!(deps.opened && spec.deliveryOpens)) return spec.serve(request(carried), live);
+      if (!opens || !spec.deliveryOpens) return spec.serve(request(carried), live);
       const opening = await openDelivery(conn, await spec.deliveryOpens(event, ledger));
       try {
         return await spec.serve(request(carried, opening.opened), { ...live, attachments: opening.streams });
@@ -639,7 +652,7 @@ export function placedDispatch(
     const response =
       deps.carried && spec.carriedState
         ? await withCarriedState(state, spec.carriedState({ role: 'dispatch', event }), (carried) => serve(carried, rowsOf(carried), io))
-        : await serve([], state, { ...io, ...(deps.delivery || deps.opened ? { state } : {}) });
+        : await serve([], state, { ...io, ...(doors ? { state } : {}) });
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes to a call handed its state live, which writes through it`);
   };

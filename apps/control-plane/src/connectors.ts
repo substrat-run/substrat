@@ -534,8 +534,9 @@ function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
  * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
  * plane makes into `runScriveCall`, in this process, and its code is handed one connection per call
  * and never the platform. A dispatch is handed the delivery's doors (a party's sealed address, the
- * bound document's bytes), or, with `scrive` in `CONNECTOR_DELIVERY_IN_CALL` (unset everywhere), carries
- * what the platform opened for it as `scriveDeliveryOpens` names it, the bytes beside the call. It runs
+ * bound document's bytes), or, with `scrive` in `CONNECTOR_DELIVERY_IN_CALL` (unset everywhere) and in
+ * `CONNECTOR_STATE_IN_CALL`, carries what the platform opened for it as `scriveDeliveryOpens` names it,
+ * the bytes beside the call. It runs
  * here whatever `REMOTE_CONNECTORS` says. Its ledger is handed live, or, with `scrive` in
  * `CONNECTOR_STATE_IN_CALL` (unset everywhere), carried in the call as `scriveCallState` names it, with
  * the writes answered and applied here: the state a hop would carry. Scrive has no script.
@@ -563,8 +564,8 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
  */
 function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
   const placed = placedDispatch(scriveSpec(env), {
-    // Opened: the platform opens the sealed contacts and the bound document and the call carries them;
-    // otherwise the delivery's doors are handed beside the call.
+    // Opened: the platform opens the sealed contacts and the bound document and the call carries them, when
+    // the call carries its ledger too; otherwise the delivery's doors are handed beside the call.
     ...(opensDelivery(env, 'scrive') ? { opened: true as const } : { delivery: true as const }),
     quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
     ...(opts?.own ? { own: true as const } : {}),
