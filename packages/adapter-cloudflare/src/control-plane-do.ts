@@ -318,7 +318,25 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { scopeTenantIn, routeScopeIn, unrouteScopeIn } from './directory-cutover.js';
+import { scopeTenantIn, routeScopeIn, unrouteScopeIn, hostnameTenantIn, routeHostnameIn, unrouteHostnameIn } from './directory-cutover.js';
+import {
+  bindHostnameIn,
+  deleteHostnameIn,
+  HOSTNAMES,
+  hostnameRefusalError,
+  listHostnamesIn,
+  readHostnameIn,
+  setHostnameIssuanceIn,
+  setHostnameStatusIn,
+  type HostnameAdminEntry,
+  type HostnameBind,
+  type HostnameIssuance,
+  type HostnameListFilter,
+  type HostnameOp,
+  type HostnameOpResult,
+  type HostnameStore,
+  type RemovedHostname,
+} from './directory-tenant-hostnames.js';
 import {
   archiveScopeFamilyIn,
   childScopeIdsIn,
@@ -4714,6 +4732,38 @@ export class ControlPlaneDO extends DurableObject {
     throw substratError('unavailable', `tenant ${tenantId}'s directory object holds scope writes not yet applied here; try again`);
   }
 
+  // K-68 step 3e, the tenth family: a cut-over tenant's hostname bindings (`directory-tenant-hostnames.ts`).
+  // Each write runs in a scope step (`scopeStep`): the bind reads a scope, and its judgement of whether the
+  // name is free reads this copy, so both are brought level first. A write addressed by name alone is
+  // routed by the route an owed bind recorded, else by this copy (`hostnameTenantIn`).
+
+  /** Whether the tenant's hostname bindings are read from, and first written to, its own object. */
+  private hostnamesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, HOSTNAMES) ?? false;
+  }
+
+  /** The cut-over tenant `hostname` is bound in, or null when its binding is written here. */
+  private hostnameCutOverTenant(hostname: string): string | null {
+    if (!this.directoryCutover) return null;
+    const tenantId = hostnameTenantIn(this.sql, hostname);
+    return tenantId !== null && this.hostnamesCutOver(tenantId) ? tenantId : null;
+  }
+
+  /** This directory as a `HostnameStore`. */
+  private hostnameStore(): HostnameStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
+  }
+
+  /** A cut-over hostname unit's answer (inside `scopeStep`); its refusal rethrown with its code. */
+  private hostnameFirst<T>(tenantId: string, op: HostnameOp): Promise<T> {
+    return this.directoryCutover!.scopeWrite<TupleOpResult>(tenantId, { kind: 'hostname', op }).then((r) => {
+      if (!r || !('hostname' in r)) throw new Error(`tenant object did not run hostname ${op.kind} for ${tenantId}: it predates the hostname cut-over`);
+      const answer = (r as HostnameOpResult).hostname;
+      if ('refused' in answer) throw hostnameRefusalError(answer.refused);
+      return answer.value as T;
+    });
+  }
+
   // -- roles (checker rule 1) -------------------------------------------------
 
   /**
@@ -4956,9 +5006,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The admin read: the bare hostname row, for the bind/status/unbind paths. */
   readHostname(hostname: string): HostnameRow | undefined {
-    return this.sql
-      .exec('SELECT * FROM hostnames WHERE hostname = ?', hostname)
-      .toArray()[0] as unknown as HostnameRow | undefined;
+    return readHostnameIn(this.sql, hostname);
   }
 
   /**
@@ -5388,26 +5436,90 @@ export class ControlPlaneDO extends DurableObject {
    * the bind and its admin row, whose vertical is the scope's as read here. A name another live
    * scope holds is refused `conflict`, writing nothing; so is the demotion when the bind fails.
    */
-  bindHostnameInDirectory(h: {
-    hostname: string; tenantId: string; scopeId: string;
-    surface: string; region: string | null; canonical: boolean; createdAt: string;
-  }, audit: AdminEntryInput): void {
+  bindHostnameInDirectory(h: HostnameBind, audit: AdminEntryInput): void | Promise<void> {
+    // K-68 step 3e, the tenth family: a cut-over tenant's binding is written in its own object first. A
+    // name another cut-over tenant may hold (an owed bind's route, or this copy's row) is judged the same
+    // way whichever tenant binds it, once that tenant is brought level: on this copy alone, a bind here
+    // would take a name still owed to it, or replace its row here while its object kept the binding.
+    if (this.hostnamesCutOver(h.tenantId) || this.hostnameHeldElsewhereCutOver(h)) return this.bindHostnameFirst(h, audit);
     this.ctx.storage.transactionSync(() => {
-      const scope = readScopeRecordIn(this.sql, h.tenantId, h.scopeId);
-      if (!scope) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
-      const existing = this.readHostname(h.hostname);
-      if (existing && existing.scope_id !== h.scopeId) {
-        // A hostname routes to exactly one place; silently rebinding would move another
-        // tenant's traffic. Exception: the holder is ARCHIVED or REAPED (a deleted app, storage
-        // since wiped) — it has released the name, so the rebind reclaims it.
-        const holder = readScopeRecordIn(this.sql, existing.tenant_id, existing.scope_id);
-        if (holder?.status !== 'archived' && holder?.status !== 'reaped') {
-          throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
-        }
+      if (!readScopeRecordIn(this.sql, h.tenantId, h.scopeId)) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
+      this.hostnameHolderToRelease(h);
+      bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
+    });
+  }
+
+  /**
+   * Whether `hostname` is free for `h`'s scope, judged on this directory's copy: a hostname routes to exactly
+   * one place, and silently rebinding would move another tenant's traffic, so a name another live scope
+   * holds is refused `conflict`. Exception: the holder is ARCHIVED or REAPED (a deleted app, storage since
+   * wiped): it has released the name, so the rebind reclaims it. Answers the holder's row when it is another
+   * tenant's, which a cut-over bind removes there first; a holder in the same tenant is replaced by the bind.
+   */
+  private hostnameHolderToRelease(h: HostnameBind): HostnameRow | null {
+    const existing = this.readHostname(h.hostname);
+    if (!existing || existing.scope_id === h.scopeId) return null;
+    const holder = readScopeRecordIn(this.sql, existing.tenant_id, existing.scope_id);
+    if (holder?.status !== 'archived' && holder?.status !== 'reaped') {
+      throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
+    }
+    return existing.tenant_id === h.tenantId ? null : existing;
+  }
+
+  /**
+   * Whether `h.hostname` may be held by a tenant other than `h`'s whose writes reach this copy late: one an
+   * owed bind routed it to, or this copy's holder, while that tenant's bindings are cut over or it is behind.
+   */
+  private hostnameHeldElsewhereCutOver(h: HostnameBind): boolean {
+    if (!this.directoryCutover) return false;
+    const routed = hostnameTenantIn(this.sql, h.hostname);
+    const held = this.readHostname(h.hostname)?.tenant_id ?? null;
+    return [routed, held].some((other) =>
+      other !== null && other !== h.tenantId && (this.hostnamesCutOver(other) || this.directoryCutover!.scopesBehind(other)));
+  }
+
+  /**
+   * A bind judged in one exclusive step. Every tenant that may hold the name is brought level first (the one
+   * an owed bind routed it to, then the copy's holder), so the judgement here meets what their objects hold.
+   * A name reclaimed from another tenant's released scope is removed there first (its object's, when that
+   * tenant's bindings are cut over: the release of its registry claim rides that write). A cut-over tenant's
+   * bind is then written in its object, the name routed to it before the object is asked and unrouted when
+   * it refuses; any other tenant's is written here, in the same step (its statements run with no await
+   * between them, so they commit together).
+   */
+  private bindHostnameFirst(h: HostnameBind, audit: AdminEntryInput): Promise<void> {
+    return this.scopeStep(h.tenantId, async () => {
+      const routed = hostnameTenantIn(this.sql, h.hostname);
+      if (routed !== null && routed !== h.tenantId) await this.directoryCutover!.catchUpScopes(routed);
+      const copy = this.readHostname(h.hostname);
+      if (copy && copy.tenant_id !== h.tenantId) await this.directoryCutover!.catchUpScopes(copy.tenant_id);
+      // This copy of the binding tenant's scopes is level (`scopeStep`): an unknown scope releases nothing.
+      if (!readScopeRecordIn(this.sql, h.tenantId, h.scopeId)) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
+      const release = this.hostnameHolderToRelease(h);
+      if (release) {
+        const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
+        if (this.hostnamesCutOver(release.tenant_id)) {
+          await this.hostnameFirst(release.tenant_id, { kind: 'delete', hostname: h.hostname, owner, audit: null });
+          // Its fallback must have landed before the new binding is written here: the removal it owes
+          // names the row by hostname alone, so applied later it would remove the binding made below.
+          await this.directoryCutover!.catchUpScopes(release.tenant_id);
+          // And its release must have reached the registry before the new claim does, or the claim is refused.
+          await this.directoryCutover!.settleClaimsOf(release.tenant_id);
+        } else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
       }
-      if (h.canonical) this.demoteCanonical(h.scopeId, h.surface);
-      this.upsertHostname({ ...h, verticalSlug: scope.vertical });
-      this.recordAdmin({ ...audit, vertical: scope.vertical });
+      if (!this.hostnamesCutOver(h.tenantId)) {
+        bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
+        return;
+      }
+      // The registry's own view, which a retry of a refused bind needs: this copy no longer names the old holder.
+      await this.directoryCutover!.settleReleaseOf(h.tenantId, h.hostname);
+      const recorded = routeHostnameIn(this.sql, h.hostname, h.tenantId, new Date().toISOString());
+      try {
+        await this.hostnameFirst<null>(h.tenantId, { kind: 'bind', bind: h, audit: audit as unknown as HostnameAdminEntry });
+      } catch (err) {
+        if (recorded && isSubstratError(err)) unrouteHostnameIn(this.sql, h.hostname);
+        throw err;
+      }
     });
   }
 
@@ -5418,11 +5530,11 @@ export class ControlPlaneDO extends DurableObject {
    * one unit. Answers whether it wrote. Without, as a coordinator from before #2526 calls it, the
    * bare update.
    */
-  setHostnameStatus(hostname: string, status: string, note: string | null, audit?: AdminEntryInput): boolean {
-    return this.auditedHostnameUpdate(hostname, (row) => row.status === status, () => this.sql.exec(
-      'UPDATE hostnames SET status = ?, status_note = ? WHERE hostname = ?',
-      status, note, hostname,
-    ).rowsWritten > 0, audit);
+  setHostnameStatus(hostname: string, status: string, note: string | null, audit?: AdminEntryInput): boolean | Promise<boolean> {
+    const entry = (audit ?? null) as unknown as HostnameAdminEntry | null;
+    const cut = this.hostnameCutOverTenant(hostname);
+    if (cut !== null) return this.scopeStep(cut, () => this.hostnameFirst<boolean>(cut, { kind: 'status', hostname, status, note, audit: entry }));
+    return this.auditedHostnameUpdate(() => setHostnameStatusIn(this.hostnameStore(), hostname, status, note, entry), audit);
   }
 
   /**
@@ -5431,18 +5543,9 @@ export class ControlPlaneDO extends DurableObject {
    * nothing recorded when `unchanged` judges it so, else the write and the row, whose target and
    * `before` status are the row as read.
    */
-  private auditedHostnameUpdate(
-    hostname: string, unchanged: (row: HostnameRow) => boolean, write: () => boolean, audit?: AdminEntryInput,
-  ): boolean {
-    if (!audit) return write();
-    return this.ctx.storage.transactionSync(() => {
-      const row = this.readHostname(hostname);
-      if (!row) throw substratError('not_found', `unknown hostname '${hostname}'`);
-      if (unchanged(row)) return false; // idempotent, and a no-op is not audited
-      write();
-      this.recordAdmin({ ...audit, tenantId: row.tenant_id, scopeId: row.scope_id, before: { status: row.status } });
-      return true;
-    });
+  private auditedHostnameUpdate(update: () => boolean, audit?: AdminEntryInput): boolean {
+    if (!audit) return update();
+    return this.ctx.storage.transactionSync(update);
   }
 
   /**
@@ -5468,23 +5571,13 @@ export class ControlPlaneDO extends DurableObject {
       validationRecords: string | null;
     },
     audit?: AdminEntryInput,
-  ): boolean {
+  ): boolean | Promise<boolean> {
     // A poll that changes nothing is not an event, so the reconcile sweep does not flood the
-    // admin log with no-op rows every interval. No records are stored as NULL.
-    const unchanged = (row: HostnameRow) => row.status === fields.status &&
-      (row.validation_records ?? null) === fields.validationRecords &&
-      (fields.customHostnameId === undefined || fields.customHostnameId === row.custom_hostname_id);
-    return this.auditedHostnameUpdate(hostname, unchanged, () => (fields.customHostnameId !== undefined
-      ? this.sql.exec(
-        `UPDATE hostnames
-            SET status = ?, status_note = ?, custom_hostname_id = ?, validation_records = ?
-          WHERE hostname = ?`,
-        fields.status, fields.note, fields.customHostnameId, fields.validationRecords, hostname,
-      )
-      : this.sql.exec(
-        `UPDATE hostnames SET status = ?, status_note = ?, validation_records = ? WHERE hostname = ?`,
-        fields.status, fields.note, fields.validationRecords, hostname,
-      )).rowsWritten > 0, audit);
+    // admin log with no-op rows every interval (`setHostnameIssuanceIn`). No records are stored as NULL.
+    const entry = (audit ?? null) as unknown as HostnameAdminEntry | null;
+    const cut = this.hostnameCutOverTenant(hostname);
+    if (cut !== null) return this.scopeStep(cut, () => this.hostnameFirst<boolean>(cut, { kind: 'issuance', hostname, fields, audit: entry }));
+    return this.auditedHostnameUpdate(() => setHostnameIssuanceIn(this.hostnameStore(), hostname, fields as HostnameIssuance, entry), audit);
   }
 
   /**
@@ -5497,15 +5590,16 @@ export class ControlPlaneDO extends DurableObject {
     hostname: string,
     owner?: { tenantId: string; scopeId: string },
     audit?: AdminEntryInput,
-  ): { tenant_id: string; scope_id: string; status: string } | null {
-    let removed: { tenant_id: string; scope_id: string; status: string } | null = null;
+  ): RemovedHostname | null | Promise<RemovedHostname | null> {
+    const cut = this.hostnameCutOverTenant(hostname);
+    if (cut !== null) {
+      return this.scopeStep(cut, () => this.hostnameFirst<RemovedHostname | null>(cut, {
+        kind: 'delete', hostname, owner: owner ?? null, audit: (audit ?? null) as unknown as HostnameAdminEntry | null,
+      }));
+    }
+    let removed: RemovedHostname | null = null;
     this.writeAndAudit(() => {
-      const rows = this.sql.exec(
-        `DELETE FROM hostnames WHERE hostname = ?${owner ? ' AND tenant_id = ? AND scope_id = ?' : ''}
-         RETURNING tenant_id, scope_id, status`,
-        hostname, ...(owner ? [owner.tenantId, owner.scopeId] : []),
-      ).toArray() as { tenant_id: string; scope_id: string; status: string }[];
-      removed = rows[0] ?? null;
+      removed = deleteHostnameIn(this.hostnameStore(), hostname, owner ?? null, null);
       return removed !== null;
     }, audit && (() => ({
       ...audit, tenantId: removed!.tenant_id, scopeId: removed!.scope_id, before: { hostname, status: removed!.status },
@@ -5513,20 +5607,12 @@ export class ControlPlaneDO extends DurableObject {
     return removed;
   }
 
-  listHostnames(
-    filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string } & ListPage,
-  ): HostnameRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (filter.tenantId) { where.push('tenant_id = ?'); params.push(filter.tenantId); }
-    if (filter.scopeId) { where.push('scope_id = ?'); params.push(filter.scopeId); }
-    if (filter.status) { where.push('status = ?'); params.push(filter.status); }
-    if (filter.verticalSlug) { where.push('vertical_slug = ?'); params.push(filter.verticalSlug); }
-    const tail = keysetTail(where, params, 'hostname', filter);
-    let sql = 'SELECT * FROM hostnames';
-    if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
-    sql += tail;
-    return this.sql.exec(sql, ...params).toArray() as unknown as HostnameRow[];
+  listHostnames(filter: HostnameListFilter): HostnameRow[] | Promise<HostnameRow[]> {
+    // K-68 step 3e: one cut-over tenant's bindings are its object's; the fleet's list reads this copy.
+    if (filter.tenantId && this.hostnamesCutOver(filter.tenantId)) {
+      return this.directoryCutover!.tupleRead<HostnameRow[]>(filter.tenantId, { kind: 'hostnameRead', q: { kind: 'hostnames', filter } });
+    }
+    return listHostnamesIn(this.sql, filter);
   }
 
   // -- vertical + version registry (#31) --------------------------------------
@@ -6545,7 +6631,9 @@ export class ControlPlaneDO extends DurableObject {
    */
   deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning'): boolean | Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId);
-    if (cut !== null) return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null }));
+    if (cut !== null) {
+      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut) }));
+    }
     return this.ctx.storage.transactionSync(() => deleteScopeIn(this.scopeStore(), scopeId, onlyWhile));
   }
 

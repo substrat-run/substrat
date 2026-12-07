@@ -61,6 +61,17 @@
  *   scope types, the per-request access gate) still read the directory's copy, the fallback; a directory
  *   write fenced on a scope's column (a copy ledger entry, an un-delete) waits for that copy to be level
  *   (`directory_mirror_cutover_behind`), since it would otherwise decide on a row the object moved on from.
+ * - hostname bindings (`hostnames`, `directory-tenant-hostnames.ts`): a bind, a status or issuance step and
+ *   an unbind (`bindHostnameInDirectory`, `setHostnameStatus`, `setHostnameIssuance`, `deleteHostname`) run
+ *   first in the object, and so does the release of a removed scope's bindings (`deleteScopeDirectory`);
+ *   one tenant's list (`listHostnames` naming a tenant) is answered there. A name is unique across the
+ *   fleet, and its CLAIM stays where it was: the directory judges whether it is free, in the same exclusive
+ *   step as a scope write, after bringing level the copy of every tenant that may hold it (the holder an
+ *   owed bind routed it to, `directory_mirror_cutover_hostnames`). A name reclaimed from another tenant's
+ *   released scope is removed from that tenant first, in its own object when it is cut over. The object
+ *   records the registry crossing (a claim for a row it did not hold, a release for one it removed) with
+ *   the row, as 3b's dual-write does for a row it applies, and the drain that lands the row marks the
+ *   tenant's claims due, so the mirror's flush settles them. The router's route read stays on the copy.
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -129,7 +140,16 @@
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { substratError, type RoleDefinition, type ScopeStatus } from '@substrat-run/contracts';
 import type { ScopeCopyMoveConfirmation } from '@substrat-run/kernel';
-import { MIRRORED_TABLES, mirrorKeyWhereSql, mirrorOwnerRowsSql, quoteIdent, takeMirrorVersion, type DirectoryMirror, type MirrorChange } from './directory-mirror.js';
+import {
+  MIRRORED_TABLES,
+  mirrorKeyWhereSql,
+  mirrorOwnerRowsSql,
+  quoteIdent,
+  takeMirrorVersion,
+  type DirectoryMirror,
+  type MirrorChange,
+} from './directory-mirror.js';
+import { CLAIMING_TABLES } from './directory-mirror-claims.js';
 import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
@@ -140,7 +160,7 @@ import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuple
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
  * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
- * connector state, then a connection's grants, then its scopes. A flip on freezes the list as it stands into the
+ * connector state, then a connection's grants, then its scopes, then its hostname bindings. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -158,6 +178,7 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_connector_state',
   '_substrat_connection_grants',
   'scopes',
+  'hostnames',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
@@ -262,6 +283,8 @@ export interface CutoverSender {
   /** Changes the object holds parked (3b): a tenant with any is not flipped. */
   parked(owner: string): Promise<number>;
   record(row: CutoverRecord): Promise<void>;
+  /** The registry's claim of a name, or null: who it holds it for, as far as the registry knows. */
+  readClaim?(namespace: 'hostname', key: string): Promise<{ holder: string } | null>;
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +614,7 @@ const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
 const SCOPE_ROUTES = 'directory_mirror_cutover_scopes';
 const BEHIND = 'directory_mirror_cutover_behind';
+const HOSTNAME_ROUTES = 'directory_mirror_cutover_hostnames';
 
 /**
  * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
@@ -642,6 +666,35 @@ export function scopeTenantIn(sql: SqlStorage, id: string): string | null {
 }
 
 /**
+ * The tenth family: before a cut-over tenant's object binds `hostname`, route the name to that tenant, so
+ * a call naming it (and a bind elsewhere judging whether it is free) finds the object while the fallback is
+ * owed. Answers whether this call recorded the route; one already there names a bind still owed.
+ */
+export function routeHostnameIn(sql: SqlStorage, hostname: string, tenantId: string, at: string): boolean {
+  return sql.exec(
+    `INSERT INTO directory_mirror_cutover_hostnames (hostname, tenant_id, at) VALUES (?, ?, ?)
+       ON CONFLICT (hostname) DO UPDATE SET tenant_id = excluded.tenant_id, at = excluded.at WHERE tenant_id != excluded.tenant_id`,
+    hostname, tenantId, at,
+  ).rowsWritten > 0;
+}
+
+/** A bind the object refused, whose route this call recorded: the name routes nowhere new. */
+export function unrouteHostnameIn(sql: SqlStorage, hostname: string): void {
+  sql.exec(`DELETE FROM ${HOSTNAME_ROUTES} WHERE hostname = ?`, hostname);
+}
+
+/**
+ * The tenant `hostname` is bound in: the route an owed bind recorded (newer than the copy: a name can move
+ * between tenants), else the directory's copy, else null. Only while the cut-over is installed.
+ */
+export function hostnameTenantIn(sql: SqlStorage, hostname: string): string | null {
+  const routed = sql.exec(`SELECT tenant_id FROM ${HOSTNAME_ROUTES} WHERE hostname = ?`, hostname).toArray()[0] as { tenant_id: string } | undefined;
+  if (routed) return routed.tenant_id;
+  const held = sql.exec(`SELECT tenant_id FROM hostnames WHERE hostname = ?`, hostname).toArray()[0] as { tenant_id: string } | undefined;
+  return held?.tenant_id ?? null;
+}
+
+/**
  * The tables whose rows name no tenant, and the expression that finds it: a connection's credential,
  * keys and state are its tenant's through the connection (as the dual-write routes them).
  */
@@ -674,6 +727,9 @@ const DIRECTORY_DDL = [
   // reads a scope's column to fence its own write (a copy ledger entry, an un-delete) is refused while it is
   // set, rather than made against a row the object has moved on from.
   `CREATE TABLE IF NOT EXISTS ${BEHIND} (tenant_id TEXT PRIMARY KEY, since TEXT NOT NULL)`,
+  // The tenth family: a name a cut-over tenant's object is asked to bind, routed to that tenant until the
+  // directory's copy holds the binding.
+  `CREATE TABLE IF NOT EXISTS ${HOSTNAME_ROUTES} (hostname TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
@@ -1032,11 +1088,12 @@ export class DirectoryCutover {
         if (this.scopesBehind(tenantId)) this.options.transaction(() => this.sql.exec(`DELETE FROM ${BEHIND} WHERE tenant_id = ?`, tenantId));
         return true;
       }
-      this.options.transaction(() => {
+      const claimed = this.options.transaction(() => {
         // Re-read in the transaction: a concurrent drain may have applied some of these already.
         const from = Number(this.flag(tenantId)?.applied_seq ?? 0);
         const fresh = owed.filter((w) => w.seq > from).sort((a, b) => a.seq - b.seq);
-        if (fresh.length === 0) return;
+        if (fresh.length === 0) return false;
+        let claimsDue = false;
         // The tables the tenant's flip froze in: an owed change to any other is not the object's to make.
         const tables = new Set(this.frozenTablesOf(tenantId));
         this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_applying (id) VALUES (1)`);
@@ -1049,6 +1106,10 @@ export class DirectoryCutover {
               if (change.table === '_substrat_connections' && change.row !== null) unrouteConnectionIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
               // Nor a scope's, once its copy holds the row (or its removal: the id names nothing then).
               if (change.table === 'scopes') unrouteScopeIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
+              // A name's, once its copy holds the binding or its removal.
+              if (change.table === 'hostnames') unrouteHostnameIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
+              // The object recorded the registry claim (or release) with the row: the mirror's flush settles it.
+              if (CLAIMING_TABLES.has(change.table)) claimsDue = true;
             }
             for (const carried of w.carried ?? []) this.options.applyCarried(carried);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
@@ -1057,10 +1118,16 @@ export class DirectoryCutover {
             }
           }
           this.sql.exec(`UPDATE ${FLAGS} SET applied_seq = ? WHERE tenant_id = ?`, fresh.at(-1)!.seq, tenantId);
+          // Due in the same transaction as the rows, as the mirror records an acknowledged batch's claims.
+          if (claimsDue && this.options.mirror) {
+            this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, owner, this.iso());
+          }
+          return claimsDue;
         } finally {
           this.sql.exec(`DELETE FROM ${APPLYING}`);
         }
       });
+      if (claimed) this.options.mirror?.kick();
     }
     return false;
   }
@@ -1151,6 +1218,41 @@ export class DirectoryCutover {
     if (await this.drain(tenantId).catch(() => false)) return;
     await this.armDrain();
     throw substratError('unavailable', `tenant ${tenantId}'s directory object holds scope writes not yet applied here; try again`);
+  }
+
+  /**
+   * Settle the tenant's registry claim work now (`DirectoryMirror.settleClaimsOf`), ahead of every other
+   * owner's: a name it released is free in the registry before another tenant's claim of it is settled,
+   * which the order a flush keeps cannot promise (an older entry due for the claimant runs first, and its
+   * refusal is final). Refused, to be tried again, when it cannot be.
+   */
+  async settleClaimsOf(tenantId: string): Promise<void> {
+    const mirror = this.options.mirror;
+    if (!mirror) return;
+    if (await mirror.settleClaimsOf(tenantOwnerOf(tenantId)).catch(() => false)) return;
+    await this.armDrain();
+    throw substratError('unavailable', `tenant ${tenantId}'s release of a name has not reached the registry yet; try again`);
+  }
+
+  /**
+   * Before a claim of `hostname` for `tenantId` is made: the registry may still hold it for another tenant
+   * whose release of it has not been settled there (a bind refused after that tenant's removal landed here
+   * leaves this copy naming no one, so a retry cannot know it from the copy; and a holder that is not cut
+   * over, whose removal is written here and reaches its object only through the outbox). That tenant's
+   * rows still in the outbox are sent and its claim work settled first, and the bind refused, to be tried
+   * again, when either cannot be (or the registry cannot be asked). A claim that stands after it is left
+   * to the claim's own refusal, as before.
+   */
+  async settleReleaseOf(tenantId: string, hostname: string): Promise<void> {
+    const read = this.options.sender.readClaim;
+    if (!read || !this.options.mirror) return;
+    let held: { holder: string } | null;
+    try {
+      held = await read('hostname', hostname);
+    } catch {
+      throw substratError('unavailable', `the registry could not say who holds ${hostname}; try again`);
+    }
+    if (held && held.holder !== tenantId) await this.settleClaimsOf(held.holder);
   }
 
   /** Arm the alarm to drain what the objects owe, soon. */
