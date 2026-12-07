@@ -1277,14 +1277,21 @@ export class DirectoryCutover {
   /**
    * Before a claim of `hostname` for `tenantId` is made: the registry may still hold it for another tenant
    * whose release of it has not been settled there (a bind refused after that tenant's removal landed here
-   * leaves this copy naming no one, so a retry cannot know it from the copy). That tenant's claim work is
-   * settled first, and the bind refused, to be tried again, when it cannot be. A claim that stands after it
-   * is left to the claim's own refusal, as before.
+   * leaves this copy naming no one, so a retry cannot know it from the copy; and a holder that is not cut
+   * over, whose removal is written here and reaches its object only through the outbox). That tenant's
+   * rows still in the outbox are sent and its claim work settled first, and the bind refused, to be tried
+   * again, when either cannot be (or the registry cannot be asked). A claim that stands after it is left
+   * to the claim's own refusal, as before.
    */
   async settleReleaseOf(tenantId: string, hostname: string): Promise<void> {
     const read = this.options.sender.readClaim;
     if (!read || !this.options.mirror) return;
-    const held = await read('hostname', hostname);
+    let held: { holder: string } | null;
+    try {
+      held = await read('hostname', hostname);
+    } catch {
+      throw substratError('unavailable', `the registry could not say who holds ${hostname}; try again`);
+    }
     if (held && held.holder !== tenantId) await this.settleClaimsOf(held.holder);
   }
 

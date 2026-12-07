@@ -691,8 +691,11 @@ export class DirectoryMirror {
   }
 
   /** One batch, read in one transaction: the version, then each key's current row. */
-  private readBatch(limit: number): ReadBatch | null {
-    const rows = this.sql.exec(`SELECT id, tbl, row_key, target FROM ${OUTBOX} ORDER BY id LIMIT ?`, limit).toArray() as unknown as OutboxRow[];
+  private readBatch(limit: number, only?: string): ReadBatch | null {
+    const rows = (only === undefined
+      ? this.sql.exec(`SELECT id, tbl, row_key, target FROM ${OUTBOX} ORDER BY id LIMIT ?`, limit)
+      : this.sql.exec(`SELECT id, tbl, row_key, target FROM ${OUTBOX} WHERE target = ? ORDER BY id LIMIT ?`, only, limit)
+    ).toArray() as unknown as OutboxRow[];
     if (rows.length === 0) return null;
     const version = takeMirrorVersion(this.sql);
     const byOwner: ReadBatch['byOwner'] = new Map();
@@ -730,12 +733,29 @@ export class DirectoryMirror {
   async flush(maxRows = MIRROR_FLUSH_MAX_ROWS): Promise<MirrorFlush> {
     const out = emptyFlush();
     const failed = new Map<string, unknown>();
+    await this.sendBatches(out, failed, maxRows);
+    // The rows are in; the claims they made are host code's (rfc §7.3), never inside a transaction.
+    if (!out.deferred) await this.drainClaims(out, failed);
+    out.failed = [...failed.keys()];
+    this.last = out;
+    if (failed.size > 0) {
+      const [first] = failed.values();
+      throw new Error(`directory mirror: ${failed.size} object(s) refused a batch; retried from the alarm. First: ${String(first)}`);
+    }
+    return out;
+  }
+
+  /**
+   * The outbox's rows, batch by batch, up to `maxRows`: what an object confirmed is acknowledged, the rest
+   * moved to the back. With `only`, that owner's rows alone, and not held to `quiet` (`settleClaimsOf`).
+   */
+  private async sendBatches(out: MirrorFlush, failed: Map<string, unknown>, maxRows: number, only?: string): Promise<void> {
     while (out.read < maxRows) {
-      if (!this.options.quiet()) {
+      if (only === undefined && !this.options.quiet()) {
         out.deferred = true;
         break;
       }
-      const batch = this.options.transaction(() => this.readBatch(Math.min(MIRROR_BATCH, maxRows - out.read)));
+      const batch = this.options.transaction(() => this.readBatch(Math.min(MIRROR_BATCH, maxRows - out.read), only));
       if (!batch) break;
       out.rowsWrittenDirectory += 1; // the version
       out.read += batch.ids.length;
@@ -793,15 +813,6 @@ export class DirectoryMirror {
       // A batch that landed nothing while an object refuses: stop, and let the alarm try again.
       if (ack.length === 0 && failed.size > 0) break;
     }
-    // The rows are in; the claims they made are host code's (rfc §7.3), never inside a transaction.
-    if (!out.deferred) await this.drainClaims(out, failed);
-    out.failed = [...failed.keys()];
-    this.last = out;
-    if (failed.size > 0) {
-      const [first] = failed.values();
-      throw new Error(`directory mirror: ${failed.size} object(s) refused a batch; retried from the alarm. First: ${String(first)}`);
-    }
-    return out;
   }
 
   /**
@@ -855,10 +866,19 @@ export class DirectoryMirror {
   /**
    * Settle one owner's claim work now, in the flush's turn, ahead of the order `drainClaims` keeps
    * (`since`). A name the owner released is free in the registry before another owner's claim of it is
-   * settled, which that order cannot promise. Answers whether the owner has none left.
+   * settled, which that order cannot promise. The owner's rows still in the outbox are sent first, so a
+   * removal written here (a holder that is not cut over) has reached its object and recorded its release.
+   * Not held to `quiet`: it reads that owner's rows alone, each as it stands, as a flush would. Answers
+   * whether nothing is left for the owner, in the outbox or as claim work.
    */
   async settleClaimsOf(owner: string): Promise<boolean> {
-    return this.own(() => this.claimsOf(owner, emptyFlush()));
+    return this.own(async () => {
+      const out = emptyFlush();
+      const failed = new Map<string, unknown>();
+      await this.sendBatches(out, failed, MIRROR_FLUSH_MAX_ROWS, owner);
+      if (failed.size > 0 || this.sql.exec(`SELECT 1 FROM ${OUTBOX} WHERE target = ? LIMIT 1`, owner).toArray().length > 0) return false;
+      return this.claimsOf(owner, out);
+    });
   }
 
   /**

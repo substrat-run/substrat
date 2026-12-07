@@ -1611,6 +1611,27 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
   });
 
+  it('a cut-over bind reclaiming from a holder that is not cut over sends that holder its removal and settles the release before claiming', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: other });
+    await flip(directory, t, 'on');
+    // The other tenant stays on the directory: its removal is written here and reaches its object only
+    // through the outbox. The new holder has claim work due from long before, which a flush takes first.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT OR REPLACE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, tenantOwnerOf(t), '2000-01-01T00:00:00.000Z'));
+
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: t }]);
+  });
+
   it('a bind retried after the old holder\'s release missed the registry settles that release first, though this copy no longer names the old holder', async () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
