@@ -723,7 +723,8 @@ const DIRECTORY_DDL = [
   // The ninth family: a tenant whose object may hold a scope write this directory's copy does not, set
   // before the object is asked and cleared by the drain that finds nothing owed. A directory decision that
   // reads a scope's column to fence its own write (a copy ledger entry, an un-delete) is refused while it is
-  // set, rather than made against a row the object has moved on from.
+  // set, rather than made against a row the object has moved on from. `since` orders the alarm's queue of
+  // them: set when marked, and moved to the pass's time when a drain leaves the tenant still behind.
   `CREATE TABLE IF NOT EXISTS ${BEHIND} (tenant_id TEXT PRIMARY KEY, since TEXT NOT NULL)`,
   // The tenth family: a name a cut-over tenant's object is asked to bind, routed to that tenant until the
   // directory's copy holds the binding.
@@ -1269,12 +1270,19 @@ export class DirectoryCutover {
   /**
    * The alarm's pass: drain every tenant not off (a write whose fallback failed), complete the flips
    * off it can, drain back every tenant on while the switch is off, and record what the registry lacks.
+   *
+   * A tenant marked behind comes first, its oldest marker first (#4122): its scope writes are refused
+   * until it is drained, and a copy backfill or a tenant un-delete answers `unavailable` meanwhile, so it
+   * cannot wait behind healthy tenants that fill the batch. One whose drain does not finish goes to the
+   * back of that queue, and a batch that behind tenants filled arms the next pass, so every one is reached.
    */
   async retry(): Promise<void> {
     const rows = this.sql.exec(
-      `SELECT * FROM ${FLAGS} WHERE state <> 'off' OR recorded_version IS NULL OR recorded_version <> since_version ORDER BY changed_at LIMIT ?`,
+      `SELECT f.*, b.tenant_id IS NOT NULL AS behind FROM ${FLAGS} f LEFT JOIN ${BEHIND} b ON b.tenant_id = f.tenant_id
+       WHERE b.tenant_id IS NOT NULL OR f.state <> 'off' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version
+       ORDER BY b.tenant_id IS NULL, b.since, f.changed_at LIMIT ?`,
       CUTOVER_ALARM_TENANTS,
-    ).toArray() as unknown as FlagRow[];
+    ).toArray() as unknown as (FlagRow & { behind: number })[];
     for (const r of rows) {
       try {
         if (r.state === 'on' && !this.options.switchedOn) {
@@ -1284,13 +1292,22 @@ export class DirectoryCutover {
         }
         const state = this.flag(r.tenant_id)?.state;
         if (state === 'draining') await this.settleDraining(r.tenant_id, 'directory:drain');
-        else if (state === 'on' && !(await this.drain(r.tenant_id))) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+        else if ((state === 'on' || Number(r.behind) === 1) && !(await this.drain(r.tenant_id))) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
         const held = this.flag(r.tenant_id);
         if (held && (held.recorded_version === null || Number(held.recorded_version) !== Number(held.since_version))) await this.recordInRegistry(r.tenant_id);
       } catch (err) {
         console.error(`directory cutover: the alarm's pass over ${r.tenant_id} failed`, err);
         await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      } finally {
+        // Still behind after its turn: to the back of the queue, so the ones after it are reached.
+        if (Number(r.behind) === 1 && this.scopesBehind(r.tenant_id)) {
+          this.options.transaction(() => this.sql.exec(`UPDATE ${BEHIND} SET since = ? WHERE tenant_id = ?`, this.iso(), r.tenant_id));
+        }
       }
+    }
+    // Behind tenants filled the batch: there may be more of them, so the next pass comes soon.
+    if (rows.length === CUTOVER_ALARM_TENANTS && Number(rows.at(-1)!.behind) === 1) {
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
     }
   }
 

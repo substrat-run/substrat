@@ -1329,6 +1329,52 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(behind).toEqual([]);
     expect(await directory.backfillScopeScriptCopy(t, world.scope, 'script-old', entry(t, 'backfillScopeCopy') as never)).toBe('reaping');
   });
+
+  it('a route an earlier failed provision left is released when the retry is refused, so another tenant can provision that id (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    expect(await directory.provisionScope(t, ulid(), scopeRecord('alpha'), NOW)).toBe(true);
+    // A first provision of `b` routed the id and marked the tenant behind, and its call failed before the object committed.
+    const b = ulid();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_scopes (scope_id, tenant_id, at) VALUES (?, ?, ?)`, b, t, NOW);
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW);
+    });
+    // The retry is refused definitively in the object: the route it found names nothing, and goes.
+    expect(await directory.reply('provisionScope', [t, b, scopeRecord('alpha'), NOW])).toMatchObject({
+      failure: { code: 'conflict', message: expect.stringMatching(/slug 'alpha' already taken/) },
+    });
+    expect(await scopeRoutes(directory)).toEqual([]);
+    expect(await directory.provisionScope(world.other, b, scopeRecord('beta'), NOW)).toBe(true);
+    const row = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM scopes WHERE scope_id = ?`, b).toArray());
+    expect(row).toEqual([{ tenant_id: world.other }]);
+  });
+
+  it('the alarm pass drains a tenant marked behind before a full batch of older tenants (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // A scope write the object made whose fallback never landed, as above.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'scope', op: { kind: 'claimReap', scopeId: world.scope, expiredBy: null, copiesPending: false } },
+    });
+    // A full batch of tenants on, every one changed before it.
+    await runInDurableObject(directory, (_i, state) => {
+      for (let i = 0; i < 50; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by, recorded_version, tables) VALUES (?, 'on', 1, ?, 'staff:test', 1, '[]')`,
+          ulid(), '2000-01-01T00:00:00.000Z',
+        );
+      }
+    });
+    await directory.settleDirectoryCutover();
+    const behind = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM directory_mirror_cutover_behind`).toArray());
+    expect(behind).toEqual([]);
+    const claimed = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT reap_claimed_at FROM scopes WHERE scope_id = ?`, world.scope).toArray());
+    expect(claimed).toEqual([{ reap_claimed_at: expect.any(String) }]);
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------
