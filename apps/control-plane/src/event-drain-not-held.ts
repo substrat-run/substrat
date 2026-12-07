@@ -46,11 +46,18 @@ export const NOT_HELD_REFILE_MS = 7 * 24 * 60 * 60_000;
  * cache of what the ledger was found to hold, to spare the read on later ticks of the same isolate;
  * a scope joins it after the ledger answered, never before, so a write that failed is tried again.
  *
+ * A FORK that carries an expiry is filed once in its life, not weekly: its condition ends at the expiry,
+ * when the snapshot reap removes it (and files its own failure if it cannot). The weekly restatement
+ * said nothing new, and a batch of snapshots promoted together re-filed together every seventh day,
+ * which a release watch read as a fault of whatever had just deployed. Its ledger read has no window,
+ * which retention (longer than any snapshot's expiry) bounds. A directory read that fails leaves the
+ * scope on the weekly rule rather than silent.
+ *
  * The row has NO tenant: a tenant-attributed row is readable by that tenant (#2540), and what it says
  * is the platform's to act on. It never throws; the sweep is not sunk by its reporter.
  */
 export async function fileNotHeld(input: {
-  admin: Pick<HostAdmin, 'listOpsFailures' | 'recordOpsFailure'>;
+  admin: Pick<HostAdmin, 'listOpsFailures' | 'recordOpsFailure' | 'getScopeRecord'>;
   actor: PlatformActorId;
   recorded: Set<string>;
   notHeld: readonly { tenantId: TenantId; scopeId: ScopeId }[] | undefined;
@@ -63,12 +70,11 @@ export async function fileNotHeld(input: {
   for (const gone of input.notHeld ?? []) {
     if (input.recorded.has(gone.scopeId)) continue;
     try {
-      const filed = await input.admin.listOpsFailures(input.actor, {
-        scopeId: gone.scopeId,
-        operation: 'sweep.event-drain',
-        since,
-        limit: 1,
-      });
+      const query = { scopeId: gone.scopeId, operation: 'sweep.event-drain', limit: 1 };
+      let filed = await input.admin.listOpsFailures(input.actor, { ...query, since });
+      if (filed.length === 0 && (await expiringFork(input, gone))) {
+        filed = await input.admin.listOpsFailures(input.actor, query);
+      }
       if (filed.length === 0) {
         await input.admin.recordOpsFailure({
           actor: input.actor,
@@ -85,4 +91,13 @@ export async function fileNotHeld(input: {
       // deliberately swallowed: the scope is not remembered, so the next pass files it
     }
   }
+}
+
+/** A snapshot fork the reap will remove at its expiry; a failed read answers no (the weekly rule). */
+async function expiringFork(
+  input: { admin: Pick<HostAdmin, 'getScopeRecord'>; actor: PlatformActorId },
+  scope: { tenantId: TenantId; scopeId: ScopeId },
+): Promise<boolean> {
+  const rec = await input.admin.getScopeRecord(input.actor, scope.tenantId, scope.scopeId).catch(() => undefined);
+  return rec?.forkedFrom != null && rec.expiresAt != null;
 }
