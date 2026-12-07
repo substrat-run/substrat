@@ -199,7 +199,8 @@ an environment that serves from a script of its own: that one keeps its name, si
 would leave the preview on a script nothing names. `substrat environment rm <name> --delete-data`
 first checks every script the environment served from, its own and any it left behind for a
 newer major. If another scope, a copy or a rollback point still needs one, the whole removal is
-refused **before any data is deleted**, with what holds it; once that is cleared (a rollback
+refused **before any data is deleted**, with what holds it, and the environment keeps its name,
+its preview and its data; once that is cleared (a rollback
 point expires or is deleted), run the command again. Otherwise it deletes the preview and its
 data, whether or not the environment has a script of its own, and then those scripts. A script
 that still cannot go after that, for instance because storage was left behind, is kept and named
