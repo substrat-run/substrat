@@ -92,9 +92,9 @@ export async function bookmarkBeforeSchema(storage: DurableObjectStorage, digest
 /** In the schema's own transaction: the digest built, and the bookmark taken before it, when one was. */
 export function recordDirectorySchema(sql: SqlStorage, digest: string, bookmark: string | null, nowIso: string): void {
   for (const stmt of BOOKMARK_DDL) sql.exec(stmt);
-  sql.exec(`INSERT INTO ${SCHEMA} (id, digest, at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET digest = excluded.digest, at = excluded.at`, digest, nowIso);
+  sql.exec(`INSERT INTO _substrat_directory_schema (id, digest, at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET digest = excluded.digest, at = excluded.at`, digest, nowIso);
   if (bookmark === null) return;
-  sql.exec(`INSERT OR IGNORE INTO ${BOOKMARKS} (bookmark, taken_at, reason) VALUES (?, ?, 'schema')`, bookmark, nowIso);
+  sql.exec(`INSERT OR IGNORE INTO _substrat_directory_bookmarks (bookmark, taken_at, reason) VALUES (?, ?, 'schema')`, bookmark, nowIso);
   sql.exec(
     `DELETE FROM ${BOOKMARKS} WHERE bookmark NOT IN (SELECT bookmark FROM ${BOOKMARKS} ORDER BY taken_at DESC LIMIT ?)`,
     KEEP_BOOKMARKS,
