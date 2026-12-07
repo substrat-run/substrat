@@ -823,6 +823,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * D-83 (#3530): `on` lets a person pair a named environment with an environment of another name of a
+   * target app (`environmentPeerPairs`). Unset, or anything else, refuses making one, so every environment
+   * stays paired by name. Set in no environment.
+   */
+  ENVIRONMENT_PAIRED_PEER_CALLS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
   /** The console SPA. Absent in the workerd test. */
@@ -6619,6 +6625,7 @@ export default {
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

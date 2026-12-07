@@ -135,6 +135,7 @@ import {
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentPeerPairIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
   SWITCH_OWED_DDL,
@@ -1984,6 +1985,7 @@ export const REPLIED_METHODS = [
   'setEnvironmentEffectsAndAudit',
   // D-83 (#3530): an environment's recording for an app with no pair, with its admin row.
   'setEnvironmentPeerRecordingAndAudit',
+  'setEnvironmentPeerPairAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -3043,6 +3045,9 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from
     // (`APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS`); NULL reads as none.
     this.addColumn('app_environments', 'peer_recordings TEXT');
+    // D-83 (#3530): the environment of each target app an environment is paired with in place of the one
+    // of its own name (`APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`); NULL reads as paired by name.
+    this.addColumn('app_environments', 'peer_pairs TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5253,6 +5258,29 @@ export class ControlPlaneDO extends DurableObject {
       after: { vertical: input.vertical, scopeId: out!.scopeId, target, recorded: recording !== null },
     }));
     return { changed: out!.changed, had: out!.had };
+  }
+
+  /**
+   * D-83 (#3530): pair a named environment with `target`'s environment `pair`, or by name again (kernel
+   * `setEnvironmentPeerPairIn`), with its admin row in the same transaction. No row when nothing changed.
+   */
+  setEnvironmentPeerPairAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    pair: string | null,
+    audit: AdminEntryInput,
+  ): { changed: boolean; before: string | null } {
+    let out: { changed: boolean; before: string | null; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentPeerPairIn(this.kernelSql, input, target, pair);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: { paired: out!.before !== null, pair: out!.before },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, target, paired: pair !== null, pair },
+    }));
+    return { changed: out!.changed, before: out!.before };
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
