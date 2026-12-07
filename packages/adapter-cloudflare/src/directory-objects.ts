@@ -248,55 +248,6 @@ abstract class DirectoryObjectBase extends DurableObject {
   }
 
   /**
-   * Every write of this object runs here: one transaction, then (D-78) the export armed if the write
-   * changed what an export carries. A method that writes and does not come through here is never
-   * exported until another write does, so a new one uses this, not `transactionSync`.
-   */
-  protected tx<T>(fn: () => T): T {
-    const result = this.ctx.storage.transactionSync(fn);
-    if (this.exportConfig && this.exportsHere()) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
-    return result;
-  }
-
-  /** Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, so it is read once. */
-  private exportsFromHere: boolean | null = null;
-  private exportsHere(): boolean {
-    if (this.exportsFromHere !== null) return this.exportsFromHere;
-    const id = this.exportIdentity();
-    // An unbound tenant object answers false without caching: the write that binds it decides.
-    if (id.kind === 'tenant' && id.tenantId === null) return false;
-    return (this.exportsFromHere = exportsFrom(id));
-  }
-
-  /** D-78: the object's alarm runs its export, the only work the alarm has. */
-  override async alarm(): Promise<void> {
-    if (!this.exportConfig) {
-      // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
-      clearDirectoryObjectExportDue(this.sql);
-      return;
-    }
-    await this.runExport(this.exportConfig);
-  }
-
-  /** D-78: one export if one is owed (`runDirectoryObjectExport`), as this object. */
-  protected runExport(config: DirectoryObjectExportConfig): Promise<DirectoryObjectExportOutcome> {
-    return runDirectoryObjectExport(this.ctx.storage, this.exportIdentity(), config, Date.now());
-  }
-
-  /** D-78: what this object knows of its exports, or null where the export was never on. Reads only. */
-  exportStatus(): DirectoryObjectExportState | null {
-    return readDirectoryObjectExportState(this.sql);
-  }
-
-  private exportIdentity(): DirectoryObjectIdentity {
-    if (this.kind === 'registry') return { kind: 'registry', tenantId: null, jurisdiction: 'global' };
-    const [self] = this.sql.exec('SELECT owner, jurisdiction FROM _substrat_directory_self WHERE id = 1').toArray() as { owner: string; jurisdiction: Jurisdiction }[];
-    if (!self) return { kind: 'tenant', tenantId: null, jurisdiction: 'global' };
-    const prefix = tenantOwnerOf('');
-    return { kind: 'tenant', tenantId: self.owner.startsWith(prefix) ? self.owner.slice(prefix.length) : self.owner, jurisdiction: self.jurisdiction };
-  }
-
-  /**
    * Step 3b (K-68): apply a batch the directory's dual-write sent (`directory-mirror.ts`). Each
    * change applies once and never backwards (`directory-mirror-apply.ts`). Binds an unbound object to
    * its owner, as a crossing does: the first write an object takes decides whose it is.
