@@ -193,6 +193,19 @@ const bindingKey = (scope: string): string => `${BINDING_PREFIX}${scope}`;
 const checkoutKey = (checkoutId: string): string => `${CHECKOUT_PREFIX}${checkoutId}`;
 const referenceKey = async (scope: string, reference: string): Promise<string> => `${REFERENCE_PREFIX}${scope}:${await sha256Hex(reference)}`;
 
+/**
+ * The rows one `reconcile` call carries when the platform carries its state in the call (#3377, D-73's
+ * state half): the checkout row the call names and the binding of the scope it lands in, whole, by key.
+ * No lease: the reconcile writes its row by compare and swap over what it was carried (the answer's
+ * `swaps`), which the platform applies only while the row still holds it, as a swap in process is.
+ */
+export function stripeCallState(call: { role: string; record?: string; scopeId?: string }): { keys: string[] } {
+  if (call.role !== 'reconcile' || call.record === undefined || call.scopeId === undefined) {
+    throw new Error(`a Stripe ${call.role} call carries no connector state`);
+  }
+  return { keys: [checkoutKey(call.record), bindingKey(call.scopeId)] };
+}
+
 export interface StripeBinding {
   scopeId: string;
   tenantId: string;
@@ -611,9 +624,7 @@ export async function reconcileStripeCheckout(
   } catch (err) {
     // Asked of its own account and mode, a not-found is Stripe no longer having it.
     if (!(err instanceof StripeApiError) || err.status !== 404) throw err;
-    const held = (await checkoutRowOf(state, row.checkoutId)) ?? row;
-    // Lost to a concurrent writer: the next read marks it.
-    if (held.missingAt === undefined) await state.swap(checkoutKey(row.checkoutId), held, { ...held, missingAt: iso(nowOf(options)) });
+    await markMissing(state, row, options);
     throw new StripeCheckoutMissing(row.checkoutId);
   }
   const status = checkoutStatusOf(session);
@@ -632,6 +643,16 @@ export async function reconcileStripeCheckout(
   // Lost to a concurrent writer: it read at least what this did, so its row stands.
   await state.swap(checkoutKey(current.checkoutId), current, next);
   return { status, landed: true };
+}
+
+/**
+ * Hold a checkout Stripe no longer has as missing, so it is not asked about again. By compare and swap
+ * over the row as it now stands; lost to a concurrent writer, the next read marks it. Idempotent: a row
+ * already marked is left as it is.
+ */
+async function markMissing(state: StripeState, row: StripeCheckoutRow, options: { now?: () => number }): Promise<void> {
+  const held = (await checkoutRowOf(state, row.checkoutId)) ?? row;
+  if (held.missingAt === undefined) await state.swap(checkoutKey(row.checkoutId), held, { ...held, missingAt: iso(nowOf(options)) });
 }
 
 /** What a `reconcile` call of the contract is served with in process: the call's half, and the doors beside it. */
@@ -740,6 +761,16 @@ export async function sweepStripe(door: StripeSweepDoor, options: StripeCallOpti
     } catch (err) {
       const error = maskKeys(err instanceof Error ? err.message : String(err));
       if (err instanceof StripeCheckoutMissing) {
+        // Marked by the call when it was handed the ledger live; a call carried its row answers no write
+        // when it throws, so the pass marks it over its own live state. A mark that fails to be written
+        // is this checkout's alone: it is asked about again next pass, and the batch goes on.
+        try {
+          await markMissing(state, row, options);
+        } catch (markErr) {
+          const why = maskKeys(markErr instanceof Error ? markErr.message : String(markErr));
+          result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: ${why}`, said: `Stripe no longer has the payment for '${row.reference}', and that could not be recorded; it is tried again on the next pass` });
+          continue;
+        }
         result.missing += 1;
         result.failed.push({ scopeId: row.scopeId, error, said: `Stripe no longer has the payment for '${row.reference}'; its outcome is unknown, and nothing lands for it` });
         continue;

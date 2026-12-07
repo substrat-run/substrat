@@ -91,25 +91,25 @@ enumerations and a lot of no-ops per pass.
 
 The obvious home looks like the control-plane worker (it builds a host, has a `SERVICE_ACTOR`).
 It is the wrong one: **the control-plane's `ScopeDO` is module-less** (`defineScopeDO([], {})` —
-*"nothing domain-shaped runs here; the real scope DOs live in the vertical's deployment"*). Its
+*"nothing domain-shaped runs here; the real scope DOs live in the app's deployment"*). Its
 host's `SCOPE` binding is that empty DO namespace, so its `drainDue` reaches no real scope and its
 `getConnectorScope(…).invoke('protocol/record-signature')` reaches a DO with no protocol module.
-Both halves of the sweep must run **in the vertical's own runtime**, whose host bundles the
-engine modules and whose `SCOPE` namespace holds the live scopes. The directory reads
+Both halves of the sweep must run **in the app's own runtime**, whose host bundles the
+published module modules and whose `SCOPE` namespace holds the live scopes. The directory reads
 (`listScopes`/`listConnections`) still resolve against the shared control-plane DO from there, so
-the vertical runtime has everything the pass needs.
+the app runtime has everything the pass needs.
 
 So the call site is:
 
-- **Node runtime (today).** The scrive vertical runs on `@hono/node-server` + SQLite (e.g.
+- **Node runtime (today).** The scrive app runs on `@hono/node-server` + SQLite (e.g.
   `demos/meridian`). One line in its server boot: `startPlatformSweeper(host, { actor, fetch,
   sweepers, intervalMs: 120_000 })`, and `stop()` on shutdown. `startPlatformSweeper` reschedules
   only after each pass settles, so passes never overlap.
-- **Cloudflare runtime (when a vertical deploys to Workers) — landed.**
+- **Cloudflare runtime (when an app deploys to Workers) — landed.**
   `definePlatformSweeperDO` (`@substrat-run/adapter-cloudflare`) is the trigger: a singleton
   Durable Object whose `alarm()` runs one `runPlatformSweep` pass and re-arms itself only after
   the pass settles — the workerd analogue of `startPlatformSweeper`, with the same non-overlap
-  guarantee. An **alarm rather than a cron** because a hosted vertical is pushed into a
+  guarantee. An **alarm rather than a cron** because a hosted app is pushed into a
   Workers-for-Platforms dispatch namespace, where `triggers.crons` is not honoured — a DO alarm
   is the only timer such a deployment can own, and it needs no wrangler config (it self-arms via
   `ensureArmed()`, called from provisioning or fire-and-forget per request). Where a cron IS
@@ -119,7 +119,7 @@ So the call site is:
   `packages/adapter-cloudflare/test/platform-sweeper.test.ts`.
 
 Both call the *same* `runPlatformSweep`. The blocker to a live call site is not the driver — it is
-that no scrive vertical is deployed yet, and the one node vertical (`demos/meridian`) does not
+that no scrive app is deployed yet, and the one node app (`demos/meridian`) does not
 register the connector or create a Scrive connection, so a sweep there would find nothing to do.
 
 ### 3.1 The seam that keeps the scheduler generic — the injected registry
@@ -225,10 +225,10 @@ alarm and clears itself without polling the provider.
   the walk is what arms them.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
-- **One read per connection (#3376).** With the switch on, a vertical-defined connector whose
+- **One read per connection (#3376).** With the switch on, a namespaced connector whose
   serving version declares `sweepsConnection` is called once per run for every scope the connection
   is bound to (`sweep-connection`), and the platform lands its answer in each scope
-  ([vertical-connectors.md §6.1](vertical-connectors.md)). A first-party connector is already called
+  ([vertical-connectors.md §6.1](vertical-connectors.md)). A platform connector is already called
   once per connection; reading its provider once for every binding comes with its move onto the call
   contract (#3377).
 
@@ -427,12 +427,12 @@ is set, therefore:
 - a handoff the pass made (`copy-pass-handoff`) has no `scopeCopyHandoff` line on any version: it is
   no copy-ledger write, so its receipts stand without one.
 
-### 3.3 The CP-less vertical's own timer (#461) — landed
+### 3.3 The CP-less app's own timer (#461) — landed
 
-A **CP-less dispatch vertical** (scope-local-permissions.md §8 stage 3 — what `substrat push`
+A **CP-less dispatch app** (scope-local-permissions.md §8 stage 3 — what `substrat push`
 deploys) can run neither shape above: `runPlatformSweep` finds its work via
 `admin.listScopes`, and a CP-less host has no directory to ask. Nor can the control plane
-run the pass *for* it wholesale — the scope DOs live in the vertical's own deployment.
+run the pass *for* it wholesale — the scope DOs live in the app's own deployment.
 Before #461 that composed into schedules that parse, declare, grant, and never run.
 
 `defineScopeSweeperDO` (adapter-cloudflare) closes it with the same alarm mechanics as
@@ -450,19 +450,19 @@ their next platform reconcile.
 "Next platform reconcile" means #1172's phase of the control plane's sweep, the one
 automatic reconcile. It re-runs a scope's provision when the version whose code **runs** on
 the scope differs from the one its provision last ran against (`runningVersionOf`, #1653).
-For a scope on its vertical's stable serving script that is the version the script serves,
+For a scope on its app's stable serving script that is the version the script serves,
 not the scope's pointer — and the difference is the whole of #1653. A promote re-serves the
 script in place, so every install runs the new code at once; it moves the pointers only of a
-**private** vertical's own scopes (`adoptAndRebindOwnedScopes`). A **listed** vertical's
+**private** app's own scopes (`adoptAndRebindOwnedScopes`). A **listed** app's
 installs keep their tenants' pointers, which move on Update. Compared against the pointer,
 the phase never saw those installs, so they joined the roster only on Update or on a manual
 **Re-run provisioning**. Compared against what runs, they are reconciled after every promote,
 and the tenant's pointer — and so their Update offer — is left alone.
 
-A popular listed vertical puts thousands of installs behind at once, so the phase takes at
+A popular listed app puts thousands of installs behind at once, so the phase takes at
 most `provisionReconcileBatch` per pass (the control plane's `PROVISION_RECONCILE_BATCH`,
 default 50; `0` pauses it). The window starts at a random point in the behind set, so installs
-that fail on every pass cannot hold the same slots and starve the healthy ones. A vertical
+that fail on every pass cannot hold the same slots and starve the healthy ones. An app
 with no `/internal/reconcile` answers 501 and is counted `unsupported`, apart from the
 failures. Forks never enter: the phase filters with `isPrimaryScope` (`forkedFrom` unset
 **and** `kind !== 'preview'`), the directory being the only oracle for fork-ness. Enrolling
@@ -483,7 +483,7 @@ reach and receipt (`provisionReconcileTarget`), so a scope the phase already rea
 copy (`isCopy`), after a migration that failed (the scope fails closed and asks after the pass that
 succeeds), or into a journal at its cap (asked again on the next wake). `PROVISION_RECONCILE_ON_WAKE=off`
 turns the handler into a no-op. The batched phase stays on behind `PROVISION_RECONCILE_BATCH` until
-the progress count (`GET /verticals/:slug/reconcile-progress`, the console's vertical page) has been
+the progress count (`GET /verticals/:slug/reconcile-progress`, the console's app page) has been
 watched through several promotes; removing it is a later change. Self-host (`adapter-sqlite`) asks
 nothing on wake and keeps the batched phase.
 
@@ -493,7 +493,7 @@ attempt ceiling, or a terminal refusal), or when it was answered for **another v
 is the pending revision: a promote uploads the script before it writes the serving pointer, so a
 scope can wake on the new code while the directory still names the old version, and a drain in that
 window settles `up-to-date` for the old one. An answer for the version the scope runs, `unsupported`
-for it (a 501 is the vertical's answer), `switched-off` and `not-an-install` are not asked again. A
+for it (a 501 is the app's answer), `switched-off` and `not-an-install` are not asked again. A
 version gets at most `RECONCILE_ASKS_PER_VERSION` (3) asks; past that it is the batched phase's. A
 re-ask happens only on a fresh wake (a warm object memoises its pass), so a scope kept warm through
 the window waits for its next eviction or for the pass.
@@ -504,7 +504,7 @@ actors: the on-wake handler as `RECONCILE_ON_WAKE_ACTOR` (`01JZ00000000000000000
 the sweep's. So after a promote, with nothing woken to read it:
 
 - `GET /verticals/:slug/reconcile-progress` says how many installs are behind and on what, and its
-  `behind.total` is what the vertical adds to the next pass's `provisionReconcile.behind` (the log tail
+  `behind.total` is what the app adds to the next pass's `provisionReconcile.behind` (the log tail
   line `platform-sweep`).
 - `GET /admin-log?action=markScopeProvisioned&actor=01JZ00000000000000000000RW&since=<promote>` lists
   the receipts the scopes' own asks wrote, and the same query with the sweep's actor the ones the pass
@@ -533,11 +533,11 @@ the sweep's. So after a promote, with nothing woken to read it:
   `unjudged`, `followUp`, `first` that any of its receipts is. `until` bounds the receipts and not the scope rows, which are always
   read as they stand; `version` returns one row. A window that ends before it starts is refused. The
   receipts are read from the directory, which keeps the admin log whole, newest first and at most
-  10 000 rows; past that it says `truncated`. A vertical installed in at most 10 tenants is read one
-  installing tenant at a time (a receipt's row names its tenant and scope, not its vertical), so
-  another vertical's receipts count against the cap only where a tenant installs both. One installed
+  10 000 rows; past that it says `truncated`. An app installed in at most 10 tenants is read one
+  installing tenant at a time (a receipt's row names its tenant and scope, not its app), so
+  another app's receipts count against the cap only where a tenant installs both. One installed
   in more is read from the whole log, so a reading stays a few directory calls however widely the
-  vertical is listed; there a busy promote elsewhere can crowd it out, and it says `truncated`.
+  app is listed; there a busy promote elsewhere can crowd it out, and it says `truncated`.
   Staff-only, like the progress count: absent from `BUILDER_ROUTES` and the tenant pins.
 
 `control-plane-api/test/provision-reconcile-parity.test.ts` holds the parity in CI: over one directory
@@ -563,7 +563,7 @@ The split this leaves is clean: a CP-less deployment owns its **scope-local** re
 migration reconciliation — stay with the platform, which has the directory and the
 `/internal` surface to orchestrate them.
 
-**The platform supplies the sweeper (#1902).** Wiring it was a rule every vertical had to
+**The platform supplies the sweeper (#1902).** Wiring it was a rule every app had to
 remember, with silence as the failure — the same shape #1893 removed for `invocationLog`. So
 the uploader now does it: when a version declares `schedules` and its entry exports no
 `defineScopeSweeperDO` class, `withPlatformEntry` (control-plane-api `platform-entry.ts`) adds
@@ -573,9 +573,9 @@ its class from the platform entry, and adds the class to the upload's Durable Ob
 its binding, so the migration the uploader already derives declares it. Three decisions shape
 it:
 
-- **Whose host.** The pass needs the vertical's own host — its modules, and its host options:
+- **Whose host.** The pass needs the app's own host — its modules, and its host options:
   a host rebuilt from the modules alone would drain a declared connector's events as if none
-  were declared. Every deployed vertical already hands that host to `mountPlatformSurface` as
+  were declared. Every deployed app already hands that host to `mountPlatformSurface` as
   `hostFor`, so vertical-host registers it on `globalThis` under `Symbol.for`
   (`scope-sweep-host.ts`) and the platform's sweeper reads it there; the same surface notes and
   forgets scopes on provision, reconcile and delete-scope when the upload set
@@ -583,10 +583,10 @@ it:
   stays platform-fed, so forks stay off it as before.
 - **When.** Which class is a sweeper comes from the push's DECLARATION, never the bundle's
   bytes: the CLI reads the entry's exported sweeper classes from source and sends them as
-  `sweeperClasses`. `[]` gets the platform's; a name keeps the vertical's own (refused, 422, if
+  `sweeperClasses`. `[]` gets the platform's; a name keeps the app's own (refused, 422, if
   no binding names it); and the platform's names bound to something else are refused rather
   than clobbered. A push from a CLI that predates the field falls back to the convention —
-  `SWEEPER` bound to `SweeperDO` is the vertical's own, neither bound means none — and refuses
+  `SWEEPER` bound to `SweeperDO` is the app's own, neither bound means none — and refuses
   the half-matches it cannot tell apart. The bytes answer one other question, which is about
   registration, not identity: before it supplies one, the push route refuses (422) a bundle
   whose own script modules never carry the scope-host registry key (`PLATFORM_SWEEP_HOST_KEY`,
@@ -604,35 +604,35 @@ it:
   `x-substrat-platform-features: scope-sweeper` (the capability half of the handshake the CLI
   version advisory rides), and the push refuses before uploading when the plane is silent.
 - **Which names.** `SweeperDO` bound as `SWEEPER`, the names the template and both demos used
-  by hand. A vertical that drops its own therefore keeps the same namespace on its serving
+  by hand. An app that drops its own therefore keeps the same namespace on its serving
   script: same singleton, same roster, its alarm still set, and an empty in-place migration
   delta. Any other name would be a class rename, which the uploader does not write — so a
-  vertical whose own sweeper has another name keeps it.
+  app whose own sweeper has another name keeps it.
 
 `lint:schedule-sweeper` and the push gate changed meaning with it: they no longer refuse "no
 sweeper", only wiring that would still leave schedules unrun — an own sweeper nothing binds, the
 platform's names taken, a vertical-host too old to register the host. What is still owed: the
-platform supplies a sweeper only for `schedules`, so a vertical relying on executor retries or
+platform supplies a sweeper only for `schedules`, so an app relying on executor retries or
 resumable jobs and declaring no schedule keeps its own. And a version pushed before this ships
 keeps exactly what it had; the platform's sweeper comes with its next push.
 
-The platform's side is proven on a fixture vertical that wires none
+The platform's side is proven on a fixture app that wires none
 (`packages/adapter-cloudflare/supplied-sweeper`): its worker runs in workerd as the uploader
 ships it — the platform's entry and generated sweeper in front, via
 `tools/workerd-as-uploaded.mjs` — and a provision notes the scope, a pass fires its due schedule,
-and delete forgets it. The in-repo deployed verticals still wire their own until the release
+and delete forgets it. The in-repo deployed apps still wire their own until the release
 carrying #1902 is live on the control plane they push to: ticket0's and meridian's deploys push
 to production, and a push that leaves the sweeper to a plane that does not yet supply one is
 refused (the handshake above). Unwiring them, and the create-substrat template, is the
 follow-up. Until then `demos/ticket0` and `demos/meridian` keep their own (#1646), and each runs
 its deployed worker in workerd (`test/workerd/sweeper.test.ts`) and holds the same five
-things for its own vertical: provision notes the scope, a real pass produces a due
+things for its own app: provision notes the scope, a real pass produces a due
 schedule's effect and leaves a not-yet-due twin alone, reconcile notes a scope provisioned
 before the sweeper, a copy restored from a scope's dump and then reached by routed traffic
 stays off the roster with its due work undone, and delete forgets the scope. meridian's also
-pins the one thing that still fails there, an engine schedule on a standard install
+pins the one thing that still fails there, a published module schedule on a standard install
 (#1654). Both exist because no node-host suite reaches `src/worker.ts`, which is how both
-verticals came to declare schedules that nothing ran.
+apps came to declare schedules that nothing ran.
 
 ## 4. Design B — per-scope DO alarms (the scale target)
 
@@ -657,7 +657,7 @@ the hot path, scope by scope. Nothing has to be ripped out.
 ### 4.1 Connections vs scopes
 
 Retry is per-scope; a connection is `(tenant, vertical, provider)` and spans a scope. Two clean
-options: the ScopeDO reconciles the connections its vertical uses (locality, but a scope must know
+options: the ScopeDO reconciles the connections its app uses (locality, but a scope must know
 its connections), or connection sweeps stay on the cron (Design A) while only `drainDue` moves to
 alarms. Start with the latter — retry is the higher-frequency, more latency-sensitive half.
 
@@ -666,34 +666,34 @@ alarms. Start with the latter — retry is the higher-frequency, more latency-se
 1. ~~**Build the Design A driver**~~ **Done** — `runPlatformSweep` + `startPlatformSweeper` in
    `@substrat-run/kernel`, with the injected sweeper registry, bounded concurrency, error
    isolation, and tests (fakes + real SQLite end to end).
-2. **Wire the call site** in the scrive vertical's runtime (§3.0). Both triggers now exist:
+2. **Wire the call site** in the scrive app's runtime (§3.0). Both triggers now exist:
    `startPlatformSweeper(host, …)` in a node server (Meridian's node dev server ran one until it
    moved onto its generated entry, #3378; `test/scrive-loop.test.ts` drives the pass),
    and `definePlatformSweeperDO` on Cloudflare (the alarm above). What remains is a DEPLOYED
-   scrive vertical wiring one up: the node demo registers the connector behind env flags, and a
+   scrive app wiring one up: the node demo registers the connector behind env flags, and a
    Cloudflare deployment additionally needs the connection directory in reach — a CP-less
-   dispatch vertical (scope-local-permissions.md Phase 3) has no `listConnections` to enumerate,
-   so its CONNECTOR sweep waits on connections becoming reachable from the vertical's runtime
-   (or on the platform running the pass FOR dispatch verticals, the same orchestrated shape as
+   dispatch app (scope-local-permissions.md Phase 3) has no `listConnections` to enumerate,
+   so its CONNECTOR sweep waits on connections becoming reachable from the app's runtime
+   (or on the platform running the pass FOR dispatch apps, the same orchestrated shape as
    snapshot GC). Its scope-local halves — retries and schedules — no longer wait: they run on
    the deployment's own `defineScopeSweeperDO` (§3.3, #461).
    **Landed, phase 1 (#574):** the orchestrated shape won — the shared control plane's
    scheduled pass registers the scrive sweeper against its own directory, and the write-back
-   reaches the vertical's deployment over three platform-secret-gated `/internal/connector-*`
+   reaches the app's deployment over three platform-secret-gated `/internal/connector-*`
    verbs (invoke / attachment bytes / grant delivery), authorized in the scope's own DO
    against its delivered `connection:<id>` tuple (`connectorDelegation` on the CP's host).
    **Landed, phase 2 (#574):** the webhook ingress mount lives on the platform — the CP
    worker mounts `SCRIVE_CALLBACK_ROUTE`, verifies the per-dispatch capability token
-   against ITS directory's ledger (where a hosted vertical's connector state lives), and
+   against ITS directory's ledger (where a hosted app's connector state lives), and
    runs the same reconcile, writing back over the phase-1 seam; push collapses the sweep's
-   latency for hosted verticals.
+   latency for hosted apps.
    **Landed, phase 3 (#574):** outbound dispatch rides platform-requests, closing the loop —
    a CP-less host routes each connector delivery as a `connector:<provider>` intent (the DO
    enqueues the intent and journals the delivery atomically; the inline drain flags
    `onPlatformRequests` so the router kicks an immediate platform drain), and the CP's drain
    executes it via `connectorDispatchHandler` → `host.dispatchConnector` — the SAME
    `scriveConnector` closure a self-host registers, now minting its callback URL from
-   `PLATFORM_CP_URL` in front of the phase-2 ingress. A CP-less vertical's connector runs
+   `PLATFORM_CP_URL` in front of the phase-2 ingress. A CP-less app's connector runs
    end to end.
 3. **Add the sweeper registry to the host contract** so a connector registers its reconcile
    sweeper beside its dispatch handler — the call site stops assembling the map by hand.
@@ -704,10 +704,10 @@ alarms. Start with the latter — retry is the higher-frequency, more latency-se
    whole authentication) and calls the same `reconcileScriveDispatch`; the mount is
    `SCRIVE_CALLBACK_ROUTE` + a `callbackUrl` config (Meridian's node dev server mounted it, with
    `ScriveMock` delivering real POSTs offline, until #3378 — and on the shared control plane for
-   hosted verticals, #574 phase 2). Poll stays as the floor.
+   hosted apps, #574 phase 2). Poll stays as the floor.
 
 Step 1 is landed. Step 2 is the only thing between here and an autonomous connector, and it waits
-on a deployed vertical, not on more platform code. The rest is scale and latency, each additive.
+on a deployed app, not on more platform code. The rest is scale and latency, each additive.
 
 ## 6. The fourth driver, and why it is not in the sweep yet
 
@@ -724,13 +724,13 @@ every pass in the fleet in exchange for a loop that finds nothing, and would fix
 budget (how many runs, how many passes per tick) before a single real walk has said what that
 budget should be. The first real consumer is what settles both, and there is not one yet — the
 nearest candidate shape, a file-bearing source, is itself still unproven (#1578). Until then
-the driver is called by whoever started the run. A vertical that wants one wires its own sweeper
+the driver is called by whoever started the run. An app that wants one wires its own sweeper
 with `runJobs` and a `startJobs` hook (`host.startJobRun`, #3443), which is how a retention walk
-reaches a pushed vertical's files: the pass's `attachments()` is the module's system surface. A proposal for that consumer, including a
+reaches a pushed app's files: the pass's `attachments()` is the module's system surface. A proposal for that consumer, including a
 control-plane phase that drives connector-owned runs against the scope's own run store, is
 [rfc/file-bearing-sources.md](../rfc/file-bearing-sources.md) §5.
 
-Two callers of the driver on one scope at once are safe (#2034). A vertical can drive its own
+Two callers of the driver on one scope at once are safe (#2034). An app can drive its own
 runs beside the scope sweeper, and a second driver can join later. Each run is **claimed** before
 its pass: one compare-and-set that holds only while the run is still due, and that writes a lease
 in the same statement. Only the claim's winner invokes the handler. Each step boundary renews the
