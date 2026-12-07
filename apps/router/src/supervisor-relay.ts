@@ -93,7 +93,8 @@ export async function handleSupervisorSubscribers(
   rawQuery: unknown,
   admission: SupervisorRelayAdmission,
   read: (tenantId: string, callerScopeId: string, callerVertical: string, type: string) => Promise<RelaySubscribersRow> =
-    createRelaySubscribersReader(env.CONTROL_PLANE),
+    // D-83 (#3530): a named environment's broker is told its pairs' subscribers only while relays between environments are on.
+    createRelaySubscribersReader(env.CONTROL_PLANE, env.ENVIRONMENT_BROKER_RELAY === 'on' ? { environments: true } : undefined),
 ): Promise<SupervisorSubscribersOutcome> {
   const props = supervisorRelayProps.safeParse(rawProps);
   if (!props.success) return { ok: false, status: 503, message: 'this binding carries no app the uploader set, so the router cannot name the caller' };

@@ -658,10 +658,10 @@ export interface WorkerDoor<E extends object> {
 
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
   if (deps.people && (deps.invites || deps.inviteLinks || deps.members || deps.join)) {
-    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks`, `members` nor `join`');
+    throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks`, `members` nor `join`');
   }
   if (deps.people && deps.signUp) {
-    throw new Error('workerDoor: a vertical that takes its people from another app (`people`) owns none, so it opens no `signUp`');
+    throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it opens no `signUp`');
   }
   if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
     throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);

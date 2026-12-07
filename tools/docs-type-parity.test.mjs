@@ -164,7 +164,7 @@ test('standalone and aggregate CLIs are advisory by default and refuse with --ch
   mkdirSync(join(root, 'tools'));
   symlinkSync(join(ROOT, 'node_modules'), join(root, 'node_modules'), 'dir');
   for (const script of ['docs-type-parity.mjs', 'docs-union-check.mjs', 'lint-docs.mjs']) cpSync(join(ROOT, 'tools', script), join(root, 'tools', script));
-  for (const sibling of ['docs-drift.mjs', 'docs-structure.mjs', 'docs-surface-check.mjs', 'docs-outward-words.mjs']) writeFileSync(join(root, 'tools', sibling), 'process.exit(0);\n');
+  for (const sibling of ['docs-drift.mjs', 'docs-structure.mjs', 'docs-surface-check.mjs', 'docs-outward-words.mjs', 'outward-messages.mjs']) writeFileSync(join(root, 'tools', sibling), 'process.exit(0);\n');
   for (const script of ['docs-type-parity.mjs', 'lint-docs.mjs']) {
     for (const check of [false, true]) {
       const result = spawnSync(process.execPath, [join(root, 'tools', script), ...(check ? ['--check'] : [])], { encoding: 'utf8' });
