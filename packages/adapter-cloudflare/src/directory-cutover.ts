@@ -622,7 +622,7 @@ export function connectionTenantIn(sql: SqlStorage, id: string): string | null {
  * as a connection's is (`routeConnectionIn`). Answers whether this call recorded the route.
  */
 export function routeScopeIn(sql: SqlStorage, id: string, tenantId: string, at: string): boolean {
-  return sql.exec(`INSERT OR IGNORE INTO ${SCOPE_ROUTES} (scope_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at).rowsWritten > 0;
+  return sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_scopes (scope_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at).rowsWritten > 0;
 }
 
 /** A provision the object refused, whose route this call recorded: the id names nothing, and routes nowhere. */
@@ -1070,7 +1070,7 @@ export class DirectoryCutover {
     const owner = tenantOwnerOf(tenantId);
     const version = this.options.transaction(() => {
       // Set before the object is asked: a reply lost, or this directory reset mid-call, leaves it standing.
-      if (marksBehind) this.sql.exec(`INSERT OR IGNORE INTO ${BEHIND} (tenant_id, since) VALUES (?, ?)`, tenantId, this.iso());
+      if (marksBehind) this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, tenantId, this.iso());
       return takeMirrorVersion(this.sql);
     });
     this.running.set(tenantId, (this.running.get(tenantId) ?? 0) + 1);
