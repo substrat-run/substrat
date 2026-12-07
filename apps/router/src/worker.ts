@@ -48,6 +48,9 @@ import {
   FIELD_COVERAGE_HEADER,
   FIELD_COVERAGE_ID_FIELD,
   INVOCATION_RECORD_HEADER,
+  MCP_LINE_FORWARDED_HEADERS,
+  MCP_LINE_RESOURCE_HEADER,
+  mcpLineCaller,
   routedGeoHeaders,
   invocationLevelOf,
   NO_APPLICATION_DETAIL,
@@ -84,6 +87,7 @@ import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from '.
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
 import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
+import { decideMcpLine } from './mcp-line.js';
 
 export interface Env {
   /**
@@ -109,6 +113,12 @@ export interface Env {
    * Either way nothing but production calls production.
    */
   ENVIRONMENT_RECORDED_PEER_CALLS?: string;
+  /**
+   * #3360: `on` opens the internal MCP line (`handleMcpLine`): a master app's forwarded MCP call is
+   * delivered to another app of its tenant. Unset (the default) or anything else, every call on the
+   * line is refused before anything is read or resolved, so the fleet runs as it did before the line.
+   */
+  MCP_LINE?: string;
   /**
    * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
    * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
@@ -299,7 +309,13 @@ const bindingNameFor = (slug: string): string =>
  * dispatched as, which is what its route envelope names (RFC wire-signing), and `null` for a static
  * binding, which no platform entry wraps and nothing signs for.
  */
-function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher: Fetcher; aud: string | null } | undefined {
+function verticalFor(
+  env: Env,
+  target: RouteTarget,
+  hostname: string,
+  /** The chain position this dispatch runs at: 0 off the internet, deeper for an MCP line delivery (#3360). */
+  depth = 0,
+): { fetcher: Fetcher; aud: string | null } | undefined {
   // Dispatch on the scope's bound version, if the namespace is bound and the scope
   // has one (orchestration.md §5.4). `get` returns a stub unconditionally; a script
   // that is not there (or not yet propagated, K-29) surfaces as `Worker not found.`
@@ -318,8 +334,9 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       calls: target.calls,
       stores: target.scopeStores,
       // A request from the outside world starts a chain: depth 0. A peer call sets its own
-      // (see `PeerCalls` below), which is what bounds A→B→A.
-      depth: 0,
+      // (see `PeerCalls` below), which is what bounds A→B→A, and so does a delivery on the
+      // MCP line (#3360), which is otherwise this very path.
+      depth,
       primary: target.primary,
       hostname,
       hostnames: target.hostnames,
@@ -689,6 +706,12 @@ async function enforceRateLimits(
   env: Env,
   request: Request,
   target: RouteTarget,
+  /**
+   * The address the request is counted under in place of its client's IP. Set for an MCP line
+   * delivery (#3360), which comes from no client address: without it every app's line traffic to
+   * one target would share that target's single anonymous budget.
+   */
+  address?: string,
 ): Promise<{ refused: Response } | { policyHeader: string | null }> {
   const at = { tenantId: target.tenantId, scopeId: target.scopeId };
   // #3706: the policy is chosen by the surface the directory resolved, never by the request.
@@ -701,7 +724,7 @@ async function enforceRateLimits(
     console.error(JSON.stringify({ router: 'rate-limit-policy-fallback', ...at, surface: target.surface, reason: selected.fallback }));
   }
   const { refusal, policyHeader, unavailable } = await evaluateRateLimits({
-    subject: { ...at, headers: request.headers, clientIp: request.headers.get('cf-connecting-ip'), method: request.method },
+    subject: { ...at, headers: request.headers, clientIp: address ?? request.headers.get('cf-connecting-ip'), method: request.method },
     policies: selected.policies,
     limiters: selected.limiters,
     instance: new URL(request.url).pathname,
@@ -746,8 +769,10 @@ async function dispatch(
   signing: { outcome?: WireSignOutcome },
   /** #3368: the trace the request is dispatched under; the same on a retry. */
   trace?: RequestTrace,
+  /** The chain position the target runs at (`verticalFor`). */
+  depth = 0,
 ): Promise<Response> {
-  const reached = verticalFor(env, target, hostname);
+  const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
     // The map says which vertical answers and no binding provides it. That is our
     // misconfiguration, not the caller's — 502, and it is worth logging loudly.
@@ -840,6 +865,112 @@ function withRouterBody(request: Request, ctx: Pick<ExecutionContext, 'waitUntil
   return new Request(request, { body: readable, duplex: 'half' } as RequestInit);
 }
 
+/**
+ * Serve ONE request whose hostname already resolved: rate limits, the dispatch with its asserted
+ * node, the vertical's flags read and stripped, the drain kicked, the request line written. The
+ * public `fetch` is resolution plus this; an MCP line delivery (#3360) is its own decision plus
+ * this, so a forwarded call reaches the target exactly as a request off the internet would.
+ */
+async function serveRouted(
+  env: Env,
+  request: Request,
+  target: RouteTarget,
+  hostname: string,
+  ctx: ExecutionContext | undefined,
+  opts: {
+    /** #3707: how the route was read, for the request line. */
+    resolution?: RouteResolution;
+    /** The chain position the target runs at; 0, a request off the internet, when absent. */
+    depth?: number;
+    /** The rate-limit address in place of the client's IP (`enforceRateLimits`). */
+    address?: string;
+  } = {},
+): Promise<Response> {
+  const startedAt = Date.now();
+  // If dispatch throws (non-transient vertical error), the runtime answers 500 —
+  // record it as such; the finally is what makes error paths count in the metrics.
+  let status = 500;
+  let threw = true;
+  let invocation = decodeInvocationRecord(null);
+  // #3709: measured from the response that leaves, below; a dispatch that throws has none.
+  let size: ResponseSize = responseSizeOf(request, null);
+  // #1923: whether this request is in the field-coverage sample, drawn once, so a retry is
+  // the same request in or out of it. Its id rides the assertion and this router's line.
+  const fieldCoverageRate = fieldCoverageSampleRate(env.FIELD_COVERAGE_SAMPLE_RATE);
+  const fieldCoverageId = fieldCoverageSampled(fieldCoverageRate)
+    ? mintDispatchId()
+    : null;
+  const signing: { outcome?: WireSignOutcome } = {};
+  // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
+  // id on this router's line and the vertical's, never anything a decision reads.
+  const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
+  try {
+    // #130: counted before the dispatch. A refusal is still recorded below, under the
+    // tenant and with its problem code, so a tenant's own view shows why it was refused.
+    const limit = await enforceRateLimits(env, request, target, opts.address);
+    if ('refused' in limit) {
+      status = limit.refused.status;
+      threw = false;
+      invocation = { ...invocation, problemCode: 'rate_limited' };
+      size = responseSizeOf(request, limit.refused);
+      return limit.refused;
+    }
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth);
+    status = response.status;
+    threw = false;
+    // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
+    const carried = response.headers.get(INVOCATION_RECORD_HEADER);
+    if (carried !== null) invocation = decodeInvocationRecord(carried);
+    // The two kick flags below are the vertical's word to this router, read here and never
+    // handed on: the intent flag's value is an internal scope id (#3118), not the caller's.
+    const intentFlag = response.headers.get(PLATFORM_REQUEST_HEADER);
+    const exportsFlag = response.headers.get(EXPORTED_EVENTS_HEADER);
+    const internal = [
+      ...(carried !== null ? [INVOCATION_RECORD_HEADER] : []),
+      ...(intentFlag !== null ? [PLATFORM_REQUEST_HEADER] : []),
+      ...(exportsFlag !== null ? [EXPORTED_EVENTS_HEADER] : []),
+    ];
+    if (internal.length > 0 || limit.policyHeader) {
+      response = withHeaders(response, {
+        ...(internal.length > 0 ? { remove: internal } : {}),
+        ...(limit.policyHeader ? { set: { [RATE_LIMIT_POLICY_HEADER]: limit.policyHeader } } : {}),
+      });
+    }
+    // The vertical just enqueued a platform intent, or committed an event another vertical
+    // imports (#1705), and flagged the response. Kick the control plane out of band so it
+    // runs in seconds — after we've returned, never blocking it. Both flags are RESPONSE
+    // headers: a request can carry neither to the vertical, because `assertNode` strips every
+    // inbound `x-substrat-*`. The kick always names the scope this router resolved; the intent
+    // flag's value may name another of the deployment's scopes (a worker serving several under
+    // one hostname), which the control plane honours only within the routed scope's tenant
+    // and vertical.
+    const flags = {
+      platformRequests: intentFlag !== null,
+      exports: exportsFlag !== null,
+    };
+    if (ctx && (flags.platformRequests || flags.exports)) {
+      ctx.waitUntil(kickDrain(env, target, flags, scopeIdSchema.safeParse(intentFlag).data));
+    }
+    size = responseSizeOf(request, response);
+    return response;
+  } finally {
+    record(env, target, {
+      hostname,
+      rayId: request.headers.get('cf-ray'),
+      status,
+      threw,
+      durationMs: Date.now() - startedAt,
+      invocation,
+      fieldCoverageId,
+      fieldCoverageRate,
+      wire: signing.outcome,
+      traceId: trace.traceId,
+      size,
+      resolution: opts.resolution,
+    });
+  }
+}
+
 export default {
   // `ctx` is optional only so tests can drive `fetch` without a mock context; the runtime
   // always provides one. Without it the kick simply doesn't fire — best-effort, and the
@@ -868,89 +999,7 @@ export default {
       return answerProblem(404, NO_APPLICATION_DETAIL);
     }
 
-    const startedAt = Date.now();
-    // If dispatch throws (non-transient vertical error), the runtime answers 500 —
-    // record it as such; the finally is what makes error paths count in the metrics.
-    let status = 500;
-    let threw = true;
-    let invocation = decodeInvocationRecord(null);
-    // #3709: measured from the response that leaves, below; a dispatch that throws has none.
-    let size: ResponseSize = responseSizeOf(request, null);
-    // #1923: whether this request is in the field-coverage sample, drawn once, so a retry is
-    // the same request in or out of it. Its id rides the assertion and this router's line.
-    const fieldCoverageRate = fieldCoverageSampleRate(env.FIELD_COVERAGE_SAMPLE_RATE);
-    const fieldCoverageId = fieldCoverageSampled(fieldCoverageRate)
-      ? mintDispatchId()
-      : null;
-    const signing: { outcome?: WireSignOutcome } = {};
-    // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
-    // id on this router's line and the vertical's, never anything a decision reads.
-    const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
-    try {
-      // #130: counted before the dispatch. A refusal is still recorded below, under the
-      // tenant and with its problem code, so a tenant's own view shows why it was refused.
-      const limit = await enforceRateLimits(env, request, target);
-      if ('refused' in limit) {
-        status = limit.refused.status;
-        threw = false;
-        invocation = { ...invocation, problemCode: 'rate_limited' };
-        size = responseSizeOf(request, limit.refused);
-        return limit.refused;
-      }
-      let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace);
-      status = response.status;
-      threw = false;
-      // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
-      const carried = response.headers.get(INVOCATION_RECORD_HEADER);
-      if (carried !== null) invocation = decodeInvocationRecord(carried);
-      // The two kick flags below are the vertical's word to this router, read here and never
-      // handed on: the intent flag's value is an internal scope id (#3118), not the caller's.
-      const intentFlag = response.headers.get(PLATFORM_REQUEST_HEADER);
-      const exportsFlag = response.headers.get(EXPORTED_EVENTS_HEADER);
-      const internal = [
-        ...(carried !== null ? [INVOCATION_RECORD_HEADER] : []),
-        ...(intentFlag !== null ? [PLATFORM_REQUEST_HEADER] : []),
-        ...(exportsFlag !== null ? [EXPORTED_EVENTS_HEADER] : []),
-      ];
-      if (internal.length > 0 || limit.policyHeader) {
-        response = withHeaders(response, {
-          ...(internal.length > 0 ? { remove: internal } : {}),
-          ...(limit.policyHeader ? { set: { [RATE_LIMIT_POLICY_HEADER]: limit.policyHeader } } : {}),
-        });
-      }
-      // The vertical just enqueued a platform intent, or committed an event another vertical
-      // imports (#1705), and flagged the response. Kick the control plane out of band so it
-      // runs in seconds — after we've returned, never blocking it. Both flags are RESPONSE
-      // headers: a request can carry neither to the vertical, because `assertNode` strips every
-      // inbound `x-substrat-*`. The kick always names the scope this router resolved; the intent
-      // flag's value may name another of the deployment's scopes (a worker serving several under
-      // one hostname), which the control plane honours only within the routed scope's tenant
-      // and vertical.
-      const flags = {
-        platformRequests: intentFlag !== null,
-        exports: exportsFlag !== null,
-      };
-      if (ctx && (flags.platformRequests || flags.exports)) {
-        ctx.waitUntil(kickDrain(env, target, flags, scopeIdSchema.safeParse(intentFlag).data));
-      }
-      size = responseSizeOf(request, response);
-      return response;
-    } finally {
-      record(env, target, {
-        hostname,
-        rayId: request.headers.get('cf-ray'),
-        status,
-        threw,
-        durationMs: Date.now() - startedAt,
-        invocation,
-        fieldCoverageId,
-        fieldCoverageRate,
-        wire: signing.outcome,
-        traceId: trace.traceId,
-        size,
-        resolution,
-      });
-    }
+    return serveRouted(env, request, target, hostname, ctx, { resolution });
   },
 };
 
@@ -1169,6 +1218,74 @@ export async function handlePeerCall(
     return { ok: false, status: 502, code: 'unavailable', message: 'peer target returned an invalid operation response; redeploy the target' };
   }
   return { ok: true, result: parsed.data.result };
+}
+
+/**
+ * Deliver ONE forwarded MCP call on the platform's internal line (#3360, decision 2) — as
+ * `handlePeerCall` is, the whole of it here so the node tests reach what runs; `PeerCalls.mcp` is
+ * the entrypoint around it, reached through the egress worker's existing `PEER_CALLS` binding.
+ *
+ * WHETHER and WHERE are `decideMcpLine` (`src/mcp-line.ts`), the one place the tenant check and the
+ * resource check live. This only carries the answer out: a fresh request to the resource, carrying
+ * the MCP client's headers and nothing else of the master's, served by `serveRouted` — the public
+ * path, so the target's platform entry, request wrapper, bearer verifier and `mountMcp`'s ceiling
+ * all run as for a request off the internet — one chain hop deeper than the caller. The answer is
+ * the target's response as the public path hands it back.
+ *
+ * `rawCaller` is the egress worker's reading of the dispatch parameters this router set when it
+ * dispatched the master; nothing in the request says who is calling.
+ */
+export async function handleMcpLine(
+  env: Env,
+  rawCaller: unknown,
+  request: Request,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const refuse = (status: number, code: 'validation_failed' | 'forbidden' | 'not_found' | 'unavailable', detail: string): Response =>
+    sizedJson(toProblem(substratError(code, detail)), { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  // Off is first, before anything is parsed or read: with the switch off the line does not exist.
+  if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
+  if (!env.ROUTER_SECRET) {
+    console.error('router: ROUTER_SECRET is not configured — refusing every MCP line delivery');
+    return refuse(503, 'unavailable', 'this router is not configured for the MCP line');
+  }
+  const caller = mcpLineCaller.safeParse(rawCaller);
+  if (!caller.success) {
+    // Egress sends the caller from the dispatch parameters; one that does not parse names nobody.
+    return refuse(403, 'forbidden', 'the MCP line refused a call that carries no caller identity (#3360)');
+  }
+  if (request.method !== 'POST') return refuse(400, 'validation_failed', 'the MCP line carries an MCP POST and nothing else (#3360)');
+
+  const decision = await decideMcpLine(
+    caller.data,
+    { resource: request.headers.get(MCP_LINE_RESOURCE_HEADER), authorization: request.headers.get('authorization') },
+    resolverFor(env, () => undefined),
+  );
+  if (decision.outcome === 'refused') {
+    // The reason, never the token or the resource: the log says which gate, the caller its words.
+    console.log(JSON.stringify({
+      router: 'mcp-line',
+      outcome: 'refused',
+      reason: decision.reason,
+      tenantId: caller.data.tenantId,
+      caller: caller.data.vertical,
+      scopeId: caller.data.scopeId,
+    }));
+    return refuse(decision.status, decision.code, decision.message);
+  }
+
+  const headers = new Headers();
+  for (const name of MCP_LINE_FORWARDED_HEADERS) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
+  const delivered = new Request(decision.resource, { method: 'POST', headers, body: request.body, duplex: 'half' } as RequestInit);
+  return serveRouted(env, delivered, decision.target, decision.hostname, ctx, {
+    depth: decision.depth,
+    // Counted per calling instance, never in the target's one anonymous budget.
+    address: `mcp-line:${caller.data.tenantId}:${caller.data.scopeId}`,
+  });
 }
 
 /**
