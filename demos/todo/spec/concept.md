@@ -275,3 +275,5 @@ _No lifecycle is declared: nothing here moves through stages._
 - 2026-12-06: The profile answer also gives the address a member joined with (K-63's address). The
   platform keeps it in the same copy as the name, the plugin's code reads it and cannot write it, and
   Todo's erasure of the person removes it with the name. Same operation, same key; no key or role changed.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.

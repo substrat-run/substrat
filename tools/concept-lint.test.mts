@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { syncConcept } from '../packages/model-view/src/concept.js';
-import { run } from './concept-lint.mts';
+import { run, SCAFFOLD } from './concept-lint.mts';
 
 const model = (fields: string[]) =>
   JSON.stringify({
@@ -123,6 +123,22 @@ test('against a base: a changed permission snapshot also needs an entry', () => 
   r.git('add', '-A');
   r.git('commit', '-qm', 'widen');
   assert.deepEqual(run(r.root, 'HEAD~1').map((o) => o.rule), ['undocumented-change']);
+});
+
+test("against a base: the scaffold's permissions move with no entry, since its log is its owner's", () => {
+  const r = repo();
+  const at = (f: string) => `${SCAFFOLD}/${f}`;
+  r.write(at('model.json'), model(['id']));
+  r.write(at('PERMISSIONS.md'), PERMISSIONS);
+  r.write(at('spec/concept.md'), syncConcept(DOC, { model: JSON.parse(model(['id'])), permissionsMd: PERMISSIONS }));
+  r.git('add', '-A');
+  r.git('commit', '-qm', 'seed');
+  const reworded = PERMISSIONS.replace('## 2. Roles', '## 2. Roles — as defined by this app');
+  r.write(at('PERMISSIONS.md'), reworded);
+  r.write(at('spec/concept.md'), syncConcept(readFileSync(join(r.root, at('spec/concept.md')), 'utf8'), { model: JSON.parse(model(['id'])), permissionsMd: reworded }));
+  r.git('add', '-A');
+  r.git('commit', '-qm', 'reword');
+  assert.deepEqual(run(r.root, 'HEAD~1'), []);
 });
 
 test('a base that is not in the checkout is a refusal, never a pass', () => {

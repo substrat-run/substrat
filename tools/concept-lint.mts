@@ -103,12 +103,18 @@ export function lintAgainstBase(root: string, dir: string, commit: string): Offe
   return [{ dir, rule: 'undocumented-change', detail: `${moved.join(' and ')} changed against the base, but the Decisions log in spec/concept.md did not — add an entry saying what changed and why` }];
 }
 
+/** The scaffold template, judged for staleness like an app and never for its Decisions log. */
+export const SCAFFOLD = 'packages/create-substrat/template';
+
 export function run(root: string, base?: string): Offence[] {
   const dirs = conceptDirs(root);
   const out = dirs.flatMap((d) => lintVertical(root, d));
   if (base !== undefined) {
     const commit = baseCommit(base, root);
-    for (const d of dirs) out.push(...lintAgainstBase(root, d, commit));
+    // The scaffold's Decisions log is its owner's from the first day ("replace this entry with your
+    // own"), and its model and permissions move only in a platform PR whose diff is reviewed: an
+    // entry recording a re-emit would ship to every new project. Stale still holds it.
+    for (const d of dirs) if (d !== SCAFFOLD) out.push(...lintAgainstBase(root, d, commit));
   }
   return out;
 }

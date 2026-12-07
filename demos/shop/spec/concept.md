@@ -300,3 +300,5 @@ stateDiagram-v2
   `SIGN_UP` (`open`, the default, or `closed`), named by `substrat.entry.signUp.setting`. Open by
   default, so every shop admits newcomers as before until its owner closes it. No key, role or
   shape changed.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.
