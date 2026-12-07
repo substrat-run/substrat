@@ -7,6 +7,7 @@ import {
   directoryObjectExportConfigOf,
   ensureDirectoryObjectExport,
   readDirectoryObjectExportState,
+  retryDelayMs,
   runDirectoryObjectExport,
   s3CompatibleSink,
   signV4,
@@ -93,21 +94,46 @@ describe('directory object export (D-78)', () => {
       expect(await runDirectoryObjectExport(storage, id, config(null), t0 + 2 * HOUR)).toEqual({ skipped: 'not-due' });
       expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0 + 24 * HOUR).toISOString());
 
-      // The outside copy refused: the export does not count, and is tried again an hour on.
+      // The outside copy refused: the export does not count, and is tried again an hour on, then two.
       const exportedSeq = readDirectoryObjectExportState(storage.sql)!.exportedSeq;
       expect(await runDirectoryObjectExport(storage, id, config(refusing), t0 + 24 * HOUR)).toEqual({ failed: 'export failed: refused' });
       expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({
         exportedSeq, failures: 1, dueAt: new Date(t0 + 25 * HOUR).toISOString(),
       });
-      expect(await runDirectoryObjectExport(storage, id, config(memorySink()), t0 + 25 * HOUR)).toMatchObject({ exported: { outside: true } });
+      expect(await runDirectoryObjectExport(storage, id, config(refusing), t0 + 25 * HOUR)).toEqual({ failed: 'export failed: refused' });
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ exportedSeq, failures: 2, dueAt: new Date(t0 + 27 * HOUR).toISOString() });
+      expect(await runDirectoryObjectExport(storage, id, config(memorySink()), t0 + 27 * HOUR)).toMatchObject({ exported: { outside: true } });
       expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ failures: 0, lastError: null, outside: true });
-      expect(inAccount.puts).toHaveLength(3);
+      expect(inAccount.puts).toHaveLength(4);
+      // The back-off doubles per failure in a row and stops at the interval.
+      expect([1, 2, 3, 4, 5, 6, 7].map((n) => retryDelayMs(config(null), n) / HOUR)).toEqual([1, 2, 4, 8, 16, 24, 24]);
 
       // A tenant in a jurisdiction has no destination configured: nothing is written, and nothing is re-armed.
       instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
-      expect(await runDirectoryObjectExport(storage, { ...id, jurisdiction: 'eu' }, config(null), t0 + 50 * HOUR)).toEqual({ skipped: 'jurisdiction' });
-      expect(inAccount.puts).toHaveLength(3);
+      expect(await runDirectoryObjectExport(storage, { ...id, jurisdiction: 'eu' }, config(null), t0 + 52 * HOUR)).toEqual({ skipped: 'jurisdiction' });
+      expect(inAccount.puts).toHaveLength(4);
       expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ dueAt: null, lastError: 'not exported: no destination is configured for jurisdiction eu' });
+      await storage.deleteAlarm();
+    });
+  });
+
+  it('an alarm that ran with the switch off leaves nothing armed, and a stale armed time is armed again', async () => {
+    const tenantId = `t-${ulid()}`;
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, state) => {
+      const { storage } = state;
+      const config: DirectoryObjectExportConfig = { intervalMs: 24 * HOUR, retryMs: HOUR, inAccount: memorySink(), outside: null };
+      ensureDirectoryObjectExport(storage.sql);
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      const t0 = Date.now() + HOUR;
+      armDirectoryObjectExport(storage, config, t0);
+      expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0).toISOString());
+      // An object stuck before the fix: its armed time passed and nothing cleared it. A write arms it again.
+      armDirectoryObjectExport(storage, config, t0 + HOUR);
+      expect(readDirectoryObjectExportState(storage.sql)!.dueAt).toBe(new Date(t0 + HOUR).toISOString());
+      // The switch turned off before the alarm ran: the alarm clears the armed time and exports nothing.
+      await instance.alarm();
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ dueAt: null, exportedAt: null });
       await storage.deleteAlarm();
     });
   });

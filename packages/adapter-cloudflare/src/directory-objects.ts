@@ -81,6 +81,7 @@ import { readOrgRow } from './directory-tenant-orgs.js';
 import type { RoleDefinition } from '@substrat-run/contracts';
 import {
   armDirectoryObjectExport,
+  clearDirectoryObjectExportDue,
   directoryObjectExportConfigOf,
   exportsFrom,
   ensureDirectoryObjectExport,
@@ -220,7 +221,11 @@ abstract class DirectoryObjectBase extends DurableObject {
 
   /** D-78: the object's alarm runs its export, the only work the alarm has. */
   override async alarm(): Promise<void> {
-    if (!this.exportConfig) return;
+    if (!this.exportConfig) {
+      // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
+      clearDirectoryObjectExportDue(this.sql);
+      return;
+    }
     await this.runExport(this.exportConfig);
   }
 
