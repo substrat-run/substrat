@@ -13084,8 +13084,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * script.
    *
    * K-64, with `childScopesFollow`: the preview's live children follow it onto the script, each moved
-   * as the preview is, after it. Each is judged before the upload: active, its script reachable, and
-   * small enough to copy. A serve cut short part-way is finished by serving again.
+   * as the preview is, after it. Each is judged before the upload: active, and, when it is not on the
+   * script yet, its script reachable and small enough to copy. A serve cut short part-way is finished
+   * by serving again.
    */
   const serveEnvironmentInPlace = async (
     c: ReqCtx,
@@ -13165,23 +13166,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // this serve's counts: a promote's, or another environment's, never reaches here. The record
     // judges the same again in the write that moves the environment (`setEnvironmentServing`).
     await judgeEnvironmentCheckpoints(c, slug, name, prior?.versionId ?? scope.verticalVersionId ?? null, version, acknowledge);
-    // K-64: the children that follow the preview, each judged here, before anything is uploaded or moved.
-    const following = options.childScopesFollow === 'on' ? await followingChildrenOf(admin, actor, tenantId, scope.id) : [];
-    const childSources = new Map<ScopeId, VerticalClient>();
-    for (const child of following) {
-      if (child.status !== 'active') {
-        throw new ControlPlaneError(409,
-          `the child ${child.id} of the environment '${name}''s preview is ${child.status}: a child follows its parent onto the ` +
-          "environment's script only while active. Nothing was moved.");
-      }
-      const childSource = await verticalForScope(c, child);
-      if (!childSource) {
-        throw new ControlPlaneError(502, `cannot move the child ${child.id} of the environment '${name}''s preview: the script holding its data could not be reached`);
-      }
-      // #2450: refused here, with its size, before anything is uploaded.
-      await assertCopyFits(childSource, child.id, copyMaxBytes, retryTransient);
-      childSources.set(child.id, childSource);
-    }
     const archiveRef = version.deploymentRef;
     const manifestJson = await admin.versionManifest(actor, slug, versionId);
     if (!manifestJson) {
@@ -13199,6 +13183,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const base = newMajor ? null : prior;
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
+    // K-64: the children that follow the preview, each judged here, once the script is known and before
+    // anything is deleted, uploaded or moved. Every one must be active; only one that is not on the script
+    // yet is copied, so only its data is reached and sized (a move's copy holds the same bound again).
+    const following = options.childScopesFollow === 'on' ? await followingChildrenOf(admin, actor, tenantId, scope.id) : [];
+    const childSources = new Map<ScopeId, VerticalClient>();
+    for (const child of following) {
+      if (child.status !== 'active') {
+        throw new ControlPlaneError(409,
+          `the child ${child.id} of the environment '${name}''s preview is ${child.status}: a child follows its parent onto the ` +
+          "environment's script only while active. Nothing was moved.");
+      }
+      if (child.servingRef === ref) continue;
+      const childSource = await verticalForScope(c, child);
+      if (!childSource) {
+        throw new ControlPlaneError(502, `cannot move the child ${child.id} of the environment '${name}''s preview: the script holding its data could not be reached`);
+      }
+      // #2450: refused here, with its size, before anything is uploaded.
+      await assertCopyFits(childSource, child.id, copyMaxBytes, retryTransient);
+      childSources.set(child.id, childSource);
+    }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
     // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
