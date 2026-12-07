@@ -706,9 +706,10 @@ function ledgerRecordOf(row: JobLedgerRow, moduleId: string, starter: string): L
     };
   }
   if (row.step.startsWith(COMPENSATED_PREFIX)) {
-    let done: { operation?: unknown; as?: unknown; onBehalfOf?: unknown } | null = null;
+    type Compensated = { operation?: unknown; as?: unknown; onBehalfOf?: unknown } | null;
+    let done: Compensated = null;
     try {
-      done = row.result === null ? null : (JSON.parse(row.result) as typeof done);
+      done = row.result === null ? null : (JSON.parse(row.result) as Compensated);
     } catch {
       return null; // a tombstone: an erasure reached it
     }
