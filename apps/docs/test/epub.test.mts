@@ -337,6 +337,18 @@ describe('the Swedish edition', () => {
     }
   });
 
+  it('links only to chapters it packs, and sends the glossary to the web', () => {
+    // The glossary is a page of the Swedish edition but not a chapter of its EPUB, so a
+    // relative link to it would be dead. Every relative link must name a packed file.
+    const front = svText('EPUB/text/index.xhtml');
+    expect(front).toContain('href="https://substrat.net/sv/bok/ordlista"');
+    for (const doc of Object.keys(sv).filter((f) => f.startsWith('EPUB/text/'))) {
+      for (const [, target] of svText(doc).matchAll(/href="([a-z0-9-]+\.xhtml)/g)) {
+        expect(sv[`EPUB/text/${target}`], `${doc} → ${target}`).toBeDefined();
+      }
+    }
+  });
+
   it('is served beside the English one, under its own name', async () => {
     const paths = (await epubArtifacts(SRC, rendered)).map((a) => a.path);
     expect(paths).toEqual(['book.epub', 'sv/bok.epub']);

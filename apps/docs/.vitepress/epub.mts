@@ -135,19 +135,23 @@ const idOf = (page: BookPage): string => `ch-${page.slug}`;
  *
  * `/book.txt` and `/book/read.html` survive both rules intact: they are the other
  * editions, they really do live on the web, and neither is inside this file.
+ *
+ * A page under the edition's base is only a chapter if THIS archive packs it
+ * (`packed`). The Swedish glossary lives at `/sv/bok/ordlista` and is not a chapter,
+ * so its link takes the web rule; rewritten to `ordlista.xhtml` it would point at a
+ * file the archive does not have. The same holds for a chapter not translated yet.
  */
-function relinkForEpub(html: string, base: string): string {
+function relinkForEpub(html: string, base: string, packed: ReadonlySet<string>): string {
   return html
     .replace(
       new RegExp(`${SITE}${base}([a-z0-9-]+)\\.md`, 'g'),
-      (_m, slug: string) => `${slug}.xhtml`,
+      (link: string, slug: string) => (packed.has(slug) ? `${slug}.xhtml` : link),
     )
-    .replace(new RegExp(`${SITE}${base}index\\.md`, 'g'), 'index.xhtml')
     .replace(new RegExp(`(${SITE}/[^"']*?)\\.md(?=["'#])`, 'g'), '$1');
 }
 
 /** One chapter as an XHTML document. */
-function chapterDoc(page: BookPage, edition: Edition): string {
+function chapterDoc(page: BookPage, edition: Edition, packed: ReadonlySet<string>): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${edition.lang}" xml:lang="${edition.lang}">
@@ -158,7 +162,7 @@ function chapterDoc(page: BookPage, edition: Edition): string {
 </head>
 <body epub:type="${page.slug === 'index' ? 'frontmatter' : 'bodymatter'}">
 <section epub:type="chapter">
-${relinkForEpub(md.render(page.markdown), edition.base)}
+${relinkForEpub(md.render(page.markdown), edition.base, packed)}
 </section>
 </body>
 </html>
@@ -408,8 +412,9 @@ export function buildEpub(
     'EPUB/titlepage.xhtml': [strToU8(titlePage(edition)), { level: 6 }],
   };
   if (hasCover) files['EPUB/cover.png'] = [coverPng, { level: 6 }];
+  const packed = new Set(pages.map((p) => p.slug));
   for (const page of pages) {
-    files[`EPUB/${fileFor(page)}`] = [strToU8(chapterDoc(page, edition)), { level: 6 }];
+    files[`EPUB/${fileFor(page)}`] = [strToU8(chapterDoc(page, edition, packed)), { level: 6 }];
   }
 
   return zipSync(files as unknown as Parameters<typeof zipSync>[0], { level: 6 });
