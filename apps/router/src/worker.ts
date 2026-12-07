@@ -982,11 +982,11 @@ function recordedPeerCallsOf(env: Pick<Env, 'ENVIRONMENT_RECORDED_PEER_CALLS'>):
  * and a call made for a person is refused: a recording answers as the app, and no one verified the
  * person. One log line names the outcome, the environment and the operation, never an input or a result.
  */
-function answerRecordedPeerCall(
+async function answerRecordedPeerCall(
   caller: PeerCaller,
   request: { operation: string; input?: unknown; onBehalf?: unknown },
   decision: Extract<PeerCallDecision, { outcome: 'recorded' }>,
-): PeerCallOutcome {
+): Promise<PeerCallOutcome> {
   const line = (answered: boolean): void =>
     console.log(JSON.stringify({
       router: 'peer-recorded', answered, tenantId: caller.tenantId, caller: caller.vertical, scopeId: caller.scopeId,
@@ -1000,7 +1000,7 @@ function answerRecordedPeerCall(
         'from a recording: a call made for a person cannot be answered from one.',
     };
   }
-  const answer = answerFromPeerRecording(decision.recording, request.operation, request.input);
+  const answer = await answerFromPeerRecording(decision.recording, request.operation, request.input);
   line(answer.recorded);
   if (!answer.recorded) {
     return {
