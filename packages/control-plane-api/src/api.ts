@@ -488,6 +488,7 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { readWireCounts, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -12458,7 +12459,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       kind === 'serving' ? options.traceSampling?.serving : options.traceSampling?.previews,
     );
     if (traceSampling !== undefined) bundle = { ...bundle, traceSampling };
-    let wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle });
+    // Follow-on 7: an upload gives signed-only only after a person's walk admitted the flip, and only
+    // to a bundle that can serve it. It reads nothing while WIRE_DOWN_CHANNEL does not ask for it.
+    const downChannel = await wireDownChannelFor({ admin, actor, settings: options.wireUpload }, { judgeCounts: false });
+    let wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle }, downChannel.verdict);
     if (wire.refusal !== null) {
       console.error(JSON.stringify({ substrat: 'wire-upload', vertical: slug, deploymentRef: ref, withheld: wire.record.withheld, reason: wire.refusal }));
       recordFailure({ actor, operation: 'deploy.wire-upload', stage: wire.record.withheld, vertical: slug, message: `no key lists given to ${ref}: ${wire.refusal}` });
@@ -18383,6 +18387,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       });
       throw new ControlPlaneError(409, `the wire walk is refused: ${refused.withheld}: ${refused.reason}; fix the control plane's setting, then walk`);
     }
+    // Follow-on 7: the flip's gate, judged once as the pass begins (the counts read only while the
+    // setting asks for signed-only and no applied pass admitted it yet). What it gave goes in the row.
+    const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...wireCountsOf(options) }, { judgeCounts: true });
+    const downChannel = {
+      asked: flip.asked,
+      admitted: flip.admitted,
+      give: flip.verdict.give,
+      held: flip.verdict.give === 'dual' ? flip.verdict.held : [],
+    };
     // The pass puts each script's result here as it goes, so a pass that ends in an error is still
     // audited with what it did.
     const walked: WireWalkPass['scripts'][number][] = [];
@@ -18394,6 +18407,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           admin: c.var.admin,
           actor,
           settings: options.wireUpload,
+          downChannel: flip.verdict,
           api,
           ...(options.fetchVerticalModules ? { fetchModules: options.fetchVerticalModules } : {}),
           fail: ({ vertical, version, stage, message }) =>
@@ -18421,9 +18435,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         skipped: why('skipped'),
         failed: why('failed'),
         ...(failedWith ? { error: failedWith } : {}),
+        downChannel: downChannel.give,
+        ...(downChannel.held.length > 0 ? { downChannelHeld: downChannel.held } : {}),
       });
     }
-    return c.json(pass);
+    return c.json({ ...pass, downChannel });
   });
 
   // RFC wire-signing follow-on 4: one page of the readiness report (`wireReadinessReport`): what blocks
@@ -18453,9 +18469,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (typeof since !== 'string') throw new ControlPlaneError(422, since.refused);
       keyDrop = { issuer: body.keyDrop.issuer, kid: body.keyDrop.kid, since };
     }
+    // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
+    const counts = await readWireCounts(wireCountsOf(options).counts, new Date());
     return c.json(
       await wireReadinessReport(
-        { admin: c.var.admin, actor, settings: options.wireUpload },
+        {
+          admin: c.var.admin,
+          actor,
+          settings: options.wireUpload,
+          downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }, { judgeCounts: true }),
+          counts,
+        },
         { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
       ),
     );
@@ -18466,6 +18490,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
 /** The most a wire walk's request body may be: a cursor and up to `WIRE_WALK_RELEASE_MAX` script names. */
 const WIRE_WALK_REQUEST_MAX_BYTES = 64 * 1024;
+
+/** The observability reader's `wire` counts (RFC wire-signing §8, follow-on 7), as the flip's gate takes them, when it has them. */
+function wireCountsOf(options: { readonly observability?: ObservabilityReader }): { counts?: WireCountsReader } {
+  const read = options.observability?.wireCounts?.bind(options.observability);
+  return read ? { counts: read } : {};
+}
 
 /**
  * The most a release upload's body may be: the decoded cap, as base64 (4 bytes per 3), plus room

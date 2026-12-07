@@ -950,6 +950,12 @@ the entry narrows but does not end.
    per up-call onto its transport, each keeping the old route accepted until step 7 and stating its
    deploy order and how a mixed fleet behaves.
 7. **The flip**: the per-environment down-channel setting, triggered by a person, test first.
+   Built as the control plane's `WIRE_DOWN_CHANNEL` (`packages/control-plane-api/src/wire-down-channel.ts`):
+   a fleet walk gives `signed-only` only while §7's gate holds as the pass begins, reading §8's counts
+   from the entries' `wire` lines, and records it; an upload follows the newest applied pass; each
+   script also needs a bundle that can serve it (an entry that verifies the stream marker, and a scope
+   host that keeps nonces, recorded as `nonceStore`). The readiness report's `signed-only` gate is no
+   longer advisory. The signers' release gate (follow-on 4's last part) is a separate change.
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
 
 ## 11. Not in scope

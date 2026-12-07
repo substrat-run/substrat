@@ -689,6 +689,12 @@ export const LOG_PATTERN_TOP = 50;
 export interface ObservabilityReader {
   /** Opt-in: tenant metrics honor explicit absolute windows rather than ignoring them. */
   absoluteTenantWindows?: boolean;
+  /**
+   * RFC wire-signing §8, follow-on 7: every entry's `wire` lines over a window, grouped for the
+   * cutover criterion the flip's gate reads. Optional: without it the gate holds the flip, saying the
+   * counts cannot be read, never reading their absence as zero.
+   */
+  wireCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./wire-down-channel.js').WireCounts>;
   /** Sampled, vertical-asserted output-field counts, joined to router-owned dispatches. */
   fieldCoverage?(input: {
     tenantId: string;
