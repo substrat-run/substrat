@@ -91,7 +91,7 @@ export function scopeStoreScriptName(vertical: string, driver: string): string {
     throw new Error(`not a scope-store driver id: '${driver}' (expected [a-z0-9]+)`);
   }
   if (!VERTICAL_SLUG.test(vertical)) {
-    throw new Error(`not a vertical slug: '${vertical}'`);
+    throw new Error(`not an app slug: '${vertical}'`);
   }
   return `${SCOPE_STORE_SCRIPT_PREFIX}${driver}-${vertical.replace('/', '_')}`;
 }
@@ -131,5 +131,5 @@ export function platformScriptCollision(slug: string): string | null {
 
 /** The refusal a registration or a deploy gives for {@link platformScriptCollision}. */
 export function platformScriptRefusal(slug: string, collision: string): string {
-  return `vertical slug '${slug}' would deploy under '${collision}', a script name the platform's own workers use`;
+  return `app slug '${slug}' would deploy under '${collision}', a script name the platform's own workers use`;
 }

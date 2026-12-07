@@ -130,14 +130,14 @@ export function servingRaceRefusal(vertical: string): Error {
 export function autoAdmittedProdRefusal(vertical: string, versionId: string): Error {
   return substratError(
     'conflict',
-    `vertical '${vertical}' prod version ${versionId} is auto-admitted (private self-serve) — ` +
-      'a staff admit must vouch for it before it can be prod of a listed vertical',
+    `app '${vertical}' prod version ${versionId} is auto-admitted (private self-serve) — ` +
+      'a staff admit must vouch for it before it can be prod of a listed app',
   );
 }
 
 /** The refusal for a promote that may move only an unlisted vertical's prod (`unlistedOnly`, #2565). */
 export function listedPromoteRefusal(): Error {
-  return substratError('forbidden', 'promotion to prod is staff-only for a listed vertical');
+  return substratError('forbidden', 'promotion to prod is staff-only for a listed app');
 }
 
 /** Whether a throw is one of the refusals below, and which. */

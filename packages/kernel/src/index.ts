@@ -1358,7 +1358,17 @@ export type {
   StartJobRunInput,
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
-export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
+export {
+  createJobVerbs,
+  declaredJobsOf,
+  JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
+  JOB_STEPS_DROP_SQL,
+  jobRunDueAt,
+  jobRunEndedOutbox,
+  jobRunLedgerOutbox,
+  jobSystemKeysOf,
+} from './job-start.js';
 // D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover, egress counted — announced as job.pass-ended.
 export { closeJobPass, loseVanishedJobPasses, recordJobPassEgress } from './job-pass-ledger.js';
 export type { JobPassEndedStamp, JobPassSql } from './job-pass-ledger.js';
@@ -1367,6 +1377,7 @@ export type {
   JobApproveInput,
   JobDeclaration,
   JobDeclarations,
+  JobLedgerRow,
   JobResolveInput,
   JobRunScope,
   JobStartInput,

@@ -511,6 +511,11 @@ import {
   recordJobPassEgress,
   type JobPassEndedStamp,
   type JobPassSql,
+  jobRunLedgerOutbox,
+  JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
+  JOB_STEPS_DROP_SQL,
+  type JobLedgerRow,
   JOB_DEFER_MS,
   type DeclaredJob,
   type JobDeclarations,
@@ -7092,7 +7097,7 @@ function scopeClass(
 
     /** #2029: the peer door's pin, for a call acting as `vertical:<slug>` — `assertDoorPin`. */
     private assertPeerDoor(vertical: string, expected: string | undefined): void {
-      this.assertDoorPin(`vertical '${vertical}'`, 'peer door', expected);
+      this.assertDoorPin(`app '${vertical}'`, 'peer door', expected);
     }
 
     /**
@@ -8537,16 +8542,24 @@ function scopeClass(
         write((id) => {
           if (!scope) return;
           const run = this.sql.exec('SELECT * FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as unknown as JobRunRow | undefined;
-          const st =
-            run &&
-            jobRunEndedOutbox(run, {
-              tenantId: scope.tenantId,
-              scopeId: scope.scopeId,
-              now: new Date().toISOString(),
-              mintEventId: (ms) => this.mintEventId(ms),
-              version: this.env.SUBSTRAT_VERSION_ID ?? null,
-            });
+          if (!run) return;
+          const stamp = {
+            tenantId: scope.tenantId,
+            scopeId: scope.scopeId,
+            now: new Date().toISOString(),
+            mintEventId: (ms: number) => this.mintEventId(ms),
+            version: this.env.SUBSTRAT_VERSION_ID ?? null,
+          };
+          // §6 row 30: a process run's step ledger goes out first, so its end is the last word — built
+          // first too, since the outbox is read in id order and the ids are minted as each event is built.
+          // `jobRunLedgerOutbox` writes nothing for a run `jobRunEndedOutbox` would not announce.
+          const ledger = run.started_by
+            ? (this.sql.exec(JOB_LEDGER_READ_SQL, id, JOB_STEP_RECORDS_MAX).toArray() as unknown as JobLedgerRow[])
+            : [];
+          const records = jobRunLedgerOutbox(run, ledger, stamp);
+          const st = jobRunEndedOutbox(run, stamp);
           if (!st) return;
+          for (const rec of records) this.sql.exec(rec.sql, ...rec.params);
           this.sql.exec(st.sql, ...st.params);
           ended = true;
         }, () => {
@@ -8728,9 +8741,11 @@ function scopeClass(
         // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
-        this.sql.exec('DELETE FROM _substrat_job_steps WHERE run_id = ?', id);
         this.closePassRecord(id, owner, 'committed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
+        // §6 row 30: after the end is announced, which reads the steps this drops; an ended process
+        // keeps the rows that name a person (`JOB_STEPS_DROP_SQL`).
+        this.sql.exec(JOB_STEPS_DROP_SQL, id, id);
         return true;
       });
     }
@@ -10543,6 +10558,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_until TEXT',
         // process.ts: what a hold covers beyond its first entity. NULL = nothing more, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
+        // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -12546,6 +12563,8 @@ function scopeClass(
           ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
           minted,
           ...(answers ? { answers } : {}),
+          // §6 row 30: the call's trace, recorded on a run it starts.
+          traceId: this.traceId,
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),

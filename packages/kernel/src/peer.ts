@@ -234,21 +234,21 @@ export function admitPeer(
   if (!declared) {
     throw substratError(
       'forbidden',
-      `vertical '${caller.vertical}' is not a declared peer of this vertical — a peer is declared in ` +
+      `app '${caller.vertical}' is not a declared peer of this app — a peer is declared in ` +
         `the target's module manifest (\`peers\`), and reviewed in its PERMISSIONS.md`,
     );
   }
   if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
     throw substratError(
       'forbidden',
-      `vertical '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on`,
+      `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on`,
     );
   }
   if (operation !== null && !declared.operations.has(operation)) {
     throw substratError(
       'forbidden',
-      `vertical '${caller.vertical}' may not invoke '${operation}' — it is not among the operations ` +
-        `this vertical's \`peers\` declaration allows it`,
+      `app '${caller.vertical}' may not invoke '${operation}' — it is not among the operations ` +
+        `this app's \`peers\` declaration allows it`,
     );
   }
   return { kind: 'vertical', id: caller.vertical, scope: caller.scope };

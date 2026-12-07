@@ -5337,7 +5337,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "sb_session",
-        "description": "The vertical's session cookie. Instances on the Better-Auth provider use its cookie instead; same-origin requests carry either automatically."
+        "description": "The app's session cookie. Instances on the Better-Auth provider use its cookie instead; same-origin requests carry either automatically."
       },
       "bearer": {
         "type": "http",

@@ -11,7 +11,7 @@ import { CONNECT_LINK_SEND_REFUSED, CONNECT_LINK_SENT } from './connect-intent.j
 import { EMAIL_DEAD_LETTERED, EMAIL_REFUSED, EMAIL_SENT } from './email-intent.js';
 import { CAPABILITY_BECOME_MINTED, CAPABILITY_BIND_MINTED, CAPABILITY_EXERCISED, CAPABILITY_MINTED, CAPABILITY_REVOKED } from './capability.js';
 import { ENTITY_ARCHIVED, ENTITY_RESTORED, ENTITY_TRASHED, ENTITY_UNARCHIVED } from './entity-state.js';
-import { JOB_PASS_ENDED, JOB_RUN_ENDED } from './job-run.js';
+import { JOB_PASS_ENDED, JOB_RUN_ENDED, JOB_STEP_RECORDED } from './job-run.js';
 import { substratError } from './errors.js';
 import {
   CONNECTION_BINDING_APPLIED,
@@ -79,6 +79,7 @@ const KERNEL_AUTHORED: ReadonlySet<string> = new Set([
   ENTITY_UNARCHIVED,
   JOB_PASS_ENDED,
   JOB_RUN_ENDED,
+  JOB_STEP_RECORDED,
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_REFUSED,
 ]);
