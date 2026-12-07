@@ -59,17 +59,22 @@ import { stampFirstWrite } from './directory-mirror-apply.js';
 import { mirrorKeyColumns } from './directory-mirror.js';
 import {
   CUTOVER_OBJECT_DDL,
+  CUTOVER_REGISTRY_COLUMNS,
   CUTOVER_REGISTRY_DDL,
   CUTOVER_TABLE_SET,
   cutoverRecordsIn,
   owedAfterIn,
   owedKeysIn,
+  pendingWantsIn,
   readCutoverIn,
   recordCutoverIn,
   recordOwedIn,
   rowChangeOf,
+  settleWantIn,
+  wantCutoverIn,
   type CutoverRecord,
   type CutoverSender,
+  type CutoverWant,
   type DefineRoleFirst,
   type OwedWrite,
   type RoleOutcome,
@@ -162,6 +167,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (kind === 'tenant') for (const stmt of MIRROR_CLAIMS_DDL) this.sql.exec(stmt);
       // Step 3e: a tenant object's owed ledger (the writes it made first), and the registry's record of each flag.
       for (const stmt of kind === 'tenant' ? CUTOVER_OBJECT_DDL : CUTOVER_REGISTRY_DDL) this.sql.exec(stmt);
+      // The registry's want of each flag (`DIRECTORY_CUTOVER_AUTHORITY=registry`), on a record table built before it.
+      if (kind !== 'tenant') for (const [table, column] of CUTOVER_REGISTRY_COLUMNS) addColumn(this.sql, table, column);
       // D-78: the export's state row and the triggers that count changes, only where it is on.
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
     });
@@ -181,7 +188,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   private schemaStatements(): unknown {
     return [
       directoryObjectSchema(this.kind), DIRECTORY_SELF_DDL, MIRROR_TARGET_DDL,
-      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : CUTOVER_REGISTRY_DDL,
+      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS],
     ];
   }
 
@@ -372,9 +379,27 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
     this.tx(() => recordCutoverIn(this.sql, row));
   }
 
-  /** Step 3e: a tenant's cut-over flag as the registry holds it, or null. */
+  /** Step 3e: a tenant's cut-over flag as the registry holds it, with its want, or null. */
   tenantCutover(tenantId: string): CutoverRecord | null {
     return readCutoverIn(this.sql, tenantId);
+  }
+
+  /**
+   * `DIRECTORY_CUTOVER_AUTHORITY=registry`: a flip asked here first, as the tenant's want; the directory
+   * adopts it (`directory-cutover.ts`). The latest want replaces any earlier one.
+   */
+  wantTenantCutover(input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): CutoverWant {
+    return this.tx(() => wantCutoverIn(this.sql, input));
+  }
+
+  /** The wants the directory has not adopted or refused yet, oldest first. */
+  pendingTenantCutoverWants(limit: number): CutoverWant[] {
+    return pendingWantsIn(this.sql, limit);
+  }
+
+  /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want stays pending. */
+  settleTenantCutoverWant(tenantId: string, seq: number, refusal: string | null): void {
+    this.tx(() => settleWantIn(this.sql, tenantId, seq, refusal));
   }
 
   /**
@@ -579,6 +604,9 @@ export function durableCutoverSender(env: unknown): CutoverSender | null {
     owedAfter: async (owner, appliedSeq) => stubOf(owner).owedAfter(owner, 'global', appliedSeq),
     parked: async (owner) => (await stubOf(owner).mirrorStatus()).parked,
     record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),
+    want: async (input) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).wantTenantCutover(input)) as CutoverWant,
+    pendingWants: async (limit) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).pendingTenantCutoverWants(limit)) as CutoverWant[],
+    settleWant: async (tenantId, seq, refusal) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).settleTenantCutoverWant(tenantId, seq, refusal),
   };
 }
 

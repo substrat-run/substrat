@@ -79,8 +79,20 @@
  * **Where the flag lives.** In the directory (`directory_mirror_cutover`, which every dispatch reads
  * in the call's own transaction, and which a restore keeps, like the dual-write's version) and in the
  * registry (`directory_tenant_cutover`, recorded after each flip and retried by the alarm until it
- * agrees). In 3e the directory dispatches, so its row is the one acted on; 3f moves the dispatch to
- * the registry's.
+ * agrees). The directory dispatches on its own row, always: the triggers and the call's transaction
+ * read it, and no read of another object can be inside one. Which of the two DECIDES a flip is
+ * `DIRECTORY_CUTOVER_AUTHORITY`:
+ * - `directory` (unset, the default): a flip is decided in the directory, as above, and only recorded in
+ *   the registry afterwards;
+ * - `registry`: a flip is asked of the registry first, as a WANT on the tenant's record (`wanted`, with a
+ *   per-tenant `wanted_seq`), and the directory ADOPTS it, at the flip's own call and from its alarm
+ *   (`pendingWants`), through the same gate and the same code as a flip decided here. What it made of
+ *   the want goes back to the registry (`settled_seq`): adopted, or refused with the gate's reason
+ *   (`refusal`). A want the directory could not reach a verdict on (an object that did not answer) stays
+ *   pending and is adopted again; a want on that arrives while the tenant drains back stays pending until
+ *   the drain completes. A refused want is not retried: staff ask again. The parity read reports a want
+ *   not yet adopted (`pending`), one refused (`refused`), and an adopted want the directory has since
+ *   moved away from on its own (`overridden`: the switch turned off drains every tenant back).
  *
  * **A write, while a tenant is on.** (1) The directory takes a mirror version (`takeMirrorVersion`).
  * (2) The object runs the same code the directory runs (`directory-tenant-roles.ts`) in its own
@@ -164,10 +176,31 @@ export interface CutoverPreflight {
 export interface CutoverRecord {
   tenantId: string;
   state: CutoverState;
-  /** The mirror version the flip took: a record only replaces an older one. */
+  /** The mirror version the flip took: a record only replaces an older one. 0: a want, no flip recorded yet. */
   sinceVersion: number;
   changedAt: string;
   changedBy: string;
+  /** The tenant's latest want, as the registry's reads answer it (never sent with a record); null or absent: none. */
+  want?: CutoverWant | null;
+}
+
+/** Who decides a flip (`DIRECTORY_CUTOVER_AUTHORITY`): the directory itself, or the registry's want. */
+export type CutoverAuthority = 'directory' | 'registry';
+
+/**
+ * A flip asked of the registry (`DIRECTORY_CUTOVER_AUTHORITY=registry`): the tenant's latest, its `seq`
+ * counting the tenant's wants, and what the directory made of it.
+ */
+export interface CutoverWant {
+  tenantId: string;
+  to: 'on' | 'off';
+  seq: number;
+  at: string;
+  by: string;
+  /** `pending` until the directory adopts it or refuses it; a newer want replaces it, pending again. */
+  outcome: 'pending' | 'adopted' | 'refused';
+  /** The gate's reason, for `refused`; null otherwise. */
+  refusal: string | null;
 }
 
 /** An admin row as the directory writes it (`ControlPlaneDO.recordAdmin`'s input). */
@@ -238,6 +271,12 @@ export interface CutoverSender {
   /** Changes the object holds parked (3b): a tenant with any is not flipped. */
   parked(owner: string): Promise<number>;
   record(row: CutoverRecord): Promise<void>;
+  /** `DIRECTORY_CUTOVER_AUTHORITY=registry`: ask the registry for a flip; answers the want it now holds. */
+  want(input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): Promise<CutoverWant>;
+  /** The wants the directory has not adopted or refused yet, oldest first, at most `limit`. */
+  pendingWants(limit: number): Promise<CutoverWant[]>;
+  /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want is untouched. */
+  settleWant(tenantId: string, seq: number, refusal: string | null): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -263,6 +302,21 @@ export const CUTOVER_REGISTRY_DDL = [
      changed_at    TEXT NOT NULL,
      changed_by    TEXT NOT NULL
    )`,
+];
+
+/**
+ * The registry's want of each tenant's flag (`DIRECTORY_CUTOVER_AUTHORITY=registry`), added to the record:
+ * `wanted` (`on`/`off`, null for no want), counted per tenant by `wanted_seq`, asked at `wanted_at` by
+ * `wanted_by`; `settled_seq` the want the directory last adopted or refused, and `refusal` its reason.
+ * A want of a tenant never flipped is a row with `state` off at version 0.
+ */
+export const CUTOVER_REGISTRY_COLUMNS: readonly (readonly [table: string, column: string])[] = [
+  ['directory_tenant_cutover', 'wanted TEXT'],
+  ['directory_tenant_cutover', 'wanted_seq INTEGER'],
+  ['directory_tenant_cutover', 'wanted_at TEXT'],
+  ['directory_tenant_cutover', 'wanted_by TEXT'],
+  ['directory_tenant_cutover', 'settled_seq INTEGER'],
+  ['directory_tenant_cutover', 'refusal TEXT'],
 ];
 
 /**
@@ -328,11 +382,77 @@ export function recordCutoverIn(sql: SqlStorage, row: CutoverRecord): void {
   );
 }
 
+interface RecordRow {
+  tenant_id: string;
+  state: CutoverState;
+  since_version: number;
+  changed_at: string;
+  changed_by: string;
+  wanted?: 'on' | 'off' | null;
+  wanted_seq?: number | null;
+  wanted_at?: string | null;
+  wanted_by?: string | null;
+  settled_seq?: number | null;
+  refusal?: string | null;
+}
+
+function wantOf(r: RecordRow): CutoverWant | null {
+  if (!r.wanted || r.wanted_seq == null) return null;
+  const seq = Number(r.wanted_seq);
+  const settled = r.settled_seq != null && Number(r.settled_seq) >= seq;
+  return {
+    tenantId: r.tenant_id,
+    to: r.wanted,
+    seq,
+    at: r.wanted_at ?? '',
+    by: r.wanted_by ?? '',
+    outcome: !settled ? 'pending' : r.refusal != null ? 'refused' : 'adopted',
+    refusal: settled ? (r.refusal ?? null) : null,
+  };
+}
+
+const recordOf = (r: RecordRow): CutoverRecord => ({
+  tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by, want: wantOf(r),
+});
+
 export function readCutoverIn(sql: SqlStorage, tenantId: string): CutoverRecord | null {
-  const r = sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id = ?`, tenantId).toArray()[0] as
-    | { tenant_id: string; state: CutoverState; since_version: number; changed_at: string; changed_by: string }
-    | undefined;
-  return r ? { tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by } : null;
+  const r = sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id = ?`, tenantId).toArray()[0] as RecordRow | undefined;
+  return r ? recordOf(r) : null;
+}
+
+/**
+ * The registry's half of a want: the tenant's latest replaces any earlier one, pending again with no
+ * refusal. A tenant with no record gets one with no flip (`state` off at version 0). Answers the want.
+ */
+export function wantCutoverIn(sql: SqlStorage, input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): CutoverWant {
+  if (input.to !== 'on' && input.to !== 'off') throw new Error(`directory cutover: ${String(input.to)} is not on or off`);
+  sql.exec(
+    `INSERT INTO directory_tenant_cutover (tenant_id, state, since_version, changed_at, changed_by, wanted, wanted_seq, wanted_at, wanted_by, settled_seq, refusal)
+       VALUES (?, 'off', 0, ?, ?, ?, 1, ?, ?, NULL, NULL)
+     ON CONFLICT (tenant_id) DO UPDATE SET wanted = excluded.wanted, wanted_seq = COALESCE(directory_tenant_cutover.wanted_seq, 0) + 1,
+       wanted_at = excluded.wanted_at, wanted_by = excluded.wanted_by, refusal = NULL`,
+    input.tenantId, input.at, input.by, input.to, input.at, input.by,
+  );
+  return readCutoverIn(sql, input.tenantId)!.want!;
+}
+
+/** Wants not yet adopted or refused, oldest first: the directory's alarm adopts them. */
+export function pendingWantsIn(sql: SqlStorage, limit: number): CutoverWant[] {
+  const rows = sql
+    .exec(
+      `SELECT * FROM directory_tenant_cutover WHERE wanted IS NOT NULL AND COALESCE(settled_seq, 0) < wanted_seq ORDER BY wanted_at, tenant_id LIMIT ?`,
+      Math.max(1, Math.min(limit, PARITY_PAGE_MAX)),
+    )
+    .toArray() as unknown as RecordRow[];
+  return rows.map(wantOf).filter((w): w is CutoverWant => w !== null);
+}
+
+/** Settle want `seq` of `tenantId`: only while it is the tenant's latest, so a newer want stays pending. */
+export function settleWantIn(sql: SqlStorage, tenantId: string, seq: number, refusal: string | null): void {
+  sql.exec(
+    `UPDATE directory_tenant_cutover SET settled_seq = ?, refusal = ? WHERE tenant_id = ? AND wanted_seq = ?`,
+    seq, refusal === null ? null : refusal.slice(0, 1000), tenantId, seq,
+  );
 }
 
 /** Registry records one parity page reads at most. */
@@ -347,9 +467,9 @@ export function cutoverRecordsIn(sql: SqlStorage, range: { after: string; upTo: 
   const rows = (range.upTo === null
     ? sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?`, range.after, limit + 1)
     : sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id > ? AND tenant_id <= ? ORDER BY tenant_id LIMIT ?`, range.after, range.upTo, limit + 1)
-  ).toArray() as { tenant_id: string; state: CutoverState; since_version: number; changed_at: string; changed_by: string }[];
+  ).toArray() as unknown as RecordRow[];
   return {
-    records: rows.slice(0, limit).map((r) => ({ tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by })),
+    records: rows.slice(0, limit).map(recordOf),
     truncated: rows.length > limit,
   };
 }
@@ -368,19 +488,27 @@ export function cutoverRecordsIn(sql: SqlStorage, range: { after: string; upTo: 
  * - `ahead`: the registry holds a newer flip than the directory has made (a restore, or drift);
  * - `differs`: the same flip in any other pair of states (no path writes one: drift);
  * - `extra`: the registry holds a record of a tenant the directory has no flag for.
+ * And of the registry's want (`DIRECTORY_CUTOVER_AUTHORITY=registry`), judged first when there is one:
+ * - `pending`: the directory has not adopted or refused the tenant's latest want yet: the expected
+ *   transition, not drift (the flip's own call adopts it, and the alarm retries one it could not);
+ * - `refused`: the directory refused it at the gate, whose reason the record keeps. Staff ask again;
+ * - `overridden`: the directory adopted it and has since moved away on its own, which only the switch
+ *   does (`DIRECTORY_CUTOVER` turned off drains every tenant back): the want says on, the tenant is not.
+ * A record holding a want and no flip (`sinceVersion` 0) is no record of a flip: with no flag in the
+ * directory either, the two agree.
  */
-export type CutoverParityVerdict = 'agrees' | 'draining' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra';
+export type CutoverParityVerdict = 'agrees' | 'draining' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra' | 'pending' | 'refused' | 'overridden';
 
 /** The verdicts that are not drift: a page lists every other one. */
-const EXPECTED: ReadonlySet<CutoverParityVerdict> = new Set(['agrees', 'draining']);
+const EXPECTED: ReadonlySet<CutoverParityVerdict> = new Set(['agrees', 'draining', 'pending']);
 
 export interface CutoverParityRow {
   tenantId: string;
   verdict: CutoverParityVerdict;
   /** The directory's flag, or null for `extra`. */
   directory: { state: CutoverState; sinceVersion: number; recorded: boolean } | null;
-  /** The registry's record, or null for `missing`. */
-  registry: { state: CutoverState; sinceVersion: number } | null;
+  /** The registry's record, or null for `missing`; its want where it holds one. */
+  registry: { state: CutoverState; sinceVersion: number; want?: CutoverWant | null } | null;
   /**
    * The directory has not yet recorded its latest flip, so `missing` or `behind` is the record still on
    * its way (the alarm retries it), not drift. False everywhere else.
@@ -392,15 +520,22 @@ export interface CutoverParityRow {
 export function cutoverParityOf(
   tenantId: string,
   directory: { state: CutoverState; sinceVersion: number; recorded: boolean } | null,
-  registry: { state: CutoverState; sinceVersion: number } | null,
+  registry: { state: CutoverState; sinceVersion: number; want?: CutoverWant | null } | null,
 ): CutoverParityRow {
+  const want = registry?.want ?? null;
+  // A record of a want alone is no record of a flip.
+  const flip = registry && registry.sinceVersion > 0 ? registry : null;
+  const acting = directory?.state ?? 'off';
   let verdict: CutoverParityVerdict;
-  if (!directory) verdict = 'extra';
-  else if (!registry) verdict = 'missing';
-  else if (registry.sinceVersion < directory.sinceVersion) verdict = 'behind';
-  else if (registry.sinceVersion > directory.sinceVersion) verdict = 'ahead';
-  else if (registry.state === directory.state) verdict = 'agrees';
-  else verdict = directory.state === 'draining' && registry.state === 'on' ? 'draining' : 'differs';
+  if (want?.outcome === 'pending') verdict = 'pending';
+  else if (want?.outcome === 'refused') verdict = 'refused';
+  else if (want && (want.to === 'on' ? acting !== 'on' : acting === 'on')) verdict = 'overridden';
+  else if (!directory) verdict = flip ? 'extra' : 'agrees';
+  else if (!flip) verdict = 'missing';
+  else if (flip.sinceVersion < directory.sinceVersion) verdict = 'behind';
+  else if (flip.sinceVersion > directory.sinceVersion) verdict = 'ahead';
+  else if (flip.state === directory.state) verdict = 'agrees';
+  else verdict = directory.state === 'draining' && flip.state === 'on' ? 'draining' : 'differs';
   const recordPending = !!directory && !directory.recorded && (verdict === 'missing' || verdict === 'behind');
   return { tenantId, verdict, directory, registry, recordPending };
 }
@@ -433,14 +568,14 @@ export function cutoverParityPage(
   const byTenant = new Map<string, { d: (typeof flags)[number] | null; r: CutoverRecord | null }>();
   for (const f of flags) byTenant.set(f.tenantId, { d: f, r: null });
   for (const r of records) byTenant.set(r.tenantId, { d: byTenant.get(r.tenantId)?.d ?? null, r });
-  const counts = { agrees: 0, draining: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, recordPending: 0 };
+  const counts = { agrees: 0, draining: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, pending: 0, refused: 0, overridden: 0, recordPending: 0 };
   const drift: CutoverParityRow[] = [];
   for (const tenantId of [...byTenant.keys()].sort()) {
     const { d, r } = byTenant.get(tenantId)!;
     const row = cutoverParityOf(
       tenantId,
       d && { state: d.state, sinceVersion: d.sinceVersion, recorded: d.recorded },
-      r && { state: r.state, sinceVersion: r.sinceVersion },
+      r && { state: r.state, sinceVersion: r.sinceVersion, want: r.want ?? null },
     );
     counts[row.verdict]++;
     if (row.recordPending) counts.recordPending++;
@@ -457,9 +592,10 @@ export function cutoverParityPage(
  *   registry's copy is behind for now: incomplete evidence, not parity and not drift;
  * - `no-evidence`: neither side holds a flag or a record (never flipped, or not a tenant at all): there
  *   is nothing to compare, which is not parity;
+ * - `adopting`: the registry holds a want the directory has not adopted or refused yet (`pending`);
  * - `drift`: every other verdict.
  */
-export type TenantCutoverStanding = 'parity' | 'record-pending' | 'no-evidence' | 'drift';
+export type TenantCutoverStanding = 'parity' | 'record-pending' | 'no-evidence' | 'adopting' | 'drift';
 
 export interface TenantCutoverParity {
   enabled: true;
@@ -492,9 +628,10 @@ export function tenantCutoverParityOf(
   const row = cutoverParityOf(
     tenantId,
     directory && { state: directory.state, sinceVersion: directory.sinceVersion, recorded: directory.recorded },
-    registry && { state: registry.state, sinceVersion: registry.sinceVersion },
+    registry && { state: registry.state, sinceVersion: registry.sinceVersion, want: registry.want ?? null },
   );
-  const standing: TenantCutoverStanding = EXPECTED.has(row.verdict) ? 'parity' : row.recordPending ? 'record-pending' : 'drift';
+  const standing: TenantCutoverStanding =
+    row.verdict === 'pending' ? 'adopting' : EXPECTED.has(row.verdict) ? 'parity' : row.recordPending ? 'record-pending' : 'drift';
   return { enabled: true, tenantId, known, standing, verdict: row.verdict, directory, registry, coverage };
 }
 
@@ -684,6 +821,18 @@ export function parseDirectoryCutover(value: unknown): boolean {
   throw new Error(`directory cutover: ${text} is not on or off`);
 }
 
+/**
+ * Who decides a flip: unset, empty or `directory` keeps today's (the directory decides, the registry
+ * records); `registry` makes a flip a want the registry holds and the directory adopts. Anything else is
+ * refused.
+ */
+export function parseCutoverAuthority(value: unknown): CutoverAuthority {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text === '' || text === 'directory') return 'directory';
+  if (text === 'registry') return 'registry';
+  throw new Error(`directory cutover: ${text} is not directory or registry`);
+}
+
 export interface CutoverRow {
   tenantId: string;
   state: CutoverState;
@@ -725,6 +874,8 @@ const rowOf = (r: FlagRow): CutoverRow => ({
 
 export interface CutoverStatus {
   enabled: boolean;
+  /** Who decides a flip (`DIRECTORY_CUTOVER_AUTHORITY`). */
+  authority: CutoverAuthority;
   /** Tenants on, draining, and off with a flip on record. */
   on: number;
   draining: number;
@@ -738,6 +889,8 @@ export interface DirectoryCutoverOptions {
   sender: CutoverSender;
   /** `DIRECTORY_CUTOVER` is on: a tenant may be flipped on. Off, every tenant on is drained back. */
   switchedOn: boolean;
+  /** `DIRECTORY_CUTOVER_AUTHORITY`: who decides a flip. `directory` when absent. */
+  authority?: CutoverAuthority;
   mirror: DirectoryMirror | null;
   verify: DirectoryVerify | null;
   /** The directory's own admin-row write and its existence read, for the fallback apply. */
@@ -760,6 +913,8 @@ const DRAIN_PAGES = 20;
 
 const tenantPrefix = tenantOwnerOf('');
 const conflict = (message: string): Error => substratError('conflict', message);
+/** The gate's refusal (or a parked change), as opposed to an object that did not answer. */
+const isRefusal = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === 'conflict';
 const parkedReason = (count: number): string => `its object holds ${count} parked change(s)`;
 
 /** The directory's half of 3e, one per `ControlPlaneDO` instance while the switch is on or a tenant is not off. */
@@ -895,9 +1050,50 @@ export class DirectoryCutover {
 
   /**
    * Flip a tenant on (gated, `refusal`) or off (draining, then off once the directory holds every
-   * write the object made first). Answers the tenant's row as it stands after the call.
+   * write the object made first). Answers the tenant's row as it stands after the call. With the
+   * registry deciding (`DIRECTORY_CUTOVER_AUTHORITY=registry`), the flip is asked of the registry first
+   * and then adopted here (`adopt`): if the registry cannot be reached, nothing is flipped.
    */
   async cutOver(tenantId: string, to: 'on' | 'off', actor: string): Promise<CutoverRow> {
+    if (this.authority === 'registry') return this.adopt(await this.options.sender.want({ tenantId, to, at: this.iso(), by: actor }));
+    return this.apply(tenantId, to, actor);
+  }
+
+  private get authority(): CutoverAuthority {
+    return this.options.authority ?? 'directory';
+  }
+
+  /**
+   * Adopt the registry's want: the same flip as one decided here (`apply`), then what came of it back to
+   * the registry. A refusal settles it refused and is thrown on; an object that did not answer leaves it
+   * pending, for the alarm. A want on while the tenant drains back stays pending until the drain is done.
+   */
+  private async adopt(want: CutoverWant): Promise<CutoverRow> {
+    let row: CutoverRow;
+    try {
+      row = await this.apply(want.tenantId, want.to, want.by);
+    } catch (err) {
+      if (isRefusal(err)) await this.settle(want, (err as Error).message);
+      else await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      throw err;
+    }
+    if (want.to === 'on' && row.state !== 'on') await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+    else await this.settle(want, null);
+    return row;
+  }
+
+  /** Settle a want in the registry; one not settled stays pending, and the alarm adopts it again. */
+  private async settle(want: CutoverWant, refusal: string | null): Promise<void> {
+    try {
+      await this.options.sender.settleWant(want.tenantId, want.seq, refusal);
+    } catch (err) {
+      console.error(`directory cutover: settling ${want.tenantId}'s want ${want.seq} in the registry failed; the alarm adopts it again`, err);
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+    }
+  }
+
+  /** The flip itself, wherever it was decided. */
+  private async apply(tenantId: string, to: 'on' | 'off', actor: string): Promise<CutoverRow> {
     const owner = tenantOwnerOf(tenantId);
     if (to === 'on') {
       const held = this.flag(tenantId);
@@ -1097,6 +1293,23 @@ export class DirectoryCutover {
    * off it can, drain back every tenant on while the switch is off, and record what the registry lacks.
    */
   async retry(): Promise<void> {
+    // The registry decides: adopt what it wants that this directory has not adopted or refused yet.
+    if (this.authority === 'registry') {
+      let wants: CutoverWant[] = [];
+      try {
+        wants = await this.options.sender.pendingWants(CUTOVER_ALARM_TENANTS);
+      } catch (err) {
+        console.error(`directory cutover: reading the registry's pending wants failed; the alarm tries again`, err);
+        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      }
+      for (const want of wants) {
+        try {
+          await this.adopt(want);
+        } catch (err) {
+          if (!isRefusal(err)) console.error(`directory cutover: adopting ${want.tenantId}'s want ${want.seq} failed; the alarm tries again`, err);
+        }
+      }
+    }
     const rows = this.sql.exec(
       `SELECT * FROM ${FLAGS} WHERE state <> 'off' OR recorded_version IS NULL OR recorded_version <> since_version ORDER BY changed_at LIMIT ?`,
       CUTOVER_ALARM_TENANTS,
@@ -1131,6 +1344,7 @@ export class DirectoryCutover {
     ).toArray() as unknown as FlagRow[];
     return {
       enabled: this.options.switchedOn,
+      authority: this.authority,
       on: Number(counts.on_ ?? 0),
       draining: Number(counts.draining ?? 0),
       off: Number(counts.off ?? 0),
@@ -1148,7 +1362,7 @@ export class DirectoryCutover {
 export function directoryCutoverFor(
   env: unknown,
   sender: CutoverSender | null,
-  options: Omit<DirectoryCutoverOptions, 'switchedOn' | 'sender'>,
+  options: Omit<DirectoryCutoverOptions, 'switchedOn' | 'sender' | 'authority'>,
 ): DirectoryCutover | null {
   let on: boolean;
   try {
@@ -1156,6 +1370,14 @@ export function directoryCutoverFor(
   } catch (err) {
     console.error('directory cutover: DIRECTORY_CUTOVER refused, no tenant may be flipped:', (err as Error).message);
     on = false;
+  }
+  let authority: CutoverAuthority;
+  try {
+    authority = parseCutoverAuthority(Reflect.get(env as object, 'DIRECTORY_CUTOVER_AUTHORITY'));
+  } catch (err) {
+    // The directory decides, as before the setting: a flip still works, and no want is adopted.
+    console.error('directory cutover: DIRECTORY_CUTOVER_AUTHORITY refused, the directory decides:', (err as Error).message);
+    authority = 'directory';
   }
   const live = cutoverLive(options.sql);
   if (!on && !live) {
@@ -1166,7 +1388,7 @@ export function directoryCutoverFor(
     console.error('directory cutover: DIRECTORY_REGISTRY / TENANT_DIRECTORY are not bound; no tenant is flipped or drained');
     return null;
   }
-  const cutover = new DirectoryCutover({ ...options, sender, switchedOn: on });
+  const cutover = new DirectoryCutover({ ...options, sender, switchedOn: on, authority });
   options.transaction(() => cutover.install());
   if (options.mirror) options.mirror.firstOf = (owner) => cutover.firstOf(owner);
   return cutover;

@@ -2278,7 +2278,9 @@ export class ControlPlaneDO extends DurableObject {
    * Flip a tenant's directory reads (and first writes) of the cut-over tables to its own object, or
    * back. On is gated in code (`DirectoryCutover.refusal`): the dual-write on, the tenant's last
    * comparison clean, nothing in flight. Off drains every write the object made first into this
-   * directory before reads return here. Staff only (the worker's route).
+   * directory before reads return here. Staff only (the worker's route). With
+   * `DIRECTORY_CUTOVER_AUTHORITY=registry` the flip is asked of the registry first and adopted here,
+   * its refusal settled back in the registry (`DirectoryCutover.cutOver`).
    */
   async cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: CutoverRow } | { refused: string }> {
     if (!this.directoryCutover) return { refused: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };

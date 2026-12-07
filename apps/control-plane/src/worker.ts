@@ -960,6 +960,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CUTOVER?: string;
   /**
+   * K-68 step 3e: who decides a tenant's flip. Unset or `directory` (the default): the directory, as
+   * above, the registry only recording it. `registry`: the flip is asked of the registry first, as the
+   * tenant's want, and the directory adopts it through the same gate, at the call and from its alarm,
+   * reporting a refusal back to the registry. Read by `ControlPlaneDO` itself; dispatch is unchanged.
+   */
+  DIRECTORY_CUTOVER_AUTHORITY?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.

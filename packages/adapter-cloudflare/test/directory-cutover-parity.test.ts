@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub } from '../src/directory-objects.js';
-import { CUTOVER_TABLES, cutoverCoverageOf, cutoverParityOf, cutoverParityPage, tenantCutoverParityOf, type CutoverParityPage, type CutoverRow, type TenantCutoverParity } from '../src/directory-cutover.js';
+import { CUTOVER_TABLES, cutoverCoverageOf, cutoverParityOf, cutoverParityPage, parseCutoverAuthority, tenantCutoverParityOf, type CutoverParityPage, type CutoverRow, type CutoverWant, type TenantCutoverParity } from '../src/directory-cutover.js';
 import type { ComparisonReceipt } from '../src/directory-mirror-verify.js';
 import { seed } from './directory-split-fixture.js';
 
@@ -181,6 +181,30 @@ describe('directory cut-over parity, the registry against the directory (K-68 st
     expect(page.drift.map((r) => r.tenantId)).toEqual(['b']);
     // Ahead of an unrecorded flip is not the record on its way.
     expect(cutoverParityOf('t', owed, { state: 'on', sinceVersion: 9 })).toMatchObject({ verdict: 'ahead', recordPending: false });
+  });
+
+  it("judges the registry's want first: pending is the expected transition, refused and overridden are drift, and a want alone is no flip", () => {
+    const want = (tenantId: string, to: 'on' | 'off', outcome: CutoverWant['outcome']): CutoverWant =>
+      ({ tenantId, to, seq: 1, at: AT, by: 'staff:test', outcome, refusal: outcome === 'refused' ? 'the gate said no' : null });
+    const wantOnly = (tenantId: string, w: CutoverWant) => ({ tenantId, state: 'off' as const, sinceVersion: 0, changedAt: AT, changedBy: 'staff:test', want: w });
+    const on = { state: 'on' as const, sinceVersion: 7, recorded: true };
+    expect(cutoverParityOf('t', null, wantOnly('t', want('t', 'on', 'pending')))).toMatchObject({ verdict: 'pending' });
+    expect(cutoverParityOf('t', null, wantOnly('t', want('t', 'on', 'refused')))).toMatchObject({ verdict: 'refused' });
+    // Adopted on, and the switch has since drained the tenant back: the registry wants what is not so.
+    expect(cutoverParityOf('t', { ...on, state: 'draining' }, { state: 'on', sinceVersion: 7, want: want('t', 'on', 'adopted') })).toMatchObject({ verdict: 'overridden' });
+    // Adopted and held: the flips are judged as before; a want off of a tenant never flipped leaves nothing to judge.
+    expect(cutoverParityOf('t', on, { state: 'on', sinceVersion: 7, want: want('t', 'on', 'adopted') })).toMatchObject({ verdict: 'agrees' });
+    expect(cutoverParityOf('t', null, wantOnly('t', want('t', 'off', 'adopted')))).toMatchObject({ verdict: 'agrees' });
+    // A want alone does not record the flip that adopted it.
+    expect(cutoverParityOf('t', { ...on, recorded: false }, wantOnly('t', want('t', 'on', 'adopted')))).toMatchObject({ verdict: 'missing', recordPending: true });
+
+    const page = cutoverParityPage([], [wantOnly('p', want('p', 'on', 'pending')), wantOnly('r', want('r', 'on', 'refused'))], null, false);
+    expect(page.counts).toMatchObject({ pending: 1, refused: 1, overridden: 0 });
+    expect(page.drift.map((r) => r.tenantId)).toEqual(['r']);
+    expect(tenantCutoverParityOf('p', true, null, wantOnly('p', want('p', 'on', 'pending')))).toMatchObject({ standing: 'adopting', verdict: 'pending' });
+
+    expect([undefined, '', 'directory', 'registry'].map(parseCutoverAuthority)).toEqual(['directory', 'directory', 'directory', 'registry']);
+    expect(() => parseCutoverAuthority('both')).toThrow(/not directory or registry/);
   });
 
   it('tells one tenant in parity from one with no evidence, an unknown id, and drift, and writes nothing on either side', async () => {
