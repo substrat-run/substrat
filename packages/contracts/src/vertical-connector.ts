@@ -4,6 +4,7 @@ import { connectionActivitySource, connectionId, connectionProvider } from './co
 import { connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
+import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
@@ -38,6 +39,13 @@ export const verticalConnectorProvider = connectionProvider.refine(
  * methods and path prefixes. Optional in the schema, so a version pushed before it still parses;
  * a push refuses a secret field without one (`pushedConnectorProblems`), and the `fetch` the
  * connector is handed refuses a request elsewhere that carries the value.
+ *
+ * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
+ * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
+ * bearer token, or alone in one named header. Absent: the field is never injected. Only a secret
+ * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
+ * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
+ * own `sentTo`.
  */
 export const verticalConnectorField = z
   .object({
@@ -47,9 +55,19 @@ export const verticalConnectorField = z
     placeholder: z.string().max(120).optional(),
     optional: z.literal(true).optional(),
     sentTo: credentialBinding.optional(),
+    injectAs: credentialInjectionScheme.optional(),
   })
   .strict();
 export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
+
+/**
+ * How a field's value is injected, or `null` when it is not: a field that is not secret, names no
+ * host or is bound to none (`hosts: []`), or declares no `injectAs` is never injected, whatever a
+ * version stored before the push check holds.
+ */
+export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
+  return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs ? field.injectAs : null;
+}
 
 /**
  * The static half of one `defineConnectors` entry (§5.1), as the push manifest carries it.

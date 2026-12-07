@@ -12,7 +12,7 @@ import { resolveInjectedCredential, type CredentialResolverDeps, type VerticalCo
 
 /**
  * The resolver credential injection asks (Track D, #3476): it opens the caller's own connection's
- * credential and answers the value with the field's D-81 binding and its scheme, or a refusal that
+ * credential and answers the value with the field's D-81 binding and the scheme it declares (`injectAs`), or a refusal that
  * names no value. The reads are fakes shaped as `verticalConnectorReadsOf` returns them.
  */
 describe('resolveInjectedCredential', () => {
@@ -31,7 +31,8 @@ describe('resolveInjectedCredential', () => {
     label: 'Box',
     description: '',
     fields: [
-      { key: 'apiKey', label: 'API key', secret: true, sentTo: { hosts: ['api.box.example'], methods: ['GET', 'POST'] } },
+      { key: 'apiKey', label: 'API key', secret: true, sentTo: { hosts: ['api.box.example'], methods: ['GET', 'POST'] }, injectAs: { as: 'bearer' } },
+      { key: 'signingKey', label: 'Signing key', secret: true, sentTo: { hosts: [] } },
       { key: 'legacyKey', label: 'Legacy key', secret: true },
       { key: 'region', label: 'Region', secret: false },
     ],
@@ -47,7 +48,6 @@ describe('resolveInjectedCredential', () => {
     reach?: ConnectionReach;
     connectors?: VerticalConnectorDeclaration[];
     open?: OpenConnection | undefined | 'several' | 'broken';
-    scheme?: CredentialInjectionScheme | null;
   }
 
   function deps(world: World = {}) {
@@ -75,7 +75,6 @@ describe('resolveInjectedCredential', () => {
           ? scripted
           : { id: connectionId.parse('01JZ00000000000000000000C7'), tenantId: TENANT, vertical: SLUG, provider: PROVIDER, secret: { apiKey: SECRET_VALUE, region: 'eu' }, expiresAt: null };
       },
-      scheme: () => ('scheme' in world ? (world.scheme ?? null) : BEARER),
       now: () => NOW,
     };
     return { d, opened };
@@ -114,7 +113,7 @@ describe('resolveInjectedCredential', () => {
     ['an undeclared field', caller(), ref({ field: 'nope' }), {}, 404],
     ['a field that is not secret', caller(), ref({ field: 'region' }), {}, 409],
     ['a secret field bound to no host', caller(), ref({ field: 'legacyKey' }), {}, 409],
-    ['a field with no declared scheme', caller(), ref(), { scheme: null }, 409],
+    ['a field that declares no injection scheme', caller(), ref({ field: 'signingKey' }), {}, 409],
     ['several live connections and no account', caller(), ref(), { open: 'several' as const }, 409],
     ['no live connection', caller(), ref(), { open: undefined }, 404],
   ] as const)('refuses %s, opening nothing it should not and naming no value', async (_name, c, r, world, status) => {

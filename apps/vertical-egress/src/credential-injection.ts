@@ -15,7 +15,7 @@
  *
  * The resolver is the control plane's `CredentialResolverCalls` entrypoint (control-plane-api's
  * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; no environment binds it
- * here yet. Pending, and not here: the connector's declaration of its injection scheme, the gate in
+ * here yet. The scheme is the connector field's own `injectAs`. Pending, and not here: the gate in
  * front of this worker (Track B), and the write-only door that sets a credential from inside an app.
  */
 import {
