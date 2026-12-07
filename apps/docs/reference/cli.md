@@ -51,6 +51,11 @@ whatever the setting says.
 | `substrat push [dir]` | Build the app and push a version — **admitted** for a private app, **pending** for a listed one. No flags needed from inside the project. |
 | `substrat promote <slug> --version <id>` | Point **`prod`** (the only channel) at a version. `--channel` defaults to `prod`. |
 | `substrat versions <slug>` | List an app's versions + whether `prod` points at each. |
+| `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
+| `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
+| `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
+| `substrat environment ls\|add\|rm\|serve\|effects\|record\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
+| `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
 | `substrat scope bind <scopeId> --version <id>` | Pin **one** scope to a version of the same app — the per-scope rollout primitive (canary, test env). |
@@ -857,6 +862,36 @@ names no environment takes no acknowledgement.
 Full workflow — sticky-per-PR + per-build URLs,
 a long-lived test environment, the release candidate — in
 [Environments & previews](/guide/environments-and-previews).
+
+### `environment`
+
+```bash
+substrat environment ls                          # production, then each named environment
+substrat environment add test                    # name the pinned preview tagged 'test'
+substrat environment serve test --version <id>   # serve a version on the environment's own script
+substrat environment effects test own-connections   # or 'none': connections of its own, or inert
+substrat environment rm test                     # take the name off; the preview stays
+substrat environment rm test --delete-data       # reap it, and delete its own script
+```
+
+Production is every app's environment and is never stored. A **named environment** is a name over a
+pinned preview: create one with `substrat preview create . --tag test --ttl none`, then `add` it.
+
+`serve` serves a version on the environment's own script, in place: the first serve moves the
+environment's data there once, and later ones (and `preview create --tag <name>`) move only the
+version. A permission or migration change against what the environment serves is refused until
+acknowledged on this command (`--ack-permissions`, `--ack-migrations`, `--review <token>`);
+production's acknowledgement does not count. `rm --delete-data` reaps the preview first and then
+deletes the script the environment served from, which cannot be undone; a script something else
+still needs is kept, and the answer says so. Without `--delete-data`, an environment that serves from
+its own script keeps its name.
+
+`effects` gives the environment connections of its own (a provider's sandbox account) or takes that
+back; it never uses production's. `record <name> <app> <file>|--remove` and `pair <name> <app>
+<env>|--remove` decide what the environment's calls to another app reach when that app has no
+environment of the same name; both are answered only once the platform switches them on. Every
+subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &
+previews](/guide/environments-and-previews#named-environments).
 
 ### `scope bind`
 
