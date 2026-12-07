@@ -283,6 +283,9 @@ export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: 
     store.sql.exec('UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?', to, at, previous, scopeId);
   } else if (to === 'active') {
     store.sql.exec('UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?', to, scopeId);
+  } else if (to === 'reaped') {
+    // K-67: a reaped scope signs nobody in, and its tombstone keeps no issuer, in whichever object holds it.
+    store.sql.exec('UPDATE scopes SET status = ?, sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?', to, scopeId);
   } else {
     store.sql.exec('UPDATE scopes SET status = ? WHERE scope_id = ?', to, scopeId);
   }

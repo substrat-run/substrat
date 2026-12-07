@@ -275,7 +275,7 @@ describe('#3395: the routing read model', () => {
     });
   });
 
-  it('records one sign-in delivery at a time, and null for one whose hold lapsed, was taken over or was abandoned (K-67)', async () => {
+  it('records one sign-in delivery at a time, and null for one whose hold lapsed, was taken over, was abandoned or was overtaken by an unheld clear (K-67)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       type SignIn = { issuer: string; clientId: string };
       const dir = instance as unknown as Directory & {
@@ -333,6 +333,21 @@ describe('#3395: the routing read model', () => {
       const c = begin();
       dir.abandonScopeSignIn(w.tenant, w.scope, c);
       expect(record(A, begin())).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(record(A, begin())).toBe(true);
+      expect(recorded()).toEqual(A);
+
+      // A delivery made with recording off, while a held one is in flight, clears the record and
+      // taints the hold, so the held one records null too; with nothing recorded, the clear writes
+      // nothing and still taints.
+      const unheldClear = () => dir.recordScopeSignIn(w.tenant, w.scope, null, audit(A));
+      const d = begin();
+      expect(unheldClear()).toBe(true);
+      expect(record(A, d)).toBe(true);
+      expect(recorded()).toBeNull();
+      const e = begin();
+      expect(unheldClear()).toBe(true);
+      expect(record(A, e)).toBe(true);
       expect(recorded()).toBeNull();
       expect(record(A, begin())).toBe(true);
       expect(recorded()).toEqual(A);

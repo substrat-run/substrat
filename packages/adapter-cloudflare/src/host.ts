@@ -11020,23 +11020,10 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
-        if (hold !== undefined) {
-          // Under a hold the directory judges, releases and compares in one call, and audits what
-          // it recorded (its before and after replace these).
-          const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
-            this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold);
-          if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
-          return;
-        }
-        const scope = await this.cp.getScopeRecord(tenantId, scopeId);
-        if (!scope || scope.status === 'reaped') throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
-        const before = scope.sign_in_issuer && scope.sign_in_client_id
-          ? { issuer: scope.sign_in_issuer, clientId: scope.sign_in_client_id }
-          : null;
-        // A delivery that names what is recorded writes nothing, and leaves no admin row.
-        if (before?.issuer === next?.issuer && before?.clientId === next?.clientId) return;
+        // The directory judges the hold, compares with what is recorded (writing nothing, and leaving
+        // no admin row, when they agree) and audits what it recorded: its before and after replace these.
         const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
-          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, { signIn: before }, { signIn: next }));
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold);
         if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
       beginScopeSignIn: async (_actor, tenantId, scopeId) => {

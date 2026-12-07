@@ -1072,8 +1072,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-67: `on` records in the directory the sign-in each delivery of `substrat:auth` names (issuer
    * and client, never the secret), which the router verifies a person's token on a store call
-   * against. Unset (off): nothing is recorded, and a store call naming a person is refused. Nothing
-   * is backfilled: an instance is recorded at its next delivery.
+   * against. Unset (off): nothing is recorded, and a delivery of `substrat:auth` clears a record
+   * instead. Turning it off is not a revocation switch: the router does not read it, so a record made
+   * while it was on stays trusted until the instance's next delivery clears it (and the route cache's
+   * lag after that). With no record, a store call naming a person is refused. Nothing is backfilled:
+   * an instance is recorded at its next delivery.
    */
   SCOPE_SIGN_IN_RECORD?: string;
   /**

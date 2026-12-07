@@ -5942,30 +5942,33 @@ export class ControlPlaneDO extends DurableObject {
       "UPDATE scopes SET sign_in_issuer = ?, sign_in_client_id = ? WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
       next?.issuer ?? null, next?.clientId ?? null, scopeId, tenantId,
     ).rowsWritten > 0;
-    if (hold === undefined) return this.writeAndAudit(() => write(signIn), audit);
     // With the hold `beginScopeSignIn` gave: judged, released and written in this one call, so no
     // other delivery's record lands between. A hold another delivery took after this one's lapsed,
     // or one this delivery took tainted, records null: what the instance holds is then not known.
-    const held = this.sql.exec('SELECT token, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
+    // Without a hold (recording off): the delivery may have replaced what a held one in flight
+    // delivered, so every live hold of the scope is tainted, and that one records null too.
+    const held = hold === undefined ? undefined : this.sql.exec('SELECT token, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
       .toArray()[0] as { token: string; tainted: number } | undefined;
-    const next = held?.token === hold && held.tainted === 0 ? signIn : null;
-    const release = () => void this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
+    const next = hold === undefined || (held?.token === hold && held.tainted === 0) ? signIn : null;
+    const settle = () => void (hold === undefined
+      ? this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
+      : this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold));
     const scope = this.sql.exec(
       "SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
       scopeId, tenantId,
     ).toArray()[0] as { issuer: string | null; clientId: string | null } | undefined;
     if (!scope) {
-      release();
+      settle();
       return false;
     }
     const before = scope.issuer && scope.clientId ? { issuer: scope.issuer, clientId: scope.clientId } : null;
     // Recording what is recorded writes nothing, and leaves no admin row.
     if (before?.issuer === next?.issuer && before?.clientId === next?.clientId) {
-      release();
+      settle();
       return true;
     }
     return this.writeAndAudit(() => {
-      release();
+      settle();
       return write(next);
     }, { ...audit, before: { signIn: before }, after: { signIn: next } });
   }
@@ -6661,6 +6664,7 @@ export class ControlPlaneDO extends DurableObject {
     forgetSwitchesOf(this.kernelSql, scopeId);
     this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
     forgetScopeStorage(doRedactionSql(this.sql), scopeId);
+    this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
   }
 
   /**
