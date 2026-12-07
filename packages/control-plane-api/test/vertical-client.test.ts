@@ -192,7 +192,7 @@ describe('VerticalClient — transport rejections become diagnosable 502s (#391)
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect((err as ControlPlaneError).status).toBe(502);
     expect((err as ControlPlaneError).message).toBe(
-      'vertical unreachable during configure: Worker threw exception',
+      'app unreachable during configure: Worker threw exception',
     );
   });
 

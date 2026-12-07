@@ -3198,7 +3198,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
   it('names the types a group bound, ids only', () => {
     expect(installsReconciledNote(group({ boundShapes: ['contact', 'ticket'] }))).toBe(
       '2 install(s) that last reconciled v3, where links have bound people to contact, ticket (one is s1); the drop waits for their reconcile. ' +
-        "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host that cannot reconcile), " +
+        "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host that cannot reconcile), " +
         'no sweep writes its receipt: fix the reconcile or push a version built on a current vertical-host, so the retirement reaches it',
     );
   });
@@ -3265,7 +3265,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
       expect(installsReconciledNote(group({ versionId: 'v1', runningVersionId: 'v3', boundShapes: [] }))).toBe(
         '2 install(s) that last reconciled v1 (one is s1), and run v3, which that receipt does not speak for: every bootstrap shape ' +
           'of v3 with a table holder counts as bound and its retirements as not run; the drop waits for their reconcile. ' +
-          "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host that cannot reconcile), " +
+          "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host that cannot reconcile), " +
           'no sweep writes its receipt: fix the reconcile or push a version built on a current vertical-host, so the retirement reaches it',
       );
     });
