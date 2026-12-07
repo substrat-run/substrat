@@ -179,7 +179,7 @@ describe('the /internal relay routes answer problem documents', () => {
     await expectProblem(
       await relay('/internal/mail-in/address', { ...ids, action: 'get' }),
       403,
-      "a mail-in address needs a proven caller — call the relay from the vertical's worker, not from inside a Durable Object",
+      "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object",
       'forbidden',
     );
     const ok = await relay('/internal/drain-scope', { ...ids, platformRequests: false });

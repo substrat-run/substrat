@@ -77,7 +77,7 @@ export function hostedCrossVerticalReach(input: {
     const client = rec?.vertical ? await input.clientForScope(rec) : undefined;
     if (!client) {
       throw new Error(
-        `no deployment serving scope ${scopeId} (vertical '${rec?.vertical ?? 'none'}') — cannot ${verb}; ` +
+        `no deployment serving scope ${scopeId} (app '${rec?.vertical ?? 'none'}') — cannot ${verb}; ` +
           `the edge's watermark holds`,
       );
     }

@@ -223,7 +223,7 @@ function attachmentRecordOf(res: Response): AttachmentRecord {
   const raw = res.headers.get(CONNECTOR_ATTACHMENT_RECORD_HEADER);
   if (!raw) {
     throw new Error(
-      `connector-attachment-open: the vertical answered ${res.status} with no ` +
+      `connector-attachment-open: the app answered ${res.status} with no ` +
         `${CONNECTOR_ATTACHMENT_RECORD_HEADER} header — the bytes cannot be trusted without ` +
         `the record that witnesses them (#711)`,
     );
@@ -402,6 +402,7 @@ const PREDATES = Symbol('predates');
 type RouteRule = { legacy501: boolean; lost: string };
 
 /** What a scaffolded worker's catch-all answers, 200, for a path it does not route (the template's `app.all('*')`). */
+// outward-words-allow: the value a scaffolded worker sends, matched as it is sent
 const scaffoldPointer = z.object({ service: z.literal('substrat vertical') });
 
 /** #1722's kept-copy and fenced-wipe verbs: a host without the method answers a 501. */
@@ -489,7 +490,7 @@ async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSign
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new ControlPlaneError(504, `the vertical did not answer ${verb} within ${ms / 1000} s; it may have stopped part-way`));
+      reject(new ControlPlaneError(504, `the app did not answer ${verb} within ${ms / 1000} s; it may have stopped part-way`));
     }, ms);
   });
   try {
@@ -876,7 +877,7 @@ export class VerticalClient {
     if (input.scopeType !== undefined && body['scopeType'] !== input.scopeType) {
       throw new ControlPlaneError(
         502,
-        `the vertical did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
+        `the app did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
           `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
       );
     }
@@ -884,7 +885,7 @@ export class VerticalClient {
     if (input.childOf !== undefined && body['childOf'] !== input.childOf) {
       throw new ControlPlaneError(
         502,
-        `the vertical did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
+        `the app did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
       );
     }
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };
@@ -954,7 +955,7 @@ export class VerticalClient {
       );
     }
     const parsed = seededPersonas.safeParse(answer);
-    if (!parsed.success) throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape for scope ${body.scopeId}.`);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape for scope ${body.scopeId}.`);
     return parsed.data.personas;
   }
 
@@ -1082,8 +1083,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the capability revoke (#1686) — ` +
-        `redeploy the vertical, then retry. Nothing was revoked.`,
-      shape: `vertical answered ${verb} with an unexpected shape — ${lost}`,
+        `redeploy the app, then retry. Nothing was revoked.`,
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
     // Parsed before anything is sent: a malformed request is the caller's error, never a far-end one.
     const body = JSON.stringify(capabilityRevokeRequest.parse(input));
@@ -1580,7 +1581,7 @@ export class VerticalClient {
     const value = await this.postInternal<unknown>('/internal/connector-grants', input, 'connector-grants');
     // Parse at the boundary: an old deployment must fail, never look like an empty grant set.
     const parsed = z.array(projectedConnectionGrant).safeParse(value);
-    if (!parsed.success) throw new ControlPlaneError(502, 'vertical answered connector-grants with an unexpected shape');
+    if (!parsed.success) throw new ControlPlaneError(502, 'app answered connector-grants with an unexpected shape');
     return parsed.data;
   }
 
@@ -1601,7 +1602,7 @@ export class VerticalClient {
   async connectorRevoke(input: { connectionId: ConnectionId; scopeId: ScopeId; permission: PermissionKey }): Promise<boolean> {
     const value = await this.postInternal<unknown>('/internal/connector-revoke', input, 'connector-revoke');
     const parsed = z.object({ revoked: z.boolean() }).safeParse(value);
-    if (!parsed.success) throw new ControlPlaneError(502, 'vertical answered connector-revoke with an unexpected shape');
+    if (!parsed.success) throw new ControlPlaneError(502, 'app answered connector-revoke with an unexpected shape');
     return parsed.data.revoked;
   }
 
@@ -1629,13 +1630,13 @@ export class VerticalClient {
     if (res.status === 404) {
       throw new ControlPlaneError(
         501,
-        `the deployment serving scope ${input.scopeId} predates the lifecycle delivery (#1713) — redeploy the vertical`,
+        `the deployment serving scope ${input.scopeId} predates the lifecycle delivery (#1713) — redeploy the app`,
       );
     }
     if (!res.ok) throw await this.refusal(verb, res);
     const parsed = lifecycleDelivery.safeParse(await res.json().catch(() => null));
     if (!parsed.success) {
-      throw new ControlPlaneError(502, `vertical answered ${verb} for scope ${input.scopeId} with an unexpected shape`);
+      throw new ControlPlaneError(502, `app answered ${verb} for scope ${input.scopeId} with an unexpected shape`);
     }
     return parsed.data;
   }
@@ -1677,8 +1678,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the schedule switch (#1666) — ` +
-        `redeploy the vertical, then retry. Nothing was switched.`,
-      shape: `vertical answered ${verb} with an unexpected shape — ${lost}`,
+        `redeploy the app, then retry. Nothing was switched.`,
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
     // #2089: a switch call is audited intent-then-outcome, and the settle waits out this deadline.
     return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
@@ -1721,7 +1722,7 @@ export class VerticalClient {
     );
     if (answer === PREDATES) return false;
     if ((answer as { fenced?: unknown } | null)?.fenced === true) return true;
-    throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape — ${rule.lost}`);
+    throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape — ${rule.lost}`);
   }
 
   /**
@@ -1743,8 +1744,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the schedule switch's status read (#1674) — ` +
-        `redeploy the vertical, then retry.`,
-      shape: `vertical answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
+        `redeploy the app, then retry.`,
+      shape: `app answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
     };
     return this.parsedAnswer(verb, rule, systemScheduleEntry.array(), () =>
       this.options.fetch(`${base}/internal/system-grants?scopeId=${encodeURIComponent(input.scopeId)}`, {
@@ -1774,7 +1775,7 @@ export class VerticalClient {
     );
     if (answer === PREDATES) return 'predates';
     const parsed = roleStateWire.safeParse(answer);
-    if (!parsed.success) throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape for scope ${input.scopeId}.`);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape for scope ${input.scopeId}.`);
     return parsed.data;
   }
 
@@ -1795,8 +1796,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the peer switch's status read (#1706) — ` +
-        `redeploy the vertical, then retry.`,
-      shape: `vertical answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
+        `redeploy the app, then retry.`,
+      shape: `app answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
     };
     return this.parsedAnswer(verb, rule, peerGrantsEntry.array(), () =>
       this.options.fetch(`${base}/internal/peer-grants?scopeId=${encodeURIComponent(input.scopeId)}`, {
@@ -1838,8 +1839,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the peer kill switch (#1706) — ` +
-        `redeploy the vertical, then retry. Nothing was switched.`,
-      shape: `vertical answered ${verb} with an unexpected shape — ${lost}`,
+        `redeploy the app, then retry. Nothing was switched.`,
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
     // #2089: a switch call is audited intent-then-outcome, and the settle waits out this deadline.
     return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
@@ -2259,7 +2260,7 @@ export class VerticalClient {
       ));
     if (answer === PREDATES) return 'predates';
     const page = scopeDumpPage.safeParse(answer);
-    if (!page.success) throw new ControlPlaneError(502, 'export-page: the vertical answered something that is not a dump page');
+    if (!page.success) throw new ControlPlaneError(502, 'export-page: the app answered something that is not a dump page');
     return page.data;
   }
 
@@ -2303,7 +2304,7 @@ export class VerticalClient {
       this.routeAnswer('export-changes', FENCED, () => this.postRaw('/internal/export-changes', body, signal)));
     if (answer === PREDATES) return 'predates';
     const changes = scopeDumpChanges.safeParse(answer);
-    if (!changes.success) throw new ControlPlaneError(502, 'export-changes: the vertical answered something that is not a change batch');
+    if (!changes.success) throw new ControlPlaneError(502, 'export-changes: the app answered something that is not a change batch');
     return changes.data;
   }
 
@@ -2323,7 +2324,7 @@ export class VerticalClient {
       ));
     if (answer === PREDATES || scaffoldPointer.safeParse(answer).success) return 'predates';
     const estimate = scopeCopyEstimate.safeParse(answer);
-    if (!estimate.success) throw new ControlPlaneError(502, 'copy-estimate: the vertical answered something that is not an estimate');
+    if (!estimate.success) throw new ControlPlaneError(502, 'copy-estimate: the app answered something that is not an estimate');
     return estimate.data;
   }
 
@@ -2399,7 +2400,7 @@ export class VerticalClient {
     if (typeof wiped !== 'boolean') {
       throw new ControlPlaneError(
         502,
-        `vertical answered ${verb} with an unexpected shape — the copy of scope ${input.scopeId} may or may not be wiped`,
+        `app answered ${verb} with an unexpected shape — the copy of scope ${input.scopeId} may or may not be wiped`,
       );
     }
     return { wiped };
@@ -2422,7 +2423,7 @@ export class VerticalClient {
     const { loadStamp, revision } = (answer ?? {}) as { loadStamp?: unknown; revision?: unknown };
     const field = (v: unknown) => v === null || (typeof v === 'string' && v.length > 0);
     if (!field(loadStamp) || !field(revision)) {
-      throw new ControlPlaneError(502, `vertical answered ${verb} for scope ${scopeId} with an unexpected shape`);
+      throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return { loadStamp: loadStamp as string | null, revision: revision as string | null };
   }
@@ -2444,7 +2445,7 @@ export class VerticalClient {
     if (kept === null) return null;
     const k = kept as Partial<KeptCopy> | undefined;
     if (!k || typeof k.carriedTo !== 'string' || typeof k.keptAt !== 'string' || !(k.revision === null || typeof k.revision === 'string')) {
-      throw new ControlPlaneError(502, `vertical answered ${verb} for scope ${scopeId} with an unexpected shape`);
+      throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return {
       carriedTo: k.carriedTo,
@@ -2483,7 +2484,7 @@ export class VerticalClient {
     const a = answer as { released?: unknown; refused?: unknown } | null;
     if (a?.released === true) return { released: true };
     if (a?.refused === 'changed' || a?.refused === 'not-kept') return { refused: a.refused };
-    throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape — the marker may or may not be cleared`);
+    throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape — the marker may or may not be cleared`);
   }
 
   /** Discard the kept copy of a scope in this deployment (#1722), at the revision the operator read. */
@@ -2512,7 +2513,7 @@ export class VerticalClient {
     const a = answer as { discarded?: unknown; refused?: unknown } | null;
     if (a?.discarded === true) return { discarded: true };
     if (a?.refused === 'changed' || a?.refused === 'not-kept') return { refused: a.refused };
-    throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape — the copy may or may not be discarded`);
+    throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape — the copy may or may not be discarded`);
   }
 
   /**
@@ -2561,13 +2562,13 @@ export class VerticalClient {
     } catch (e) {
       throw new ControlPlaneError(
         502,
-        `reading the vertical's answer to ${subject} failed (${e instanceof Error ? e.message : String(e)}) — ${lost}`,
+        `reading the app's answer to ${subject} failed (${e instanceof Error ? e.message : String(e)}) — ${lost}`,
       );
     }
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new ControlPlaneError(502, `vertical answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
+      throw new ControlPlaneError(502, `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
     }
   }
 
@@ -2726,7 +2727,7 @@ export class VerticalClient {
       // A 200 that does not carry the number is a wire-format disagreement, not a zero.
       // Reading it as one would report "nothing to reopen" for a scope nobody counted.
       if (typeof counted.redrainable !== 'number') {
-        throw new ControlPlaneError(502, `vertical answered redrain-count without a count for scope ${scopeId}`);
+        throw new ControlPlaneError(502, `app answered redrain-count without a count for scope ${scopeId}`);
       }
       return counted.redrainable;
     }
@@ -2791,7 +2792,7 @@ export class VerticalClient {
   async scopeObjectId(scopeId: ScopeId): Promise<string> {
     const answer = await this.getInternal<{ objectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
     if (typeof answer.objectId !== 'string' || !/^[0-9a-f]{64}$/.test(answer.objectId)) {
-      throw new ControlPlaneError(502, `vertical answered scope-object-id without an object id for scope ${scopeId}`);
+      throw new ControlPlaneError(502, `app answered scope-object-id without an object id for scope ${scopeId}`);
     }
     return answer.objectId;
   }
@@ -2843,7 +2844,7 @@ export class VerticalClient {
   private async internalSize(route: 'database-size' | 'attachment-size', scopeId: ScopeId): Promise<number> {
     const answer = await this.getInternal<{ bytes?: unknown }>(`/internal/${route}?scopeId=${encodeURIComponent(scopeId)}`);
     if (typeof answer.bytes !== 'number' || !Number.isInteger(answer.bytes) || answer.bytes < 0) {
-      throw new ControlPlaneError(502, `vertical answered ${route} without a size for scope ${scopeId}`);
+      throw new ControlPlaneError(502, `app answered ${route} without a size for scope ${scopeId}`);
     }
     return answer.bytes;
   }
@@ -2867,7 +2868,7 @@ export class VerticalClient {
     const answer = await this.postInternal<unknown>('/internal/attachment-sweep', input, 'attachment-sweep');
     const parsed = orphanSweepReportWire.safeParse(answer);
     if (!parsed.success) {
-      throw new ControlPlaneError(502, `vertical answered attachment-sweep without a report for scope ${input.scopeId}`);
+      throw new ControlPlaneError(502, `app answered attachment-sweep without a report for scope ${input.scopeId}`);
     }
     const { fencedUntil, bucket, consumeFailed, ...rest } = parsed.data;
     return {
@@ -2925,7 +2926,7 @@ export class VerticalClient {
       // Already classified by the call itself (a streamed read's timeout, #2514): kept as it is.
       if (e instanceof ControlPlaneError) throw e;
       const detail = e instanceof Error ? e.message : String(e);
-      throw new ControlPlaneError(502, `vertical unreachable during ${verb}: ${detail}`);
+      throw new ControlPlaneError(502, `app unreachable during ${verb}: ${detail}`);
     }
   }
 
@@ -2958,8 +2959,8 @@ export class VerticalClient {
     return new ControlPlaneError(
       res.status,
       detail !== ''
-        ? `vertical refused ${verb} (${res.status}): ${detail}`
-        : `vertical refused ${verb}: ${res.status} ${res.statusText}`,
+        ? `app refused ${verb} (${res.status}): ${detail}`
+        : `app refused ${verb}: ${res.status} ${res.statusText}`,
       undefined,
       raw,
     );
@@ -2978,7 +2979,7 @@ export class VerticalClient {
       `${verb} (${path})`,
       res,
       'it may or may not have acted. If this deployment answers its app for /internal/*, it predates ' +
-        'this surface: redeploy the vertical (or, for a rebind, use abandonData).',
+        'this surface: redeploy the app (or, for a rebind, use abandonData).',
     )) as T;
   }
 
@@ -3081,9 +3082,9 @@ export class VerticalClient {
       legacy501: false,
       lost,
       predates:
-        `the deployment serving scope ${scopeId} predates cross-vertical events (#1705) — redeploy the vertical. ` +
+        `the deployment serving scope ${scopeId} predates cross-app events (#1705) — redeploy the app. ` +
         `Nothing was read or delivered; the edge's watermark holds.`,
-      shape: `vertical answered ${verb} with an unexpected shape for scope ${scopeId}` + (opts.write ? ` — ${lost}` : '.'),
+      shape: `app answered ${verb} with an unexpected shape for scope ${scopeId}` + (opts.write ? ` — ${lost}` : '.'),
     };
     return this.parsedAnswer(verb, rule, schema, () =>
       this.options.fetch(

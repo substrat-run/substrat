@@ -42,6 +42,11 @@
 	// that answers 3xx adds a `redirect` datapoint with a fourth blob, the host it pointed at (#2011).
 	"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress" }],
 
+	// D-86: the daily budget of public reads, one object per (tenant, app). Counted only while
+	// PUBLIC_READ=on, which no environment sets; the class is deployed so the switch needs no deploy.
+	"durable_objects": { "bindings": [{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["PublicReadBudget"] }],
+
 	// No public route and no workers.dev hostname: this worker is only ever reached as the
 	// dispatch namespace's outbound worker, never addressed directly.
 	"workers_dev": false,
@@ -69,6 +74,8 @@
 				"PLATFORM_CP_URL": "https://console-test.substrat.net" // differs
 			},
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts
+			"durable_objects": { "bindings": [{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" }] },
+			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["PublicReadBudget"] }],
 			"workers_dev": false,
 			"observability": { "enabled": true, "logs": { "invocation_logs": false } }
 		}
