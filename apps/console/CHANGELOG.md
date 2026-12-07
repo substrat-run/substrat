@@ -1,5 +1,34 @@
 # @substrat-run/console
 
+## 0.14.164
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/kernel@0.247.0
+
+## 0.14.163
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+
 ## 0.14.162
 
 ### Patch Changes

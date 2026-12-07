@@ -79,6 +79,7 @@ const OUTBOX_STREAM_TYPE = {
   version: 'string',
   caused_by: 'string',
   invocation_id: 'string',
+  trace_id: 'string',
 };
 
 /**

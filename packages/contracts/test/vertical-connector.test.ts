@@ -21,7 +21,10 @@ import {
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
+  callConnectionFor,
+  connectorCallConnection,
   credentialBindingAdmits,
+  injectionSchemeOf,
   pushedConnectorProblems,
   pushedPermissionRegistry,
   verticalConnectorDeclaration,
@@ -177,6 +180,8 @@ describe('vertical-defined connectors', () => {
       ['a host outbound does not declare', [user, password({ hosts: ['evil.example'] })], ['api.docbox.example'], /field password → evil\.example: a credential host this version's outbound does not declare/],
       ['a wildcard only exact hosts cover', [password({ hosts: ['*.docbox.example'] })], ['api.docbox.example'], /→ \*\.docbox\.example: a credential host/],
       ['sentTo on a field that is not secret', [{ ...user, sentTo: { hosts: ['api.docbox.example'] } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: sentTo is for a secret field/],
+      ['injectAs on a field that is not secret', [{ ...user, injectAs: { as: 'bearer' } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: injectAs is for a secret field/],
+      ['injectAs on a secret field sent nowhere', [{ ...password({ hosts: [] }), injectAs: { as: 'bearer' } }], [], /field password: injectAs on a field sent nowhere/],
     ])('refuses %s', (_, fields, outbound, message) => {
       expect(judge(fields, outbound)).toEqual([expect.stringMatching(message)]);
     });
@@ -189,6 +194,31 @@ describe('vertical-defined connectors', () => {
       expect(decl.fields[1]!.sentTo).toEqual({ hosts: ['api.docbox.example'] });
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [password({ hosts: ['API.example'] })] }).success).toBe(false);
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [password({ hosts: ['a.example'], paths: ['/x?y'] })] }).success).toBe(false);
+    });
+
+    it('injects only a secret field that names its hosts and declares how (injectAs), never into a framing header', () => {
+      const bearer = { as: 'bearer' as const };
+      const decl = verticalConnectorDeclaration.parse({ ...DECL, fields: [user, { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'header', name: 'x-api-key' } }] });
+      expect(injectionSchemeOf(decl.fields[1]!)).toEqual({ as: 'header', name: 'x-api-key' });
+      expect(injectionSchemeOf({ secret: true, sentTo: { hosts: ['api.docbox.example'] } })).toBeNull();
+      // A version stored before the push check: no host, or not secret, is never injected.
+      expect(injectionSchemeOf({ secret: true, injectAs: bearer })).toBeNull();
+      expect(injectionSchemeOf({ secret: true, sentTo: { hosts: [] }, injectAs: bearer })).toBeNull();
+      expect(injectionSchemeOf({ secret: false, sentTo: { hosts: ['api.docbox.example'] }, injectAs: bearer })).toBeNull();
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [{ ...password({ hosts: ['a.example'] }), injectAs: { as: 'header', name: 'cookie' } }] }).success).toBe(false);
+    });
+
+    it('a connector that holds no credential injects every secret field, and its scoped calls carry no secret', () => {
+      const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
+      expect(verticalConnectorDeclaration.parse({ ...DECL, credential: 'injected', fields: [user, injected] }).credential).toBe('injected');
+      const refused = verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', fields: [user, password({ hosts: ['api.docbox.example'] })] });
+      expect(refused.success).toBe(false);
+      expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
+      const opened = connectorCallConnection.parse({ id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } });
+      for (const role of ['bind', 'sweep', 'dispatch'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toEqual({ ...opened, secret: {} });
+      // A connection-level call serves no scope, so nothing could be injected for it: it keeps the credential.
+      for (const role of ['probe', 'sweep-connection'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toBe(opened);
+      expect(callConnectionFor({}, 'bind', opened)).toBe(opened);
     });
 
     it.each([

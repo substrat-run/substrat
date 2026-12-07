@@ -160,6 +160,11 @@ export interface EntrySignUp {
   readonly role: string;
   /** The operation run once as the newcomer, with no input, answering the record made for them. */
   readonly record?: string;
+  /**
+   * A setting the provision module's `envSpec` declares, which opens (`open`, or no value) or closes
+   * (`closed`) sign-up on one install. Absent, sign-up is open on every install.
+   */
+  readonly setting?: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -195,6 +200,8 @@ const RESERVED = new Set([
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
 const OPERATION = /^[a-z][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/;
+/** A declared setting key, as `envVarSpec` admits one. */
+const SETTING = /^[A-Z][A-Z0-9_]*$/;
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const SPECIFIER = /^\.\.?\/[A-Za-z0-9_./-]+\.js$/;
@@ -242,6 +249,8 @@ export function renderEntry(config: EntryConfig): string {
     if (signUp.role === config.ownerRole) fail(`signUp: '${signUp.role}' is the owner seat's role; a newcomer never takes it`);
     if (signUp.record !== undefined && !OPERATION.test(signUp.record)) fail(`signUp: "${signUp.record}" is not an operation name (<namespace>/<name>)`);
     if (people !== undefined) fail('signUp: a vertical that takes its people from another app owns none, so it opens no sign-up');
+    if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
   }
   const supervisor = config.supervisor;
   if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not a vertical slug`);
@@ -502,8 +511,10 @@ export function renderEntry(config: EntryConfig): string {
   if (signUp !== undefined) {
     line('  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in');
     line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
+    if (signUp.setting !== undefined) line(`  // Each install opens or closes it with its ${signUp.setting} setting: \`open\` (or no value) or \`closed\`.`);
     const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
-    line(`  signUp: { role: ${lit(signUp.role)}${record} },`);
+    const setting = signUp.setting !== undefined ? `, setting: ${lit(signUp.setting)}` : '';
+    line(`  signUp: { role: ${lit(signUp.role)}${record}${setting} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');

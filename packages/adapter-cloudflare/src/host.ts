@@ -411,6 +411,7 @@ import {
   type ChildScopeCaller,
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
+  ownerRoleOfScopeType,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -523,6 +524,7 @@ import {
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
   type ProcessPass,
+  type ProcessPassHooks,
   type DeclaredJob,
   type JobDeclarations,
   attachmentTextJob,
@@ -724,6 +726,7 @@ import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, 
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
+import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
@@ -4509,14 +4512,38 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * Process v0: the starter's door for one process pass — a person's stub, as `getScope` builds it
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
-   * touch the entity the run holds.
+   * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ScopeStub {
+  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): ScopeStub {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     return this.buildStub(
-      tenantId, scopeId, run.started_by as PrincipalId, undefined, undefined, undefined, undefined, undefined, undefined, null,
+      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
       undefined, undefined, { runId: run.id, owner: run.lease_owner },
     );
+  }
+
+  /**
+   * Process: what a process pass needs beyond its starter's door — the approvals its job declares, an
+   * approver's door, and the module's system door (`door`, the pass's own) for compensations, each
+   * marked with the pass.
+   */
+  private processHooks(
+    run: JobRunRow,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    door: (pass: object) => Promise<SubjectDoor>,
+  ): ProcessPassHooks {
+    return {
+      approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      openAs: async (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openCompensation: async (pass) => {
+        if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+        return this.buildStub(
+          tenantId, scopeId, undefined, undefined, await door(pass), undefined, undefined, undefined, undefined, null,
+          undefined, undefined, { runId: run.id, owner: run.lease_owner },
+        );
+      },
+    };
   }
 
   async runDueJobs(
@@ -4579,6 +4606,7 @@ export class CloudflareScopeHost implements ScopeHost {
           ? this.processDoor(run, tenantId, scopeId)
           : this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => stub.processStepCheck(run.id, tenantId, scopeId) : undefined),
+      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId, (pass) => doorFor(run, pass)) : undefined),
       openSystemScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       openAttachments: async (run, pass) =>
         this.systemAttachmentsThrough(await doorFor(run, pass), run.module_id as ModuleId, tenantId, scopeId),
@@ -8562,6 +8590,11 @@ export class CloudflareScopeHost implements ScopeHost {
         // K-42: resolved per invoke, so expiry and `endImpersonation` both bite.
         const session =
           sessionId === undefined ? undefined : await this.resolveImpersonation(sessionId, tenantId, scopeId);
+        // §11: the call's trace, read HERE, where the request's async context still holds it.
+        // The object runs the call outside that context, so it reads the trace it is carried and
+        // stamps it on every event the call emits.
+        const traceId = callTraceIdOf(invokeOptions?.traceId);
+        const carried: InvokeOptions | undefined = traceId === null ? invokeOptions : { ...invokeOptions, traceId };
         const send = (systemDoorInstance?: string) =>
           stub.invoke(
             operation,
@@ -8573,7 +8606,7 @@ export class CloudflareScopeHost implements ScopeHost {
             requiredKey,
             systemModuleId,
             true,
-            invokeOptions,
+            carried,
             session,
             capabilitySession,
             verticalCaller,
@@ -14386,7 +14419,10 @@ export class CloudflareScopeHost implements ScopeHost {
     owner: PrincipalId;
     /** The vertical's role definitions (projected so the local checker can expand them). */
     roles: RoleDefinition[];
-    /** Which role the owner is assigned, at SCOPE level. */
+    /**
+     * Which role the owner is assigned, at SCOPE level: the app's one owner role. A scope type that
+     * declares its own `ownerRole` (#3962) is seated in that instead.
+     */
     ownerRoleKey: string;
     /** The tenant's entitlements, passed by the platform at provision (#304) — projected so
      *  the scope's per-operation gate + `ctx.entitlement` read them locally. Absent ⇒ none
@@ -14459,9 +14495,11 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
-    // #3962: the platform still supplies one owner role per app. When its role belongs to another
-    // type, carry on with the projections and omit that seat. Existing seats stay in place.
-    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(input.ownerRoleKey) === true;
+    // #3962: the owner is seated in the role the scope's type declares for its owner, or else the
+    // app's one owner role. When that one belongs to another type, carry on with the projections and
+    // omit the seat. Existing seats stay in place.
+    const ownerRoleKey = ownerRoleOfScopeType(this.scopeTypePlan, scopeType, input.ownerRoleKey);
+    const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
     const parentScopeId = input.parentScopeId === undefined
@@ -14473,7 +14511,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // the person's door — are judged before anything is written. A refusal fails the provision and
     // writes nothing, so a seat a reconcile would have re-asserted is left exactly as it is.
     const reserved = await this.refuseReservedRoleSet(input.roles, input.tenantId, input.scopeId);
-    const ownerRole = input.roles.find((r) => r.key === input.ownerRoleKey);
+    const ownerRole = input.roles.find((r) => r.key === ownerRoleKey);
     const ownerRefusal = ownerRoleApplies && ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
@@ -14514,7 +14552,7 @@ export class CloudflareScopeHost implements ScopeHost {
       [
         ...(ownerRoleApplies ? [{
           subject: `principal:${input.owner}`,
-          relation: `role:${input.ownerRoleKey}`,
+          relation: `role:${ownerRoleKey}`,
           object: `scope:${input.scopeId}`,
           expires_at: null,
           lockout_reseat: true,
@@ -14558,7 +14596,7 @@ export class CloudflareScopeHost implements ScopeHost {
         tenantId: input.tenantId,
         scopeId: input.scopeId,
         scopeType,
-        role: input.ownerRoleKey,
+        role: ownerRoleKey,
       }));
     }
     return {
@@ -14994,6 +15032,16 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async scopeRoleRefusal(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null> {
     return this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
+  }
+
+  /**
+   * #3962: the role the owner of `scopeId` is seated in: its type's declared `ownerRole`, or
+   * `fallback`, the app's one owner role. The owner hand-over seats and revokes this one, so it moves
+   * the seat provisioning made. A host that declares no types asks the scope nothing.
+   */
+  async ownerRoleOf(scopeId: ScopeId, fallback: string): Promise<string> {
+    if (!this.scopeTypePlan.declared) return fallback;
+    return ownerRoleOfScopeType(this.scopeTypePlan, await this.scopeTypeAt(scopeId), fallback);
   }
 
   /**

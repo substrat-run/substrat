@@ -813,6 +813,12 @@ export interface VerticalScopeHost {
    */
   scopeRoleRefusal?(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
   revokeScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
+  /**
+   * #3962: the role the owner of `scopeId` is seated in: its scope type's declared `ownerRole`, or
+   * `fallback` (`ownerRoleKey`). The hand-over seats and revokes this one, the role provisioning
+   * seated. Optional: a host without it predates owner roles per type, and seats `ownerRoleKey`.
+   */
+  ownerRoleOf?(scopeId: ScopeId, fallback: string): Promise<string>;
   /** Does `principal` hold a role the scope can expand? The hand-over's check on `to` (#1665). */
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
   /**
@@ -1483,7 +1489,10 @@ export interface PlatformSurfaceDeps<Env> {
   hostFor: (env: Env) => VerticalScopeHost;
   /** The vertical's own role definitions — re-projected after BOTH provision and restore. */
   roles: RoleDefinition[];
-  /** The role the installing owner is granted, at scope level (`hr-admin`, `admin`, …). */
+  /**
+   * The role the installing owner is granted, at scope level (`hr-admin`, `admin`, …). A scope type
+   * that declares its own `ownerRole` (#3962) seats that one instead, at provisioning and hand-over.
+   */
   ownerRoleKey: string;
 
   /**
@@ -3547,7 +3556,9 @@ export function mountPlatformSurface<Env extends object>(
     // writes nothing and the owner of record stays who it was. A 409, the status the platform audits
     // as "refused, nothing written". When the record already names `to` (a finished hand-over's
     // repeat, or a resend of an open one), the record's own answer decides first, below.
-    const seatRefusal = await host.scopeRoleRefusal(body.scopeId, deps.ownerRoleKey, 'person');
+    // #3962: the role this scope's type seats its owner in, which is what provisioning seated.
+    const ownerRoleKey = host.ownerRoleOf ? await host.ownerRoleOf(body.scopeId, deps.ownerRoleKey) : deps.ownerRoleKey;
+    const seatRefusal = await host.scopeRoleRefusal(body.scopeId, ownerRoleKey, 'person');
     const recorded = seatRefusal && deps.resolveOwner ? await deps.resolveOwner(c.env, ref) : null;
     if (seatRefusal && recorded !== body.to) {
       throw new HTTPException(409, { message: `scope ${body.scopeId}: the owner role cannot be handed to a person: ${seatRefusal}. Nothing was moved.` });
@@ -3575,8 +3586,14 @@ export function mountPlatformSurface<Env extends object>(
         `It cannot be abandoned while ${body.to} still holds a role here; take that role back first to abandon it.`;
       throw new HTTPException(record.outcome === 'already' ? 409 : 500, { message });
     }
-    await host.assignScopeRole(body.scopeId, body.to, deps.ownerRoleKey, 'person');
-    const fromRevoked = await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey);
+    await host.assignScopeRole(body.scopeId, body.to, ownerRoleKey, 'person');
+    // #3962: a scope provisioned before its type named an owner role seated its owner in the app's
+    // one owner role, and a reconcile only adds the type's beside it. So the hand-over takes back
+    // both: the outgoing owner keeps neither. A revoke of a seat `from` does not hold is a no-op.
+    const revokedTypeRole = await host.revokeScopeRole(body.scopeId, body.from, ownerRoleKey);
+    const revokedAppRole =
+      ownerRoleKey !== deps.ownerRoleKey ? await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey) : false;
+    const fromRevoked = revokedTypeRole || revokedAppRole;
     if (!(await deps.completeOwnerTransfer(c.env, ref, pair))) {
       // Seated and revoked, but the hand-over was no longer the open one to close: it was
       // abandoned (or closed) while this ran. Not a success to report quietly, and not a 409
