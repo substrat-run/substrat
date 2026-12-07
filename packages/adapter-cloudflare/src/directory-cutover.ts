@@ -1333,6 +1333,9 @@ export class DirectoryCutover {
    * registry wrote before it landed.
    */
   async registryRewound(session?: string): Promise<string | null> {
+    // The pass is armed before the fence and the claim are committed: an arm that fails leaves neither,
+    // since the registry is then never asked, and a fence nothing schedules a restore for has no way out.
+    await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
     this.newestWant.clear();
     const prior = this.options.transaction(() => {
       const walk = this.walk();
@@ -1344,7 +1347,6 @@ export class DirectoryCutover {
       this.setWalk({ ...walk, epoch: walk.epoch + 1, fenced: session ?? walk.fenced, rewinding: session ?? walk.rewinding, wanted_at: null, tenant_id: null });
       return walk.fenced;
     });
-    await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
     return prior;
   }
 
