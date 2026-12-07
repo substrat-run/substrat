@@ -119,6 +119,22 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     expect(await reader.publicReads!({ tenantId: 'T1', hours: 6 })).toHaveLength(1);
   });
 
+  it('keeps a container read outside an absolute window out, counting each edge grain over its exact bounds', async () => {
+    const at = (t: string) => `2026-12-06T${t}Z`;
+    const telemetry = stub([
+      { time: at('10:00:10'), tenant: 'T1', host: 'files.example', verdict: 'public-read', count: 5, bytes: 50 },
+      { time: at('10:00:40'), tenant: 'T1', host: 'files.example', verdict: 'public-read', count: 1, bytes: 10 },
+      { time: at('10:15:00'), tenant: 'T1', host: 'files.example', verdict: 'public-read', count: 2, bytes: 20 },
+      { time: at('10:30:45'), tenant: 'T1', host: 'files.example', verdict: 'public-read', count: 7, bytes: 70 },
+    ]);
+    const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg', cubeStore: memoryCubeStore() });
+    const rows = await reader.publicReads!({ tenantId: 'T1', hours: 1, since: at('10:00:30'), until: at('10:30:30'), apps });
+    expect(rows.find((r) => r.host === 'files.example')).toMatchObject({ reads: 3, bytes: 30 });
+    const frames = telemetry.map((b) => [b.timeframe.from, b.timeframe.to]);
+    expect(frames).toContainEqual([Date.parse(at('10:00:30')), Date.parse(at('10:01:00'))]);
+    expect(frames).toContainEqual([Date.parse(at('10:30:00')), Date.parse(at('10:30:30'))]);
+  });
+
   it('counts a closed window once, through the cube store, and reads it from there after', async () => {
     const since = '2026-12-06T10:00:00Z';
     const telemetry = stub([{ time: '2026-12-06T10:30:00Z', tenant: 'T1', host: 'files.example', verdict: 'public-read', count: 2, bytes: 20 }]);

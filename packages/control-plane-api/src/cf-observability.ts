@@ -1445,7 +1445,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               input.since === undefined && input.until === undefined
                 ? { from: Date.now() - Math.max(1, Math.floor(input.hours)) * 3_600_000, to: Date.now() }
                 : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input));
-            const container = await containerPublicReads(logs, { tenantId: input.tenantId, apps: input.apps, ...window });
+            const container = await containerPublicReads(logs, { tenantId: input.tenantId, apps: input.apps, ...window }, telemetry);
             return mergePublicReads(worker, container);
           },
         }

@@ -13,7 +13,7 @@
  * - `estimated` is carried through from any sampled part of a cube.
  */
 import { splitEntityTypes } from '@substrat-run/contracts';
-import { grainFor, type AggregateSource, type Cube, type CubeQuery, type PatternCubeRow, type RequestCubeRow } from './aggregate-source.js';
+import { grainFor, type AggregateSource, type Cube, type CubeQuery, type EgressCubeRow, type PatternCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import {
   PUBLIC_READ_ROWS_MAX,
   type PublicReadRow,
@@ -392,15 +392,33 @@ export interface PublicReadApp {
 export async function containerPublicReads(
   source: AggregateSource,
   input: { tenantId: string; apps: readonly PublicReadApp[]; from: number; to: number },
+  /**
+   * Where a part of the window narrower than one grain is counted over its exact bounds: the
+   * uncached source. The window's whole grains come from `source`'s cube; a grain the window only
+   * partly covers would bring in reads from outside it, which the egress meter's rows never do.
+   */
+  exact: AggregateSource = source,
 ): Promise<PublicReadRow[]> {
   const egress = source.egress?.bind(source);
-  if (!egress) return [];
+  const edge = exact.egress?.bind(exact);
+  if (!egress || !edge) return [];
   const grainMs = grainFor(input.to - input.from);
-  const window = alignWindow(input.from, input.to, grainMs);
+  const lo = Math.ceil(input.from / grainMs) * grainMs;
+  const hi = Math.floor(input.to / grainMs) * grainMs;
+  // A span at most one grain wide is counted as one bucket over its own bounds, never cached.
+  const exactly = (service: string, from: number, to: number) =>
+    edge({ service, from, to, grainMs: to - from, tenantId: input.tenantId });
+  const countService = async (service: string): Promise<Cube<EgressCubeRow>> => {
+    if (lo >= hi) return exactly(service, input.from, input.to);
+    const parts = await Promise.all([
+      egress({ service, from: lo, to: hi, grainMs, tenantId: input.tenantId }),
+      ...(input.from < lo ? [exactly(service, input.from, lo)] : []),
+      ...(hi < input.to ? [exactly(service, hi, input.to)] : []),
+    ]);
+    return mergeCubes(parts);
+  };
   const byService = new Map(input.apps.map((a) => [a.service, a.app]));
-  const cubes = await Promise.all(
-    [...byService].map(async ([service, app]) => ({ app, cube: await egress({ service, ...window, grainMs, tenantId: input.tenantId }) })),
-  );
+  const cubes = await Promise.all([...byService].map(async ([service, app]) => ({ app, cube: await countService(service) })));
   const rows = new Map<string, PublicReadRow>();
   for (const { app, cube } of cubes) {
     for (const r of cube.rows) {
