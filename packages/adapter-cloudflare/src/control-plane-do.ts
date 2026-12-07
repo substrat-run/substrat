@@ -8633,9 +8633,10 @@ export class ControlPlaneDO extends DurableObject {
    *
    * A fork carrying an expiry (a snapshot or a preview, which the reap removes at that expiry) files a
    * standing failure once: a newer receipt or another deployment is not news on its own, only another
-   * error, or a failure after a delivery landed (which clears the count). A snapshot its deployment
-   * never held fails every delivery the same way, and re-filing it on each of its tenant's transitions
-   * said nothing new. The count and its back-off are unchanged.
+   * error, or a failure after a delivery landed (which clears the count), or an error the ledger does
+   * not hold yet (its row's write failed). A snapshot its deployment never held fails every delivery
+   * the same way, and re-filing it on each of its tenant's transitions said nothing new. The count and
+   * its back-off are unchanged.
    */
   recordLifecycleFailure(
     scopeId: string,
@@ -8664,10 +8665,21 @@ export class ControlPlaneDO extends DurableObject {
       retryAt,
       scopeId,
     );
-    const fork = this.sql
-      .exec('SELECT 1 FROM scopes WHERE scope_id = ? AND forked_from IS NOT NULL AND expires_at IS NOT NULL', scopeId)
-      .toArray().length > 0;
-    return { failures, news: prev === undefined || prev.error !== text || (!same && !fork), retryAt };
+    // A fork's repeat is quiet only once the error is on the ledger: a row whose write failed leaves the
+    // error news until one lands, as a primary's next receipt does. `instr`, not LIKE: the text is input.
+    const quietFork = () =>
+      this.sql
+        .exec('SELECT 1 FROM scopes WHERE scope_id = ? AND forked_from IS NOT NULL AND expires_at IS NOT NULL', scopeId)
+        .toArray().length > 0 &&
+      this.sql
+        .exec(
+          `SELECT 1 FROM _substrat_ops_failures
+            WHERE scope_id = ? AND operation = 'scope.lifecycle' AND stage = 'deliver' AND instr(message, ?) > 0 LIMIT 1`,
+          scopeId,
+          text,
+        )
+        .toArray().length > 0;
+    return { failures, news: prev === undefined || prev.error !== text || (!same && !quietFork()), retryAt };
   }
 
   recordOpsFailure(row: OpsFailureRow): void {

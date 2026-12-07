@@ -324,6 +324,12 @@ describe('the platform delivers a scope lifecycle to the deployment serving it (
         await platform().admin.setTenantStatus(actor, t, 'suspended');
         expect(await failureOf(s)).toMatchObject({ failures: 1 });
         expect(await rowsOf(t, s)).toBe(1);
+        // Had that row's write failed, the error is not on the ledger: the next transition files it.
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec('DELETE FROM _substrat_ops_failures WHERE scope_id = ?', s);
+        });
+        await platform().admin.setTenantStatus(actor, t, 'active');
+        expect(await rowsOf(t, s)).toBe(1);
         // Another error is still news.
         await waitOver(s);
         failText = 'deployment answered 500';
