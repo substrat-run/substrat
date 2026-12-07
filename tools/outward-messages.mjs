@@ -81,8 +81,8 @@ const columnList = (text) => text.includes(',') && text.split(',').every((t) => 
 /** A retired word that is part of a name: a field, a path, a flag, a parameter, a header, a shape. */
 const NAMES = [
   /\{[^{}]*\}/g,
-  /[\w$@]+(?:[./:=#]+[\w$@-]*)*[./:=#]+(?:verticals?|engines?)\b[\w$./:=#-]*/gi,
-  /(?<![\w-])(?:--?)?(?:verticals?|engines?)(?:[./=#]|:(?=[\w$]))[\w$./:=#-]*/gi,
+  /[\w$@]+(?:[./:=#?&]+[\w$@-]*)*[./:=#?&]+(?:verticals?|engines?)\b[\w$./:=#?&-]*/gi,
+  /(?<![\w-])(?:--?)?(?:verticals?|engines?)(?:[./=#:](?=[\w$/]))[\w$./:=#-]*/gi,
   /--(?:verticals?|engines?)\b/gi,
   /\bx-[\w-]*(?:verticals?|engines?)[\w-]*/gi,
   /\$\{[^}]*\}/g,
@@ -227,7 +227,7 @@ export const PENDING = [
   { path: 'apps/control-plane/src/relay-caller.ts', literals: 1 },
   { path: 'apps/control-plane/src/reviews.ts', literals: 2 },
   { path: 'apps/control-plane/src/worker.ts', literals: 23 },
-  { path: 'packages/control-plane-api/src/api.ts', literals: 44 },
+  { path: 'packages/control-plane-api/src/api.ts', literals: 45 },
   { path: 'packages/control-plane-api/src/attachment-sweep.ts', literals: 1 },
   { path: 'packages/control-plane-api/src/connect-links.ts', literals: 1 },
   { path: 'packages/control-plane-api/src/connect-url.ts', literals: 1 },

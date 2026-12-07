@@ -9,8 +9,9 @@ test('a message a person reads is refused, in a string or a template', () => {
     "throw new Error('the vertical did not answer');",
     'const m = `unknown vertical \'${slug}\'`;',
     "refuse(409, 'a composed engine owns that table');",
+    "say('the scope predates it: redeploy the vertical. Nothing changed.');",
   ].join('\n');
-  assert.deepEqual(words(src), ['vertical', 'vertical', 'engine']);
+  assert.deepEqual(words(src), ['vertical', 'vertical', 'engine', 'vertical']);
 });
 
 test("SQL keeps the code's words: a statement, a fragment, a column list, a placeholder", () => {
@@ -28,6 +29,7 @@ test('a name is not a word: a field, a path, a flag, a header, a shape', () => {
   const src = [
     "say('set substrat.vertical in package.json');",
     "say('GET /verticals/todo answered 404');",
+    "say('ask rebind-review?vertical=<target> first');",
     "say('pass --vertical to name it');",
     "say('the x-substrat-vertical header is missing');",
     "say('expected { vertical, scope }');",
