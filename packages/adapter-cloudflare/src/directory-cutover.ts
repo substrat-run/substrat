@@ -1207,7 +1207,7 @@ export class DirectoryCutover {
 
   private setWalk(walk: Walk): void {
     this.sql.exec(
-      `INSERT INTO ${WALK} (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
+      `INSERT INTO directory_mirror_cutover_walk (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, rewinding = excluded.rewinding,
          wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
       walk.epoch, walk.fenced, walk.rewinding, walk.wanted_at, walk.tenant_id,
@@ -1283,7 +1283,7 @@ export class DirectoryCutover {
    */
   private keep(want: CutoverWant, refusal: string | null): void {
     this.sql.exec(
-      `INSERT INTO ${ADOPTIONS} (tenant_id, wanted_at, seq, refusal, decided_at, delivered_at, epoch) VALUES (?, ?, ?, ?, ?, NULL, ?)
+      `INSERT INTO directory_mirror_cutover_adoptions (tenant_id, wanted_at, seq, refusal, decided_at, delivered_at, epoch) VALUES (?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT (tenant_id) DO UPDATE SET wanted_at = excluded.wanted_at, seq = excluded.seq, refusal = excluded.refusal,
          decided_at = excluded.decided_at, delivered_at = NULL, epoch = excluded.epoch
        WHERE NOT (${ADOPTIONS}.wanted_at = excluded.wanted_at AND ${ADOPTIONS}.seq = excluded.seq)`,
