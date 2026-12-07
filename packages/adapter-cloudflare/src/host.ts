@@ -4504,11 +4504,11 @@ export class CloudflareScopeHost implements ScopeHost {
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
    * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): ScopeStub {
+  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): ScopeStub {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     return this.buildStub(
       tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
-      undefined, undefined, { runId: run.id, owner: run.lease_owner },
+      undefined, undefined, { runId: run.id, owner: run.lease_owner, approval },
     );
   }
 
@@ -4525,7 +4525,7 @@ export class CloudflareScopeHost implements ScopeHost {
   ): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
-      openAs: async (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openAs: async (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async (pass) => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
         return this.buildStub(

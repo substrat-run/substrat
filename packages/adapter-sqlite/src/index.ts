@@ -1004,6 +1004,7 @@ import {
   jobRunEndedOutbox,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
+  assertProcessApproval,
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
@@ -8146,6 +8147,16 @@ export class SqliteScopeHost implements ScopeHost {
           rt.db.exec('BEGIN IMMEDIATE');
           let result: O;
           try {
+            if (processPass?.approval !== undefined) {
+              await assertProcessApproval(
+                spineSql(rt.db), processPass, subject.kind === 'principal' ? subject.id : undefined,
+                (job, moduleId) => {
+                  const declared = this.declaredJobs.get(job);
+                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
+                },
+                ctx.check,
+              );
+            }
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
             // it. The row is keyed by SUBJECT, so a caller can only ever reach a
@@ -8716,7 +8727,7 @@ export class SqliteScopeHost implements ScopeHost {
    * the run holds. A run with no starter has no door; its step refusal fails it before any invoke.
    * `as` is an approver's, for the step they approved (`pass.approval(name).scope()`).
    */
-  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): Promise<ScopeStub> {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     const row = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
     // The person door's gates, then the same stub it builds, with the pass on it.
@@ -8726,6 +8737,7 @@ export class SqliteScopeHost implements ScopeHost {
     return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, undefined, {
       runId: run.id,
       owner: run.lease_owner,
+      approval,
     });
   }
 
@@ -8736,7 +8748,7 @@ export class SqliteScopeHost implements ScopeHost {
   private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
-      openAs: (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openAs: (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async () => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
         return this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false, undefined, {

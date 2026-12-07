@@ -490,6 +490,7 @@ import {
   createJobVerbs,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
+  assertProcessApproval,
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
@@ -4307,6 +4308,17 @@ function scopeClass(
               processPass,
               answers,
             );
+            if (processPass?.approval !== undefined) {
+              await assertProcessApproval(
+                doSpineSql(this.sql), processPass,
+                idempotencySubjectRef.kind === 'principal' ? idempotencySubjectRef.id : undefined,
+                (job, moduleId) => {
+                  const declared = this.declaredJobs.get(job);
+                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
+                },
+                ctx.check,
+              );
+            }
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
             // it. Keyed by SUBJECT, so a caller only ever reaches its own

@@ -1,7 +1,9 @@
-import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId } from '@substrat-run/contracts';
+import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId, type SubstratError } from '@substrat-run/contracts';
 import { backoffAt, resolveRetryPolicy, type ExecutorRetryPolicy } from './connector-transport.js';
 import {
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED,
+  PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
@@ -13,6 +15,7 @@ import {
   PROCESS_STEP_STARTED,
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
+  approvalOf,
   holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
@@ -21,7 +24,7 @@ import {
   type ProcessStepOptions,
 } from './process.js';
 import { assertRowLimit } from './retention.js';
-import type { ScopeAttachments, ScopeStub } from './scope-host.js';
+import type { InvokeOptions, ScopeAttachments, ScopeStub } from './scope-host.js';
 import { ulid } from './ulid.js';
 
 /**
@@ -1309,18 +1312,6 @@ function compensatingReason(raw: string | null): string | null {
   return PROCESS_COMPENSATION_FAILED_NOTE;
 }
 
-/** An approval's answer as `ctx.jobs.approve` wrote it, or null when there is none to read. */
-function approvalOf(raw: string | null): { by: string; approved: boolean } | null {
-  if (raw === null) return null;
-  try {
-    const v = JSON.parse(raw) as { by?: unknown; approved?: unknown };
-    if (typeof v.by === 'string' && typeof v.approved === 'boolean') return { by: v.by, approved: v.approved };
-  } catch {
-    // An erased answer: the erasure fails the run, so there is nothing to wait for either.
-  }
-  return null;
-}
-
 class LeaseLost extends Error {
   constructor(readonly pass: object) {
     super('this pass no longer holds the run: its lease was taken over or the run was settled');
@@ -1612,10 +1603,26 @@ export async function runJobPass(options: {
           by,
           scope: () =>
             opened(() => {
-              let door = approverDoors.get(by);
+              let door = approverDoors.get(name);
               if (!door) {
-                door = proc.openAs(by, passToken);
-                approverDoors.set(by, door);
+                door = proc.openAs(by, passToken, name).then((stub) => ({
+                  tenantId: stub.tenantId,
+                  scopeId: stub.scopeId,
+                  subjectKind: stub.subjectKind,
+                  heldPermissions: stub.heldPermissions?.bind(stub),
+                  invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+                    if (halt.by) throw halt.by;
+                    try {
+                      return await stub.invoke<O, I>(operation, input, options);
+                    } catch (err) {
+                      if (errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
+                        throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${name}'`));
+                      }
+                      throw err;
+                    }
+                  },
+                }));
+                approverDoors.set(name, door);
               }
               return door;
             }),
@@ -1713,6 +1720,7 @@ export async function runJobPass(options: {
         try {
           value = await fn();
         } catch (err) {
+          if (halt.by) throw halt.by;
           // #1834: the door's "not now" is not this step's failure, so it is not one of its attempts.
           const wait = deferral(err);
           if (wait) {
@@ -1728,6 +1736,7 @@ export async function runJobPass(options: {
           held(await store.recordStep(run.id, name, null, attempts, cause, at, owner, leaseMs));
           throw new JobStepFailure(name, attempts, policy, cause);
         }
+        if (halt.by) throw halt.by;
         // `undefined` becomes the JSON text 'null', not SQL NULL: a step done purely
         // for its effect must still read as completed on the next pass.
         const stored = JSON.stringify(value) ?? 'null';
