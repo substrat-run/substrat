@@ -801,6 +801,27 @@ async function adoptServingForProvisioning(
   return { ...scope, servingRef: serving.ref, verticalVersionId: serving.versionId };
 }
 
+/**
+ * K-64: a still-provisioning child onto its parent's script and version, so the two are one
+ * deployment from the child's first request: host code reaches a child only in its own deployment,
+ * and a child elsewhere reads as unknown. A parent served per version (`servingRef` null, a preview
+ * on its version's script) leaves its child served per version too, on the same version. Bounded to
+ * `provisioning` for `adoptServingForProvisioning`'s reason: there is no data yet, so nothing moves.
+ */
+async function placeBesideParent(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  scope: Scope | undefined,
+  parent: Scope,
+): Promise<Scope | undefined> {
+  if (!scope || scope.status !== 'provisioning') return scope;
+  const ref = parent.servingRef ?? null;
+  if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
+  const version = parent.verticalVersionId;
+  if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
+  return { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
+}
+
 export interface ProvisionSiblingDeps {
   host: ScopeHost;
   actor: PlatformActorId;
@@ -817,6 +838,13 @@ export interface ProvisionSiblingDeps {
    * not per scope), so this usually resolves existing handles and no-ops the patch.
    */
   patchScriptBindings?: PatchScriptBindingsFn;
+  /**
+   * K-64: a child is born on its parent's script, running its parent's version (`placeBesideParent`),
+   * rather than on the script that serves the app's new installs. Set by `CHILD_SCOPES_FOLLOW=on`.
+   * Absent ⇒ a child is placed as a sibling is, which splits it from a parent on an earlier major or
+   * on an environment's script: host code there reads it as unknown.
+   */
+  childFollowsParent?: boolean;
 }
 
 export interface ProvisionSiblingInput {
@@ -921,11 +949,10 @@ async function provisionScopeBeside(
     }
     throw e;
   }
-  const created = await adoptServingForProvisioning(
-    host,
-    actor,
-    await admin.getScopeRecord(actor, input.tenantId, input.scopeId),
-  );
+  const born = await admin.getScopeRecord(actor, input.tenantId, input.scopeId);
+  const created = child && deps.childFollowsParent
+    ? await placeBesideParent(host, actor, born, parent)
+    : await adoptServingForProvisioning(host, actor, born);
   const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
   if (!vertical) {
     return { ok: false, status: 501, error: `no deployment is bound for app '${parent.vertical}'` };
