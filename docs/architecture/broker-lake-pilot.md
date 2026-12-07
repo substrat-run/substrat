@@ -69,10 +69,10 @@ read is missing.
    configuration:
    - `DELIVERY_BROKER_LIVE` includes `<tenant id>:<registry app id>` (live implies shadow).
    - `DELIVERY_BROKER_LAKE` includes the same entry.
-   - `LAKE_PAYLOAD_SEAL` is `on`.
+   - `LAKE_PAYLOAD_SEAL` is unset or `on` (sealed), not `off`.
    ✓ `ownership` fails unless the scope reads `mode: live`, `intents: broker`, `lake: broker`.
    `DELIVERY_BROKER_LAKE_ENVIRONMENTS` stays unset: this pilot is production's install only.
-   Whether `LAKE_PAYLOAD_SEAL` is on cannot be read from outside; `sealed` is how it shows.
+   Whether `LAKE_PAYLOAD_SEAL` seals cannot be read from outside; `sealed` is how it shows.
 4. **A serve after the release (owner's step).** The pilot app is served in place (or promoted)
    after the release's control-plane deploy, so its serving script carries the delivery-events
    binding and the platform's broker. ✓ `ownership` fails if the serving version's
@@ -118,10 +118,10 @@ one quiet scope.
   row the stream took with this checker's rules: `once` and `sealed` pass with sealing on, and
   `sealed` fails with it off.
 - **The switches (owner's step)**: the Todo pair's entry in `DELIVERY_BROKER_LIVE` and
-  `DELIVERY_BROKER_LAKE`, beside the pilot pair's, and `LAKE_PAYLOAD_SEAL` on. That last switch is
-  deployment-wide: it seals every classified payload the deployment ships to the lake, by the
-  drain and the broker alike. That is the setting's intended state (sealing costs no reader
-  anything, since the lake gateway returns no payload), and turning it on is an owner's decision.
+  `DELIVERY_BROKER_LAKE`, beside the pilot pair's, and `LAKE_PAYLOAD_SEAL` not `off`. That last
+  switch is deployment-wide: it seals every classified payload the deployment ships to the lake, by
+  the drain and the broker alike. Sealing is its default (sealing costs no reader anything, since
+  the lake gateway returns no payload), and setting it `off` is an owner's decision.
 - **The checker** is the same command with the Todo pair's tenant, app and scope. This pair
   settles `ownership`, `once`, `sealed`, `latency` and `drain-idle`. Its `delivery-events` passes on
   an empty table unless Todo's script binds the delivery-events stream, and
@@ -185,7 +185,7 @@ days. A clean pilot leaves it empty, and only the binding read says the stream i
 | `ownership`: `pushed-before-broker`, `platformBroker` false | the app was not served after the release | precondition 4 |
 | `once`: no row after 6 min | the broker's ask was declined or failed | the broker's dead letters for the scope (dashboard), `delivery-events` |
 | `once`: two rows | shipped twice: one owner was not one | stop the pilot (rollback), keep the JSON |
-| `sealed`: `clear` | `LAKE_PAYLOAD_SEAL` is not on | rollback; the row holds the synthetic subject's data |
+| `sealed`: `clear` | `LAKE_PAYLOAD_SEAL` is `off` | rollback; the row holds the synthetic subject's data |
 | `latency` or `drain-idle`: over 10 min, or `drainOnly` | the scope did not hand the event off with the lake owed, and the drain shipped it after the hold: the app's kernel predates the lake receiver | the app's kernel pin |
 | `delivery-events`: dead letter | the ship was asked and never landed | the dead letter's attempts and status |
 
