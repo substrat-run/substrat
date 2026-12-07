@@ -257,10 +257,17 @@ view is the seeded one rather than the demos you have running.
 
 ::: info Target architecture
 This page describes what runs today. A local run is to speak the same contract as the hosted
-platform, with a connector's network part answered from recorded calls. Today there is no router,
-no outbound policy and no dispatch on a laptop.
+platform, with a connector's network part answered from recorded calls.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#11-tracing-and-the-local-run).
 :::
+
+Part of the hosted path already runs on a laptop. [`substrat serve`](/reference/cli#serve) runs
+the entry you deploy and plays the platform's part for one scope over its `/internal/*` contract,
+carrying mail and peer calls between the apps it serves; and [`substrat dev
+--connectors`](/connectors/your-own#running-it-locally) drives a connector of your own through the
+control plane's own code, with its `fetch` held to the hosts you declared and its calls recorded or
+replayed. What a laptop still lacks is a router in front (no tenant is asserted), the platform's
+entry in front of your bundle, and an outbound policy on your worker's own requests.
 
 A demo holding its own directory is a local convenience, not the topology. In production the
 control plane is its **own deployment** and
