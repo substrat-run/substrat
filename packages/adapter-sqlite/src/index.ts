@@ -602,7 +602,6 @@ import {
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
   JOB_PASS_STAMP_SQL,
-  JOB_PASS_CLOSE_SQL,
   JOB_PASS_LIST_SQL,
   jobPassOf,
   jobPassPageArgs,
@@ -1015,6 +1014,11 @@ import {
   createJobVerbs,
   declaredJobsOf,
   jobRunEndedOutbox,
+  closeJobPass,
+  loseVanishedJobPasses,
+  recordJobPassEgress,
+  type JobPassEndedStamp,
+  type JobPassSql,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   assertProcessApproval,
@@ -8893,7 +8897,31 @@ export class SqliteScopeHost implements ScopeHost {
     // D-85: the pass record rides on the run writes; with no open record each changes nothing.
     const openPassRow = db.prepare(JOB_PASS_OPEN_SQL);
     const stampPass = db.prepare(JOB_PASS_STAMP_SQL);
-    const closePass = db.prepare(JOB_PASS_CLOSE_SQL);
+    // D-85, K-70: a pass record's close (and its loss at a takeover) announced as `job.pass-ended`,
+    // in the transaction of the run write that ends it, while the switch is on (`job-pass-ledger.ts`).
+    const passRecords = this.passRecords;
+    const passDb: JobPassSql = {
+      all: (sql, params) => db.prepare(sql).all(...params) as Record<string, unknown>[],
+      run: (sql, params) => db.prepare(sql).run(...params).changes,
+    };
+    const passStamp = (): JobPassEndedStamp | null => {
+      if (!passRecords) return null;
+      const scope = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(rt.scopeId) as
+        | { vertical: string | null }
+        | undefined;
+      return {
+        tenantId: rt.tenantId,
+        scopeId: rt.scopeId,
+        now: now(),
+        mintEventId: (ms) => rt.mintEventId(ms),
+        version: this.versionId,
+        app: scope?.vertical || null,
+      };
+    };
+    const endPass = (id: string, owner: string, outcome: 'committed' | 'failed'): void => {
+      const stamp = passStamp();
+      if (closeJobPass(passDb, { runId: id, owner, outcome, at: now() }, stamp) > 0 && stamp) endedHere = true;
+    };
     const stepRow = db.prepare(
       'SELECT step, result, attempts, last_error FROM _substrat_job_steps WHERE run_id = ? AND step = ?',
     );
@@ -8915,16 +8943,14 @@ export class SqliteScopeHost implements ScopeHost {
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
       dropSteps.run(id);
-      const at = now();
-      closePass.run(at, at, 'committed', id, owner);
+      endPass(id, owner, 'committed');
       if (p.status !== 'running') announceEnd(id);
       return true;
     });
     const patchTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
       // A pass's end that is not a commit is its failure (`failOutcome`).
-      const at = now();
-      closePass.run(at, at, 'failed', id, owner);
+      endPass(id, owner, 'failed');
       if (p.status !== 'running') announceEnd(id);
       return true;
     });
@@ -8934,6 +8960,9 @@ export class SqliteScopeHost implements ScopeHost {
       const before = beganAt.get(id) as { lease_began_at: string | null } | undefined;
       const at = now();
       const claimed = row(claimRun.get(owner, plus(at, leaseMs), at, JOB_LEASE_EXPIRED_NOTE, id, at));
+      // D-85: a pass the claim took the run from vanished; its record closes as lost, announced.
+      const stamp = claimed && passStamp();
+      if (stamp && loseVanishedJobPasses(passDb, id, owner, stamp) > 0) endedHere = true;
       return claimed && { run: claimed, takeover: (before?.lease_began_at ?? null) !== null };
     });
     // #2042 r3, r4: an admission miss — the relative count, then the backoff or failure it calls for.
@@ -8963,14 +8992,13 @@ export class SqliteScopeHost implements ScopeHost {
       stampPass.run(stamp, runId, owner);
       return { held: true, row: (stepRow.get(runId, name) as JobStepRow | undefined) ?? null };
     });
-    const passRecords = this.passRecords;
     // Every store operation takes its own short turn on the scope actor, so no
     // statement here can land inside an `invoke`'s open transaction. `turn` is the
     // one place that happens; adding a method without it reintroduces the bug.
     const turn = <T>(fn: () => T): Promise<T> => rt.actor.enqueue(fn);
     return {
       startOrJoin: (key: JobRunKey, r: JobRunRow) => turn(() => startOrJoinTx(key, r)),
-      claim: (id: string, owner: string, leaseMs: number) => turn(() => claimTx(id, owner, leaseMs)),
+      claim: (id: string, owner: string, leaseMs: number) => turn(() => afterCommit(() => claimTx(id, owner, leaseMs))),
       // #2042 r4: BEGIN, the commitment point, judged by this host's clock as it runs.
       begin: (id: string, owner: string, marginMs: number) =>
         turn(() => {
@@ -9036,6 +9064,9 @@ export class SqliteScopeHost implements ScopeHost {
           return openPassRow.run(open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).changes > 0;
         }),
       listPasses: (page: JobPassPage) => turn(() => db.prepare(JOB_PASS_LIST_SQL).all(...jobPassPageArgs(page)) as JobPassRow[]),
+      // D-85, K-70: off, nothing is counted (no record is open to count it on).
+      recordPassEgress: (runId: string, owner: string, host: string, bytes: number) =>
+        turn(() => passRecords && recordJobPassEgress(passDb, runId, owner, host, bytes)),
     };
   }
 

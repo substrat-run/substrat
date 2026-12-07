@@ -124,7 +124,6 @@ import {
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
   JOB_PASS_STAMP_SQL,
-  JOB_PASS_CLOSE_SQL,
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
   PASS_RECORDS_ON,
@@ -507,6 +506,11 @@ import {
   declaredJobsOf,
   jobRunDueAt,
   jobRunEndedOutbox,
+  closeJobPass,
+  loseVanishedJobPasses,
+  recordJobPassEgress,
+  type JobPassEndedStamp,
+  type JobPassSql,
   JOB_DEFER_MS,
   type DeclaredJob,
   type JobDeclarations,
@@ -8506,10 +8510,10 @@ function scopeClass(
       // A compare-and-set on `running` (#1632) and on the pass's lease (#2034) — see
       // `JOB_RUN_PATCH_SQL`. `owner` is optional: a coordinator from before leases
       // sends none, and patches the unleased rows it drives.
-      return this.withJobRunEnd(scope, (announce) => {
+      return this.withJobRunEnd(scope, (announce, passEnded) => {
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         // D-85: a pass's end that is not a commit is its failure (`failOutcome`).
-        this.closePassRecord(id, owner, 'failed');
+        this.closePassRecord(id, owner, 'failed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
         return true;
       });
@@ -8520,9 +8524,13 @@ function scopeClass(
      * `job.run-ended` event (`jobRunEndedOutbox`) beside the write that ended it. After the commit,
      * an announced end reaches this scope's consumers, as a settle's outcome event does. `scope` is
      * what the event is stamped with; a coordinator from before this change sends none, and its
-     * writes announce nothing.
+     * writes announce nothing. `passEnded` is how a write that announced a pass's end
+     * (`job.pass-ended`, `job-pass-ledger.ts`) asks for the same delivery.
      */
-    private async withJobRunEnd<T>(scope: JobRunScope | undefined, write: (announce: (id: string) => void) => T): Promise<T> {
+    private async withJobRunEnd<T>(
+      scope: JobRunScope | undefined,
+      write: (announce: (id: string) => void, passEnded: () => void) => T,
+    ): Promise<T> {
       const liveSince = scope ? this.liveHighWaterMark() : null;
       let ended = false;
       const out = this.revision.transactionSync(() =>
@@ -8540,6 +8548,8 @@ function scopeClass(
             });
           if (!st) return;
           this.sql.exec(st.sql, ...st.params);
+          ended = true;
+        }, () => {
           ended = true;
         }),
       );
@@ -8562,20 +8572,34 @@ function scopeClass(
      * `transactionSync`: the single round trip is what makes it indivisible, as in
      * `jobRunStartOrJoin`. Null = the run is no longer running and due.
      */
-    async jobRunClaim(id: string, owner: string, leaseMs: number): Promise<JobRunClaim | null> {
-      return this.revision.transactionSync(() => {
-        // #2042 r2, r4: a takeover is charged only when the lease it takes had BEGUN its pass.
-        const before = this.sql.exec('SELECT lease_began_at FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as
-          | { lease_began_at: string | null }
-          | undefined;
-        // #2042 r4: the due test and the expiry are THIS object's clock, never the coordinator's.
-        const now = Date.now();
-        const at = new Date(now).toISOString();
-        const claimed = this.sql
-          .exec(JOB_RUN_CLAIM_SQL, owner, new Date(now + leaseMs).toISOString(), at, JOB_LEASE_EXPIRED_NOTE, id, at)
-          .toArray()[0] as unknown as JobRunRow | undefined;
-        return claimed ? { run: claimed, takeover: (before?.lease_began_at ?? null) !== null } : null;
-      });
+    async jobRunClaim(id: string, owner: string, leaseMs: number, scope?: JobRunScope): Promise<JobRunClaim | null> {
+      // D-85, K-70: while pass records are on, a pass the claim took the run from vanished; its record
+      // closes as lost at its last stamp, announced, in the claim's transaction. Off (or a coordinator
+      // that sends no scope), the claim is the one statement pair it always was.
+      const stamp = this.passStamp(scope);
+      if (stamp && scope) {
+        return this.withJobRunEnd(scope, (_announce, passEnded) => {
+          const claim = this.claimRun(id, owner, leaseMs);
+          if (claim && loseVanishedJobPasses(this.passDb, id, owner, stamp) > 0) passEnded();
+          return claim;
+        });
+      }
+      return this.revision.transactionSync(() => this.claimRun(id, owner, leaseMs));
+    }
+
+    /** #2034: `jobRunClaim`'s write, inside the caller's transaction. */
+    private claimRun(id: string, owner: string, leaseMs: number): JobRunClaim | null {
+      // #2042 r2, r4: a takeover is charged only when the lease it takes had BEGUN its pass.
+      const before = this.sql.exec('SELECT lease_began_at FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as
+        | { lease_began_at: string | null }
+        | undefined;
+      // #2042 r4: the due test and the expiry are THIS object's clock, never the coordinator's.
+      const now = Date.now();
+      const at = new Date(now).toISOString();
+      const claimed = this.sql
+        .exec(JOB_RUN_CLAIM_SQL, owner, new Date(now + leaseMs).toISOString(), at, JOB_LEASE_EXPIRED_NOTE, id, at)
+        .toArray()[0] as unknown as JobRunRow | undefined;
+      return claimed ? { run: claimed, takeover: (before?.lease_began_at ?? null) !== null } : null;
     }
 
     /**
@@ -8700,21 +8724,62 @@ function scopeClass(
       // `transactionSync` with both statements inline — NOT `await
       // this.jobRunPatch(...)` then the delete. The await is an output-gate
       // boundary, which is precisely the gap this method exists to close.
-      return this.withJobRunEnd(scope, (announce) => {
+      return this.withJobRunEnd(scope, (announce, passEnded) => {
         // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         this.sql.exec('DELETE FROM _substrat_job_steps WHERE run_id = ?', id);
-        this.closePassRecord(id, owner, 'committed');
+        this.closePassRecord(id, owner, 'committed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
         return true;
       });
     }
 
-    /** D-85: close the run's open pass record, if `owner`'s pass has one. Inside the caller's transaction. */
-    private closePassRecord(runId: string, owner: string | undefined, outcome: 'committed' | 'failed'): void {
-      const at = new Date().toISOString();
-      this.sql.exec(JOB_PASS_CLOSE_SQL, at, at, outcome, runId, owner ?? null);
+    /**
+     * D-85: close the run's open pass record, if `owner`'s pass has one, inside the caller's
+     * transaction; while pass records are on, announce it (`job.pass-ended`) and call `passEnded`.
+     */
+    private closePassRecord(
+      runId: string,
+      owner: string | undefined,
+      outcome: 'committed' | 'failed',
+      scope: JobRunScope | undefined,
+      passEnded: () => void,
+    ): void {
+      // A coordinator from before leases sends no owner; its pass opened no record, so none closes.
+      if (owner === undefined) return;
+      const stamp = this.passStamp(scope);
+      const closed = closeJobPass(this.passDb, { runId, owner, outcome, at: new Date().toISOString() }, stamp);
+      if (closed > 0 && stamp) passEnded();
+    }
+
+    /** D-85, K-70: the synchronous statements `job-pass-ledger.ts` runs, on this object's SQL. */
+    private readonly passDb: JobPassSql = {
+      all: (sql, params) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[],
+      run: (sql, params) => this.sql.exec(sql, ...params).rowsWritten,
+    };
+
+    /** D-85, K-70: what a `job.pass-ended` is stamped with, or null: the switch off, or no scope sent. */
+    private passStamp(scope: JobRunScope | undefined): JobPassEndedStamp | null {
+      if (!scope || this.platformSwitches().passRecords !== PASS_RECORDS_ON) return null;
+      return {
+        tenantId: scope.tenantId,
+        scopeId: scope.scopeId,
+        now: new Date().toISOString(),
+        mintEventId: (ms) => this.mintEventId(ms),
+        version: this.env.SUBSTRAT_VERSION_ID ?? null,
+        app: this.env.SUBSTRAT_VERTICAL || null,
+      };
+    }
+
+    /**
+     * D-85, K-70: add one egress request and its bytes to `owner`'s open pass record on a run
+     * (`recordJobPassEgress`), as the pass box reports it. False with the switch off, or with no open
+     * record under that lease.
+     */
+    async jobPassEgress(runId: string, owner: string, host: string, bytes: number): Promise<boolean> {
+      if (this.platformSwitches().passRecords !== PASS_RECORDS_ON) return false;
+      return recordJobPassEgress(this.passDb, runId, owner, host, bytes);
     }
 
     /**

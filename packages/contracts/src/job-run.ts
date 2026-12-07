@@ -43,6 +43,84 @@ export const jobRunEndedPayload = z.strictObject({
 });
 export type JobRunEndedPayload = z.infer<typeof jobRunEndedPayload>;
 
+/**
+ * The event a container pass writes when its record closes (D-85, rfc/container-passes.md §3.9): the
+ * pass record's way out of the scope. It rides the scope's outbox like any event, so the outbox stream
+ * carries it to the lake, which keeps it after the scope's own record (`_substrat_job_passes`, the
+ * recent window K-70 asks each object to keep) is gone. Nothing prices it yet: what a pass costs is
+ * the owner's (`CONTAINER_PASS_RATES` is a placeholder of 0), and this payload is what a price will be
+ * computed from, so it carries every fact a price could need.
+ *
+ * Written by the kernel (`KERNEL_AUTHORED`) in the transaction that closes the record: the commit or the
+ * failure that ends the pass, or, for a pass whose container vanished, the claim of the pass that takes
+ * its run over (`lost`, ended at its last stamp). Only while the scope records passes
+ * (`SUBSTRAT_PASS_RECORDS`): with the switch off no record opens, so none closes. The entity is the
+ * pass (`job-pass`, its id).
+ *
+ * **Frozen at schemaVersion 1**: a field is never renamed, removed or retyped without a version bump.
+ *
+ * No field names a person: ids, the job's declaration, the placement, times and public host names. So
+ * it is `piiClass: 'none'`, and a subject erasure has nothing in it to find (the run's start payload,
+ * which may name one, is never copied here).
+ */
+export const JOB_PASS_ENDED = 'job.pass-ended';
+
+/** The `entityType` of a `job.pass-ended` event: the pass record's own id is its `entityId`. */
+export const JOB_PASS_ENTITY_TYPE = 'job-pass';
+
+/**
+ * The most hosts one pass's egress is kept for, one row each. Reads of further hosts are added to one
+ * row under {@link JOB_PASS_EGRESS_OTHER_HOST}, so a pass that reads from thousands of hosts keeps a
+ * bounded record and its bytes are all still counted.
+ */
+export const JOB_PASS_EGRESS_MAX_HOSTS = 100;
+/** The host the reads past {@link JOB_PASS_EGRESS_MAX_HOSTS} are counted under. Never a real host name. */
+export const JOB_PASS_EGRESS_OTHER_HOST = '*';
+
+/** How a pass ended. `lost`: its container vanished, and it is counted to its last stamp. */
+export const jobPassEndedOutcome = z.enum(['committed', 'failed', 'lost']);
+export type JobPassEndedOutcome = z.infer<typeof jobPassEndedOutcome>;
+
+/** The requests one pass's container made to one host through the one exit, and the bytes they carried. */
+export const jobPassEgress = z.strictObject({
+  /** The host name, or `*` for every host past the first hundred. */
+  host: z.string().min(1),
+  /** Requests judged, refused ones included. */
+  requests: z.number().int().nonnegative(),
+  /** Response body bytes carried to the container. */
+  bytes: z.number().int().nonnegative(),
+});
+export type JobPassEgress = z.infer<typeof jobPassEgress>;
+
+export const jobPassEndedPayload = z.strictObject({
+  /** The pass record's id: one row per container pass. */
+  passId: z.string().min(1),
+  runId: z.string().min(1),
+  /** The module that declared the job, the job's name and the run's instance: what the work was. */
+  module: z.string().min(1),
+  job: z.string().min(1),
+  instance: z.string().min(1),
+  /** The definition version the run started in; null for a run that records none. */
+  definitionVersion: z.number().int().positive().nullable(),
+  /** The app the scope's deployment serves, as that deployment names itself; null where the host does not know it. */
+  app: z.string().min(1).nullable(),
+  /** The version id of the deployment that wrote the event; null where none is bound. */
+  version: z.string().min(1).nullable(),
+  /** The curated runtime and the Cloudflare instance type the pass ran on: what a price per second is read by. */
+  runtime: z.string().min(1),
+  instanceType: z.string().min(1),
+  /** When the record opened, before the container started. */
+  startedAt: z.string().min(1),
+  /** When it closed; for `lost`, the last moment the pass was known to run. */
+  endedAt: z.string().min(1),
+  /** `endedAt` less `startedAt`, whole milliseconds. */
+  durationMs: z.number().int().nonnegative(),
+  outcome: jobPassEndedOutcome,
+  /** Per host, the largest first. Empty for a pass that reached nothing but its door. */
+  egress: z.array(jobPassEgress).max(JOB_PASS_EGRESS_MAX_HOSTS + 1),
+});
+export type JobPassEndedPayload = z.infer<typeof jobPassEndedPayload>;
+
 // ── D-85 (#3752): where a container-placed job's passes run ─────────────────────────────────
 // In contracts, not the kernel, because `substrat push` (Apache-2.0) reads the same declaration.
 

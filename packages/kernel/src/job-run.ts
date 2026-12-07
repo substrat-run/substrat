@@ -297,10 +297,22 @@ export const JOB_RUN_DDL = `
     stamped_at TEXT NOT NULL,
     -- NULL while the pass is open.
     ended_at TEXT,
-    -- 'committed' | 'failed'; NULL while open. 'lost' is never stored, only read.
+    -- 'committed' | 'failed' | 'lost'; NULL while open. 'lost' is stored by the claim that takes a
+    -- vanished pass's run over (JOB_PASS_LOSE_SQL); a record a run's other ends left open is read as it.
     outcome TEXT
   );
   CREATE INDEX IF NOT EXISTS _substrat_job_passes_run ON _substrat_job_passes (run_id, lease_owner);
+  -- D-85: a pass's egress, one row per host it read from through the one exit (rfc/container-passes.md
+  -- §3.9), reported by the pass box while the pass's record is open (JOB_PASS_EGRESS_SQL). At most
+  -- JOB_PASS_EGRESS_MAX_HOSTS hosts per pass; reads of any further host add to the row under '*'.
+  -- Carried on the pass's job.pass-ended event. Public host names and counts only.
+  CREATE TABLE IF NOT EXISTS _substrat_job_pass_egress (
+    pass_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY (pass_id, host)
+  );
 `;
 
 /**
@@ -504,6 +516,57 @@ export const JOB_PASS_LIST_SQL = `SELECT p.id, p.run_id, p.module_id, p.job, p.r
             ELSE 'lost' END AS outcome
      FROM _substrat_job_passes p LEFT JOIN _substrat_job_runs r ON r.id = p.run_id
     WHERE p.id > ? ORDER BY p.id LIMIT ?`;
+
+/**
+ * D-85: the open record of `owner`'s pass on a run, which a close is about to end. Read before
+ * `JOB_PASS_CLOSE_SQL` in the same transaction, so the close's `job.pass-ended` names it.
+ *
+ * Params: run_id, lease_owner.
+ */
+export const JOB_PASS_OPEN_OF_SQL = `SELECT id FROM _substrat_job_passes WHERE run_id = ? AND lease_owner = ? AND ended_at IS NULL`;
+
+/**
+ * D-85: the open records of a run's passes under any lease but `owner`'s: passes whose container
+ * vanished. Read by the claim that took the run over, in its transaction, after it wrote.
+ *
+ * Params: run_id, the claiming lease_owner.
+ */
+export const JOB_PASS_VANISHED_SQL = `SELECT id FROM _substrat_job_passes WHERE run_id = ? AND lease_owner <> ? AND ended_at IS NULL`;
+
+/**
+ * D-85: close a vanished pass's record as `lost`, at its last stamp: the last moment it was known to
+ * run. The same answer `JOB_PASS_LIST_SQL` reads for it, written so the close can be announced.
+ *
+ * Params: id.
+ */
+export const JOB_PASS_LOSE_SQL = `UPDATE _substrat_job_passes SET ended_at = stamped_at, outcome = 'lost' WHERE id = ? AND ended_at IS NULL`;
+
+/** D-85: a closed pass record with what its run adds, for its `job.pass-ended` event. Params: id. */
+export const JOB_PASS_ENDED_ROW_SQL = `SELECT p.id, p.run_id, p.module_id, p.job, p.runtime, p.instance_type, p.started_at,
+       p.ended_at, p.outcome, r.instance, r.definition_version
+     FROM _substrat_job_passes p LEFT JOIN _substrat_job_runs r ON r.id = p.run_id
+    WHERE p.id = ? AND p.ended_at IS NOT NULL`;
+
+/** D-85: a pass's egress per host, the largest first. Params: pass_id, limit. */
+export const JOB_PASS_EGRESS_OF_SQL = `SELECT host, requests, bytes FROM _substrat_job_pass_egress
+    WHERE pass_id = ? ORDER BY bytes DESC, host LIMIT ?`;
+
+/**
+ * D-85: add one request and its bytes to the egress of `owner`'s OPEN pass on a run, under the host's
+ * own row while the pass has fewer than `JOB_PASS_EGRESS_MAX_HOSTS` named hosts (or already has this
+ * one), else under '*'. A pass whose record is closed, or never opened (the switch off), takes nothing.
+ *
+ * Params: host, max hosts, host, bytes, run_id, lease_owner.
+ */
+export const JOB_PASS_EGRESS_SQL = `INSERT INTO _substrat_job_pass_egress (pass_id, host, requests, bytes)
+   SELECT p.id,
+          CASE WHEN EXISTS (SELECT 1 FROM _substrat_job_pass_egress e WHERE e.pass_id = p.id AND e.host = ?)
+                 OR (SELECT COUNT(*) FROM _substrat_job_pass_egress e WHERE e.pass_id = p.id AND e.host <> '*') < ?
+               THEN ? ELSE '*' END,
+          1, ?
+     FROM _substrat_job_passes p
+    WHERE p.run_id = ? AND p.lease_owner = ? AND p.ended_at IS NULL
+   ON CONFLICT (pass_id, host) DO UPDATE SET requests = requests + 1, bytes = bytes + excluded.bytes`;
 
 /** How a pass ended. `lost` = it vanished, and is counted to its last stamp. */
 export type JobPassEnd = 'committed' | 'failed' | 'lost';
@@ -1160,6 +1223,12 @@ export interface JobRunStore {
   openPass?(open: JobPassOpen): Promise<boolean>;
   /** D-85: a page of the scope's pass records (`JOB_PASS_LIST_SQL`). Absent: none. */
   listPasses?(page: JobPassPage): Promise<JobPassRow[]>;
+  /**
+   * D-85: add one egress request and its bytes to `owner`'s open pass record on a run
+   * (`JOB_PASS_EGRESS_SQL`). True = counted; false = no open record under that lease (the switch is
+   * off, or the pass ended or lost its run). Absent: egress is not recorded.
+   */
+  recordPassEgress?(runId: string, owner: string, host: string, bytes: number): Promise<boolean>;
 }
 
 /** `conflict` reason: two `step()` calls under one name in one pass. */

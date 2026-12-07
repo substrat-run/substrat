@@ -4,16 +4,21 @@
  * over a fake `ctx`: its storage, its alarm and a container whose `monitor()` the test settles.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { SubstratPassBox } from '../src/supplied-pass-box.js';
+import { SubstratPassBox, SubstratPassEgress } from '../src/supplied-pass-box.js';
 
 const HOST_KEY = Symbol.for('substrat.scope-due-host');
 const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
+const counted: { runId: string; host: string; bytes: number }[] = [];
 
 globals[HOST_KEY] = () => ({
   serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
     failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
     return new Response('{}');
+  },
+  recordContainerPassEgress: async (_tenant: string, _scope: string, ticket: { runId: string }, egress: { host: string; bytes: number }) => {
+    counted.push({ runId: ticket.runId, ...egress });
+    return true;
   },
 });
 afterAll(() => {
@@ -22,6 +27,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   failed.length = 0;
+  counted.length = 0;
 });
 
 const ticket = (runId: string) => ({ runId, moduleId: 'acme', job: 'encode', instance: 'i-1' });
@@ -129,5 +135,33 @@ describe('the pass box watches its container start (#3995)', () => {
       /^the container could not start \(runtime 'node24-ffmpeg', instance 'standard-1', image '.*substrat-pass-node24-ffmpeg@sha256:1'\): There is no container application/,
     );
     expect([...data.keys()]).toEqual([]);
+  });
+});
+
+describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
+  const exit = (records: string | undefined, maxBytes: number | null) => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    const props = { tenantId: 't', scopeId: 's', ticket: ticket('r6'), maxBytes };
+    Object.defineProperties(egress, {
+      ctx: { value: { props, waitUntil: () => {} } },
+      env: { value: records === undefined ? {} : { SUBSTRAT_PASS_RECORDS: records } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it('counts a read that went out, with its bytes, before its body ends; nothing off, or for a request never sent', async () => {
+    globalThis.fetch = (async () => new Response('hello')) as typeof fetch;
+    const read = await exit('on', 1_000).fetch(new Request('https://example.com/a'));
+    expect(await read.text()).toBe('hello');
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 5 }]);
+
+    counted.length = 0;
+    await (await exit(undefined, 1_000).fetch(new Request('https://example.com/a'))).text();
+    expect((await exit('on', null).fetch(new Request('https://example.com/a'))).status).toBe(403);
+    expect(counted).toEqual([]);
   });
 });

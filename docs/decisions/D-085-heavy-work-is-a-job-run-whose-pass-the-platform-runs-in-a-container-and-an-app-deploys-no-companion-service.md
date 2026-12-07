@@ -17,8 +17,11 @@ tracking: ["#3752"]
 > spike ([spikes/container-passes](../../spikes/container-passes/README.md)) settled. Built in #3752:
 > the placement, the detached pass and its door, the supplied pass box, the curated runtimes and the
 > release's pass bundle. The pass record is built in the scope, behind a switch that is off, at a
-> placeholder price of 0; a vanished pass's record reads as `lost` at its last stamp rather than being
-> closed in the takeover's transaction. Its way to the usage ledger is not built yet.
+> placeholder price of 0. Its way to the usage ledger is built to the lake behind the same switch: each
+> close is a kernel-authored `job.pass-ended` event in the transaction that writes it, with the pass's
+> egress per host, and the claim that takes a vanished pass's run over closes its record as `lost` at
+> its last stamp in that transaction. A pass whose run an erasure or a scope copy ended is not closed
+> by any write and is only read as `lost`, with no event. The ledger's read of the events is not built.
 
 **Work an app's worker cannot do, such as an hour of ffmpeg, is a job run (#1577) whose pass the
 platform runs in a container.** The run is the record: the row in the scope's `_substrat_job_runs`,

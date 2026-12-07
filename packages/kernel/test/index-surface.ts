@@ -603,6 +603,8 @@ export const INDEX_VALUE_EXPORTS = [
   'clearedEmailPayload',
   'clearedIntentPayload',
   'clearedMailInPayload',
+  // D-85, K-70: a pass record's close, its loss at a takeover and its egress, announced as job.pass-ended; both adapters' job stores call them.
+  'closeJobPass',
   'closeVerticalOwnerRow',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
@@ -920,6 +922,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   'localContainerPasses',
+  'loseVanishedJobPasses',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
   'majorEndsAt',
@@ -1139,6 +1142,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordCostDayRows',
   // K-68 (directory split), step 3a: a crossing's intent, run by both directory objects.
   'recordCrossingIn',
+  'recordJobPassEgress',
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
