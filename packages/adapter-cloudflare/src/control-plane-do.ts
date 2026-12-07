@@ -2225,6 +2225,11 @@ export class ControlPlaneDO extends DurableObject {
         const current = await ctx.storage.getAlarm();
         if (current === null || current > at) await ctx.storage.setAlarm(at);
       },
+      // #4122: the alarm pass's rotation resumes where it stood after a restart.
+      rotation: {
+        get: <T>(key: string) => ctx.storage.get<T>(key),
+        put: <T>(key: string, value: T) => ctx.storage.put<T>(key, value),
+      },
       ...this.directoryCutoverOptions(),
     });
     this.backfillArmed = ctx.blockConcurrencyWhile(async () => {
@@ -4382,6 +4387,9 @@ export class ControlPlaneDO extends DurableObject {
    * A cut-over tenant's provision: the tenant and the serving script judged here, the scope's id routed to
    * the tenant (so a call naming it finds the object while the fallback is owed), then the scope judged and
    * written in the object, in one exclusive step. A refusal removes the route if this call recorded it.
+   * One an earlier attempt recorded (its call failed before the object committed) goes too, once the
+   * drain after the refusal found nothing owed and this copy holds no scope by that id (#4122): the id
+   * names nothing, and kept, it would refuse every other tenant's provision of it (`scopeIdHeldElsewhere`).
    */
   private provisionScopeFirst(tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string): Promise<boolean> {
     return this.scopeStep(tenantId, async () => {
@@ -4394,12 +4402,23 @@ export class ControlPlaneDO extends DurableObject {
       try {
         created = await this.scopeFirst<boolean>(tenantId, { kind: 'provision', scopeId, record, createdAt, servingRef });
       } catch (err) {
-        if (routed && isSubstratError(err)) unrouteScopeIn(this.sql, scopeId);
+        if (isSubstratError(err) && (routed || this.abandonedScopeRoute(tenantId, scopeId))) unrouteScopeIn(this.sql, scopeId);
         throw err;
       }
       if (created) this.armSnapshotReap(scopeId, record.expiresAt);
       return created;
     });
+  }
+
+  /**
+   * Whether scope id `scopeId`'s route to `tenantId` names no scope: the tenant's object owes this copy
+   * nothing (the drain that clears `scopesBehind` found nothing owed), and this copy holds no row by that id.
+   * Read inside the tenant's exclusive scope step, after a provision the object refused.
+   */
+  private abandonedScopeRoute(tenantId: string, scopeId: string): boolean {
+    if (this.directoryCutover!.scopesBehind(tenantId)) return false;
+    if (this.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', scopeId).toArray().length > 0) return false;
+    return scopeTenantIn(this.sql, scopeId) === tenantId;
   }
 
   /**
