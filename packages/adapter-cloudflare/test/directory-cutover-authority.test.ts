@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
-import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { DirectoryCutover, type CutoverSender } from '../src/directory-cutover.js';
+import { durableCutoverSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { seed } from './directory-split-fixture.js';
 
 /**
@@ -34,6 +35,23 @@ async function compared(directory: Directory): Promise<string> {
 }
 
 const wantOf = async (t: string) => (await registry().tenantCutover(t))?.want ?? null;
+const flagsOf = async (directory: Directory, t: string) => ((await directory.directoryCutoverStatus({ tenantId: t })) as { tenants: unknown[] }).tenants;
+
+/**
+ * The directory's own cut-over, rebuilt over a sender the test reshapes (and any option it sets), run in
+ * the directory's storage: how a test holds an object's answer back or loses the registry's reply.
+ */
+const withSender = <T>(
+  directory: Directory,
+  reshape: (base: CutoverSender) => Partial<CutoverSender>,
+  fn: (cutover: DirectoryCutover) => Promise<T>,
+  options: { wantPage?: number } = {},
+): Promise<T> =>
+  runInDurableObject(directory, async (instance) => {
+    const own = (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover;
+    const base = durableCutoverSender(env)!;
+    return fn(new DirectoryCutover({ ...own.options, ...options, sender: { ...base, ...reshape(base) } }));
+  });
 
 describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
   it('asks the registry first and adopts its want, on and then off, the two agreeing after each', async () => {
@@ -90,5 +108,71 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'on', recorded: true, changedBy: 'staff:test' }] });
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'adopted' });
     expect(await directory.directoryTenantCutoverParity(t)).toMatchObject({ standing: 'parity', verdict: 'agrees' });
+  });
+  it("applies only a tenant's newest want: an older on still waiting on its object writes nothing once a newer off is asked", async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    let entered!: () => void;
+    const inObject = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const [on, off] = await withSender(
+      directory,
+      (base) => ({ parked: async (owner) => (entered(), await held, base.parked(owner)) }),
+      async (cutover) => {
+        const on = cutover.cutOver(t, 'on', 'staff:a');
+        await inObject;
+        // The off is asked, and queued behind the on, while the on waits on its object.
+        const off = cutover.cutOver(t, 'off', 'staff:b');
+        for (let i = 0; i < 100 && (await wantOf(t))?.seq !== 2; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+        release();
+        return Promise.all([on, off]);
+      },
+    );
+    // The on found a newer want where it would have written the flag, and wrote nothing: no flag, ever.
+    expect([on.state, off.state]).toEqual(['off', 'off']);
+    expect(await flagsOf(directory, t)).toEqual([]);
+    expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', by: 'staff:b', outcome: 'adopted' });
+  });
+
+  it("arms its alarm before the registry records a want, so a want whose reply was lost is adopted by the alarm's pass", async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    await runInDurableObject(directory, (_i, s) => s.storage.deleteAlarm());
+    await expect(() =>
+      withSender(directory, (base) => ({ want: async (input) => (await base.want(input), Promise.reject(new Error('the reply was lost'))) }), (cutover) =>
+        cutover.cutOver(t, 'on', 'staff:test'),
+      ),
+    ).rejects.toThrow(/the reply was lost/);
+    // Committed in the registry, adopted by nothing yet; the alarm is armed for it.
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'pending' });
+    expect(await runInDurableObject(directory, (_i, s) => s.storage.getAlarm())).not.toBeNull();
+    await directory.settleDirectoryCutover();
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'adopted' });
+  });
+
+  it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    // The oldest wants of all: two whose objects never answer, then the tenant's own.
+    const stuck = [`${ulid()}-a`, `${ulid()}-b`];
+    for (const [i, id] of stuck.entries()) await registry().wantTenantCutover({ tenantId: id, to: 'on', at: `2000-01-01T00:00:0${i}.000Z`, by: 'staff:test' });
+    await registry().wantTenantCutover({ tenantId: t, to: 'on', at: '2000-01-01T00:00:05.000Z', by: 'staff:test' });
+    const failing = new Set(stuck.map(tenantOwnerOf));
+    await withSender(
+      directory,
+      (base) => ({ parked: async (owner) => (failing.has(owner) ? Promise.reject(new Error('the object did not answer')) : base.parked(owner)) }),
+      async (cutover) => {
+        // A full page of the two that fail: neither is adopted, and the next pass starts after them.
+        await cutover.retry();
+        expect(await wantOf(t)).toMatchObject({ outcome: 'pending' });
+        await cutover.retry();
+      },
+      { wantPage: 2 },
+    );
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
+    expect(await wantOf(t)).toMatchObject({ outcome: 'adopted' });
+    for (const id of stuck) expect(await wantOf(id)).toMatchObject({ outcome: 'pending' });
   });
 });

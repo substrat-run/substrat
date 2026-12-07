@@ -184,6 +184,12 @@ export interface CutoverRecord {
   want?: CutoverWant | null;
 }
 
+/** Where the alarm's walk over pending wants stands: after this want, in (`at`, tenant) order. */
+export interface WantCursor {
+  at: string;
+  tenantId: string;
+}
+
 /** Who decides a flip (`DIRECTORY_CUTOVER_AUTHORITY`): the directory itself, or the registry's want. */
 export type CutoverAuthority = 'directory' | 'registry';
 
@@ -273,8 +279,8 @@ export interface CutoverSender {
   record(row: CutoverRecord): Promise<void>;
   /** `DIRECTORY_CUTOVER_AUTHORITY=registry`: ask the registry for a flip; answers the want it now holds. */
   want(input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): Promise<CutoverWant>;
-  /** The wants the directory has not adopted or refused yet, oldest first, at most `limit`. */
-  pendingWants(limit: number): Promise<CutoverWant[]>;
+  /** The wants the directory has not adopted or refused yet, oldest first, at most `limit`, after `after` when given. */
+  pendingWants(limit: number, after?: WantCursor): Promise<CutoverWant[]>;
   /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want is untouched. */
   settleWant(tenantId: string, seq: number, refusal: string | null): Promise<void>;
 }
@@ -436,14 +442,20 @@ export function wantCutoverIn(sql: SqlStorage, input: { tenantId: string; to: 'o
   return readCutoverIn(sql, input.tenantId)!.want!;
 }
 
-/** Wants not yet adopted or refused, oldest first: the directory's alarm adopts them. */
-export function pendingWantsIn(sql: SqlStorage, limit: number): CutoverWant[] {
-  const rows = sql
-    .exec(
-      `SELECT * FROM directory_tenant_cutover WHERE wanted IS NOT NULL AND COALESCE(settled_seq, 0) < wanted_seq ORDER BY wanted_at, tenant_id LIMIT ?`,
-      Math.max(1, Math.min(limit, PARITY_PAGE_MAX)),
-    )
-    .toArray() as unknown as RecordRow[];
+/**
+ * Wants not yet adopted or refused, oldest first, after `after` when given: the directory's alarm walks
+ * them a page at a time, so a page of wants that keep failing does not hide the ones after it.
+ */
+export function pendingWantsIn(sql: SqlStorage, limit: number, after?: WantCursor | null): CutoverWant[] {
+  const page = Math.max(1, Math.min(limit, PARITY_PAGE_MAX));
+  const pending = `wanted IS NOT NULL AND COALESCE(settled_seq, 0) < wanted_seq`;
+  const rows = (after
+    ? sql.exec(
+        `SELECT * FROM directory_tenant_cutover WHERE ${pending} AND (wanted_at > ? OR (wanted_at = ? AND tenant_id > ?)) ORDER BY wanted_at, tenant_id LIMIT ?`,
+        after.at, after.at, after.tenantId, page,
+      )
+    : sql.exec(`SELECT * FROM directory_tenant_cutover WHERE ${pending} ORDER BY wanted_at, tenant_id LIMIT ?`, page)
+  ).toArray() as unknown as RecordRow[];
   return rows.map(wantOf).filter((w): w is CutoverWant => w !== null);
 }
 
@@ -702,6 +714,7 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
 const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
+const WANT_CURSOR = 'directory_mirror_cutover_want_cursor';
 
 /**
  * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
@@ -754,6 +767,9 @@ const DIRECTORY_DDL = [
   // tenant before the object writes it, so a call naming its id finds the object while the fallback is
   // still owed. Pruned once the directory's copy holds the connection.
   `CREATE TABLE IF NOT EXISTS directory_mirror_cutover_connections (connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // `DIRECTORY_CUTOVER_AUTHORITY=registry`: where the alarm's walk over the registry's pending wants
+  // stands, kept across passes and restarts, so a page of wants that keep failing cannot hide the rest.
+  `CREATE TABLE IF NOT EXISTS ${WANT_CURSOR} (id INTEGER PRIMARY KEY CHECK (id = 1), wanted_at TEXT NOT NULL, tenant_id TEXT NOT NULL)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
@@ -891,6 +907,8 @@ export interface DirectoryCutoverOptions {
   switchedOn: boolean;
   /** `DIRECTORY_CUTOVER_AUTHORITY`: who decides a flip. `directory` when absent. */
   authority?: CutoverAuthority;
+  /** Pending wants one alarm pass reads (`CUTOVER_ALARM_TENANTS` by default). */
+  wantPage?: number;
   mirror: DirectoryMirror | null;
   verify: DirectoryVerify | null;
   /** The directory's own admin-row write and its existence read, for the fallback apply. */
@@ -906,8 +924,10 @@ export interface DirectoryCutoverOptions {
 
 /** How soon the alarm drains again after a fallback that failed, or a drain that is not done. */
 export const CUTOVER_RETRY_MS = 10_000;
-/** Tenants the alarm drains (and records in the registry) per pass. */
+/** Tenants the alarm drains (and records in the registry) per pass, and pending wants it adopts. */
 export const CUTOVER_ALARM_TENANTS = 50;
+/** How soon the alarm reads the next page of pending wants after a full one. */
+export const CUTOVER_CONTINUE_MS = 1_000;
 /** Owed pages one drain reads at most before leaving the rest to the alarm. */
 const DRAIN_PAGES = 20;
 
@@ -922,6 +942,14 @@ export class DirectoryCutover {
   private readonly sql: SqlStorage;
   /** First writes running in this directory, per tenant: a flip off completes only at zero. */
   private readonly running = new Map<string, number>();
+  /** Adoptions of the registry's wants, one at a time per tenant: the tail of each tenant's queue. */
+  private readonly adoptions = new Map<string, Promise<unknown>>();
+  /**
+   * The newest want this directory has seen of each tenant: an older one is never applied. Kept for the
+   * instance's life (one number per tenant asked about), since an older want the alarm read before a
+   * newer one was asked can still be queued behind it.
+   */
+  private readonly newestWant = new Map<string, number>();
 
   constructor(readonly options: DirectoryCutoverOptions) {
     this.sql = options.sql;
@@ -1070,7 +1098,7 @@ export class DirectoryCutover {
       }
       return this.adopt(want);
     }
-    return this.apply(tenantId, to, actor);
+    return this.apply(tenantId, to, null, actor);
   }
 
   private get authority(): CutoverAuthority {
@@ -1082,15 +1110,41 @@ export class DirectoryCutover {
    * the registry. A refusal settles it refused and is thrown on; an object that did not answer leaves it
    * pending, for the alarm. A want on while the tenant drains back stays pending until the drain is done.
    */
-  private async adopt(want: CutoverWant): Promise<CutoverRow> {
+  private adopt(want: CutoverWant): Promise<CutoverRow> {
+    this.noteWant(want);
+    // One adoption at a time per tenant, the staff call's and the alarm's alike, in the order they came.
+    const prior = this.adoptions.get(want.tenantId) ?? Promise.resolve();
+    const run = prior.then(() => this.adoptNow(want));
+    const tail = run.catch(() => undefined);
+    this.adoptions.set(want.tenantId, tail);
+    void tail.then(() => {
+      if (this.adoptions.get(want.tenantId) === tail) this.adoptions.delete(want.tenantId);
+    });
+    return run;
+  }
+
+  /** Whether `want` is still the newest of its tenant this directory has seen. */
+  private isNewest(want: CutoverWant): boolean {
+    return (this.newestWant.get(want.tenantId) ?? 0) <= want.seq;
+  }
+
+  private noteWant(want: CutoverWant): void {
+    if ((this.newestWant.get(want.tenantId) ?? 0) < want.seq) this.newestWant.set(want.tenantId, want.seq);
+  }
+
+  private async adoptNow(want: CutoverWant): Promise<CutoverRow> {
     let row: CutoverRow;
     try {
-      row = await this.apply(want.tenantId, want.to, want.by);
+      // The want is checked again where the flip is written (`apply`): a newer want of the tenant, asked
+      // while this one waited on its object, is the one applied, and this one changes nothing.
+      row = await this.apply(want.tenantId, want.to, () => this.isNewest(want), want.by);
     } catch (err) {
-      if (isRefusal(err)) await this.settle(want, (err as Error).message);
-      else await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      if (isRefusal(err) && this.isNewest(want)) await this.settle(want, (err as Error).message);
+      else if (!isRefusal(err)) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       throw err;
     }
+    // Superseded: the newer want settles itself (a settle of this one would be ignored in any case).
+    if (!this.isNewest(want)) return row;
     if (want.to === 'on' && row.state !== 'on') await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
     else await this.settle(want, null);
     return row;
@@ -1106,8 +1160,11 @@ export class DirectoryCutover {
     }
   }
 
-  /** The flip itself, wherever it was decided. */
-  private async apply(tenantId: string, to: 'on' | 'off', actor: string): Promise<CutoverRow> {
+  /**
+   * The flip itself, wherever it was decided. `current`, for a want, says whether it is still the
+   * tenant's newest: asked in the transaction that writes the flag, so a superseded want writes nothing.
+   */
+  private async apply(tenantId: string, to: 'on' | 'off', current: (() => boolean) | null, actor: string): Promise<CutoverRow> {
     const owner = tenantOwnerOf(tenantId);
     if (to === 'on') {
       const held = this.flag(tenantId);
@@ -1119,8 +1176,9 @@ export class DirectoryCutover {
       const flipped = this.options.transaction(() => {
         // A flip that won the race while this one awaited its object (the alarm adopting the same want)
         // stands: this one changes nothing.
-        const current = this.flag(tenantId);
-        if (current && current.state !== 'off') return false;
+        const flag = this.flag(tenantId);
+        if (flag && flag.state !== 'off') return false;
+        if (current && !current()) return false;
         const refused = this.refusal(tenantId);
         if (refused) throw conflict(`directory cutover refused for ${tenantId}: ${refused}`);
         const version = takeMirrorVersion(this.sql);
@@ -1135,10 +1193,14 @@ export class DirectoryCutover {
         return true;
       });
       if (flipped) await this.recordInRegistry(tenantId);
-      return rowOf(this.flag(tenantId)!);
+      // A superseded want of a tenant never flipped leaves no flag at all.
+      const after = this.flag(tenantId);
+      return after ? rowOf(after) : this.offRow(tenantId);
     }
     const held = this.flag(tenantId);
     if (!held || held.state === 'off') return held ? rowOf(held) : this.offRow(tenantId);
+    // A superseded want leaves the tenant as it is.
+    if (current && !current()) return rowOf(held);
     if (held.state === 'on') {
       this.options.transaction(() =>
         this.sql.exec(`UPDATE ${FLAGS} SET state = 'draining', changed_at = ?, changed_by = ? WHERE tenant_id = ? AND state = 'on'`, this.iso(), actor, tenantId),
@@ -1314,9 +1376,23 @@ export class DirectoryCutover {
   async retry(): Promise<void> {
     // The registry decides: adopt what it wants that this directory has not adopted or refused yet.
     if (this.authority === 'registry') {
+      // A page after where the last pass stopped: a full page saves its last want and reads the next one
+      // a second later; a short one is the end, and the walk starts from the oldest want again.
+      const page = this.options.wantPage ?? CUTOVER_ALARM_TENANTS;
+      const after = this.sql.exec(`SELECT wanted_at, tenant_id FROM ${WANT_CURSOR} WHERE id = 1`).toArray()[0] as { wanted_at: string; tenant_id: string } | undefined;
       let wants: CutoverWant[] = [];
       try {
-        wants = await this.options.sender.pendingWants(CUTOVER_ALARM_TENANTS);
+        wants = await this.options.sender.pendingWants(page, after ? { at: after.wanted_at, tenantId: after.tenant_id } : undefined);
+        const last = wants.at(-1);
+        this.options.transaction(() => {
+          if (wants.length >= page && last) {
+            this.sql.exec(
+              `INSERT INTO ${WANT_CURSOR} (id, wanted_at, tenant_id) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
+              last.at, last.tenantId,
+            );
+          } else this.sql.exec(`DELETE FROM ${WANT_CURSOR}`);
+        });
+        if (wants.length >= page) await this.options.armRetry(this.now() + CUTOVER_CONTINUE_MS);
       } catch (err) {
         console.error(`directory cutover: reading the registry's pending wants failed; the alarm tries again`, err);
         await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);

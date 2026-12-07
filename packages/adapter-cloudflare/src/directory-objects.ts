@@ -75,6 +75,7 @@ import {
   type CutoverRecord,
   type CutoverSender,
   type CutoverWant,
+  type WantCursor,
   type DefineRoleFirst,
   type OwedWrite,
   type RoleOutcome,
@@ -393,8 +394,8 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 
   /** The wants the directory has not adopted or refused yet, oldest first. */
-  pendingTenantCutoverWants(limit: number): CutoverWant[] {
-    return pendingWantsIn(this.sql, limit);
+  pendingTenantCutoverWants(limit: number, after?: WantCursor): CutoverWant[] {
+    return pendingWantsIn(this.sql, limit, after ?? null);
   }
 
   /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want stays pending. */
@@ -605,7 +606,7 @@ export function durableCutoverSender(env: unknown): CutoverSender | null {
     parked: async (owner) => (await stubOf(owner).mirrorStatus()).parked,
     record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),
     want: async (input) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).wantTenantCutover(input)) as CutoverWant,
-    pendingWants: async (limit) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).pendingTenantCutoverWants(limit)) as CutoverWant[],
+    pendingWants: async (limit, after) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).pendingTenantCutoverWants(limit, after)) as CutoverWant[],
     settleWant: async (tenantId, seq, refusal) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).settleTenantCutoverWant(tenantId, seq, refusal),
   };
 }
