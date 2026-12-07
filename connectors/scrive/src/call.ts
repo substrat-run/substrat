@@ -7,7 +7,8 @@ import {
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, settleConnectionUse, type ConnectionContext, type FetchLike } from '@substrat-run/kernel';
-import type { ScriveAttachmentDoor, ScriveDeliveryContext, ScriveScopeDoor } from './connection.js';
+import { z } from 'zod';
+import type { ScriveAttachmentDoor, ScriveBoundDocument, ScriveDeliveryContext, ScriveScopeDoor } from './connection.js';
 import {
   probeScriveConnection,
   probeScriveSecret,
@@ -35,13 +36,20 @@ import {
  * a lease on the signing instance for a call that writes, so the re-read after a write that the live
  * ledger relies on (a withdrawal delivered mid-send) has nothing to find.
  *
- * A dispatch needs two more things no hop carries yet, so the in-process caller hands them beside the
- * request, and a call without them is refused rather than run half-equipped:
+ * A dispatch needs two more things, either handed beside the request as the delivery's doors
+ * (`delivery`) or carried with it, opened by the platform (`opened`, #3377), and a call with neither is
+ * refused rather than run half-equipped:
  *
- * - **the sealed-cell opener** (`delivery.unseal`): a party's address is sealed to this connection,
- *   and its private key does not leave the platform;
- * - **the delivered entity's attachment stream** (`delivery.openAttachmentStream`): the bytes the
- *   vertical bound go on to Scrive as they are read, never held.
+ * - **the sealed contacts**: a party's address is sealed to this connection, and its private key does
+ *   not leave the platform. Handed the door, the dispatch opens each cell as it reads it; carried, the
+ *   platform opened the cells {@link scriveDeliveryOpens} names before the call, and the call carries
+ *   each value beside the cell it came from;
+ * - **the delivered entity's attachment stream**: the bytes the vertical bound go on to Scrive as they
+ *   are read, never held. Carried, the call declares the attachment (`opened.attachments`) and its
+ *   bytes travel beside the call, in the order declared (`attachments`), never inside it.
+ *
+ * A delivery that sends nothing (a redelivery, a withdrawn request) carries nothing opened, so no cell
+ * is opened for a dispatch that never reads one (D-5).
  *
  * The ledger read with no provider in it is no call: the console's plain view of the ledger is a
  * projection the platform makes in process (`scriveConnectionActivity` handed no connection), as
@@ -89,6 +97,24 @@ export interface ScriveCallDelivery {
   openAttachmentStream: ScriveDeliveryContext['openAttachmentStream'];
 }
 
+/**
+ * What the platform opened for a dispatch carried in the call (contracts' `connectorCallOpened`, #3377),
+ * read by this package's own schema: a connector compiles against the oldest contracts its peer range
+ * admits (`lint:peer-floor`), and that one has no such field.
+ */
+const openedCall = z.object({
+  opened: z
+    .object({
+      cells: z.array(z.object({ keyId: z.string(), ciphertext: z.string(), value: z.string() })),
+      attachments: z.array(z.object({ id: z.string(), filename: z.string(), length: z.number().int().nonnegative() })),
+    })
+    .optional(),
+});
+type ScriveCallOpened = NonNullable<z.infer<typeof openedCall>['opened']>;
+
+/** One attachment's bytes, as they travel beside a call that declares them opened. */
+export type ScriveCallAttachmentBytes = ScriveBoundDocument['body']['stream'];
+
 export interface ScriveCallDeps {
   /** The fetch the provider is called through. Each call is collected as a use in the answer. */
   fetch: FetchLike;
@@ -102,8 +128,16 @@ export interface ScriveCallDeps {
    * answered. Absent, the call's own `state` is the ledger and its writes are answered.
    */
   state?: ConnectionContext['state'];
-  /** In process only: the delivery's own doors. A dispatch is served only with them. */
+  /**
+   * In process only: the delivery's own doors. A dispatch is served with them, or with what the call
+   * carries opened (`opened`), never both.
+   */
   delivery?: ScriveCallDelivery;
+  /**
+   * The bytes of each attachment a dispatch's call declares opened (`opened.attachments`), in the order
+   * declared. Each is read once, as the document goes on to Scrive.
+   */
+  attachments?: readonly ScriveCallAttachmentBytes[];
   /** In process only: a reconcile's doors into the one scope the call names. A reconcile is served only with them. */
   landing?: ScriveCallLanding;
   /**
@@ -137,7 +171,13 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   }
   const req = parsed.data;
   if (req.provider !== 'scrive') return { status: 400, body: { error: `this connector serves scrive, not ${req.provider}` } };
-  const served = ['probe', 'probe-candidate', 'activity', ...(deps.delivery ? ['dispatch'] : []), ...(deps.landing ? ['reconcile'] : [])];
+  const opened = req.role === 'dispatch' ? openedCall.safeParse(body) : undefined;
+  if (opened && !opened.success) return { status: 400, body: { error: `not a connector call: opened ${opened.error.issues[0]?.message ?? ''}`.trim() } };
+  if (opened?.data.opened && deps.delivery) {
+    return { status: 400, body: { error: 'a scrive dispatch is handed its delivery’s doors or carries what was opened for it, never both' } };
+  }
+  const delivery = deps.delivery ?? (opened?.data.opened ? openedDelivery(opened.data.opened, deps.attachments ?? []) : undefined);
+  const served = ['probe', 'probe-candidate', 'activity', ...(delivery ? ['dispatch'] : []), ...(deps.landing ? ['reconcile'] : [])];
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by the scrive connector here; it serves ${served.join(', ')}` } };
   }
@@ -164,7 +204,7 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
   const carried = !deps.state && 'state' in req ? carriedLedger(req.state) : undefined;
   const ledger = deps.state ?? carried?.state;
   try {
-    const result = await runRole(req, baseUrl, fetch, { ...deps, ...(ledger ? { state: ledger } : {}) });
+    const result = await runRole(req, baseUrl, fetch, { ...deps, ...(ledger ? { state: ledger } : {}), ...(delivery ? { delivery } : {}) });
     // A probe and an activity read write no state; a dispatch and a reconcile write the ledger, live or answered.
     return { status: 200, body: { ok: true, result, state: carried?.writes() ?? [], uses } };
   } catch (e) {
@@ -195,6 +235,30 @@ function carriedLedger(rows: readonly { key: string; value: unknown }[]): { stat
           }),
     },
     writes: () => [...written].map(([key, value]) => ({ key, value })),
+  };
+}
+
+/**
+ * The delivery a dispatch reads when the call carries what the platform opened: each sealed contact
+ * answered from the value carried beside its cell, and the bound document from the bytes beside the
+ * call. A cell the call does not carry fails the call rather than reaching for a key the connector does
+ * not hold; an attachment it does not declare reads as one the scope does not hold, as the door answers.
+ */
+function openedDelivery(opened: ScriveCallOpened, attachments: readonly ScriveCallAttachmentBytes[]): ScriveCallDelivery {
+  return {
+    unseal: async (sealed) => {
+      const cell = opened.cells.find((c) => c.keyId === sealed.keyId && c.ciphertext === sealed.ciphertext);
+      if (!cell) throw new Error(`the call carries no opened value for a sealed contact under key ${sealed.keyId}; nothing was sent`);
+      return cell.value;
+    },
+    openAttachmentStream: async (attachmentId) => {
+      const at = opened.attachments.findIndex((a) => a.id === attachmentId);
+      if (at < 0) return null;
+      const declared = opened.attachments[at]!;
+      const stream = attachments[at];
+      if (!stream) throw new Error(`the call declares attachment ${attachmentId} opened and carries no bytes for it; nothing was sent`);
+      return { record: { id: declared.id, filename: declared.filename }, body: { stream, length: declared.length } };
+    },
   };
 }
 
