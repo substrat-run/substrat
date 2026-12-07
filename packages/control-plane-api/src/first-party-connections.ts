@@ -715,7 +715,7 @@ export function firstPartyReturnDoor<R = unknown>(
      * Present, each call carries the state the connector names for it and answers its writes, which the
      * platform applies (`withCarriedState`), instead of being handed the state live. A hop's way.
      */
-    carriedState?(call: { role: 'reconcile'; record: string }): CarriedStateSelection;
+    carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
   },
 ): { connectionId: ConnectionId; state: FirstPartyConnectionState; reconcile(target: FirstPartyReturnTarget): Promise<R> } {
   return {
@@ -737,7 +737,7 @@ async function reconcileOver<R>(
   provider: string,
   connector: {
     serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
-    carriedState?(call: { role: 'reconcile'; record: string }): CarriedStateSelection;
+    carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
   },
   record: string,
   scope: ScopeId,
@@ -756,7 +756,7 @@ async function reconcileOver<R>(
       ...(Object.keys(config).length > 0 ? { config } : {}),
     });
   const doors = { fetch: conn.fetch, scope: () => conn.scope(scope), attachments: () => conn.attachments(scope), rethrow: true as const };
-  const selection = connector.carriedState?.({ role: 'reconcile', record });
+  const selection = connector.carriedState?.({ role: 'reconcile', record, scopeId: scope });
   const response = selection
     ? await withCarriedState(conn.state, selection, (carried) => connector.serve(requestWith(carried), doors))
     : await connector.serve(requestWith([]), { ...doors, state: conn.state });
@@ -777,6 +777,10 @@ async function reconcileOver<R>(
  * and refuses a second place, so every call of the pass is made with the credential, the account and the
  * egress the pass opened, and a connection that cannot be opened fails the pass before any record is
  * read. `reconcile` before `open` is refused. What the connector throws reaches the caller as thrown.
+ *
+ * A connector that names what each call carries (`carriedState`) is handed no live state, as on
+ * {@link firstPartyReturnDoor}: Stripe's reconcile carries its checkout row and the scope's binding, and
+ * answers its ledger write as a compare-and-swap over the row it was carried (#3377).
  */
 export function firstPartyPassReturnDoor<At, R = unknown>(
   door: { connectionId: ConnectionId; state: FirstPartyConnectionState; open(at: At): Promise<FirstPartyConnection> },
@@ -784,7 +788,13 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
   connector: {
     /** The deployment's configuration, carried in each call. Read per call, so a missing setting fails that call alone. */
     config(): Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
+    /**
+     * Present, each call carries the rows the connector names for it and answers its writes, which the
+     * platform applies (`withCarriedState`), instead of being handed the state live: Stripe's, by compare
+     * and swap over the rows it was carried.
+     */
+    carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
   },
 ): {
   connectionId: ConnectionId;

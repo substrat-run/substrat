@@ -78,6 +78,47 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     expect(mock.requests.slice(before).filter((r) => r === 'GET /v1/account')).toHaveLength(1);
   });
 
+  // D-73's state half: each call carries its checkout row and its scope's binding, and its write of the row
+  // comes back as a compare-and-swap over what it was carried, which the platform applies.
+  it('carries each reconcile its rows and applies the row it answers as a swap, so a later sweep lands nothing again', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { carried: true });
+    await w.bind();
+    const { checkoutId } = await w.checkout({ reference: 'order-1' });
+    mock.pay(checkoutId);
+
+    expect(await w.sweep()).toMatchObject({ checked: 1, landed: 1, failed: [] });
+    expect(w.landed.map((c) => [c.checkoutId, c.status])).toEqual([[checkoutId, 'paid']]);
+    expect(await connectionStateOf(w.host.admin, w.connId).get(`stripe:checkout:${checkoutId}`)).toMatchObject({ landed: 'paid' });
+    await w.sweep();
+    expect(w.landed).toHaveLength(1);
+  });
+
+  it('refuses a carried landing whose scope was unbound while Stripe was read: nothing lands and its row is not swapped', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { carried: true });
+    await w.bind();
+    const { checkoutId } = await w.checkout({ reference: 'order-1' });
+    mock.pay(checkoutId);
+    const ledger = connectionStateOf(w.host.admin, w.connId);
+    const before = await ledger.get(`stripe:checkout:${checkoutId}`);
+    // The operator unbinds the scope while the call waits on Stripe's answer for the session.
+    const direct = w.options.fetch;
+    w.options.fetch = (async (url: string, init?: { method?: string }) => {
+      const answer = await direct(url, init as never);
+      if ((init?.method ?? 'GET') === 'GET' && url.includes(`/v1/checkout/sessions/${checkoutId}`)) {
+        await w!.host.admin.putConnectorState(w!.connId, `stripe:binding:${w!.scopeId}`, null);
+      }
+      return answer;
+    }) as typeof direct;
+
+    const swept = await w.sweep();
+    expect(swept.landed).toBe(0);
+    expect(swept.failed).toEqual([expect.objectContaining({ scopeId: w.scopeId, error: expect.stringMatching(/binding changed while checkout/) })]);
+    expect(w.landed).toEqual([]);
+    expect(await ledger.get(`stripe:checkout:${checkoutId}`)).toEqual(before);
+  });
+
   it('holds a reconcile call to its one scope, and serves none without the ledger and the scope’s door', async () => {
     const mock = new StripeMock();
     w = await world(mock);
@@ -386,11 +427,13 @@ describe('stripe connector — one account, one mode', () => {
   });
 
   it.each([
-    ['live', 'refused', 'rk_live_51Gone0000000000', 409],
-    ['test', 'free', 'rk_test_51Gone0000000000', null],
-  ] as const)('holds a %s checkout Stripe no longer has: nothing lands, it is not asked again, and its reference is %s', async (_, __, secretKey, refusal) => {
+    ['live', 'refused', 'rk_live_51Gone0000000000', 409, false],
+    ['test', 'free', 'rk_test_51Gone0000000000', null, false],
+    // #3377: carried, the call answers no write as it throws, and the pass marks the row itself.
+    ['live (its row carried in the call)', 'refused', 'rk_live_51Gone0000000000', 409, true],
+  ] as const)('holds a %s checkout Stripe no longer has: nothing lands, it is not asked again, and its reference is %s', async (_, __, secretKey, refusal, carried) => {
     const mock = new StripeMock({ secretKey });
-    w = await world(mock);
+    w = await world(mock, carried ? { carried } : {});
     await w.bind();
     const { checkoutId } = await w.checkout();
     await w.sweep();
@@ -403,6 +446,40 @@ describe('stripe connector — one account, one mode', () => {
     const again = w.checkout();
     if (refusal) await expect(again).rejects.toMatchObject({ status: refusal, message: expect.stringMatching(/no longer has.*stays refused/) });
     else expect((await again).checkoutId).not.toBe(checkoutId);
+  });
+
+  it('keeps a missing mark that fails to be written to its own checkout: the rest of the batch, a paid one included, still lands', async () => {
+    const mock = new StripeMock({ secretKey: 'rk_live_51Gone0000000000' });
+    w = await world(mock, { carried: true });
+    await w.bind();
+    const gone = await w.checkout({ reference: 'order-1' });
+    w.clock.ms += 1000;
+    const paid = await w.checkout({ reference: 'order-2' });
+    mock.forget(gone.checkoutId);
+    mock.pay(paid.checkoutId);
+    // Once Stripe has said it no longer has the first, reading that row from the ledger fails.
+    const admin = w.host.admin;
+    const read = admin.getConnectorState.bind(admin);
+    let lost = false;
+    admin.getConnectorState = async (id, key) => {
+      if (lost && key === `stripe:checkout:${gone.checkoutId}`) throw new Error('the ledger did not answer');
+      return read(id, key);
+    };
+    const direct = w.options.fetch;
+    w.options.fetch = (async (url: string, init?: { method?: string }) => {
+      const answer = await direct(url, init as never);
+      if (url.includes(`/v1/checkout/sessions/${gone.checkoutId}`) && answer.status === 404) lost = true;
+      return answer;
+    }) as typeof direct;
+
+    const swept = await w.sweep();
+    expect(swept).toMatchObject({ checked: 2, landed: 1, missing: 0 });
+    expect(swept.failed).toEqual([expect.objectContaining({ said: expect.stringMatching(/could not be recorded; it is tried again on the next pass/) })]);
+    expect(w.landed.map((c) => [c.checkoutId, c.status])).toEqual([[paid.checkoutId, 'paid']]);
+    // The ledger answers again: the next pass asks once more, and marks it.
+    lost = false;
+    w.options.fetch = direct;
+    expect(await w.sweep()).toMatchObject({ checked: 1, missing: 1 });
   });
 
   it('runs each of two accounts connected to one app on its own key (#3211)', async () => {

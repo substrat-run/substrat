@@ -1,7 +1,7 @@
 import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import type { StripeScopeDoor, StripeState } from './connection.js';
-import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type StripeCallOptions } from './index.js';
+import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
 
 /**
  * Stripe over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
@@ -28,7 +28,23 @@ import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, type S
  * account the rows name (`firstPartyPassReturnDoor` in `@substrat-run/control-plane-api`), and hands
  * beside it what no hop carries: the ledger, live, since a landing is decided against the row re-read
  * just before it and written back by compare and swap only over what was read, and a door into that
- * one scope. A reconcile without them is refused. Neither `sweep` nor `sweep-connection` fits: the
+ * one scope. A reconcile without them is refused.
+ *
+ * **Or the ledger travels in the call** (D-73's state half, #3377): handed no live ledger, a reconcile
+ * reads the rows the call carries ({@link stripeCallState}: its checkout row and its scope's binding),
+ * and its write of the row is answered as a compare-and-swap over what it was carried (the answer's
+ * `swaps`), which the platform applies only while the row still holds it. A swap that lost in process
+ * was already dropped, because whoever moved the row read at least what this call did; one that loses at
+ * the platform is dropped the same way. What a carried call cannot do is re-read the row after it asked
+ * Stripe, so it decides against the row as the call was carried. A landing a newer one has already
+ * passed reaches the vertical as an older status, which it keeps behind the newer (the payment-source
+ * contract: a status only moves forward), and its swap loses. The binding is different: a scope unbound
+ * while Stripe was read must not still receive the payment through the operation it named. So in
+ * process, handed the live ledger to read it by (`live`), the door a carried reconcile lands through
+ * re-reads the scope's binding just before the landing and refuses one that is no longer the binding
+ * the call was carried: nothing lands, no swap is answered, and the next pass reads it again.
+ *
+ * Neither `sweep` nor `sweep-connection` fits: the
  * first carries one binding where the pass walks the connection's whole ledger, with one cursor and
  * one webhook across every scope, and the second lands its answer after the call, where Stripe's
  * landing is decided and swapped inside it. What decides WHICH rows (the pass's cursor and cap), the
@@ -82,8 +98,14 @@ export interface StripeCallDeps {
 
 /** The doors a `reconcile` is handed beside the call, in process: see {@link StripeCallDeps.landing}. */
 export interface StripeCallLanding {
-  state: StripeState;
+  /** The ledger, live. Absent, the call's own `state` is the ledger and its writes are answered as `swaps`. */
+  state?: StripeState;
   scope(): Promise<StripeScopeDoor>;
+  /**
+   * With the ledger carried, in process: the live ledger, read for one row alone, the scope's binding,
+   * re-read just before the landing, which is refused if it is no longer the binding the call carried.
+   */
+  live?: Pick<StripeState, 'get'>;
 }
 
 const ERROR_MAX = 600;
@@ -115,11 +137,17 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
   if (!served.includes(req.role)) throw new Error(`${req.role} is not served by this connector; it serves ${served.join(', ')}`);
   const options = 'config' in req && req.config !== undefined ? { ...deps.options, ...stripeCallOptionsOf(req.config) } : (deps.options ?? {});
 
+  // A reconcile's ledger: the live one handed beside the call, or the call's own, whose writes are answered.
+  const carried = req.role === 'reconcile' && deps.landing && !deps.landing.state ? carriedLedger(req.state) : undefined;
+  const landing =
+    req.role === 'reconcile' && deps.landing && carried ? { ...deps.landing, state: carried.state, scope: landingHeldToBinding(req, deps.landing) } : deps.landing;
   try {
-    const result = await runRole(req, options, deps);
+    const result = await runRole(req, options, { ...deps, ...(landing ? { landing } : {}) });
     // A probe or a bind writes no state, and a reconcile writes the ledger through the live state it was
-    // handed; every provider call went through the platform's recorded `fetch`.
-    return { ok: true, result, state: [], uses: [] };
+    // handed or answers its swaps; every provider call went through the platform's recorded `fetch`.
+    // Built, not written as a literal: the oldest contracts this compiles against name no `swaps`.
+    const answer = { ok: true as const, result, state: [], uses: [], ...(carried ? { swaps: carried.swaps() } : {}) };
+    return answer;
   } catch (e) {
     if (deps.rethrow && req.role === 'reconcile') throw e;
     return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
@@ -133,6 +161,7 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
     if (!deps.landing) throw new ConnectorRefusal('reconcile is not served by the Stripe connector without its ledger and the scope’s door');
     const { secret, ...connection } = req.connection;
     const { state, scope } = deps.landing;
+    if (!state) throw new ConnectorRefusal('reconcile is not served by the Stripe connector without its ledger');
     return reconcileStripeRecord({ connection, secret, fetch: deps.fetch, state, scopeId: req.scopeId, scope }, req.record, options);
   }
   if (req.role === 'bind') {
@@ -145,6 +174,70 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
 }
 
 /**
+ * The ledger as a call carries it (`state`), read as a live one is. Its rows are written by compare and
+ * swap alone: each swap is checked against what this call holds now and, when it holds, kept to be
+ * answered over the row as the call carried it (`expected`, `null` for none). A put is refused: no
+ * reconcile makes one, and a call that holds no lease has no other way to write.
+ */
+/**
+ * A carried reconcile's door into its scope, held to the binding the call carried: with the live ledger
+ * handed beside the call, the binding is re-read just before the landing and a changed one (unbound, or
+ * bound again to another operation, while Stripe was read) is refused. Handed none, the door as it was.
+ */
+function landingHeldToBinding(
+  req: { record: string; scopeId: string; state: readonly { key: string; value: unknown }[] },
+  landing: StripeCallLanding,
+): () => Promise<StripeScopeDoor> {
+  const { live, scope } = landing;
+  if (!live) return scope;
+  const [, bindingKey] = stripeCallState({ role: 'reconcile', record: req.record, scopeId: req.scopeId }).keys;
+  const carried = JSON.stringify(req.state.find((r) => r.key === bindingKey)?.value ?? null);
+  return async () => {
+    const door = await scope();
+    return {
+      invoke: async (operation, input) => {
+        if (JSON.stringify((await live.get(bindingKey!)) ?? null) !== carried) {
+          throw new Error(`scope ${req.scopeId}'s binding changed while checkout ${req.record} was read from Stripe; nothing lands, and the next pass reads it again`);
+        }
+        return door.invoke(operation, input);
+      },
+    };
+  };
+}
+
+function carriedLedger(rows: readonly { key: string; value: unknown }[]): {
+  state: StripeState;
+  swaps(): { key: string; expected: unknown; value: unknown }[];
+} {
+  const carried = new Map(rows.map((r) => [r.key, r.value]));
+  const current = new Map(carried);
+  const swapped = new Map<string, unknown>();
+  const json = (value: unknown): string => JSON.stringify(value ?? null);
+  return {
+    state: {
+      get: async (key) => current.get(key),
+      put: async (key) => {
+        throw new Error(`a carried Stripe reconcile writes by compare and swap alone, and was asked to put '${key}'`);
+      },
+      list: async (prefix = '') =>
+        [...current]
+          .filter(([key]) => key.startsWith(prefix))
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => ({ key, value })),
+      swap: async (key, expected, value) => {
+        const held = current.get(key);
+        if (held === undefined ? expected !== undefined && expected !== null : json(held) !== json(expected)) return false;
+        swapped.set(key, value ?? null);
+        if (value === null || value === undefined) current.delete(key);
+        else current.set(key, value);
+        return true;
+      },
+    },
+    swaps: () => [...swapped].map(([key, value]) => ({ key, expected: carried.get(key) ?? null, value })),
+  };
+}
+
+/**
  * What the platform's pass door (`firstPartyPassReturnDoor` in `@substrat-run/control-plane-api`) makes
  * the sweep's `reconcile` calls through, in process (#3377): the configuration each call carries (the
  * API base, for a deployment pointed at a stub), and the call served by {@link runStripeCall} with the
@@ -152,13 +245,29 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
  * ({@link stripeSweepPass}), so the pass's calls share what it remembers. A call the connector does
  * not admit throws.
  */
-export function stripeReturnCalls(options: StripeCallOptions): {
+export function stripeReturnCalls(
+  options: StripeCallOptions,
+  how: {
+    /** Each call carries its checkout row and its scope's binding, and answers its write as a swap ({@link stripeCallState}). */
+    carried?: true;
+    /** With `carried`: the live ledger, by which each landing re-reads its scope's binding just before it lands. */
+    live?: Pick<StripeState, 'get'>;
+  } = {},
+): {
   config(): Record<string, string>;
-  serve(request: unknown, io: { fetch: FetchLike; state: StripeState; scope(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
+  carriedState?: typeof stripeCallState;
+  serve(request: unknown, io: { fetch: FetchLike; state?: StripeState; scope(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
 } {
   return {
     config: (): Record<string, string> => (options.apiBase ? { apiBase: options.apiBase } : {}),
+    ...(how.carried ? { carriedState: stripeCallState } : {}),
     serve: (request, io) =>
-      runStripeCall(request, { fetch: io.fetch, landing: { state: io.state, scope: io.scope }, options, ...(io.rethrow ? { rethrow: true } : {}) }),
+      runStripeCall(request, {
+        fetch: io.fetch,
+        // Handed none, the platform carried the rows in the call and applies the swaps answered.
+        landing: { ...(io.state ? { state: io.state } : {}), scope: io.scope, ...(how.live ? { live: how.live } : {}) },
+        options,
+        ...(io.rethrow ? { rethrow: true } : {}),
+      }),
   };
 }
