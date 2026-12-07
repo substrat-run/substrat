@@ -206,9 +206,10 @@ that one scope and invokes the binding's operation itself. A hop carries no door
 provider in `CONNECTOR_STATE_IN_CALL` too): an ok answer may carry `land` (operation and input, in
 order, at most 16) and `holds` (the carried rows the landings were decided against, each with the
 value it was carried). The platform (`withCarriedState`) judges the whole answer first, then reads
-each held row live and lands nothing if one moved; then it invokes each landing as the connection,
-in the call's one scope, and stops at the first that fails, writing nothing; only then does it apply
-the answer's writes or swaps. A caller handed no landing door refuses an answer that lands, since a
+each held row live, before the scope is opened and again just before each landing, and lands nothing
+more once one moved; it invokes each landing as the connection, in the call's one scope, and stops at
+the first that fails, writing nothing; only then does it apply the answer's writes or swaps. The check
+is not atomic with the landing, as the in-process re-read is not: it narrows the window to the check. A caller handed no landing door refuses an answer that lands, since a
 landing dropped is an outcome lost. Stripe's reconcile is the first to answer this way. It holds its
 checkout row and its scope's binding, which restores the re-read the in-process path makes after
 Stripe is read: an unbind, or a webhook landing the same checkout, while Stripe answers means nothing

@@ -41,8 +41,8 @@ import type { FirstPartyConnectionState } from './first-party-connections.js';
  * - **A failed answer writes nothing**, as the contract says: the writes a call made before it failed
  *   are not applied, where a live door had already written them.
  * - **A call handed no door into its scope lands what it answers** (the answer's `land`, #3377, Stripe's
- *   reconcile first): after the whole answer is judged, each row it holds (`holds`) is read live and one
- *   that moved stops it, then each landing is invoked in order, as the connection, in the call's one
+ *   reconcile first): after the whole answer is judged, each row it holds (`holds`) is read live, before
+ *   the scope is opened and again just before each landing, and one that moved stops it; each landing is invoked in order, as the connection, in the call's one
  *   scope (`landing`), and only then are its writes applied. A landing that fails stops the rest and
  *   writes nothing, as a throw from the door did in process. An answer that lands, handed no `landing`,
  *   is refused whole: a landing dropped is an outcome lost.
@@ -171,14 +171,23 @@ export async function withCarriedState(
         if (!landed) throw new Error(`the lease on '${selection.lease}' passed to another call before the answer was written; nothing was written`);
       };
     }
-    for (const h of holds) {
-      if (!(await holdsStill(state, h.key, h.expected))) {
-        throw new Error(`'${h.key}' moved while the call ran, and what it lands was decided against it; nothing was landed or written, and the record is read again`);
+    // Checked before the scope is opened, and again just before each landing, as the in-process
+    // reconcile re-reads its binding just before it invokes. Not atomic with the landing: it narrows the
+    // window to the check itself, as it is in process.
+    const stillHeld = async (): Promise<void> => {
+      for (const h of holds) {
+        if (!(await holdsStill(state, h.key, h.expected))) {
+          throw new Error(`'${h.key}' moved while the call ran, and what it lands was decided against it; nothing more was landed or written, and the record is read again`);
+        }
       }
-    }
+    };
+    await stillHeld();
     if (land.length > 0) {
       const scope = await io.landing!.scope();
-      for (const l of land) await scope.invoke(l.operation, l.input);
+      for (const l of land) {
+        await stillHeld();
+        await scope.invoke(l.operation, l.input);
+      }
     }
     await apply();
     return { ...answer, state: [] };

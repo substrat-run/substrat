@@ -219,6 +219,22 @@ describe('connector state carried in the call (#3377)', () => {
     expect(stored.get(ROW)).toEqual({ landed: null });
   });
 
+  it('checks the rows held again once the scope is open, just before each landing', async () => {
+    const { state, stored } = connectionState(landedRows());
+    const log: string[] = [];
+    const door = landingDoor(log);
+    // Unbound while the scope was being opened, after the first check passed.
+    const opening = {
+      scope: async () => {
+        stored.set(BINDING, null);
+        return door.scope();
+      },
+    };
+    await expect(withCarriedState(state, { keys: [ROW, BINDING] }, async () => landingAnswer(), { landing: opening })).rejects.toThrow(/moved while the call ran/);
+    expect(log).toEqual([]);
+    expect(stored.get(ROW)).toEqual({ landed: null });
+  });
+
   it('refuses a landing answered to a projected read', async () => {
     const { state } = connectionState(landedRows());
     const projected = { prefix: 'stripe:', project: (_key: string, value: unknown) => value };
