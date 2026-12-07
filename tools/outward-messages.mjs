@@ -178,9 +178,9 @@ export function messagesIn(source, path = 'source.ts') {
 export const PENDING = [
   // The kernel, its contracts and both adapters. The adapters' HostAdmin sentences are one
   // contract the shared suites hold on both, so they move together.
-  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 10 },
+  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 9 },
   { path: 'packages/adapter-cloudflare/src/directory-copy-reference.ts', literals: 1 },
-  { path: 'packages/adapter-cloudflare/src/directory-tenant-connections.ts', literals: 2 },
+  { path: 'packages/adapter-cloudflare/src/directory-tenant-connections.ts', literals: 3 },
   { path: 'packages/adapter-cloudflare/src/directory-split-inventory.ts', literals: 2 },
   { path: 'packages/adapter-cloudflare/src/host.ts', literals: 43 },
   { path: 'packages/adapter-cloudflare/src/route-resolver.ts', literals: 4 },

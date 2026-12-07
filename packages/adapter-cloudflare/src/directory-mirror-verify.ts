@@ -34,7 +34,10 @@ import {
   MIRRORED_TABLES,
   mirrorKeyColumns,
   mirrorKeySql,
+  mirrorKeyTermSql,
+  mirrorKeyWhereSql,
   mirrorOwnerRowsSql,
+  mirrorCursorOf,
   mirrorRowDigest,
   mirrorTargetsSql,
   objectKindOfOwner,
@@ -81,10 +84,10 @@ export const MIRROR_COMPARE_MAX_ROWS = 1_000;
 /** The object's half: its rows of the request's range, digested and compared. */
 export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
   const keys = mirrorKeyColumns(sql, req.table);
-  const keyExprs = keys.map((k) => (k === 'rowid' ? 't.rowid' : `t.${quoteIdent(k)}`));
+  const keyExprs = keys.map((k) => mirrorKeyTermSql(k, 't'));
   const tuple = `(${keyExprs.join(', ')})`;
   const marks = `(${keyExprs.map(() => '?').join(', ')})`;
-  const after = req.after === null ? null : (JSON.parse(req.after) as MirrorValue[]);
+  const after = mirrorCursorOf(req.after, keys);
   const upTo = req.upTo === null ? null : (JSON.parse(req.upTo) as MirrorValue[]);
   const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null].filter((w) => w !== null);
   const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
@@ -396,7 +399,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
   /** The directory's row of a key as it stands now, digested; null when it is gone or no longer this owner's. */
   private async currentDigest(table: string, owner: string, key: string): Promise<string | null> {
     const keys = this.keyColumns(table);
-    const where = keys.map((k) => (k === 'rowid' ? 't.rowid = ?' : `t.${quoteIdent(k)} IS ?`)).join(' AND ');
+    const where = mirrorKeyWhereSql(keys, 't');
     const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
     const found = this.sql
       .exec(`SELECT t.*${rowid} FROM ${quoteIdent(table)} t WHERE ${where} AND ? IN (${mirrorTargetsSql(table, 't').join(', ')})`, ...(JSON.parse(key) as MirrorValue[]), owner)
