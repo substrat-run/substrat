@@ -2178,7 +2178,8 @@ interface ScopeStubRpc {
   jobRunInsert(row: JobRunRow): Promise<void>;
   jobRunsDueKeys(now: string, max: number): Promise<JobDueKey[]>;
   jobRunList(filter: JobRunFilter): Promise<JobRunRow[]>;
-  jobRunClaim(id: string, owner: string, leaseMs: number): Promise<JobRunClaim | null>;
+  /** D-85, K-70: `scope` stamps the `job.pass-ended` of a pass the claim found vanished; a store from before sends none. */
+  jobRunClaim(id: string, owner: string, leaseMs: number, scope?: JobRunScope): Promise<JobRunClaim | null>;
   jobRunBegin(id: string, owner: string, marginMs: number): Promise<boolean>;
   /** D-85: `scope` stamps a declared run's `job.run-ended` event; a store from before sends none. */
   jobRunMiss(id: string, owner: string, note: string, scope?: JobRunScope): Promise<{ misses: number; failed: boolean } | null>;
@@ -2188,6 +2189,8 @@ interface ScopeStubRpc {
   /** D-85: the pass record — opened by the scope's own switch, and read a page at a time. */
   jobPassOpen(open: JobPassOpen): Promise<boolean>;
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
+  /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
+  jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
     runId: string,
     step: string,
@@ -4478,7 +4481,7 @@ export class CloudflareScopeHost implements ScopeHost {
     return {
       startOrJoin: (key, row) => stub.jobRunStartOrJoin(key.moduleId, key.job, key.instance, row),
       dueKeys: (now, max) => stub.jobRunsDueKeys(now, max),
-      claim: (id, owner, leaseMs) => stub.jobRunClaim(id, owner, leaseMs),
+      claim: (id, owner, leaseMs) => stub.jobRunClaim(id, owner, leaseMs, scope),
       begin: (id, owner, marginMs) => stub.jobRunBegin(id, owner, marginMs),
       miss: (id, owner, note) => stub.jobRunMiss(id, owner, note, scope),
       list: (filter) => stub.jobRunList(filter),
@@ -4490,6 +4493,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
       openPass: (open) => stub.jobPassOpen(open),
       listPasses: (page) => stub.jobPassList(page),
+      recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
 
@@ -4676,6 +4680,23 @@ export class CloudflareScopeHost implements ScopeHost {
     });
     const body = reply.body === null || typeof reply.body === 'string' ? reply.body : (reply.body.stream as ReadableStream);
     return new Response(body, { status: reply.status, headers: reply.headers });
+  }
+
+  /**
+   * D-85, K-70: count a request a detached container pass made through the one exit (`requests`, 1 by
+   * default), or bytes its body delivered (`requests: 0`), on the pass's open record
+   * (`JobRunStore.recordPassEgress`). The platform's pass box calls
+   * it, beside `serveContainerPass`, only while `SUBSTRAT_PASS_RECORDS` is on; the scope object
+   * judges the same switch again, and counts nothing for a ticket whose lease no longer holds.
+   * Carried on the pass's `job.pass-ended` event.
+   */
+  async recordContainerPassEgress(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    ticket: Pick<DetachedPassTicket, 'runId' | 'owner'>,
+    egress: { host: string; bytes: number; requests?: number },
+  ): Promise<boolean> {
+    return this.jobStore(tenantId, scopeId).recordPassEgress!(ticket.runId, ticket.owner, egress.host, egress.bytes, egress.requests);
   }
 
   async jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]> {
