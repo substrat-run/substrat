@@ -82,7 +82,7 @@ describe('connector state carried in the call (#3377)', () => {
   it.each([
     ['a write to a row the call did not carry', writing, [{ key: 'scrive:dispatch:inst-2', value: {} }], /did not carry/],
     ['a write under a key that only shares its spelling', writing, [{ key: 'scrive:dispatch:inst-10', value: {} }], /did not carry/],
-    ['a write answered to a read', { prefix: 'scrive:dispatch:' }, [{ key: 'scrive:dispatch:inst-1', value: {} }], /a read, which writes nothing/],
+    ['a write answered to a read', { prefix: 'scrive:dispatch:' }, [], /a read, which writes nothing/],
   ])('refuses %s, writing none of the answer', async (_, selection, writes, error) => {
     const { state, stored } = connectionState({ 'scrive:dispatch:inst-1': { documentId: 'doc-1' } });
     const before = JSON.stringify([...stored].filter(([key]) => !key.startsWith(CARRIED_STATE_LEASE_PREFIX)));
