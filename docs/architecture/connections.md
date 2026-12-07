@@ -309,7 +309,7 @@ The shape, therefore — same **essence** as membership (authority in-scope, eff
 authority, attribution preserved), different **mechanism**:
 
 - **Authorization is in-scope.** A tenant admin invokes an in-scope op `beginConnection(provider,
-  app)` whose first line is `assertAllowed(await ctx.check(<manage-integrations>))`. It mints a
+  vertical)` whose first line is `assertAllowed(await ctx.check(<manage-integrations>))`. It mints a
   **signed state token** binding `{ tenant, vertical, provider, principal, nonce, exp }`. *This* is
   the attributed, permission-checked act.
 - **The effect is host-side, gated on that proof.** The provider redirects to the worker's OAuth

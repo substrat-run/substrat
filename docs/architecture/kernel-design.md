@@ -97,7 +97,7 @@ Invariants this picture encodes (§4):
   stub is capability-scoped: holding it *is* the authorization to talk to that scope, and
   the scope DO still re-validates every call against its own ACL (§5.4).
 - The **only** analytical path is the query gateway; it injects tenant/scope predicates
-  before the query reaches the module.
+  before the query reaches the query engine.
 - Events are emitted by kernel/published module code below the API surface. App code cannot
   emit, suppress, or edit audit events.
 - Ambient tenancy (§7.8): app code never passes tenant/scope IDs after obtaining a
@@ -1254,7 +1254,7 @@ Every row: pure TypeScript interface; two adapters minimum; contract tests pass 
 | ScopeHost | Durable Object | in-process actor + SQLite file per scope | ✅ |
 | Directory index | D1 | SQLite | ✅ |
 | Event transport | Pipelines → Iceberg/R2 | append to local Iceberg (or JSONL→DuckDB) | ✅ |
-| Query gateway published module | R2 SQL | DuckDB over same Iceberg | ✅ |
+| Query engine behind the gateway | R2 SQL | DuckDB over same Iceberg | ✅ |
 | Jobs/cron/workflow state | Queues, Cron, Workflows | SQLite job table + poller | ✅ |
 | Identity | — (adapter is the auth platform, default) | same, or stub issuer for tests | ✅ |
 | Permission evaluation | built-in default | same code (it's pure); OpenFGA later | ✅ |

@@ -9,8 +9,8 @@ description: One query-first contract the console's views read; each source decl
 The sidekick that `substrat dev` serves (#2361) and the observability console (#1752) want the
 same views: the request list with its facets, one request's waterfall, the process map, the
 permission surface. The data behind them lives in three places. Locally it is the working tree
-and the local trace buffer (#2358). In production it is the request record (#1746), Analytics
-Published module and the lake. For a brownfield app it is an external tool. Writing the views once per
+and the local trace buffer (#2358). In production it is the request record (#1746), Analytics Engine
+and the lake. For a brownfield app it is an external tool. Writing the views once per
 place means writing everything three times. So the views read one contract,
 `ConsoleDataSource` in `packages/console-data`, and each place is a source behind it (#2360).
 

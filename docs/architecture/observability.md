@@ -127,8 +127,8 @@ claim — asking for someone else's service alongside your own simply omits it.
 
 **4.2 Stamp the tenant dimension at the router — write now, read later.** The one fact
 Cloudflare structurally cannot record is which *tenant* a request belonged to. The router
-computes it on every request at hostname-resolve time, so the router writes one Analytics
-Published module datapoint per dispatched request:
+computes it on every request at hostname-resolve time, so the router writes one Analytics Engine
+datapoint per dispatched request:
 
 - **index**: `tenantId` (AE samples fairly per index value; dashboard queries are always
   tenant-scoped, so this is the pruning key)

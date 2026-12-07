@@ -158,7 +158,7 @@ is in `packages/adapter-cloudflare/test/contract-data.test.ts` and it says:**
 
 That kills the `name` carrier outright: adopting it silently rewrites every error message
 on the Cloudflare path (`permission denied: perm:use` becomes `PermissionDenied:
-permission denied: perm:use`) for every log line, every vertical's `onError`, and every
+permission denied: perm:use`) for every log line, every app's `onError`, and every
 UI string. It was tried, the test caught it, and it was reverted.
 
 It also weakens the message sentinel, which remains mechanically possible — `message` is

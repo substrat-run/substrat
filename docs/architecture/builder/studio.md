@@ -26,7 +26,7 @@ declared surface), [control-plane.md](../control-plane.md) (tenant/scope provisi
 
 **What this is:** the *application* half of the prompt-to-app channel — the chat surface, the
 container the code is written in, the git repo behind it, the preview, and the seam that keeps
-the LLM swappable. [generated-apps](../../strategy/generated-verticals.md) answered *what the loop is
+the LLM swappable. [generated-verticals](../../strategy/generated-verticals.md) answered *what the loop is
 and where the trust boundary sits*; it did not say what we build. This does.
 
 **Sequencing, stated first so it is not mistaken:** master-plan §7.4 pins the whole channel as
@@ -288,7 +288,7 @@ Workers Paid allowance (25 GiB-hours memory ≈ 3 hours at 8 GiB) is noise eithe
 
 **The container is not the cost driver; the model is.** Tune `sleepAfter` short because it costs
 nothing to do, and spend the real optimisation effort on prompt caching (§5.4). One genuine cost
-bug to avoid, inherited from [generated-apps](../../strategy/generated-verticals.md) §6.4: a
+bug to avoid, inherited from [generated-verticals](../../strategy/generated-verticals.md) §6.4: a
 regenerate-per-keystroke loop. Debouncing is a design input.
 
 ### 4.5 Source persistence
@@ -472,7 +472,7 @@ opencode/models.dev research, and in what order — lives in
 
 ## 6. The blocker
 
-[generated-apps](../../strategy/generated-verticals.md) §6.1, restated because it governs this document
+[generated-verticals](../../strategy/generated-verticals.md) §6.1, restated because it governs this document
 and no amount of shell polish touches it:
 
 > A smooth prompt-to-app experience ends at a human review gate. If the human is the studio user,
@@ -624,7 +624,7 @@ Four golden-file tools already exist and CI already fails on drift:
 | `pnpm lint:permissions` | `PERMISSIONS.md` re-emitted from `MODULES` + `ROLES`; a widened role cannot merge without appearing in the diff |
 | `pnpm lint:api` | the operation catalog / `API_DOCUMENT`; deterministic by construction, which is what lets string equality be the check |
 | `node tools/boundary-lint.mjs` | R1–R5 — raw data access, node imports, spine writes, cross-module SQL |
-| migration replay | `0001..000N` from empty, compared to the schema the code expects ([generated-apps](../../strategy/generated-verticals.md) §6.2) |
+| migration replay | `0001..000N` from empty, compared to the schema the code expects ([generated-verticals](../../strategy/generated-verticals.md) §6.2) |
 
 These are the highest-trust checks in the system precisely because **the expected output is
 derived from committed artifacts rather than asserted by the author**. The agent cannot make
@@ -694,7 +694,7 @@ primitive is already designed in [preview-and-snapshots](../preview-and-snapshot
 forks a scope, `bindScopeVersion` pairs the fork with the new version, and the router resolves the
 pair at a hostname. Run the acceptance ledger against *that*.
 
-This is what upgrades [generated-apps](../../strategy/generated-verticals.md) §6.2's "scope v1 to
+This is what upgrades [generated-verticals](../../strategy/generated-verticals.md) §6.2's "scope v1 to
 first-ship" from a permanent limit to a **phase**: first-ship stays the v1 boundary because the
 migration-delta problem is real, but the ledger plus fork-and-replay is the mechanism that would
 eventually make ship-two defensible. Do not confuse the two — shipping updates needs the migration

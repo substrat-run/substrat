@@ -58,7 +58,7 @@ must be prod before it can be published; a prod app can stay private (your team 
 
 The `CATALOG` map's two jobs move onto the registry, **carried on push from the manifest** —
 exactly the rail the `envSpec` work already laid (`registerVertical` stores it; `GET
-/api/catalog` serves it; the dashboard renders from it). New registry `app` fields:
+/api/catalog` serves it; the dashboard renders from it). New registry `vertical` fields:
 
 | Field | Source | Purpose |
 |---|---|---|

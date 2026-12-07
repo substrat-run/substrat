@@ -65,6 +65,7 @@ test('a file name and a host with a path are names, in prose or in a link', () =
   const md = [
     'See [cross-vertical-events.md](architecture/cross-vertical-events.md) and engines/workorder.md.',
     'Published at [substrat.net/engines/booking/surface](https://substrat.net/engines/booking/surface).',
+    'Argued in [generated-verticals](../strategy/generated-verticals.md) §1.',
   ].join('\n');
   assert.deepEqual(offences(md), []);
 });
@@ -77,4 +78,14 @@ test("docs/README.md's index is each document's description, read where it is wr
     'Outside it, a vertical is read.',
   ].join('\n');
   assert.deepEqual(offences(md).map((o) => o.line), [4]);
+});
+
+test('a code span that wraps onto the next line is code on both lines', () => {
+  const md = [
+    'It calls `door.peerAs(c, vertical,',
+    'operation)` and the vertical answers.',
+    '',
+    'A new paragraph: `x` and a vertical.',
+  ].join('\n');
+  assert.deepEqual(offences(md).map((o) => o.line), [2, 4]);
 });

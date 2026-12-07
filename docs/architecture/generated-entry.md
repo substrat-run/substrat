@@ -147,7 +147,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
   module can name no `invites`, `inviteLinks` or `members` (a compile error, below).
 - `refreshTokens` (optional, `true`): the master's half. Each session keeps its refresh token in the
   tenant's identity directory, and sign-in asks for `offline_access`, so a route of the app's
-  own can call another app as the signed-in person with `door.peerAs(c, app, operation,
+  own can call another app as the signed-in person with `door.peerAs(c, vertical, operation,
   input)`. What that app lets the person do there is its own door's to decide: its declared
   `delegations` for this app on the `peer` channel, capped again by the token's scope.
 - `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open

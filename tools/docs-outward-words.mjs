@@ -74,6 +74,7 @@ const PROTECTED = [
   /`[^`]*`/y, // a code span
   /<!--.*?-->/y, // an HTML comment on one line
   /<\/?[A-Za-z][^>]*>/y, // an HTML or Vue tag, attributes included
+  /\[[\w]+(?:[-.\/][\w]+)+\]\([^)]*\)/y, // a link whose text is one name (`[generated-verticals](…)`)
   /\]\([^)]*\)/y, // a link target
   /^\[[^\]]+\]:\s*\S+.*$/y, // a reference definition
   /\{#[^}]*\}/y, // an explicit heading anchor
@@ -197,9 +198,18 @@ export function retiredIn(prose) {
 /** Every retired word in a page's prose, with its 1-based line. */
 export function offences(markdown) {
   const found = [];
+  // A code span may wrap onto the next line of its paragraph, as Markdown allows: an odd
+  // backtick leaves one open, and the next line is code until its first backtick.
+  let open = false;
   classify(markdown).forEach(({ line, kind }, i) => {
+    if (kind !== 'body' || line.trim() === '') open = false;
     if (kind === 'fence' || kind === 'meta') return;
-    const text = kind === 'meta-prose' ? line.replace(/^(title|description):/, '') : line;
+    let text = kind === 'meta-prose' ? line.replace(/^(title|description):/, '') : line;
+    if (kind === 'body') {
+      if (open) text = `\`${text}`;
+      open = (text.match(/`/g) ?? []).length % 2 === 1;
+      if (open) text = `${text}\``;
+    }
     for (const seg of segments(text)) {
       if (!seg.prose) continue;
       for (const word of retiredIn(seg.text)) found.push({ line: i + 1, word, text: line.trim() });

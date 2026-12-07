@@ -199,7 +199,7 @@ any other throw is retried by whoever called it.
 ### 6.1 The platform owns the bindings
 
 For a platform connector, the connector writes its own binding records into connector state. For
-an app-defined one, **the platform does**: a binding is `{ scopeId, operation, permission,
+a namespaced one, **the platform does**: a binding is `{ scopeId, operation, permission,
 options, declared, boundAt }`, stored under the reserved key `vc:binding:<scopeId>`. The connector's
 optional `bind(ctx, options)` hook only validates and normalises `options` (resolve a folder path to
 an id, say) before the platform writes the record. `declared` keeps the options as the landing

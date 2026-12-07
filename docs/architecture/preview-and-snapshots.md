@@ -319,7 +319,7 @@ the environment serves from its own script.
 
 A named environment causes no outside effects unless a person gives it connections of its own
 (#3530 step 6, D-83): `substrat environment effects test own-connections` (`PUT
-/apps/:slug/environments/test/effects`, the app's owner only, audited as
+/verticals/:slug/environments/test/effects`, the app's owner only, audited as
 `setEnvironmentEffects` with the scope and never the name) records the choice in one column on the
 row (`effects`, NULL read as `none`). The rule every connection door asks is the kernel's
 `connectionReachIn`, answered by the directory: an install reaches the tenant's connections and its

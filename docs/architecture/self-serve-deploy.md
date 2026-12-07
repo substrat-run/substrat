@@ -31,12 +31,12 @@ app deploys through it. The untrusted-builder models B/A (§3) remain design. Ex
 [orchestration](orchestration.md), whose
 Phases 1–3 are the **platform-owned** (trusted-author) deploy: *we* build and upload *our*
 apps. This doc is the piece orchestration.md §9 and
-[generated-apps](../strategy/generated-verticals.md) §1 deferred: letting a **builder** (D-33's
+[generated-verticals](../strategy/generated-verticals.md) §1 deferred: letting a **builder** (D-33's
 paying customer) deploy *their own* app through the dashboard (`apps/dashboard`) with a
 `substrat push` CLI — which means running code we did not write.
 
 The governing constraint is unchanged and non-negotiable
-([generated-apps](../strategy/generated-verticals.md) §1):
+([generated-verticals](../strategy/generated-verticals.md) §1):
 
 > It never gains a path into a production isolate that CI has not admitted.
 
@@ -391,7 +391,7 @@ a host outside the declared surface, a third party reached from a non-primary sc
 that carries no caller identity — answers `403` with an `x-substrat-egress: refused` header, so a
 app's code can tell "the platform said no" from "the service said no" (a destination's own
 403 never carries it). The worker also writes one structured `console.warn` per refused call, like
-the meter datapoint and with no sampling (`{event: "egress.refused", verdict, host, app,
+the meter datapoint and with no sampling (`{event: "egress.refused", verdict, host, vertical,
 tenant}`; `verdict` is `refused`, `inert` or `peer`) to Workers Logs. The dispatch policy carries
 no version, so the line does not name one. **Not covered:** the statuses a peer call gets back
 from the router (target not installed, operation denied, …) pass through as the router chose them,

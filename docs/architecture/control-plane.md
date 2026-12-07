@@ -135,7 +135,7 @@ objections: migrations stay per-facet, code blast radius stays split across work
 and each bundle pinning its own published module versions makes per-app upgrade cadence
 structural rather than incidental. It is not adopted, and the argument above stands for now
 — but the reasoning is "one bundle with everything compiled in is wrong," not "N deployments
-is the only answer." See [generated-apps](../strategy/generated-verticals.md) §6.3, which is where
+is the only answer." See [generated-verticals](../strategy/generated-verticals.md) §6.3, which is where
 the pressure to revisit will come from, and §3.2 there for why facets do *not* buy
 untrusted-app safety.
 
@@ -249,7 +249,7 @@ Implement the §3.3 transitions that exist only on paper: `suspend`, `unsuspend`
 
 Hostname provisioning (custom-hostnames API, DNS validation, cert lifecycle) is part of
 this lifecycle, per §5.5 — it is control-plane work, and the `hostname → (tenant, scope,
-app)` map is directory data the router reads.
+vertical)` map is directory data the router reads.
 
 #### A suspension reaches a CP-less deployment ([#1713](https://github.com/substrat-run/substrat/issues/1713))
 
@@ -1736,8 +1736,8 @@ from `expires_at` and leaves no trace of its own. So the scheduled pass keeps th
   the day, not an account of the whole day: a scope created and archived between two
   snapshots is in neither.
 - **Placed after the scheduled work, just before the request rollup.** Its reading is the
-  directory as the pass leaves it, reaps included. Ahead of the rollup, a slow Analytics
-  Published module answer cannot push the reading later, and both run before the access-log drain, which
+  directory as the pass leaves it, reaps included. Ahead of the rollup, a slow Analytics Engine
+  answer cannot push the reading later, and both run before the access-log drain, which
   ships their reads in the same pass. The snapshot has a deadline (30 seconds), past which the
   attempt counts as failed; a snapshot that commits after it still stands.
 - **A failed attempt writes nothing, and the next pass tries again.** `_substrat_meter_day_takes`
@@ -1933,8 +1933,8 @@ than that, so the scheduled pass keeps a compact copy.
   `class5xx`. Which of these a price counts is a later billing decision. The split is kept
   now because it cannot be recovered once Analytics Engine ages the datapoints out.
 - **Every count is an estimate.** It is `sum(_sample_interval)` over the day's datapoints,
-  never `count()`, and every row says `estimated: true`. `sampled` says whether Analytics
-  Published module actually reweighted any of them.
+  never `count()`, and every row says `estimated: true`. `sampled` says whether Analytics Engine
+  actually reweighted any of them.
 - **Sampled at read time too, which is still to be checked against live data.** The rollup
   asks one fleet-wide question per day. Analytics Engine may answer a large query from a
   sample of its own, and a group with very few requests could then be missing from the answer
