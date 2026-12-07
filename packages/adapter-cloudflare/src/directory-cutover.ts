@@ -1055,7 +1055,21 @@ export class DirectoryCutover {
    * and then adopted here (`adopt`): if the registry cannot be reached, nothing is flipped.
    */
   async cutOver(tenantId: string, to: 'on' | 'off', actor: string): Promise<CutoverRow> {
-    if (this.authority === 'registry') return this.adopt(await this.options.sender.want({ tenantId, to, at: this.iso(), by: actor }));
+    if (this.authority === 'registry') {
+      // The alarm is armed BEFORE the want is written, and it is durable: a want the registry commits
+      // whose reply is lost, or a directory restarted before it adopts one, is still adopted by the
+      // alarm's pass (`retry`), which nothing local would otherwise arm (`wanted` reads local flags only).
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+      let want: CutoverWant;
+      try {
+        want = await this.options.sender.want({ tenantId, to, at: this.iso(), by: actor });
+      } catch (err) {
+        // The registry may have committed it all the same: a pass after this failure finds it.
+        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        throw err;
+      }
+      return this.adopt(want);
+    }
     return this.apply(tenantId, to, actor);
   }
 
@@ -1102,7 +1116,11 @@ export class DirectoryCutover {
       // and a batch for this tenant holds outbox rows until it is acknowledged, which the gate refuses.
       const parked = await this.options.sender.parked(owner);
       if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: ${parkedReason(parked)}`);
-      this.options.transaction(() => {
+      const flipped = this.options.transaction(() => {
+        // A flip that won the race while this one awaited its object (the alarm adopting the same want)
+        // stands: this one changes nothing.
+        const current = this.flag(tenantId);
+        if (current && current.state !== 'off') return false;
         const refused = this.refusal(tenantId);
         if (refused) throw conflict(`directory cutover refused for ${tenantId}: ${refused}`);
         const version = takeMirrorVersion(this.sql);
@@ -1114,8 +1132,9 @@ export class DirectoryCutover {
              changed_at = excluded.changed_at, changed_by = excluded.changed_by, tables = excluded.tables`,
           tenantId, version, report?.checkedAt ?? null, this.iso(), actor, storedTables(CUTOVER_TABLES),
         );
+        return true;
       });
-      await this.recordInRegistry(tenantId);
+      if (flipped) await this.recordInRegistry(tenantId);
       return rowOf(this.flag(tenantId)!);
     }
     const held = this.flag(tenantId);
