@@ -1209,6 +1209,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reportHandoff',
   // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
   'requestConnect',
+  // #3374 (b): and a mailed connect link, which the platform mints and mails.
+  'requestConnectLink',
   // #3374 (d)(1): the relay writes, asked for by writing.
   'requestConnectLinkRevoke',
   'requestConnectionBind',
