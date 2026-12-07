@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { ScriveMock, runScriveCall } from '../src/index.js';
+import { ScriveMock, runScriveCall, scriveCallState } from '../src/index.js';
 
 /**
  * Scrive over the one call contract (#3377): what `runScriveCall` admits, and what it answers. The
@@ -46,7 +46,6 @@ describe('scrive over the call contract', () => {
     ['a body that is no call', { role: 'probe-candidate' }, /not a connector call/],
     ['another provider', { role: 'probe-candidate', provider: 'fortnox', secret: SECRET, config: { baseUrl: BASE } }, /serves scrive, not fortnox/],
     ['a dispatch handed no live ledger or delivery doors', dispatch, /dispatch is not served by the scrive connector here/],
-    ['an activity read handed no live ledger', { ...activity, source: 'provider' }, /activity is not served by the scrive connector here/],
     ['a reconcile handed no live ledger or scope doors', { role: 'reconcile', provider: 'scrive', connection: dispatch.connection, scopeId: dispatch.scopeId, record: 'inst-1', state: [], config: { baseUrl: BASE } }, /reconcile is not served by the scrive connector here/],
     ['a probe that names no provider base', { role: 'probe-candidate', provider: 'scrive', secret: SECRET }, /names its provider base/],
   ])('refuses %s as the platform\'s failure, calling nothing', async (_, body, error) => {
@@ -107,6 +106,52 @@ describe('scrive over the call contract', () => {
         { fetch: async () => { throw new Error('no provider call is expected'); }, state: ledger, landing, rethrow: true },
       ),
     ).rejects.toThrow(/no scrive dispatch recorded for instance inst-2/);
+  });
+
+  // #3377, D-73's state half: handed no live ledger, a call's ledger is its own `state`, and every write is
+  // answered for the platform to apply. The rows each call carries are the ones `scriveCallState` names.
+  it('serves a dispatch, an activity read and a withdrawal from the ledger each call carries, answering every write', async () => {
+    const mock = new ScriveMock();
+    const stored = new Map<string, unknown>();
+    const carry = (call: Parameters<typeof scriveCallState>[0]) => {
+      const { keys = [], prefix, project } = scriveCallState(call);
+      return [...stored]
+        .filter(([key]) => keys.includes(key) || (prefix !== undefined && key.startsWith(prefix)))
+        .map(([key, value]) => ({ key, value: project ? project(key, value) : value }));
+    };
+    const apply = (writes: { key: string; value?: unknown }[]) => writes.forEach((w) => stored.set(w.key, w.value));
+    const delivery = { unseal: async () => JSON.stringify({ email: 'anstalld@example.se' }), openAttachmentStream: async () => null };
+    const options = { baseUrl: BASE, callbackUrl: () => 'https://cp.test/scrive/callback' };
+    const event = {
+      ...dispatch.event,
+      type: 'protocol.signatures-requested',
+      payload: {
+        instanceId: 'inst-1',
+        templateKey: 'anstallningsavtal',
+        templateVersion: 1,
+        contentHash: 'ab'.repeat(32),
+        method: 'scrive',
+        parties: [{ requestId: 'req-1', label: 'Anställd', kind: 'external', ref: null, signatureKind: 'primary', contact: { keyId: 'k1', ciphertext: 'sealed' } }],
+      },
+    };
+
+    const sent = await runScriveCall({ ...dispatch, event, state: carry({ role: 'dispatch', event }) }, { fetch: mock.fetch, delivery, options });
+    expect(sent).toMatchObject({ status: 200, body: { ok: true, state: [{ key: 'scrive:dispatch:inst-1', value: { instanceId: 'inst-1', webhookToken: expect.any(String) } }] } });
+    if (sent.status !== 200 || !sent.body.ok) throw new Error('unreachable');
+    apply(sent.body.state);
+    const [doc] = [...mock.documents.values()];
+
+    // A read carries the row without its callback token, and writes nothing.
+    const read = carry({ role: 'activity' });
+    expect(JSON.stringify(read)).not.toContain('webhookToken');
+    const view = await runScriveCall({ ...activity, state: read }, { fetch: mock.fetch });
+    expect(view).toMatchObject({ status: 200, body: { ok: true, result: { source: 'ledger', entries: [{ reference: doc!.id, status: 'sent for signature' }] }, state: [] } });
+
+    // The withdrawal reads the row the dispatch's answer wrote, and cancels the document it names.
+    const voided = { ...dispatch.event, payload: { instanceId: 'inst-1' } };
+    const withdrawn = await runScriveCall({ ...dispatch, event: voided, state: carry({ role: 'dispatch', event: voided }), config: { baseUrl: BASE } }, { fetch: mock.fetch, delivery, options });
+    expect(withdrawn).toMatchObject({ status: 200, body: { ok: true, state: [{ key: 'scrive:dispatch:inst-1', value: { withdrawn: { by: 'protocol.voided', providerStatus: 'canceled' } } }] } });
+    expect(mock.documents.get(doc!.id)!.status).toBe('canceled');
   });
 
   // #3377: the drain decides a dispatch's terminality from the status and who refused (#841) from the
