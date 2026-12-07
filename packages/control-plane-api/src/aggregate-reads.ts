@@ -15,6 +15,8 @@
 import { splitEntityTypes } from '@substrat-run/contracts';
 import { grainFor, type AggregateSource, type Cube, type CubeQuery, type PatternCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import {
+  PUBLIC_READ_ROWS_MAX,
+  type PublicReadRow,
   LINE_FACET_KEYS,
   type LineFacetKey,
   type LineFacets,
@@ -370,4 +372,62 @@ export function aggregateReads(
       return lineFacetsFrom(cube, input);
     },
   };
+}
+
+/** An app as the public-read view names it, and the script family its container's lines are in. */
+export interface PublicReadApp {
+  /** The app's slug, the name the egress meter's rows carry. */
+  app: string;
+  /** Its script family, the service its pass box writes `egress` lines from. */
+  service: string;
+}
+
+/**
+ * D-86: one tenant's container reads, per app and host, from the egress cube: the `egress` lines
+ * its apps' pass boxes wrote. A `public-read` or `capped` line is a read that left, with the bytes
+ * it carried; `refused` and `failed` lines are not reads. A container has no daily budget yet, so
+ * `overBudget` is 0. The cube carries every tenant the script served, so the tenant is applied
+ * before anything is counted. A source with no egress cube answers no rows.
+ */
+export async function containerPublicReads(
+  source: AggregateSource,
+  input: { tenantId: string; apps: readonly PublicReadApp[]; from: number; to: number },
+): Promise<PublicReadRow[]> {
+  const egress = source.egress?.bind(source);
+  if (!egress) return [];
+  const grainMs = grainFor(input.to - input.from);
+  const window = alignWindow(input.from, input.to, grainMs);
+  const byService = new Map(input.apps.map((a) => [a.service, a.app]));
+  const cubes = await Promise.all(
+    [...byService].map(async ([service, app]) => ({ app, cube: await egress({ service, ...window, grainMs, tenantId: input.tenantId }) })),
+  );
+  const rows = new Map<string, PublicReadRow>();
+  for (const { app, cube } of cubes) {
+    for (const r of cube.rows) {
+      if (r.tenantId !== input.tenantId || (r.verdict !== 'public-read' && r.verdict !== 'capped')) continue;
+      const key = JSON.stringify([app, r.host]);
+      const row = rows.get(key) ?? { app, host: r.host, reads: 0, bytes: 0, capped: 0, overBudget: 0 };
+      row.reads += r.count;
+      row.bytes += r.bytes;
+      if (r.verdict === 'capped') row.capped += r.count;
+      rows.set(key, row);
+    }
+  }
+  return [...rows.values()].map((r) => ({ ...r, reads: Math.round(r.reads), bytes: Math.round(r.bytes), capped: Math.round(r.capped) }));
+}
+
+/** Two sets of public-read rows as one, summed per (app, host), busiest first and bounded. */
+export function mergePublicReads(a: readonly PublicReadRow[], b: readonly PublicReadRow[]): PublicReadRow[] {
+  const rows = new Map<string, PublicReadRow>();
+  for (const r of [...a, ...b]) {
+    const key = JSON.stringify([r.app, r.host]);
+    const was = rows.get(key);
+    rows.set(
+      key,
+      was
+        ? { ...was, reads: was.reads + r.reads, bytes: was.bytes + r.bytes, capped: was.capped + r.capped, overBudget: was.overBudget + r.overBudget }
+        : { ...r },
+    );
+  }
+  return [...rows.values()].sort((x, y) => y.reads - x.reads || y.overBudget - x.overBudget).slice(0, PUBLIC_READ_ROWS_MAX);
 }

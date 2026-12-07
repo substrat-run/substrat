@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { platformActorId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   createCfObservabilityReader,
+  memoryCubeStore,
   createControlPlaneApi,
   firstBuilderAuth,
   mintPushToken,
@@ -17,6 +18,7 @@ import {
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
   type ObservabilityReader,
+  stableDeploymentRefFor,
   type PublicReadRow,
 } from '../src/index.js';
 
@@ -54,6 +56,82 @@ describe('cf observability publicReads (D-86)', () => {
   });
 });
 
+describe("publicReads adds a container's reads from its pass box's egress lines (D-86)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  type Point = { time: string; tenant: string; host: string; verdict: string; count: number; bytes: number };
+  /** The Analytics Engine SQL answers `meter`; the telemetry query answers `lines` inside its timeframe. */
+  const stub = (lines: Point[]) => {
+    const telemetry: Array<Record<string, any>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { body?: string }) => {
+        if (!String(url).includes('/telemetry/query')) {
+          return Response.json({ data: [{ app: 'meridian', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }] });
+        }
+        const body = JSON.parse(init.body ?? '{}');
+        telemetry.push(body);
+        const inside = lines.filter((l) => Date.parse(l.time) >= body.timeframe.from && Date.parse(l.time) < body.timeframe.to);
+        const point = (l: Point, value: number) => ({
+          value,
+          groups: [
+            { key: 'tenant', value: l.tenant },
+            { key: 'host', value: l.host },
+            { key: 'verdict', value: l.verdict },
+          ],
+        });
+        // Answered in the opposite order they were asked in: they are matched by alias.
+        return Response.json({
+          success: true,
+          result: {
+            calculations: [
+              { alias: 'sum', series: inside.map((l) => ({ time: l.time, data: [point(l, l.bytes)] })) },
+              { alias: 'requests', series: inside.map((l) => ({ time: l.time, data: [point(l, l.count)] })) },
+            ],
+          },
+        });
+      }),
+    );
+    return telemetry;
+  };
+  const apps = [{ app: 'meridian', service: 'meridian' }];
+
+  it("sums the tenant's public-read and capped lines into the meter's rows, and counts no other tenant or verdict", async () => {
+    const at = new Date(Date.now() - 30 * 60_000).toISOString();
+    const telemetry = stub([
+      { time: at, tenant: 'T1', host: 'example.org', verdict: 'public-read', count: 3, bytes: 300 },
+      { time: at, tenant: 'T1', host: 'example.org', verdict: 'capped', count: 1, bytes: 50 },
+      { time: at, tenant: 'T1', host: 'feeds.example', verdict: 'refused', count: 5, bytes: 0 },
+      { time: at, tenant: 'T2', host: 'example.org', verdict: 'public-read', count: 9, bytes: 900 },
+    ]);
+    const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
+    const rows = await reader.publicReads!({ tenantId: 'T1', hours: 6, apps });
+    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 16, bytes: 4446, capped: 2, overBudget: 3 }]);
+    const asked = telemetry[0]!.parameters;
+    expect(asked.filters).toContainEqual({ key: 'substrat', operation: 'eq', type: 'string', value: 'egress' });
+    expect(asked.calculations).toEqual([
+      { operator: 'count', alias: 'requests' },
+      { operator: 'sum', alias: 'sum', key: 'bytes', keyType: 'number' },
+    ]);
+    expect(asked.groupBys.map((g: { value: string }) => g.value)).toEqual(['tenant', 'host', 'verdict']);
+    // Without the apps named, the meter alone: no line is read.
+    stub([]);
+    expect(await reader.publicReads!({ tenantId: 'T1', hours: 6 })).toHaveLength(1);
+  });
+
+  it('counts a closed window once, through the cube store, and reads it from there after', async () => {
+    const since = '2026-12-06T10:00:00Z';
+    const telemetry = stub([{ time: '2026-12-06T10:30:00Z', tenant: 'T1', host: 'files.example', verdict: 'public-read', count: 2, bytes: 20 }]);
+    const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg', cubeStore: memoryCubeStore() });
+    const read = () => reader.publicReads!({ tenantId: 'T1', hours: 2, since, until: '2026-12-06T12:00:00Z', apps });
+    expect((await read()).find((r) => r.host === 'files.example')).toMatchObject({ reads: 2, bytes: 20 });
+    const counted = telemetry.length;
+    expect(counted).toBeGreaterThan(0);
+    expect((await read()).find((r) => r.host === 'files.example')).toMatchObject({ reads: 2, bytes: 20 });
+    expect(telemetry).toHaveLength(counted);
+  });
+});
+
 describe('GET /tenants/:tenantId/public-reads (D-86)', () => {
   const TENANT_SECRET = 'test-tenant-token-secret';
   const PUSH_SECRET = 'test-push-token-secret';
@@ -65,7 +143,7 @@ describe('GET /tenants/:tenantId/public-reads (D-86)', () => {
   let asBuilder: Record<string, string>;
   let dir: string;
   let host: SqliteScopeHost;
-  const asked: Array<{ tenantId: string; hours: number }> = [];
+  const asked: Array<{ tenantId: string; hours: number; apps?: ReadonlyArray<{ app: string; service: string }> }> = [];
   const row: PublicReadRow = { app: 'meridian', host: 'example.org', reads: 2, bytes: 10, capped: 0, overBudget: 0 };
   const reader = {
     serviceMetrics: async () => [],
@@ -93,6 +171,7 @@ describe('GET /tenants/:tenantId/public-reads (D-86)', () => {
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k1', new Uint8Array(32).fill(7)) });
     app = apiWith(reader);
     await host.admin.createTenant(staff, { id: acme, slug: 'acme', name: 'Acme' });
+    await host.provisionScope(staff, { tenantId: acme, scopeId: scopeId.parse(ulid()), vertical: 'feeds' });
     const minted = await app.request('/tenant-tokens', {
       method: 'POST',
       headers: { ...asStaff, 'content-type': 'application/json' },
@@ -113,7 +192,7 @@ describe('GET /tenants/:tenantId/public-reads (D-86)', () => {
     const res = await app.request(`/tenants/${acme}/public-reads?hours=6`, { headers: asTenant });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ hours: 6, rows: [row] });
-    expect(asked.at(-1)).toMatchObject({ tenantId: acme, hours: 6 });
+    expect(asked.at(-1)).toMatchObject({ tenantId: acme, hours: 6, apps: [{ app: 'feeds', service: stableDeploymentRefFor('feeds') }] });
   });
 
   it('refuses another tenant, a builder token and a window past a week', async () => {
