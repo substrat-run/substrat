@@ -350,7 +350,7 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const req = intent('provision-sibling');
     const { client, settled } = fakeTransport([req]);
     const boom: PlatformRequestHandler = async () => {
-      throw new Error('vertical unreachable');
+      throw new Error('app unreachable');
     };
     const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': boom });
     expect(report.pending).toBe(1);
@@ -366,7 +366,7 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const refusing: PlatformRequestHandler = async () => ({
       status: 'pending',
       result: { tenantId: 'T', scopeId: 'S' },
-      error: 'vertical refused provisioning (503): no tenant store attached',
+      error: 'app refused provisioning (503): no tenant store attached',
     });
 
     const report = await drainScopePlatformRequests(
@@ -481,7 +481,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
   describe("the refusal's settle is an ordinary settle", () => {
     const outage = (client: ReturnType<typeof fakeTransport>['client']) => {
       client.settlePlatformRequest = async () => {
-        throw new ControlPlaneError(503, 'vertical unreachable');
+        throw new ControlPlaneError(503, 'app unreachable');
       };
     };
 
@@ -698,7 +698,7 @@ describe('drainScopePlatformRequests — a row whose identity did not decode (#1
     const down = {
       ...client,
       settlePlatformRequest: async () => {
-        throw new ControlPlaneError(503, 'vertical unreachable');
+        throw new ControlPlaneError(503, 'app unreachable');
       },
     } as typeof client;
     await expect(drainScopePlatformRequests(down, ctx, everyKind().handlers)).rejects.toThrow();
