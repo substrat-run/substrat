@@ -758,8 +758,8 @@ export function verticalResolutionContractSuite(
     });
 
     // D-83's second position (#3530 step 5): an edge between two apps is bound per environment.
-    // Production calls production; a named environment calls the same environment of the other app,
-    // or nothing. Two apps, each with an install and the named environments `staging` and `qa`.
+    // Production calls production; a named environment calls the same environment of the other app, or
+    // the one a person paired it with, or nothing. Two apps, each with an install and the named environments `staging` and `qa`.
     describe('an edge per environment (D-83)', () => {
       const e = tenantId.parse(ulid());
       const app = (name: string) => `env-${e.slice(-8).toLowerCase()}/${name}`;
@@ -807,6 +807,25 @@ export function verticalResolutionContractSuite(
         await expect(resolve(await environment(desk, 'demo', ends.deskProd))).resolves.toEqual(notInstalled);
         // A preview that is no environment calls nothing, though production would answer an install.
         await expect(resolve(await preview(desk, 'scratch', ends.deskProd))).resolves.toEqual(notInstalled);
+      });
+
+      it('an environment a person paired with another of the target app calls that one, and never the one of its name or production', async () => {
+        // desk's `uat` is paired with crm's `staging`; crm has a `uat` too, which it then no longer reaches.
+        const deskUat = await environment(desk, 'uat', ends.deskProd);
+        const crmUat = await environment(crm, 'uat', ends.crmProd);
+        const uat = { tenantId: e, vertical: desk, name: 'uat' };
+        await expect(resolve(deskUat)).resolves.toEqual(resolved(crmUat));
+        await expect(host.admin.setEnvironmentPeerPair(staff, uat, crm, 'prod')).rejects.toMatchObject({ code: 'validation_failed' });
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, 'staging')).toEqual({ changed: true, before: null });
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, 'staging')).toEqual({ changed: false, before: 'staging' });
+        await expect(resolve(deskUat)).resolves.toEqual(resolved(ends.crmStaging));
+        await expect(resolve(ends.deskStaging)).resolves.toEqual(resolved(ends.crmStaging));
+        // Paired with an environment crm does not have: no pair, and neither its own name's nor production.
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, 'perf')).toEqual({ changed: true, before: 'staging' });
+        await expect(resolve(deskUat)).resolves.toEqual(notInstalled);
+        // Paired by name again.
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, null)).toEqual({ changed: true, before: 'perf' });
+        await expect(resolve(deskUat)).resolves.toEqual(resolved(crmUat));
       });
 
       it('a pair that is not live answers nothing, and the pair comes back with it', async () => {

@@ -15,8 +15,10 @@
  * caller, and the relay rests on no unverified caller, #3491's decision of 2026-11-30) that the
  * router signed for this deployment, naming the tenant, app and scope this supervisor serves, with
  * the relay body's tenant, target and caller equal to the signed lines (K-66: the router writes the
- * caller from its dispatch). The envelope names no environment: the router relays between production
- * installs only, so a supervisor serving a named environment refuses every relay.
+ * caller from its dispatch). A supervisor takes production's relays alone: one serving a named
+ * environment refuses every relay, and so does every supervisor a relay naming an environment (D-83,
+ * #3530: between two environments' brokers, which the router carries only while switched to) whose
+ * broker it does not address yet.
  *
  * **Nothing is spent on a refusal.** Every check that can refuse is made on the decoded lines before
  * the verifier runs, and the verifier spends the nonce last, in the supervisor's own store, after the
@@ -199,6 +201,7 @@ export async function admitSignedRelay(input: SignedInput): Promise<SupervisorRe
     const parsed = relayEnvelope.safeParse(body);
     if (!parsed.success) return { ok: false, reason: 'body' };
     const envelope = parsed.data;
+    if (envelope.target.environment !== undefined) return { ok: false, reason: 'environment' };
     if (envelope.tenantId !== lines.tenantId || envelope.target.app !== lines.vertical || envelope.target.scopeId !== lines.scopeId) {
       return { ok: false, reason: 'body' };
     }

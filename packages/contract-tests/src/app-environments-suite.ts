@@ -463,5 +463,42 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await host.admin.removeEnvironment(staff, input);
       await host.deleteSnapshot(staff, t, rec);
     });
+
+    it('pairs an environment with another of a target app per target, audits it, and never with production (D-83, #3530)', async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const input = { tenantId: t, vertical: app, name: 'paired' };
+      const target = 'env-target/ledger';
+      const list = async () => (await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'paired');
+      const scope = await preview('paired');
+      await host.admin.defineEnvironment(staff, input);
+      expect(await list()).not.toHaveProperty('peerPairs');
+
+      // Refused: production as the pair, a name that is no app, production and a name that is no environment.
+      await expect(host.admin.setEnvironmentPeerPair(staff, input, target, 'prod')).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerPair(staff, input, 'Not An App', 'staging')).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentPeerPair(staff, { ...input, name: 'prod' }, target, 'staging')).rejects.toMatchObject({ code: 'not_found' });
+      await expect(host.admin.setEnvironmentPeerPair(staff, { ...input, name: 'nowhere' }, target, 'staging')).rejects.toMatchObject({ code: 'not_found' });
+
+      // Paired, a repeat writes nothing, a move is one row, and the environment lists it; production lists none.
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, 'staging')).toEqual({ changed: true, before: null });
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, 'staging')).toEqual({ changed: false, before: 'staging' });
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, 'uat')).toEqual({ changed: true, before: 'staging' });
+      expect((await list())?.peerPairs).toEqual({ [target]: 'uat' });
+      expect((await host.admin.listEnvironments(staff, t, app))[0]).not.toHaveProperty('peerPairs');
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentPeerPair'], since })).filter((r) => r.scopeId === scope);
+      expect(rows).toHaveLength(2);
+      expect(rows.map((r) => [r.tenantId, r.vertical, r.before, r.after])).toEqual(expect.arrayContaining([
+        [t, app, { paired: false, pair: null }, { vertical: app, scopeId: scope, target, paired: true, pair: 'staging' }],
+        [t, app, { paired: true, pair: 'staging' }, { vertical: app, scopeId: scope, target, paired: true, pair: 'uat' }],
+      ]));
+
+      // Paired by name again, and again writes nothing.
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, null)).toEqual({ changed: true, before: 'uat' });
+      expect(await host.admin.setEnvironmentPeerPair(staff, input, target, null)).toEqual({ changed: false, before: null });
+      expect(await list()).not.toHaveProperty('peerPairs');
+
+      await host.admin.removeEnvironment(staff, input);
+      await host.deleteSnapshot(staff, t, scope);
+    });
   });
 }
