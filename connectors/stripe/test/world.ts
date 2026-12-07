@@ -10,6 +10,7 @@ import {
   scopeId,
   tenantId,
   type ConnectionId,
+  type ConnectorScriptCallRequest,
   type PaymentChange,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -24,7 +25,14 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { connectionStateOf, firstPartyCheckout, firstPartyConnectionDoor, firstPartyPassReturnDoor, keyedInspection } from '@substrat-run/control-plane-api';
+import {
+  connectionStateOf,
+  firstPartyCheckout,
+  firstPartyConnectionDoor,
+  firstPartyPassReturnDoor,
+  keyedInspection,
+  type FirstPartyAnsweredReturnIo,
+} from '@substrat-run/control-plane-api';
 import {
   createStripeCheckout,
   handleStripeCallback,
@@ -100,11 +108,18 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
       const door = firstPartyPassReturnDoor(opened, 'stripe', {
         config: calls.config,
         ...(calls.carriedState ? { carriedState: calls.carriedState } : {}),
-        ...(calls.answersLanding ? { answersLanding: calls.answersLanding } : {}),
         serve: (request, io) => {
           served.push({ role: request.role, ...('scopeId' in request ? { scopeId: request.scopeId } : {}), ...('record' in request ? { record: request.record } : {}) });
           return calls.serve(request, io);
         },
+        ...(calls.serveAnswered
+          ? {
+              serveAnswered: (request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo) => {
+                served.push({ role: request.role, ...('scopeId' in request ? { scopeId: request.scopeId } : {}), ...('record' in request ? { record: request.record } : {}) });
+                return calls.serveAnswered!(request, io);
+              },
+            }
+          : {}),
       });
       return sweepStripe(door, pass);
     },

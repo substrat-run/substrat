@@ -419,35 +419,37 @@ export function stripeReturnCalls(
     /** With `carried`: the live ledger, by which each landing re-reads its scope's binding just before it lands. */
     live?: Pick<StripeState, 'get'>;
     /**
-     * With `carried`: each call is handed no door into its scope and answers what it lands, with the rows
-     * it holds, which the platform lands as the connection before applying its swaps (#3377). `live` is
-     * not read: the platform checks the rows held.
+     * With `carried`: each call is made through `serveAnswered`, handed no door into its scope, and
+     * answers what it lands, with the rows it holds, which the platform lands as the connection before
+     * applying its swaps (#3377). The platform checks the rows held, so `live` is not read there.
      */
     answered?: true;
   } = {},
 ): {
   config(): Record<string, string>;
   carriedState?: typeof stripeCallState;
-  answersLanding?: true;
-  serve(request: unknown, io: { fetch: FetchLike; state?: StripeState; scope?(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
+  serve(request: unknown, io: { fetch: FetchLike; state?: StripeState; scope(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
+  /** With `answered`: each call is made through this, handed the egress alone, and answers what it lands. */
+  serveAnswered?(request: unknown, io: { fetch: FetchLike; rethrow?: boolean }): Promise<ConnectorCallResponse>;
 } {
   if (how.answered && !how.carried) throw new Error('a Stripe reconcile answers what it lands only when its rows are carried');
   return {
     config: (): Record<string, string> => (options.apiBase ? { apiBase: options.apiBase } : {}),
     ...(how.carried ? { carriedState: stripeCallState } : {}),
-    ...(how.answered ? { answersLanding: true as const } : {}),
     serve: (request, io) =>
       runStripeCall(request, {
         fetch: io.fetch,
-        // Handed none, the platform carried the rows in the call and applies the swaps answered; handed
-        // no scope either, it lands what the call answers.
-        landing: {
-          ...(io.state ? { state: io.state } : {}),
-          ...(io.scope ? { scope: io.scope } : {}),
-          ...(how.live && !how.answered ? { live: how.live } : {}),
-        },
+        // Handed none, the platform carried the rows in the call and applies the swaps answered.
+        landing: { ...(io.state ? { state: io.state } : {}), scope: io.scope, ...(how.live ? { live: how.live } : {}) },
         options,
         ...(io.rethrow ? { rethrow: true } : {}),
       }),
+    // Handed no state and no scope: the platform carried the rows, and lands and swaps what the call answers.
+    ...(how.answered
+      ? {
+          serveAnswered: (request: unknown, io: { fetch: FetchLike; rethrow?: boolean }) =>
+            runStripeCall(request, { fetch: io.fetch, landing: {}, options, ...(io.rethrow ? { rethrow: true } : {}) }),
+        }
+      : {}),
   };
 }

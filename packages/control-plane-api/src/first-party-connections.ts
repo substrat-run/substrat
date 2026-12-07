@@ -690,7 +690,7 @@ export type FirstPartyCarriedReturnIo = Omit<FirstPartyReturnIo, 'state'> & { st
 
 /**
  * {@link FirstPartyReturnIo} for a call that carries its state AND answers where it lands
- * (`answersLanding`, #3377, Stripe's reconcile first): the egress alone is handed beside it. The
+ * (`serveAnswered`, #3377, Stripe's reconcile first): the egress alone is handed beside it. The
  * connector names each landing and the rows it was decided against in its answer (`land`, `holds`), and
  * the platform lands them in the call's one scope, as the connection, once those rows still hold: the
  * whole of a hop's way, but for the hop.
@@ -726,18 +726,18 @@ export function firstPartyReturnDoor<R = unknown>(
   connector: {
     /** The deployment's configuration, carried in the call. Read per call, so a missing setting fails that call alone. */
     config(): Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo | FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
     /**
      * Present, each call carries the state the connector names for it and answers its writes, which the
      * platform applies (`withCarriedState`), instead of being handed the state live. A hop's way.
      */
     carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
     /**
-     * Present (with `carriedState`), each call is handed the egress alone and answers where it lands
-     * (`land`, with the rows it holds), which the platform lands in the call's one scope, as the
-     * connection, before applying its writes (`withCarriedState`).
+     * Present (with `carriedState`), each call is served through this instead of `serve`, handed the
+     * egress alone, and answers where it lands (`land`, with the rows it holds), which the platform
+     * lands in the call's one scope, as the connection, before applying its writes (`withCarriedState`).
      */
-    answersLanding?: true;
+    serveAnswered?(request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
   },
 ): { connectionId: ConnectionId; state: FirstPartyConnectionState; reconcile(target: FirstPartyReturnTarget): Promise<R> } {
   return {
@@ -758,14 +758,14 @@ async function reconcileOver<R>(
   connectionId: ConnectionId,
   provider: string,
   connector: {
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo | FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
     carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
     /**
-     * Present (with `carriedState`), each call is handed the egress alone and answers where it lands
-     * (`land`, with the rows it holds), which the platform lands in the call's one scope, as the
-     * connection, before applying its writes (`withCarriedState`).
+     * Present (with `carriedState`), each call is served through this instead of `serve`, handed the
+     * egress alone, and answers where it lands (`land`, with the rows it holds), which the platform
+     * lands in the call's one scope, as the connection, before applying its writes (`withCarriedState`).
      */
-    answersLanding?: true;
+    serveAnswered?(request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
   },
   record: string,
   scope: ScopeId,
@@ -785,11 +785,12 @@ async function reconcileOver<R>(
     });
   const doors = { fetch: conn.fetch, scope: () => conn.scope(scope), attachments: () => conn.attachments(scope), rethrow: true as const };
   const selection = connector.carriedState?.({ role: 'reconcile', record, scopeId: scope });
-  if (connector.answersLanding && !selection) throw new Error(`the ${provider} connector answers where it lands, which only a call carrying its state does`);
+  const answered = connector.serveAnswered?.bind(connector);
+  if (answered && !selection) throw new Error(`the ${provider} connector answers where it lands, which only a call carrying its state does`);
   const response = !selection
     ? await connector.serve(requestWith([]), { ...doors, state: conn.state })
-    : connector.answersLanding
-      ? await withCarriedState(conn.state, selection, (carried) => connector.serve(requestWith(carried), { fetch: conn.fetch, rethrow: true }), {
+    : answered
+      ? await withCarriedState(conn.state, selection, (carried) => answered(requestWith(carried), { fetch: conn.fetch, rethrow: true }), {
           landing: { scope: () => conn.scope(scope) },
         })
       : await withCarriedState(conn.state, selection, (carried) => connector.serve(requestWith(carried), doors));
@@ -825,7 +826,7 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
   connector: {
     /** The deployment's configuration, carried in each call. Read per call, so a missing setting fails that call alone. */
     config(): Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo | FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
     /**
      * Present, each call carries the rows the connector names for it and answers its writes, which the
      * platform applies (`withCarriedState`), instead of being handed the state live: Stripe's, by compare
@@ -833,11 +834,11 @@ export function firstPartyPassReturnDoor<At, R = unknown>(
      */
     carriedState?(call: { role: 'reconcile'; record: string; scopeId: string }): CarriedStateSelection;
     /**
-     * Present (with `carriedState`), each call is handed the egress alone and answers where it lands
-     * (`land`, with the rows it holds), which the platform lands in the call's one scope, as the
-     * connection, before applying its writes (`withCarriedState`).
+     * Present (with `carriedState`), each call is served through this instead of `serve`, handed the
+     * egress alone, and answers where it lands (`land`, with the rows it holds), which the platform
+     * lands in the call's one scope, as the connection, before applying its writes (`withCarriedState`).
      */
-    answersLanding?: true;
+    serveAnswered?(request: ConnectorScriptCallRequest, io: FirstPartyAnsweredReturnIo): Promise<ConnectorCallResponse>;
   },
 ): {
   connectionId: ConnectionId;
