@@ -4562,7 +4562,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
         return this.buildStub(
           tenantId, scopeId, undefined, undefined, await door(pass), undefined, undefined, undefined, undefined, null,
-          undefined, undefined, { runId: run.id, owner: run.lease_owner, compensation: true },
+          undefined, undefined, { runId: run.id, owner: run.lease_owner },
         );
       },
     };

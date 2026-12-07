@@ -7,6 +7,7 @@ import {
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_CHANGED_NOT_COMPENSATED_NOTE,
   PROCESS_ENTITY_CHANGED,
   PROCESS_ENTITY_CHANGED_NOTE,
   PROCESS_LEDGER_PREFIX,
@@ -1705,12 +1706,9 @@ export async function runJobPass(options: {
       held(listed.held);
       const compensations = compensationsOf(listed.row?.result ?? null);
       if (compensations.length === 0) return null;
-      // A lapsed hold: others were free to change the entity since, and a compensation writes from
-      // what the process last saw. Nothing more is undone; the run fails naming, for a person, the
-      // steps left and apart from them those an earlier pass already undid (still under the hold), so
-      // nobody undoes one of those a second time by hand.
-      const holdUntil = run.hold_until ?? null;
-      if (holdUntil !== null && holdUntil <= now()) {
+      // Nothing more is undone: the run fails naming, for a person, the steps left and apart from
+      // them those already undone (while it was still safe), so nobody undoes one of those twice.
+      const leaveUndone = async (note: string): Promise<JobPassOutcome> => {
         const left: string[] = [];
         const undone: string[] = [];
         for (const c of compensations) {
@@ -1719,8 +1717,12 @@ export async function runJobPass(options: {
           (done.row?.result != null ? undone : left).push(`'${c.step}'`);
         }
         const steps = `not undone: ${left.join(', ')}${undone.length > 0 ? `; already undone: ${undone.join(', ')}` : ''}`;
-        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (${steps})`, PROCESS_REFUSAL_POLICY, undefined, now);
-      }
+        return await failOutcome(store, run, owner, `${reason}; ${note} (${steps})`, PROCESS_REFUSAL_POLICY, undefined, now);
+      };
+      // A lapsed hold: others were free to change the entity since, and a compensation writes from
+      // what the process last saw, so undoing could replace their change.
+      const holdUntil = run.hold_until ?? null;
+      if (holdUntil !== null && holdUntil <= now()) return await leaveUndone(PROCESS_NOT_COMPENSATED_NOTE);
       // Marked before anything is undone: every later pass then only finishes this, and fails with
       // `reason`, even when what stopped the process has cleared in between.
       held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
@@ -1730,7 +1732,16 @@ export async function runJobPass(options: {
         const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
         held(done.held);
         if (done.row?.result != null) continue;
-        await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        try {
+          await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        } catch (err) {
+          // Process v1 (rule 10): a write the hold admitted changed the entity, read in this
+          // compensation's own transaction, so it did not run: undoing could replace that write.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_ENTITY_CHANGED) {
+            return await leaveUndone(PROCESS_CHANGED_NOT_COMPENSATED_NOTE);
+          }
+          throw err;
+        }
         const record = JSON.stringify({ operation: c.operation, as: `system:${run.module_id}`, onBehalfOf: run.started_by ?? null });
         held(await store.recordStep(run.id, processCompensatedStep(c.step), record, 1, null, now(), owner, leaseMs));
       }

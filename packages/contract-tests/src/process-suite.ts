@@ -15,6 +15,7 @@ import {
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
   PROCESS_APPROVER_REFUSED_NOTE,
+  PROCESS_CHANGED_NOT_COMPENSATED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_DEADLINE_NOTE,
   PROCESS_ENTITY_CHANGED_NOTE,
@@ -262,18 +263,21 @@ export function processContractSuite(
       await call(s, other, 'proc/edit-note', { noteId: 'n1' });
     });
 
-    it('takes its failure path when a write it admitted changed the entity while it waited, and undoes its steps as the app', async () => {
+    it('takes its failure path when a write it admitted changed the entity while it waited, and never undoes over that write', async () => {
       const s = await newScope();
       await start(s, { job: 'proc-admits' });
       expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
       expect(await title(s)).toBe('B (draft)');
-      // A comment is legal while the document waits, so the hold lets it through, and records it.
-      await call(s, other, 'proc/comment-doc', { docId: 'd1' });
+      // A retitle is legal while the document waits, so the hold lets it through, and records it.
+      await call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'C' });
       await answer(s, signer, true, 'proc-admits');
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
-      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/comment-doc'` });
-      // The approved step never ran, and the draft is undone: the hold stood, so only what the lifecycle admits changed it.
-      expect(await title(s)).toBe('A');
+      // The approved step never ran, and restoring the draft's 'A' would replace 'C': it is left for a person.
+      expect(await lastRun(s)).toMatchObject({
+        status: 'failed',
+        lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/touch-doc'; ${PROCESS_CHANGED_NOT_COMPENSATED_NOTE} (not undone: 'draft')`,
+      });
+      expect(await title(s)).toBe('C');
     });
 
     it('refuses its own step when an admitted write committed after the step was re-checked, and never writes over it', async () => {
