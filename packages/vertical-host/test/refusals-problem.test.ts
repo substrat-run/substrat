@@ -192,7 +192,7 @@ describe('/internal/people/erase', () => {
     const res = await call('/internal/people/erase', 'POST', { ...ids, principal });
     expect(res.status).toBe(501);
     expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
-    expect(await res.json()).toMatchObject({ detail: 'this vertical takes no people from another app' });
+    expect(await res.json()).toMatchObject({ detail: 'this app takes no people from another app' });
   });
 
   it("answers the door's counts on a dependent, for the scope and person the body names", async () => {

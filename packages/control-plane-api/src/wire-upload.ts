@@ -110,8 +110,8 @@ export function wireKeysRolloutOf(value: unknown): WireKeysRollout | { readonly 
   if (text === 'fleet') return { kind: 'fleet' };
   if (!text.startsWith(CANARY)) return { refused: 'the rollout setting is `off`, `canary:<vertical>` or `fleet`' };
   const vertical = text.slice(CANARY.length).trim();
-  if (/[,\s]/.test(vertical)) return { refused: 'a canary names one vertical' };
-  if (!verticalSlug.safeParse(vertical).success) return { refused: 'a canary names a vertical by its registry slug' };
+  if (/[,\s]/.test(vertical)) return { refused: 'a canary names one app' };
+  if (!verticalSlug.safeParse(vertical).success) return { refused: 'a canary names an app by its registry slug' };
   return { kind: 'canary', vertical };
 }
 

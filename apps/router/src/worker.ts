@@ -266,6 +266,13 @@ interface OutboundPolicy {
   tenant: string;
   hosts: string[] | null;
   /**
+   * D-86: the public read the dispatched version declares, from the same resolve as `hosts` — the
+   * most bytes one read may carry. The egress worker admits a request to a host `hosts` does not
+   * name as a public read only with it. Set on a dispatch resolved from a hostname; left out of a
+   * peer, connector or relay dispatch, whose undeclared hosts stay refused.
+   */
+  publicRead?: { maxBytes: number } | null;
+  /**
    * #1706: the SCOPE this dispatch serves, the declared outgoing peer calls of the code it
    * runs, and how deep a chain of peer calls this dispatch already sits in. Together with
    * `slug` and `tenant` they are the caller's whole identity on a peer call — set here, by
@@ -321,6 +328,7 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       slug: target.verticalSlug,
       tenant: target.tenantId,
       hosts: target.outboundHosts,
+      publicRead: target.publicRead,
       scope: target.scopeId,
       calls: target.calls,
       stores: target.scopeStores,
@@ -825,6 +833,7 @@ async function dispatch(
       // simply not there. Bounded, so a real misconfiguration fails fast instead
       // of hanging — 502, the same answer as a vertical with no binding.
       console.error(
+        // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
         `router: vertical '${target.verticalSlug}' not found on retry for ` +
           `hostname ${hostname} (scope ${target.scopeId})`,
       );
@@ -1174,7 +1183,7 @@ export async function handlePeerCall(
         status: 503,
         code: 'unavailable',
         message:
-          `vertical '${decision.vertical}' is installed in this tenant but its deployment did not ` +
+          `app '${decision.vertical}' is installed in this tenant but its deployment did not ` +
           `answer — this is usually a deploy still propagating. Nothing ran; retry.`,
       };
     }
@@ -1582,7 +1591,7 @@ function incoherenceOf(
 ): string | null {
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
-    if (request.connection.vertical !== target.slug) return 'the connection belongs to another vertical than the target';
+    if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.

@@ -885,7 +885,7 @@ export function advanceStoreDriverRebuildIn(
     throw substratError('conflict', `the rebuild of '${input.driver}' is not held by ${input.holder}`);
   }
   if (input.done && input.failures.length > 0) {
-    throw substratError('validation_failed', `the rebuild of '${input.driver}' is not done while a vertical failed`);
+    throw substratError('validation_failed', `the rebuild of '${input.driver}' is not done while an app failed`);
   }
   if (input.verified && !input.done) {
     throw substratError('validation_failed', `the rebuild of '${input.driver}' proves nothing before it is done`);

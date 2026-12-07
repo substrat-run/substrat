@@ -218,6 +218,9 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_LEASE_MIN_MS',
   'JOB_LEASE_MS',
   'JOB_LEASE_TOO_SHORT_NOTE',
+  // §6 row 30: a process end's ledger records — the read, the bound and the commit's drop, which both
+  // adapters' job stores run in the transaction that ends the run.
+  'JOB_LEDGER_READ_SQL',
   // D-85 (#3752): declared jobs and ctx.jobs.start; both adapters build the verb, arm the alarm and fail an unplaced run.
   'JOB_NOT_PLACED_NOTE',
   // D-85: the pass record — the statements both adapters' job stores run, and the read's row mapping.
@@ -233,6 +236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_RUN_MISS_SQL',
   'JOB_RUN_PATCH_SQL',
   'JOB_RUN_RENEW_SQL',
+  'JOB_STEPS_DROP_SQL',
+  'JOB_STEP_RECORDS_MAX',
   'JOB_STEP_RECORD_SQL',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
@@ -878,6 +883,8 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunDueAt',
   // D-85: the run-end event a declared run writes with its outcome; both adapters' job stores call it.
   'jobRunEndedOutbox',
+  // §6 row 30: a process run's ledger records, built beside `jobRunEndedOutbox` by both adapters.
+  'jobRunLedgerOutbox',
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
@@ -1218,6 +1225,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reportHandoff',
   // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
   'requestConnect',
+  // #3374 (b): and a mailed connect link, which the platform mints and mails.
+  'requestConnectLink',
   // #3374 (d)(1): the relay writes, asked for by writing.
   'requestConnectLinkRevoke',
   'requestConnectionBind',

@@ -70,6 +70,7 @@ import {
   RESPOND_ASYNC,
   sourceDeployAccepted,
   sourceDeployProgress,
+  publicReadDeclarationOf,
 } from '@substrat-run/contracts';
 import {
   lint,
@@ -1742,6 +1743,10 @@ export interface PushOptions {
    *  Undefined is still SENT as `[]` — a new-CLI push always declares its outbound
    *  surface, and "no third-party egress" is the least-privilege default. */
   outbound?: readonly unknown[];
+  /** A declared public read (D-86), from package.json `substrat.publicRead`: `true` or
+   *  `{ maxBytes }`. Sent normalised as `{ maxBytes }`; undefined or `false` sends no field, and
+   *  a host `outbound` does not name stays refused. */
+  publicRead?: unknown;
   /** Declared outgoing PEER calls (#1706), from package.json `substrat.calls`: the other
    *  verticals of the same tenant whose operations this one invokes. Sent on the same terms
    *  as `outbound` — `[]` when undeclared, because absence means "pushed before the
@@ -2398,6 +2403,9 @@ export async function buildRelease(
     // only) and a new-CLI push must not read as that. Unlike the metadata above it is
     // enforcement input, versioned with the code it ships beside.
     outbound: opts.outbound ?? [],
+    // D-86: a public read, absent when none is declared, so an app without one pushes the manifest
+    // it did before. A malformed declaration stops the push here, naming the field.
+    ...publicReadField(opts.publicRead),
     // The declared outgoing peer calls (#1706), on exactly `outbound`'s terms: always sent,
     // `[]` when undeclared, because absence means "pre-#1706 push" (unenforced) and a
     // new-CLI push must not read as that. Enforcement input, versioned with the code.
@@ -2608,6 +2616,8 @@ export interface VerticalMeta {
    *  = the key is absent, which the push STILL sends as `[]` — a new-CLI push always
    *  declares its outbound surface, and no third-party egress is the default. */
   outbound: readonly unknown[] | undefined;
+  /** A declared public read (D-86), from package.json `substrat.publicRead`. */
+  publicRead: unknown;
   /** Declared outgoing peer calls (#1706), from package.json `substrat.calls`. Undefined
    *  travels as `[]`, for `outbound`'s reason. */
   calls: readonly unknown[] | undefined;
@@ -2629,7 +2639,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; calls?: unknown[]; people?: unknown; issuerScopes?: unknown[] };
+    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2657,6 +2667,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     usesModels: s?.usesModels,
     surfaces: s?.surfaces,
     outbound: s?.outbound,
+    publicRead: s?.publicRead,
     calls: s?.calls,
     people: s?.people,
     issuerScopes: s?.issuerScopes,
@@ -2874,4 +2885,10 @@ export async function previewVersion(
     }
   }
   return `${prefix}${maxN + 1}`;
+}
+
+/** The manifest's `publicRead` (D-86), normalised from package.json `substrat.publicRead`; `{}` when none. */
+export function publicReadField(raw: unknown): { publicRead?: { maxBytes: number } } {
+  const declared = publicReadDeclarationOf(raw, 'package.json substrat');
+  return declared ? { publicRead: { maxBytes: declared.maxBytes } } : {};
 }

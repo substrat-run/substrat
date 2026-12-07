@@ -17,7 +17,7 @@ describe('askAttachmentWriteGate', () => {
       },
     };
     const err = await askAttachmentWriteGate(old as never, ...args).catch((e: unknown) => e);
-    expect(err).toMatchObject({ code: 'unavailable', message: expect.stringMatching(/Redeploy the vertical.*Nothing was stored/) });
+    expect(err).toMatchObject({ code: 'unavailable', message: expect.stringMatching(/Redeploy the app.*Nothing was stored/) });
   });
 
   it('its twin: a DO that answers allowed passes, and one that answers a refusal throws it', async () => {
