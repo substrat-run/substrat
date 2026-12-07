@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
+import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import { tenantDirectoryStub } from '../src/directory-objects.js';
 import { bookmarkBeforeSchema, recordDirectorySchema, rewindDirectoryObjectStorage } from '../src/directory-object-rewind.js';
 import { insertOf, NOW } from './directory-split-fixture.js';
@@ -69,7 +70,9 @@ describe('directory object point-in-time restore (D-78)', () => {
 
   it('the directory audits a rewind before it acts, and refuses an unknown tenant and, without force, one cut over', async () => {
     const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`rewind-${ulid()}`));
-    await runInDurableObject(directory, async (instance, state) => {
+    await runInDurableObject(directory, async (object, state) => {
+      // The test namespace is untyped; the class it is bound to is the directory.
+      const instance = object as unknown as ControlPlaneDO;
       const sql = state.storage.sql;
       const tenantId = ulid();
       insertOf(sql, 'tenants', { tenant_id: tenantId, slug: `r-${tenantId.toLowerCase()}`, name: 'R', status: 'active', created_at: NOW });
