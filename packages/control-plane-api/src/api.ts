@@ -1076,6 +1076,14 @@ export interface ControlPlaneApiOptions {
    */
   traceDeliveries?: 'lake';
   /**
+   * Target architecture §11: `'lake'` has a trace read take the trace's events from the lake by the
+   * `trace_id` each carries (`sources.lake`), beside the invocations its log lines name, and without
+   * them where they are gone or were not read. Only against an events table provisioned with that
+   * column, so the control plane sets it with `LAKE_EVENTS_TRACE_ID=on`, the setting that has the
+   * drain write the column. Off, the lake is read through the lines' invocations alone, as before.
+   */
+  traceEvents?: 'lake';
+  /**
    * Per-provider connection **inspectors** (#605), keyed by provider slug — what makes
    * an integration something an operator can interrogate rather than trust.
    *
@@ -14653,9 +14661,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // own; a read that never reached the lake records nothing.
   //
   // The lake read follows `caused_by` from the invocations' own events (`queryLakeTraceEvents`),
-  // which reaches a consumer's emission in another of the tenant's apps that no line names. It is
-  // seeded by the lines, so a trace whose window is past Workers Logs' retention says `expired` for
-  // both rather than reading as a trace with nothing in it.
+  // which reaches a consumer's emission in another of the tenant's apps that no line names. Without
+  // `traceEvents: 'lake'` it is seeded by the lines alone, so a trace whose window is past Workers
+  // Logs' retention says `expired` for both rather than reading as a trace with nothing in it. With
+  // it (target §11), the events carrying the trace id are read too, so the lake answers a trace whose
+  // lines are gone, and says which events that cannot find.
   app.get('/observability/trace', async (c) => {
     const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
     if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
@@ -14703,28 +14713,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
 
     let lakeEvents: LakeEvent[] | null = null;
+    const byTraceId = options.traceEvents === 'lake';
     let lake: TraceSource = !options.lakeQuery
       ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
       : input.events !== 'lake' || c.get('principal').kind === 'builder'
         ? { state: 'not-permitted', detail: 'the lake\'s events were not asked for, or this credential may not read them' }
+        : byTraceId
+          ? {
+              state: 'read',
+              detail:
+                lines === null
+                  ? 'found by the trace id each event carries; an event recorded before the lake carried trace ids is found only through a log line, and none were read'
+                  : null,
+            }
         : logs.state === 'expired'
           ? { state: 'expired', detail: 'the lake keeps the events, but finds them through the invocations the log lines name, and those lines are gone' }
           : lines === null
             ? { state: 'failed', detail: 'the lake is read by the invocations the log lines name, and those were not read' }
             : { state: 'read', detail: null };
     let scopeApps: Map<string, string> | undefined;
-    if (lake.state === 'read' && lines !== null) {
-      const ids = invocationIdsOf(lines);
+    if (lake.state === 'read' && (lines !== null || byTraceId)) {
+      const ids = lines === null ? [] : invocationIdsOf(lines);
       try {
-        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window);
-        if (read.caused > 0) {
-          // An event reached through `caused_by` may be in a scope no line named: its app is the
-          // tenant's own scope's, never a name the lake row could supply.
+        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window, byTraceId ? { traceId: input.traceId } : {});
+        if (read.caused > 0 || read.byTrace > 0) {
+          // An event reached through `caused_by` or its trace id may be in a scope no line named: its
+          // app is the tenant's own scope's, never a name the lake row could supply.
           scopeApps = new Map((await tenantScopes()).flatMap((s) => (s.vertical ? [[s.id, s.vertical] as [string, string]] : [])));
         }
         lakeEvents = read.events;
         if (read.more) linesIncomplete = true;
-        if (ids.length > 0) {
+        if (ids.length > 0 || byTraceId) {
           await c.var.admin.recordDelegatedRead(c.get('actor'), {
             method: 'lakeEvents',
             tenantId: input.tenantId,
