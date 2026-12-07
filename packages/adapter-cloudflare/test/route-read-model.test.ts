@@ -358,6 +358,17 @@ describe('#3395: the routing read model', () => {
       expect(deliver(A)).toBe(true);
       expect(recorded()).toEqual(A);
 
+      // A record after its hold's time, though nobody took the hold over, records null and opens the window.
+      const late = begin(A);
+      lapse();
+      expect(record(A, late)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toEqual(A);
+
       // A delivery made with recording off, while a held one is in flight, clears the record and
       // taints the hold, so the held one records null too; with nothing recorded, the clear writes
       // nothing and still taints.

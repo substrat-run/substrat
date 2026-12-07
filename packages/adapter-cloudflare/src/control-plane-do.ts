@@ -5941,8 +5941,10 @@ export class ControlPlaneDO extends DurableObject {
    * scope's routes in the same write.
    *
    * With the hold `beginScopeSignIn` gave: judged, released and written in this one call, so no
-   * other delivery's record lands between. A hold another delivery took after this one's lapsed, or
-   * one this delivery took tainted, records null: what the instance holds is then not known. Without
+   * other delivery's record lands between. A hold another delivery took after this one's lapsed, one
+   * this delivery took tainted, or one past its time, records null: what the instance holds is then
+   * not known. A hold past its time also opens the taint window as it is released, as a takeover of
+   * it would have. Without
    * a hold (recording off), the delivery may have replaced what a held one in flight delivered, so
    * every hold of the scope is tainted, and that one records null too.
    */
@@ -5953,17 +5955,24 @@ export class ControlPlaneDO extends DurableObject {
     audit: AdminEntryInput,
     hold?: string,
   ): boolean {
-    const held = hold === undefined ? undefined : this.sql.exec('SELECT token, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
-      .toArray()[0] as { token: string; tainted: number } | undefined;
-    const next = hold === undefined || (held?.token === hold && held.tainted === 0) ? signIn : null;
+    const now = new Date();
+    const at = now.toISOString();
+    const held = hold === undefined ? undefined : this.sql.exec('SELECT token, until, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
+      .toArray()[0] as { token: string; until: string; tainted: number } | undefined;
+    const next = hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0) ? signIn : null;
     const settle = () => {
       if (hold === undefined) {
         this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
         return;
       }
+      // Released past its time: the window opens, as a takeover would have opened it.
+      this.sql.exec(
+        `UPDATE scope_sign_in_holds SET token = '', until = ?, tainted = 1, taint_until = MAX(COALESCE(taint_until, ''), ?)
+          WHERE scope_id = ? AND token = ? AND until <= ?`,
+        at, new Date(now.getTime() + SIGN_IN_TAINT_MS).toISOString(), scopeId, hold, at,
+      );
       // Released. Inside a taint window the row stays, released (`token` empty) and lapsed, so the
       // deliveries after it record null until the window ends; otherwise it goes.
-      const at = new Date().toISOString();
       this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE scope_id = ? AND token = ? AND taint_until > ?", at, scopeId, hold, at);
       this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
     };
