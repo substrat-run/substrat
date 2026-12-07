@@ -152,6 +152,15 @@ function readRow(sql: SqlStorage): StateRow {
   return sql.exec(`SELECT * FROM ${STATE_TABLE} WHERE id = 1`).one() as unknown as StateRow;
 }
 
+/**
+ * With the export switched off, an alarm armed while it was on clears the armed time it leaves behind, so
+ * the state row says nothing is due. Does nothing where the export was never on here.
+ */
+export function clearDirectoryObjectExportDue(sql: SqlStorage): void {
+  if (sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, STATE_TABLE).toArray().length === 0) return;
+  sql.exec(`UPDATE ${STATE_TABLE} SET due_at = NULL WHERE id = 1 AND due_at IS NOT NULL`);
+}
+
 /** The object's export state, or null when the export was never switched on here. */
 export function readDirectoryObjectExportState(sql: SqlStorage): DirectoryObjectExportState | null {
   const exists = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, STATE_TABLE).toArray().length > 0;
@@ -201,11 +210,17 @@ export function ensureDirectoryObjectExport(sql: SqlStorage): void {
  */
 export function armDirectoryObjectExport(storage: DurableObjectStorage, config: DirectoryObjectExportConfig, nowMs: number): void {
   const r = readRow(storage.sql);
-  if (r.due_at !== null) return;
+  // Armed already, unless the armed time has passed: an alarm that ran while the export was off, or was
+  // lost, leaves a time behind that no alarm will clear, and taking it for armed would never export again.
+  if (r.due_at !== null && Date.parse(r.due_at) >= nowMs) return;
   if (r.exported_at !== null && r.change_seq <= r.exported_seq) return;
   const due = r.exported_at === null ? nowMs : Math.max(nowMs, Date.parse(r.exported_at) + config.intervalMs);
   arm(storage, due);
 }
+
+/** The wait after the `failures`-th failed export in a row: `retryMs`, doubling, capped at the interval. */
+export const retryDelayMs = (config: Pick<DirectoryObjectExportConfig, 'retryMs' | 'intervalMs'>, failures: number): number =>
+  Math.min(config.retryMs * 2 ** Math.max(0, failures - 1), config.intervalMs);
 
 function arm(storage: DurableObjectStorage, dueMs: number): void {
   storage.sql.exec(`UPDATE ${STATE_TABLE} SET due_at = ? WHERE id = 1`, new Date(dueMs).toISOString());
@@ -315,7 +330,9 @@ export async function runDirectoryObjectExport(
   } catch (e) {
     const reason = `export failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
     sql.exec(`UPDATE ${STATE_TABLE} SET failures = failures + 1, last_error = ? WHERE id = 1`, reason);
-    arm(storage, nowMs + config.retryMs);
+    // Backed off per failure in a row, up to one interval: a destination that keeps refusing costs an
+    // object no more wakes, nor copies in the account, than its usual cadence would.
+    arm(storage, nowMs + retryDelayMs(config, readRow(sql).failures));
     return { failed: reason };
   }
   sql.exec(
