@@ -8,7 +8,7 @@ description: Tiers, marketplace, what may be metered. Not ratified.
 
 > **Target architecture — the target changes one premise of this document.** Its case for keeping
 > connectors curated longest rests on a connector being host code that holds a credential. The
-> target has the platform inject credentials so that connector code never sees one, and a vertical
+> target has the platform inject credentials so that connector code never sees one, and an app
 > may already define its own connector
 > ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)). What is decided and
 > what is built is in [target-architecture.md](../target-architecture.md) and only there.
@@ -32,11 +32,11 @@ The whole model falls out of six invariants. Every section below is one of them 
 >    withheld to build a tier. The AGPL build stays fully functional and exitable.
 > 4. **Never meter platform-native growth — or spine granularity.** Per-operation billing is
 >    the ServiceNow trap (§7.8) and, for us, an incentive to starve the audit spine.
-> 5. **Two user populations, priced asymmetrically** (§9). Staff seats are the *vertical's*
+> 5. **Two user populations, priced asymmetrically** (§9). Staff seats are the *app's*
 >    revenue; end-users are bundled MAU, never seat-priced.
-> 6. **Price by vertical shape** (§7.7). Many-scope verticals monetize through per-scope and
->    network meters; small-N/high-ACV through a value-based platform fee + engine licensing.
->    Do not flat-rate the kernel across verticals.
+> 6. **Price by app shape** (§7.7). Many-scope apps monetize through per-scope and
+>    network meters; small-N/high-ACV through a value-based platform fee + published module licensing.
+>    Do not flat-rate the kernel across apps.
 
 ## 1. The tier ladder
 
@@ -165,24 +165,24 @@ Not one catalog — **three sellable object types**, each with its own unit and 
 
 | Object | Unit | Trust bar | Opens |
 |---|---|---|---|
-| **Verticals** (turnkey apps) | 70/30 revenue split (§4.1) | sandboxed by runtime enforcement | earliest (deploy model B → A) |
-| **Engines** (licensed modules) | per-tenant/mo + small rev-share kicker (§9 meter 2) | kernel-side under CLA | with the licensing channel |
+| **Apps** (turnkey apps) | 70/30 revenue split (§4.1) | sandboxed by runtime enforcement | earliest (deploy model B → A) |
+| **Published modules** (licensed modules) | per-tenant/mo + small rev-share kicker (§9 meter 2) | kernel-side under CLA | with the licensing channel |
 | **Connectors** (capabilities) | per-connection/mo (§5) | **host code** — highest bar | curated longest |
 
 Why Substrat can host *turnkey* third-party apps where a normal PaaS cannot: **runtime
-enforcement is the moat.** A stranger's vertical still cannot cross a tenant boundary, forge
+enforcement is the moat.** A stranger's app still cannot cross a tenant boundary, forge
 the audit spine, or skip a permission check — the kernel enforces it mechanically. So a buyer
 runs a stranger's app on certified infra without every app needing its own audit. This is the
 endgame of `substrat push`.
 
 Phasing follows the deploy trust models ([self-serve-deploy](../architecture/self-serve-deploy.md) §3): our
-verticals → vetted builders (model B) → open marketplace (model A, gated on the inspecting
+apps → vetted builders (model B) → open marketplace (model A, gated on the inspecting
 build sandbox §6.1 and abuse metering §6.4). Once strangers' code runs on the certified
 fleet, a kernel isolation bug is *"a reportable breach across the fleet"* (decision 32) — the
 marketplace and certification maturity advance together.
 
 Typical marketplace apps — the ICP shape (small-N, high-ACV, compliance-touched,
-record+workflow), composable from existing engines: **HR/personnel** (canonical: universal,
+record+workflow), composable from existing published modules: **HR/personnel** (canonical: universal,
 PII-dense = GDPR is our moat not the builder's, workflow+record shaped), field service,
 BRF/property portals, booking-shaped (clubs/studios/clinics/rental), inspections/checklists,
 member organizations, case management. **Anti-list** (§7.9): deep-domain-moat products
@@ -192,7 +192,7 @@ social. "HR" is great; "HR that computes Swedish payroll tax" is a Fortnox *conn
 ### 4.1 Take-rate — two lanes
 
 The take rate scales with how much you provide. The pitch is **"powered-by," not app-store
-tax**: the builder writes only the vertical (screens, vocabulary, pricing, roles); you run
+tax**: the builder writes only the app (screens, vocabulary, pricing, roles); you run
 everything else. 30% is fair because you do ~70% of the work — and defensible because the
 **AGPL + pure-SQLite eject is real** (§9), which is the antidote to the walled-garden critique
 Apple earns.
@@ -265,18 +265,18 @@ one place margin over cost is *right*:
 module code** — they hold credentials and make network calls, which the runtime-enforcement
 moat does *not* sandbox. A third-party connector is a credential-exfiltration and
 reportable-breach surface, not just a broken screen. So: keep connectors first-party /
-tightly-admitted **much longer** than verticals; "installing" one provisions a per-tenant
+tightly-admitted **much longer** than apps; "installing" one provisions a per-tenant
 connection with OAuth/token entry, not a toggle; and first-party premium connectors carry
 *your* SLA when they break.
 
 > **Narrowed by [D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md) (ratified 2026-11-23).**
-> The surface above is code running in the control plane with `HostAdmin`. A connector a vertical
-> defines for itself runs in that vertical's own worker and is handed one connection — one the tenant
-> connected for that vertical — so it can reach no other vertical's or tenant's credential, and its
-> worst case is what a vertical holding its own tenant's credential could already do. That tier needs
+> The surface above is code running in the control plane with `HostAdmin`. A connector an app
+> defines for itself runs in that app's own worker and is handed one connection — one the tenant
+> connected for that app — so it can reach no other app's or tenant's credential, and its
+> worst case is what an app holding its own tenant's credential could already do. That tier needs
 > no admission. The caveat holds in full for the **listed**
-> tier, where a connector would hold other verticals' tenants' credentials: listing one stays
-> staff-reviewed, like listing a vertical (D-36). See
+> tier, where a connector would hold other apps' tenants' credentials: listing one stays
+> staff-reviewed, like listing an app (D-36). See
 > [vertical-connectors.md](../architecture/vertical-connectors.md) §8.
 
 ## 6. What may be metered — meter everything, bill the few
@@ -302,11 +302,11 @@ and spend caps, (4) compliance evidence. **Meter, don't bill.**
 
 ## 7. Bootstrap: services before the platform exists
 
-Selling hours to build the first verticals is §9's cold-start out of the N=1 problem — but
+Selling hours to build the first apps is §9's cold-start out of the N=1 problem — but
 only one framing builds the platform:
 
-- **Design-partner–funded engine development** — customer funds engine/vertical v1 as paid
-  work, **IP stays kernel-side under CLA**, engine then licenses per-tenant/mo. Every hour sold
+- **Design-partner–funded published module development** — customer funds published module/app v1 as paid
+  work, **IP stays kernel-side under CLA**, published module then licenses per-tenant/mo. Every hour sold
   leaves a licensable asset.
 - **Generic app-building consulting** — same hours, bespoke output, no reusable asset. An
   agency. The failure mode §9 warns against ("a development partnership wearing a platform
@@ -314,7 +314,7 @@ only one framing builds the platform:
 
 Discipline: price the handover explicitly, keep the CLA, convert partnership → arm's-length
 pricing at the **second external consumer**, and ring-fence services as a customer-acquisition
-/ engine-funding cost — never let it become the P&L, or roadmap attention follows the billable
+/ module-funding cost — never let it become the P&L, or roadmap attention follows the billable
 work and the substrate stops getting built.
 
 ## 8. Open questions

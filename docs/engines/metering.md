@@ -6,37 +6,37 @@ description: The billable-usage ledger.
 
 # `engine-metering` — the billable-usage ledger
 
-Status: **built** — the engine ships on npm
+Status: **built** — the module ships on npm
 
-> Surface sketch for the metering engine ([#646](https://github.com/substrat-run/substrat/issues/646)).
+> Surface sketch for the metering module ([#646](https://github.com/substrat-run/substrat/issues/646)).
 > Companion to [master-plan.md](../master-plan.md) decisions D-30 (*meter, don't bill*),
-> D-31 (metering deferred "until a vertical meters something"), D-33 (the builder portal
-> is the platform vertical whose composition includes "meters for their bill"), and
+> D-31 (metering deferred "until an app meters something"), D-33 (the builder portal
+> is the platform app whose composition includes "meters for their bill"), and
 > [commercial-model.md §6](../strategy/commercial-model.md) (what may be metered). The trigger fired:
 > the builder token economy needs AI token usage recorded so it can be charged for, and
 > the same bill wants requests, data stored, and other parameters.
 >
-> **Scope guard, stated once:** this engine answers *"how much of meter X was used in
+> **Scope guard, stated once:** this module answers *"how much of meter X was used in
 > window W, per an append-only, idempotent ledger whose closed periods are frozen
 > evidence"*. It knows **nothing** about prices, currencies, plans, or tiers — pricing is
-> vertical vocabulary (the three-layer rule). It is also **not** the platform-metering
+> app vocabulary (the three-layer rule). It is also **not** the platform-metering
 > plane: Analytics Engine datapoints (D-46's `substrat_egress` pattern) stay where they
 > are, for cost attribution, abuse detection and spend caps — cheap, high-volume,
-> lossy-tolerant. This engine is the **billable** plane: durable, idempotent, in the
+> lossy-tolerant. This module is the **billable** plane: durable, idempotent, in the
 > scope's SQL, auditable, because an invoice needs evidence a customer can dispute.
 
 ## 0. Settled decisions
 
-### D-A: billable metering is an engine, in the scope's SQL — not kernel, not Analytics Engine
+### D-A: billable metering is a published module, in the scope's SQL — not kernel, not Analytics Engine
 
 - Not kernel: usage entries are domain entities, and the kernel owns no domain entities.
   D-31's own carve-out ("§10's platform trap: kernel features nobody consumes yet")
   applies until the day a *non-billing* consumer wants the raw shape — at which point
-  extracting a primitive **from** this engine is the normal path, same as
+  extracting a primitive **from** this module is the normal path, same as
   `engine-absence` D-A.
 - Not an invoicing extension: invoicing owns priced-lines → immutable-after-export
   underlag, a different invariant set that begins *after* pricing. Bolting usage capture
-  onto it would make one engine own two unrelated state machines.
+  onto it would make one module own two unrelated state machines.
 - Not Analytics Engine: AE is sampled and lossy by design — fine for attribution,
   disqualifying for a line item on an invoice.
 
@@ -102,20 +102,20 @@ snapshot:
 Counters with no entries in the window are omitted (a zero sum bills nothing); gauges
 carry forward per D-B and appear with `entryCount: 0`.
 
-### D-E: the engine owns quantities; the vertical owns prices — and the invoicing hand-off is event-shaped
+### D-E: the module owns quantities; the app owns prices — and the invoicing hand-off is event-shaped
 
 `metering.period-closed` carries **unpriced** aggregated lines
-(`{meterKey, kind, unit, qty, entryCount}`). The vertical maps meter keys → rates and
+(`{meterKey, kind, unit, qty, entryCount}`). The app maps meter keys → rates and
 feeds invoicing — the same proven wiring as `timesheet.period-closed` → invoicing's
-underlag consumer (snapshot-not-join, close id as the dedup key). The engine never
-emits a `Money`; the day it does, it has crossed into vertical vocabulary.
+underlag consumer (snapshot-not-join, close id as the dedup key). The module never
+emits a `Money`; the day it does, it has crossed into app vocabulary.
 
 ### D-F: subjects are optional, opaque, and not data subjects
 
 An entry may carry an attribution `EntityRef` (a builder project, a tenant noun) so a
-vertical can split one scope's bill. It is opaque — the engine never dereferences it —
+app can split one scope's bill. It is opaque — the module never dereferences it —
 and unlike absence there is **no `DataSubjectId`**: meters count machines and bytes,
-not people, and every event is `piiClass: 'none'`. A vertical that wants per-person
+not people, and every event is `piiClass: 'none'`. An app that wants per-person
 usage attribution is metering people and should think hard, then hang its own side
 table off the entry id.
 
@@ -125,8 +125,8 @@ The subject is also the **only** tag slot, and that is a boundary, stated twice:
   kind/unit, one line per closed period); encoding a resource id into it
   (`ai.tokens.input:msg-123`) explodes the registry and shatters the period lines. The
   *which* goes in `subject`, the *what* in the meter key.
-- **Richer tagging is a vertical side table keyed by the entry id** (decision 28's
-  standard pattern) — `recordUsage` returns the entry, the vertical stores
+- **Richer tagging is an app side table keyed by the entry id** (decision 28's
+  standard pattern) — `recordUsage` returns the entry, the app stores
   `(entry.id, …)` in the same transaction. The dedupe key often *is* a resource id (a
   turn id) and doubles as a free lookup handle, but its contract is idempotency —
   nothing more is promised of it.
@@ -134,14 +134,14 @@ The subject is also the **only** tag slot, and that is a boundary, stated twice:
 ### Recorded use case: metered allowance ([#329](https://github.com/substrat-run/substrat/issues/329))
 
 A recurring membership may grant a fixed quantity of room time per period; bookings
-consume it, and usage beyond the grant is priced as overage by the vertical. The shipped
+consume it, and usage beyond the grant is priced as overage by the app. The shipped
 metering ledger already records idempotent usage and freezes closed periods, but it has
 no grant, covered-usage or overage calculation. This is scope-local customer usage, not
-the operator's platform entitlement. The allowance remains vertical code: one use case
+the operator's platform entitlement. The allowance remains app code: one use case
 does not meet [D-27's extraction gate](../decisions/D-027-placement-spectrum-pinned-6.md),
-and the engine's unit, period bounds and pricing boundaries above still apply. This is
+and the module's unit, period bounds and pricing boundaries above still apply. This is
 also one subscription-shaped data point for [commerce gaps §4.6](../strategy/commerce-gaps.md#46-subscriptions--deliberately-not-analysed),
-not a reason to design a subscription engine. No engine work is scheduled.
+not a reason to design a subscription published module. No published module work is scheduled.
 
 ## 1. Surface
 
@@ -157,8 +157,8 @@ and the "first consumer" below shipped under different meter keys. What stays he
 reasoning the published pages do not carry:
 
 - **No consumers, no schedules, deliberately.** *When* to close a period is billing
-  policy, which is vertical vocabulary; the vertical calls `closePeriod` from its own
-  schedule or operation. An engine that closed on its own timer would be holding a
+  policy, which is app vocabulary; the app calls `closePeriod` from its own
+  schedule or operation. A published module that closed on its own timer would be holding a
   pricing decision.
 - **`usageTotal` runs the same aggregation code path a close freezes** — one source of
   truth, so the number a screen shows mid-window and the number a period line records

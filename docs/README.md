@@ -45,7 +45,7 @@ kept in the target document alone.
 | how a shipped part of the platform works | [`architecture/`](architecture/), present tense, `status: built` |
 | a change to where the platform is going, once an RFC or a record carries it | the section of [`target-architecture.md`](target-architecture.md) it changes, in the same PR |
 | that a part of the target is now built | its row in [`target-architecture.md`](target-architecture.md), in the PR that builds it |
-| a spec for an engine | [`engines/`](engines/) |
+| a spec for a published module | [`engines/`](engines/) |
 | positioning, pricing, market | [`strategy/`](strategy/) |
 | a brief for a design tool or an agent | [`briefs/`](briefs/) — expect it to become `historical` once consumed |
 | a dated snapshot of the outside world | not here — put what it found, with links to its sources, in the proposal that needs it (D-82) |
@@ -99,13 +99,13 @@ These are recorded rather than fixed:
   but were never logged: the TypeScript-derived permission registry (D-47 — its own draft
   had claimed the already-taken number 41), builder-studio's nine (D-48…D-56) and kernel
   open question 11 (K-38). Transcribed from their authors' text and ratified 2026-08-19.
-- **`strategy/commerce-gaps.md` §6.1 is out of date.** It says engines have no tests and
-  there is no engine analogue of `contract-tests`; all seven engines now have test scripts
+- **`strategy/commerce-gaps.md` §6.1 is out of date.** It says published modules have no tests and
+  there is no published module analogue of `contract-tests`; all seven published modules now have test scripts
   and `packages/engine-test-kit` exists. The rest of the document still reads true.
 - **~~`engines/{workorder,invoicing,invites}` have no design doc~~** — written later,
   from the source rather than from a prior argument, and each says so in its header.
 - **Kernel open question 16 has passed its own deadline.** It says decide before a third
-  party consumes an engine event; all seven engines are on public npm.
+  party consumes a published module event; all seven published modules are on public npm.
   ([#128](https://github.com/substrat-run/substrat/issues/128))
 - **`architecture/` is present tense but not yet *rewritten*.** The August 2026 restructure corrected the
   status lines of 18 documents that described shipped work as unbuilt, and the gate now
@@ -153,7 +153,7 @@ Why we build this, for whom, at what price. These are **satellites of the master
 
 | document | status | |
 |---|---|---|
-| [candidate-verticals.md](strategy/candidate-verticals.md) | `canonical` | Living catalog of application categories. Falsifies the engine set; not a roadmap. |
+| [candidate-verticals.md](strategy/candidate-verticals.md) | `canonical` | Living catalog of application categories. Falsifies the module set; not a roadmap. |
 | [commerce-gaps.md](strategy/commerce-gaps.md) | `historical` | Commerce capability gap walk, 2026-07-17. Its §6.1 precondition is now out of date. |
 | [commercial-model.md](strategy/commercial-model.md) | `proposed` | Tiers, marketplace, what may be metered. Not ratified. |
 | [generated-verticals.md](strategy/generated-verticals.md) | `proposed` | The prompt-to-app channel. Explicitly not scheduled. |
@@ -211,7 +211,7 @@ The builder subsystem — one plane, three documents.
 
 ### `engines/`
 
-One per engine, mirroring `engines/*`.
+One per published module, mirroring `engines/*`.
 
 | document | status | |
 |---|---|---|
@@ -221,8 +221,8 @@ One per engine, mirroring `engines/*`.
 | [invites.md](engines/invites.md) | `built` | Invitations to an organization, and the connector seam that effects membership. |
 | [invoicing.md](engines/invoicing.md) | `built` | The invoice-basis ledger — consumes delivery events, immutable after export. |
 | [metering.md](engines/metering.md) | `built` | The billable-usage ledger. |
-| [notifications.md](engines/notifications.md) | `built` | Turning an occasion a vertical names into email — preferences, templates, tracked deliveries. |
-| [protocol.md](engines/protocol.md) | `built` | Protocol and checklist engine. OQ11 decided and logged as K-38. |
+| [notifications.md](engines/notifications.md) | `built` | Turning an occasion an app names into email — preferences, templates, tracked deliveries. |
+| [protocol.md](engines/protocol.md) | `built` | Protocol and checklist published module. OQ11 decided and logged as K-38. |
 | [workorder.md](engines/workorder.md) | `built` | The work-order state machine, with append-only time and material reporting. |
 
 ### `rfc/`
