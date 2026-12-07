@@ -73,8 +73,11 @@ describe('decideMcpLine — every gate (#3360)', () => {
     expect(decision).toMatchObject({ outcome: 'refused', reason, status });
   });
 
-  it('reads the bearer scheme in any letter case, as the target does', async () => {
-    const authorization = bearer({ aud: CRM }).replace(/^Bearer/, 'bEARER');
+  it.each([
+    ['any letter case', 'bEARER '],
+    ['several spaces', 'Bearer   '],
+  ])('reads the bearer scheme as the target does: %s', async (_how, scheme) => {
+    const authorization = bearer({ aud: CRM }).replace(/^Bearer /, scheme);
     expect(await decideMcpLine(caller(), { resource: CRM, authorization }, resolve)).toMatchObject({ outcome: 'deliver' });
   });
 

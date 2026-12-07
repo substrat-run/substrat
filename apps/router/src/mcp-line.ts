@@ -166,9 +166,9 @@ function canonicalResourceOf(raw: string | null): URL | null {
  */
 export function bearerAudienceOf(authorization: string | null): string[] | null {
   if (authorization === null) return null;
-  // The scheme is case-insensitive (RFC 9110 §11.1), as the target's own bearer readers take it; the
-  // token itself must still be one compact JWT.
-  const match = /^bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]*)$/i.exec(authorization);
+  // Read as the target's own bearer readers read it: the scheme in any letter case (RFC 9110 §11.1)
+  // and any run of spaces after it. The token itself must still be one compact JWT.
+  const match = /^bearer +([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]*)$/i.exec(authorization);
   if (!match) return null;
   let payload: unknown;
   try {
