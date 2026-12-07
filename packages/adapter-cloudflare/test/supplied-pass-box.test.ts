@@ -172,7 +172,23 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect(counted).toEqual([]);
   });
 
-  it('counts each chunk before the container has it, so a pass that commits mid-body has its bytes counted', async () => {
+  it('counts no bytes for a chunk the cap refused, which the container never received', async () => {
+    // A streamed body: no Content-Length, so only the cap on what flows judges it.
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('hello'));
+            c.close();
+          },
+        }),
+      )) as typeof fetch;
+    const read = await exit('on', 4).fetch(new Request('https://example.com/a'));
+    await expect(read.text()).rejects.toThrow(/4-byte maximum/);
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
+  });
+
+  it('counts a read whose body the container cancels, with the bytes it carried so far', async () => {
     globalThis.fetch = (async () =>
       new Response(
         new ReadableStream<Uint8Array>({
@@ -183,12 +199,10 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
       )) as typeof fetch;
     const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
     expect((await reader.read()).value?.byteLength).toBe(6);
-    // The body is still open: what the pass has read is already on its record.
+    await reader.cancel('read enough');
     expect(counted).toEqual([
       { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
       { runId: 'r6', host: 'example.com', bytes: 6, requests: 0 },
     ]);
-    await reader.cancel('read enough');
-    expect(counted).toHaveLength(2);
   });
 });

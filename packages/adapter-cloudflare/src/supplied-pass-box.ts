@@ -52,6 +52,8 @@ const EGRESS_ENTRYPOINT = 'SubstratPassEgress';
 const PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
 /** D-85, K-70: the scope's pass-record switch (`PASS_RECORDS_BINDING`); `on` counts each read on the pass's record. */
 const PASS_RECORDS_VAR = 'SUBSTRAT_PASS_RECORDS';
+/** A streamed body's bytes are added to the pass record each time this many more have been delivered, and at its end. */
+const EGRESS_FLUSH_BYTES = 1 << 20;
 /** The certificate the HTTPS intercept signs with, which the container's Node must trust. */
 const INTERCEPT_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 const DOOR_HOST = 'run.substrat.internal';
@@ -415,30 +417,51 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       return new Response(null, { status: upstream.status, headers: out });
     }
     let bytes = 0;
+    let counted = 0;
     const max = props.maxBytes;
     const reader = upstream.body.getReader();
     // The request is on the record before the container has the answer, so a pass that reads only the
-    // status and commits still carries it; each chunk's bytes are, before the chunk reaches the
-    // container (`requests` 0), so whatever a pass has read is counted by the time it can commit.
+    // status and commits still carries it. Its bytes follow as they are delivered: each batch, and the
+    // rest at whichever end the body has (done, capped, errored or cancelled), awaited before the chunk
+    // that completes the batch reaches the container.
+    const flush = () => {
+      const n = bytes - counted;
+      counted = bytes;
+      return n > 0 ? count(n, 0) : undefined;
+    };
     const capped = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        const next = await reader.read();
+        let next: ReadableStreamReadResult<Uint8Array>;
+        try {
+          next = await reader.read();
+        } catch (err) {
+          await flush();
+          controller.error(err);
+          return;
+        }
         if (next.done) {
           line('public-read', { status: upstream.status, bytes });
+          await flush();
           controller.close();
           return;
         }
-        bytes += next.value.byteLength;
-        await count(next.value.byteLength, 0);
-        if (bytes > max) {
-          line('capped', { status: upstream.status, bytes });
+        // A chunk past the cap is never handed over, so it never joins the delivered tally.
+        const total = bytes + next.value.byteLength;
+        if (total > max) {
+          line('capped', { status: upstream.status, bytes: total });
+          await flush();
           await reader.cancel().catch(() => {});
           controller.error(new Error(`the public read passed its ${max}-byte maximum`));
           return;
         }
+        bytes = total;
+        if (bytes - counted >= EGRESS_FLUSH_BYTES) await flush();
         controller.enqueue(next.value);
       },
-      cancel: (reason) => reader.cancel(reason),
+      async cancel(reason) {
+        await flush();
+        await reader.cancel(reason).catch(() => {});
+      },
     });
     await count(0);
     return new Response(capped, { status: upstream.status, headers: out });
