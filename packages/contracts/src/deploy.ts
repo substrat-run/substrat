@@ -15,6 +15,7 @@ import { bindingShapeBreaks, bindingShapeRefusal } from './registry-diff.js';
 import { connectionLandingBind, connectionLandingOptions } from './connection-landing.js';
 import { connectionProvider } from './connections.js';
 import { outboundHost } from './outbound-host.js';
+import { PUBLIC_READ_MAX_BYTES_CEILING } from './public-read.js';
 import { credentialBindingProblems, type BoundField } from './credential-binding.js';
 import { verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
 import { issuerScopes } from './machine-client.js';
@@ -3316,6 +3317,12 @@ export const deployManifest = z.object({
    *  and the email relay are platform-side and need no declaration). ABSENT = pushed by a
    *  pre-#303 CLI: unenforced (metered only) until the next push, which always carries it. */
   outbound: z.array(outboundHost).max(32).optional(),
+  /** A public read (D-86): the worker may also `GET` or `HEAD`, with no body and no credential, any
+   *  public host the list above does not name, up to `maxBytes` per response. From package.json
+   *  `substrat.publicRead` (`true`, or `{ maxBytes }`), normalised by the CLI. Versioned with the code
+   *  like `outbound`, and carried to the egress worker on the dispatch's outbound policy. ABSENT = no
+   *  public read: a host the list does not name is refused. */
+  publicRead: z.object({ maxBytes: z.number().int().min(1).max(PUBLIC_READ_MAX_BYTES_CEILING) }).strict().optional(),
   /** The vertical's DECLARED outgoing PEER calls (#1706): the other verticals of the same
    *  tenant whose operations this one invokes. Versioned with the code exactly as `outbound`
    *  is, and enforced by the platform on both legs — the router refuses a synchronous call to

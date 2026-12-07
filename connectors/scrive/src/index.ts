@@ -556,6 +556,44 @@ function scriveAuthMethod(
 const signingWithdrawn = z.object({ instanceId: z.string().min(1) });
 
 /**
+ * What one Scrive call carries of its connection's state when the platform carries it in the call
+ * rather than handing the ledger beside it (#3377, D-73: control-plane-api's `withCarriedState`). Run in
+ * the platform's process before the call, so it reads nothing but the call.
+ *
+ * - **A dispatch** (a request sent, or withdrawn) carries its signing instance's ledger row and its
+ *   withdrawal mark, and writes those (and the retired row kept under the first). It names the
+ *   instance as its lease, so a withdrawal never runs while its document is being sent: the late
+ *   mark the live ledger is re-read for cannot appear mid-call. A payload naming no instance carries
+ *   nothing and writes nothing; the call fails on the payload as it always did.
+ * - **A reconcile** carries the one row it reads, writes it, and takes the same lease, so a
+ *   withdrawal's settle and a reconcile's recording never write over each other.
+ * - **An activity read** carries every dispatch row and writes nothing, each row without its callback
+ *   token, which a read has no use for.
+ */
+export function scriveCallState(call: { role: string; event?: { payload: unknown }; record?: string }): {
+  keys?: string[];
+  prefix?: string;
+  lease?: string;
+  project?(key: string, value: unknown): unknown;
+} {
+  if (call.role === 'activity') {
+    return {
+      prefix: DISPATCH_PREFIX,
+      project: (_key, value) => {
+        if (typeof value !== 'object' || value === null) return value;
+        const { webhookToken: _token, ...row } = value as Record<string, unknown>;
+        return row;
+      },
+    };
+  }
+  const payload = call.role === 'dispatch' ? signingWithdrawn.safeParse(call.event?.payload) : undefined;
+  const instanceId = call.role === 'reconcile' ? call.record : payload?.success ? payload.data.instanceId : undefined;
+  if (!instanceId) return {};
+  const key = dispatchKey(instanceId);
+  return call.role === 'reconcile' ? { keys: [key], lease: key } : { keys: [key, withdrawnKey(instanceId)], lease: key };
+}
+
+/**
  * Build the handler. Register it with `registerScriveConnector`, which registers it once per
  * event it answers: `protocol.signatures-requested` sends a document, and `protocol.voided` /
  * `protocol.signatures-cancelled` cancel it (#3127). One handler for all three, because a host

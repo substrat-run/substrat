@@ -56,6 +56,7 @@ import {
   type CredentialResolution,
   type CredentialResolver,
   CONNECT_PROVIDER_KIND,
+  CONNECT_LINK_SEND_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
@@ -264,8 +265,12 @@ import {
   relayConnectUrl,
   redeemConnectRequest,
   connectRequestDrainHandler,
+  connectLinkSendHandler,
+  connectLinkUrlOf,
+  mintConnectLinkUrl,
   relayWriteIntentHandlers,
   type RelayWriteIntentDeps,
+  type ConnectLinkSendDeps,
   relayConnectLinkMint,
   relayConnectLinkList,
   relayConnectLinkRevoke,
@@ -1002,6 +1007,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * scope (`environmentRelayMail`).
    */
   ENVIRONMENT_OWN_MAIL?: string;
+  /**
+   * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
+   * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
+   * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
+   */
+  CONNECT_LINK_SEND?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -2389,6 +2400,34 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     currentMailIn: ({ tenantId, scopeId }) => mailInAddressOf(mailInAddressBook(host, tenantId), scopeId),
   };
 }
+/**
+ * The mint, the re-sign and the mail the drain's `connect-link-send` handler runs (#3374 (b)). The
+ * mint is the relay's own core under the relay's actor, so the admin log reads the same either way;
+ * the mail is the `send-email` handler's platform sender and capability check.
+ */
+function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLinkSendDeps {
+  const options = {
+    ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+    connectState: connectStateKeysOf(env),
+    flows: connectFlowsFor(),
+  };
+  const mail = sendEmailDepsOf({
+    host,
+    actor: SWEEP_ACTOR,
+    transport: transportFor(env),
+    platformFrom: (name) => senderFor(env, name),
+    senders: mailSendersFor(env),
+  });
+  return {
+    enabled: env.CONNECT_LINK_SEND === 'on',
+    mint: (input) => mintConnectLinkUrl(host, CONNECTION_RELAY_ACTOR, input, options),
+    resign: (key) => connectLinkUrlOf(host, CONNECTION_RELAY_ACTOR, key, options),
+    revoke: (key) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, key),
+    mayEmail: mail.mayEmail,
+    sendAsPlatform: mail.sendAsPlatform,
+  };
+}
+
 // The actor review intake reads a builder tenant's entitlements as: a subject for the access log,
 // not the builder's audited actor.
 const REVIEW_ENTITLEMENT_READER = platformActorId.parse('01JZ00000000000000000000RV');
@@ -4700,6 +4739,9 @@ async function drainOneScope(
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
+      // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
+      // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
+      [CONNECT_LINK_SEND_KIND]: connectLinkSendHandler(connectLinkSendDepsFor(env, host)),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.

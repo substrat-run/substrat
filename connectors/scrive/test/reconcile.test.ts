@@ -456,6 +456,27 @@ describe('scrive connector — return path (record signatures back)', () => {
     expect((await detail(instanceId)).instance.status).toBe('signed');
   });
 
+  // #3377, D-73's state half: the row rides in the call, the platform applies what the call writes back,
+  // and a call on an instance another call holds is refused before Scrive is asked.
+  it('reconciles with its ledger row carried in the call, the writes applied by the platform (#3377)', async () => {
+    await grantRecordSignature();
+    const { instanceId, requestIds, docId } = await issue();
+    const carried = () => reconcileOn(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE, carried: true });
+
+    scrive.sign(docId, 1, '2026-07-21T09:00:00.000Z');
+    expect((await carried()).recorded.map((r) => r.requestId)).toEqual([requestIds[0]]);
+    expect(await host.admin.getConnectorState(connId, `scrive:dispatch:${instanceId}`)).toMatchObject({ recordedRequestIds: [requestIds[0]] });
+    expect((await carried()).recorded).toEqual([]);
+
+    await host.admin.putConnectorState(connId, `substrat:call-lease:scrive:dispatch:${instanceId}`, {
+      holder: 'another call',
+      until: new Date(Date.now() + 60_000).toISOString(),
+    });
+    scrive.sign(docId, 2, '2026-07-21T10:30:00.000Z');
+    await expect(carried()).rejects.toThrow(/another call holds/);
+    expect((await detail(instanceId)).signatures).toHaveLength(1);
+  });
+
   it('refuses to record when the connection lacks the grant', async () => {
     // No grantRecordSignature() here — the connection was never allowed to write.
     const { instanceId, docId } = await issue();

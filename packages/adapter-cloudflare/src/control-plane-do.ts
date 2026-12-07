@@ -602,6 +602,8 @@ export interface RouteRow {
   calls_json: string | null;
   /** Scope stores declared on that same manifest (#2207). Null when the version has none. */
   scope_stores_json: string | null;
+  /** The public read the same version declares (D-86) as JSON text. Null when it declares none. */
+  public_read_json: string | null;
   /** Whether the scope is the real install (`isPrimaryScope`, #2005), decided HERE, where the
    *  kernel is — the router's routing entry deliberately depends on contracts alone. The
    *  egress worker holds a fork or a preview to no third-party egress on it. */
@@ -626,6 +628,10 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                 CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                      THEN json_extract(sv.manifest_json, '$.calls')
                      ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
+                -- D-86: the public read of the version the scope's script runs, as \`outbound\` is.
+                CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
+                     THEN json_extract(sv.manifest_json, '$.publicRead')
+                     ELSE json_extract(vv.manifest_json, '$.publicRead') END AS public_read_json,
                 -- #2207: the stores of the version the scope's script runs. A scope pinned to a
                 -- script other than its vertical's current serving one (stamped at provision, a
                 -- fork kept on its copy's script) runs a version this row cannot name: NULL, so
@@ -5360,9 +5366,19 @@ export class ControlPlaneDO extends DurableObject {
    * of the caller's tenant import `type` from the caller's app, each with the receiver policy its
    * running version declares (`readRelaySubscribers`). A read, in two SQL statements. The router asks
    * it only for a binding it admits, which no deployment is given yet (#3491).
+   *
+   * `environments` (D-83, #3530) is a router switched to relay between two environments' brokers
+   * (`ENVIRONMENT_BROKER_RELAY`): only it is answered for a named environment's caller, with the apps
+   * whose pair of that environment imports the type.
    */
-  relaySubscribers(tenantId: string, callerScopeId: string, callerVertical: string, type: string): RelaySubscribersRow {
-    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type);
+  relaySubscribers(
+    tenantId: string,
+    callerScopeId: string,
+    callerVertical: string,
+    type: string,
+    opts?: { environments?: boolean },
+  ): RelaySubscribersRow {
+    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type, { environments: opts?.environments === true });
   }
 
   /**
