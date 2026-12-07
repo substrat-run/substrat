@@ -66,7 +66,25 @@ export {
   RELAY_INTENT_RETRY_MAX_MS,
 } from './relay-intents.js';
 export type { RelayWriteIntentDeps } from './relay-intents.js';
-export { relayConnectLinkMint, relayConnectLinkList, relayConnectLinkRevoke, connectLinkViewOf } from './connect-links.js';
+export {
+  relayConnectLinkMint,
+  relayConnectLinkList,
+  relayConnectLinkRevoke,
+  connectLinkViewOf,
+  mintConnectLinkUrl,
+  connectLinkUrlOf,
+} from './connect-links.js';
+export type { ConnectLinkMintInput } from './connect-links.js';
+// K-58 step 6 (#3374 (b)): a mailed connect link a vertical asks for by writing; the platform mints and mails it.
+export {
+  connectLinkSendHandler,
+  connectLinkMail,
+  CONNECT_LINK_SEND_OFF,
+  CONNECT_LINK_SEND_RETRY_BASE_MS,
+  CONNECT_LINK_SEND_RETRY_MAX_MS,
+  MAX_CONNECT_LINK_SEND_ATTEMPTS,
+} from './connect-link-intent.js';
+export type { ConnectLinkSendDeps } from './connect-link-intent.js';
 export {
   reconcileConnectionGrants,
   type ConnectionGrantReconcileDeps,
@@ -682,12 +700,21 @@ export {
   type FirstPartyConnectorRegistration,
   type FirstPartyScopeBinding,
   type FirstPartyScopeSweep,
+  type FirstPartyCarriedReturnIo,
   type FirstPartyReturnIo,
   type FirstPartyReturnTarget,
   type FirstPartyScopeSweepIo,
   type FirstPartyScopeSweepDoor,
   type FirstPartyScopeSweeper,
 } from './first-party-connections.js';
+// #3377 (D-73): a first-party connector's state carried in the call and its writes applied, the state half of a hop.
+export {
+  CARRIED_STATE_LEASE_MS,
+  CARRIED_STATE_LEASE_PREFIX,
+  CarriedStateBusy,
+  withCarriedState,
+  type CarriedStateSelection,
+} from './carried-connector-state.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

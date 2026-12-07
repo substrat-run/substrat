@@ -179,10 +179,10 @@ async function relay<T>(
 
 /**
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
- * writes a request, the platform mints the link and owns the callback, and the person is sent to a
- * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
- * host`.
+ * Ask by writing instead: `requestConnectLink(ctx, { provider, to, subject, message })` from
+ * `@substrat-run/kernel`, in the operation after its own check. The platform mints the link and mails
+ * it, so the URL never reaches the vertical, and answers with `connect-link.sent` carrying the link's
+ * id (#3374, decision (b)). Removed in the next major of `@substrat-run/vertical-host`.
  */
 export function mintConnectLink(request: ConnectLinkRequest): Promise<ConnectLinkRelayResult> {
   return relay<ConnectLinkRelayResult>(
@@ -202,10 +202,10 @@ export function mintConnectLink(request: ConnectLinkRequest): Promise<ConnectLin
 
 /**
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Replaced by a consent round the platform mints and owns (#3374, decision (b)): the vertical
- * writes a request, the platform mints the link and owns the callback, and the person is sent to a
- * page the platform owns. Not built yet. Removed in the next major of `@substrat-run/vertical-
- * host`.
+ * A link minted by writing (`requestConnectLink` in `@substrat-run/kernel`, #3374 decision (b)) is
+ * named by the id its `connect-link.sent` event carries. Called on the worker's own request path, the
+ * route accepts the caller the dispatch proves instead of the credential (decision (d)(2)). Removed in
+ * the next major of `@substrat-run/vertical-host`.
  */
 export function listConnectLinks(request: ConnectLinkListRequest): Promise<ConnectLinkListRelayResult> {
   return relay<ConnectLinkListRelayResult>(

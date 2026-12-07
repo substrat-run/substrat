@@ -23,6 +23,7 @@ interface Row {
   status: string;
   deployment_ref?: string | null;
   outbound_json?: string | null;
+  public_read_json?: string | null;
   primary?: boolean;
   scope_hostnames?: string[];
 }
@@ -271,6 +272,7 @@ describe('router', () => {
         'acme.example.com': row({
           deployment_ref: 'fsm-01ky535a',
           outbound_json: JSON.stringify(['api.scrive.com', '*.googleapis.com']),
+          public_read_json: JSON.stringify({ maxBytes: 4096 }),
         }),
       }),
       DISPATCH,
@@ -282,6 +284,8 @@ describe('router', () => {
       slug: 'fsm',
       tenant: T,
       hosts: ['api.scrive.com', '*.googleapis.com'],
+      // D-86: the version's public read, from the same read as its hosts.
+      publicRead: { maxBytes: 4096 },
       // #1706: the rest of the caller's identity, for a peer call this dispatch might make.
       // A request off the internet starts a chain, so its depth is 0.
       scope: S,

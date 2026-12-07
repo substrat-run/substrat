@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { connectionProvider } from './connections.js';
+import { connectLinkId, connectionProvider } from './connections.js';
+import { CONNECT_LINK_MAX_TTL_SECONDS } from './control-plane.js';
+import { entityRef } from './events.js';
+import { dataSubjectId, instant, platformRequestId } from './ids.js';
 
 /**
  * A provider consent round, asked for by WRITING (K-58 step 6, #3374 decision (b)).
@@ -97,3 +100,106 @@ export const connectRequestRefusal = z.enum([
   'connect_interrupted',
 ]);
 export type ConnectRequestRefusal = z.infer<typeof connectRequestRefusal>;
+
+/**
+ * A MAILED connect link, asked for by writing (K-58 step 6, #3374 decision (b), "C2 goes the same
+ * way").
+ *
+ * The consent round above serves the person who pressed Connect, within minutes. A connect link
+ * serves the other half of the job: the person who must approve at the provider is someone else (a
+ * client company's administrator), who opens a mailed link days later. A vertical used to mint one by
+ * calling up (`mintConnectLink` in `@substrat-run/vertical-host`, `/internal/connections/connect-links`)
+ * with the shared platform credential, and mailed the URL itself.
+ *
+ * That URL is a bearer capability for up to thirty days, so it cannot come back as an intent's
+ * result: the result rests in the scope's journal and travels with every dump, fork and restore.
+ * So the platform owns the whole link. The vertical's operation writes this request after its own
+ * check, naming whom to mail and what to say. The platform's drain mints the link, signs its state,
+ * and MAILS it through the platform's sender, with the link appended to the vertical's words. The
+ * URL exists only in that mail. What comes back into the scope is the link's id and expiry
+ * (`connect-link.sent`), which is all the list and the revoke (`connect-link-revoke`) take.
+ *
+ * The payload names no tenant, scope or principal: which scope asked is the scope the drain read the
+ * row from, and who asked is the kernel's stamp on the row, which the link records as `createdBy`.
+ */
+export const CONNECT_LINK_SEND_KIND = 'connect-link-send';
+
+/** The longest subject a connect-link mail takes. */
+export const CONNECT_LINK_SUBJECT_MAX = 200;
+/** The longest message a connect-link mail takes, before the platform appends the link. */
+export const CONNECT_LINK_MESSAGE_MAX = 4000;
+
+export const connectLinkSendRequest = z
+  .object({
+    /** Provider slug (`fortnox`). One with no platform-hosted consent round is refused. */
+    provider: connectionProvider,
+    /** Who receives the link: the person who will approve at the provider. */
+    to: z.string().email(),
+    /** The mail's subject, in the vertical's words. */
+    subject: z.string().min(1).max(CONNECT_LINK_SUBJECT_MAX),
+    /**
+     * The mail's message, in the vertical's words, as plain text. The platform appends the link and
+     * its expiry, and escapes this for the HTML part, so nothing here can be markup or a second link
+     * dressed as the first.
+     */
+    message: z.string().min(1).max(CONNECT_LINK_MESSAGE_MAX),
+    /** The display name for the FROM. The address stays the platform's. */
+    fromName: z.string().min(1).max(100).optional(),
+    /**
+     * Where the browser returns when the round settles. Must be `https:` on a hostname bound to the
+     * scope that wrote the request; checked against the hostname map before anything is minted.
+     */
+    returnUrl: z.string().url().optional(),
+    /** The vertical's own name for what is being connected, stored on the link and echoed on the return. */
+    subjectRef: z.string().min(1).max(256).optional(),
+    /** Seconds the link stays openable, counted from its mint. Default 7 days, at most 30. */
+    ttlSeconds: z.number().int().positive().max(CONNECT_LINK_MAX_TTL_SECONDS).optional(),
+    /**
+     * The person this mail is to, when the vertical knows them as a data subject. The row holds their
+     * address, so this is what a subject erasure finds it by, as on `send-email`.
+     */
+    subjectId: dataSubjectId.optional(),
+    /** Stamped by `requestConnectLink` beside `subjectId`; never needed from module code. */
+    piiClass: z.literal('direct').optional(),
+  })
+  .strict()
+  .refine((m) => m.piiClass === undefined || m.subjectId !== undefined, {
+    message: '`piiClass` classifies a `subjectId`; there is none',
+    path: ['piiClass'],
+  });
+export type ConnectLinkSendRequest = z.infer<typeof connectLinkSendRequest>;
+
+/** The link was minted and its mail accepted by the platform's sender. Never the URL. */
+export const CONNECT_LINK_SENT = 'connect-link.sent';
+/** The platform refused the request, or gave up mailing it. Any link it minted for it is revoked. */
+export const CONNECT_LINK_SEND_REFUSED = 'connect-link.send-refused';
+
+/**
+ * What a `connect-link-send` outcome says. No address, no URL and no platform prose: the full refusal
+ * stays on the intent row (`ctx.platformRequests`), which erasure reaches.
+ */
+export const connectLinkSendOutcomePayload = z
+  .object({
+    /** The id `requestConnectLink` returned: how a vertical joins the event to what it asked. */
+    request: platformRequestId,
+    attempts: z.number().int().positive(),
+    provider: connectionProvider,
+    /** The link the mail carries, by the id the list and the revoke take; `null` on a refusal. */
+    linkId: connectLinkId.nullable(),
+    /** When the link stops opening; `null` on a refusal. */
+    expiresAt: instant.nullable(),
+    /** The taxonomy code of the refusal; always `null` on `connect-link.sent`. */
+    code: z.string().min(1).nullable(),
+    /** The status the refusal carried, when it gave one; always `null` on `connect-link.sent`. */
+    status: z.number().int().nullable(),
+    /** The platform stopped retrying a transient failure, rather than being refused. */
+    gaveUp: z.boolean(),
+  })
+  .strict();
+export type ConnectLinkSendOutcomePayload = z.infer<typeof connectLinkSendOutcomePayload>;
+
+/** The `connect-link-send` outcome events a settle may write (one arm of `platformOutcomeEvent`). */
+export const connectLinkSendOutcomeEvent = z
+  .object({ type: z.enum([CONNECT_LINK_SENT, CONNECT_LINK_SEND_REFUSED]), entity: entityRef, payload: connectLinkSendOutcomePayload })
+  .strict();
+export type ConnectLinkSendOutcomeEvent = z.infer<typeof connectLinkSendOutcomeEvent>;
