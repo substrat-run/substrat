@@ -1814,6 +1814,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         ]
       : [`timestamp > now() - INTERVAL '${hours}' HOUR`];
     where.push(`blob3 = ${aeLiteral(input.tenantId)}`);
+    // `budget` is a read refused because the day's budget was used; a read refused because no budget
+    // could count it is metered `unbudgeted` by the egress worker and is not a spent budget, so it is
+    // not read here.
     where.push(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
     const left = `(blob2 = 'public-read' OR blob2 = 'capped')`;
     const sql = `
