@@ -47,6 +47,20 @@
  *   the key its unique index already holds in both. A scope node's scope is still the directory's: it is
  *   read there and handed in, in one exclusive step. For a tenant flipped before this family the grants
  *   stay the directory's, and a revocation's cascade to them rides the object's write (`CarriedWrite`).
+ * - scopes (`scopes`, `directory-tenant-scopes.ts`): every unit that writes them (`provisionScope`,
+ *   `setMigrationState`, `transitionScopeOrRefusal`, `archiveScopeFamilyOrRefusal`, `setScopeExpiresAt`,
+ *   `keepAlivePendingScopeCopy`, a move of its binding or route, `markScopeStoresFenced`,
+ *   `beginScopeScriptReap`, `claimSubjectErasure`, `markScopeProvisioned`, `deleteScopeDirectory`, and a
+ *   switch call's receipt clear) runs first in the object, and one tenant's reads (`getScopeRecord`,
+ *   `listScopes` naming a tenant, `childScopeIds`) are answered there. Each write is one exclusive step:
+ *   what only the directory holds (the tenant's status, the serving script, the copy ledger, a named
+ *   environment, an owed switch) is judged here and handed in, and what only it writes beside the row
+ *   (peer bindings, switch records, deliveries, storage, the lifecycle revision, hostname bindings, a
+ *   confirmed copy move) rides the object's write (`CarriedWrite`). A scope id is routed to its tenant
+ *   as a connection's is (`directory_mirror_cutover_scopes`). The fleet's reads (the sweeps, a promote's
+ *   scope types, the per-request access gate) still read the directory's copy, the fallback; a directory
+ *   write fenced on a scope's column (a copy ledger entry, an un-delete) waits for that copy to be level
+ *   (`directory_mirror_cutover_behind`), since it would otherwise decide on a row the object moved on from.
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -113,7 +127,8 @@
  * ledger; `draining` waits for it, so nothing the object accepted is lost when reads return.
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
-import { substratError, type RoleDefinition } from '@substrat-run/contracts';
+import { substratError, type RoleDefinition, type ScopeStatus } from '@substrat-run/contracts';
+import type { ScopeCopyMoveConfirmation } from '@substrat-run/kernel';
 import { MIRRORED_TABLES, mirrorKeyWhereSql, mirrorOwnerRowsSql, quoteIdent, takeMirrorVersion, type DirectoryMirror, type MirrorChange } from './directory-mirror.js';
 import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
@@ -125,7 +140,7 @@ import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuple
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
  * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
- * connector state, then a connection's grants. A flip on freezes the list as it stands into the
+ * connector state, then a connection's grants, then its scopes. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -142,6 +157,7 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_connection_keys',
   '_substrat_connector_state',
   '_substrat_connection_grants',
+  'scopes',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
@@ -190,7 +206,15 @@ export type CarriedWrite =
     }
   // The seventh family: a connection the object revoked first; its grant records, the directory's,
   // tombstone at the revoke time (#592's cascade) with the revocation's fallback.
-  | { kind: 'connectionRevoked'; connectionId: string; at: string };
+  | { kind: 'connectionRevoked'; connectionId: string; at: string }
+  // The ninth family (`directory-tenant-scopes.ts`): what the directory alone writes beside a scope's row.
+  // A transition's: a peer binding to the scope invalidated, a reap's switch records, lifecycle deliveries
+  // and storage window, and the lifecycle revision (#1713).
+  | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus }
+  // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded.
+  | { kind: 'copyMoveConfirmed'; tenantId: string; scopeId: string; confirm: ScopeCopyMoveConfirmation; at: string }
+  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries and storage window.
+  | { kind: 'scopeDeleted'; scopeId: string };
 
 /** One write the object made first, owed to the directory until it confirms. */
 export interface OwedWrite {
@@ -565,6 +589,8 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
 const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
+const SCOPE_ROUTES = 'directory_mirror_cutover_scopes';
+const BEHIND = 'directory_mirror_cutover_behind';
 
 /**
  * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
@@ -587,6 +613,30 @@ export function unrouteConnectionIn(sql: SqlStorage, id: string): void {
 export function connectionTenantIn(sql: SqlStorage, id: string): string | null {
   const row = sql
     .exec(`SELECT tenant_id FROM _substrat_connections WHERE id = ? UNION ALL SELECT tenant_id FROM ${ROUTES} WHERE connection_id = ? LIMIT 1`, id, id)
+    .toArray()[0] as { tenant_id: string } | undefined;
+  return row?.tenant_id ?? null;
+}
+
+/**
+ * The ninth family: before a cut-over tenant's object provisions scope `id`, route the id to its tenant,
+ * as a connection's is (`routeConnectionIn`). Answers whether this call recorded the route.
+ */
+export function routeScopeIn(sql: SqlStorage, id: string, tenantId: string, at: string): boolean {
+  return sql.exec(`INSERT OR IGNORE INTO ${SCOPE_ROUTES} (scope_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at).rowsWritten > 0;
+}
+
+/** A provision the object refused, whose route this call recorded: the id names nothing, and routes nowhere. */
+export function unrouteScopeIn(sql: SqlStorage, id: string): void {
+  sql.exec(`DELETE FROM ${SCOPE_ROUTES} WHERE scope_id = ?`, id);
+}
+
+/**
+ * The tenant scope `id` belongs to: the directory's copy (a scope's tenant never changes), else the route
+ * a first provision recorded, else null. Only while the cut-over is installed.
+ */
+export function scopeTenantIn(sql: SqlStorage, id: string): string | null {
+  const row = sql
+    .exec(`SELECT tenant_id FROM scopes WHERE scope_id = ? UNION ALL SELECT tenant_id FROM ${SCOPE_ROUTES} WHERE scope_id = ? LIMIT 1`, id, id)
     .toArray()[0] as { tenant_id: string } | undefined;
   return row?.tenant_id ?? null;
 }
@@ -617,6 +667,13 @@ const DIRECTORY_DDL = [
   // tenant before the object writes it, so a call naming its id finds the object while the fallback is
   // still owed. Pruned once the directory's copy holds the connection.
   `CREATE TABLE IF NOT EXISTS directory_mirror_cutover_connections (connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // The ninth family: a scope a cut-over tenant's object is asked to provision, routed the same way.
+  `CREATE TABLE IF NOT EXISTS ${SCOPE_ROUTES} (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // The ninth family: a tenant whose object may hold a scope write this directory's copy does not, set
+  // before the object is asked and cleared by the drain that finds nothing owed. A directory decision that
+  // reads a scope's column to fence its own write (a copy ledger entry, an un-delete) is refused while it is
+  // set, rather than made against a row the object has moved on from.
+  `CREATE TABLE IF NOT EXISTS ${BEHIND} (tenant_id TEXT PRIMARY KEY, since TEXT NOT NULL)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
@@ -969,7 +1026,12 @@ export class DirectoryCutover {
     for (let page = 0; page < DRAIN_PAGES; page++) {
       const applied = this.flag(tenantId)?.applied_seq ?? 0;
       const owed = await this.options.sender.owedAfter(owner, Number(applied));
-      if (owed.length === 0) return true;
+      if (owed.length === 0) {
+        // Nothing owed: the directory's copy holds every scope write the object made. No other scope
+        // write can be between its object's commit and this read: each runs in one exclusive step.
+        if (this.scopesBehind(tenantId)) this.options.transaction(() => this.sql.exec(`DELETE FROM ${BEHIND} WHERE tenant_id = ?`, tenantId));
+        return true;
+      }
       this.options.transaction(() => {
         // Re-read in the transaction: a concurrent drain may have applied some of these already.
         const from = Number(this.flag(tenantId)?.applied_seq ?? 0);
@@ -985,6 +1047,8 @@ export class DirectoryCutover {
               writeMirrorChange(this.sql, change);
               // A connection's route is no longer needed once the directory's copy holds its record.
               if (change.table === '_substrat_connections' && change.row !== null) unrouteConnectionIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
+              // Nor a scope's, once its copy holds the row (or its removal: the id names nothing then).
+              if (change.table === 'scopes') unrouteScopeIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
             }
             for (const carried of w.carried ?? []) this.options.applyCarried(carried);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
@@ -1002,9 +1066,13 @@ export class DirectoryCutover {
   }
 
   /** Run `first` as a first write of `tenantId` (counted while it runs), then drain its fallback. */
-  private async firstWrite<T>(tenantId: string, first: (owner: string, version: number) => Promise<T>): Promise<T> {
+  private async firstWrite<T>(tenantId: string, first: (owner: string, version: number) => Promise<T>, marksBehind = false): Promise<T> {
     const owner = tenantOwnerOf(tenantId);
-    const version = this.options.transaction(() => takeMirrorVersion(this.sql));
+    const version = this.options.transaction(() => {
+      // Set before the object is asked: a reply lost, or this directory reset mid-call, leaves it standing.
+      if (marksBehind) this.sql.exec(`INSERT OR IGNORE INTO ${BEHIND} (tenant_id, since) VALUES (?, ?)`, tenantId, this.iso());
+      return takeMirrorVersion(this.sql);
+    });
     this.running.set(tenantId, (this.running.get(tenantId) ?? 0) + 1);
     try {
       let out: T;
@@ -1063,6 +1131,46 @@ export class DirectoryCutover {
     return this.options.sender.tupleRead(tenantOwnerOf(tenantId), tenantId, q) as Promise<R>;
   }
 
+  // -- the ninth family: the tenant's scopes ---------------------------------------
+
+  /**
+   * Whether the tenant's object may hold a scope write this directory's copy does not (`BEHIND`). A
+   * directory write fenced on a scope's column refuses while it is set; the alarm drains it.
+   */
+  scopesBehind(tenantId: string): boolean {
+    return this.sql.exec(`SELECT 1 FROM ${BEHIND} WHERE tenant_id = ?`, tenantId).toArray().length > 0;
+  }
+
+  /**
+   * Bring this directory's copy of the tenant's scopes level with its object before a scope write's
+   * exclusive step judges anything here: drain what the object owes when an earlier scope write may have
+   * left some (`scopesBehind`). One that cannot be drained is refused, to be tried again.
+   */
+  async catchUpScopes(tenantId: string): Promise<void> {
+    if (!this.scopesBehind(tenantId)) return;
+    if (await this.drain(tenantId).catch(() => false)) return;
+    await this.armDrain();
+    throw substratError('unavailable', `tenant ${tenantId}'s directory object holds scope writes not yet applied here; try again`);
+  }
+
+  /** Arm the alarm to drain what the objects owe, soon. */
+  async armDrain(): Promise<void> {
+    await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+  }
+
+  /**
+   * One scope unit (`runScopeOp`), run first in the tenant's object, then its fallback, inside
+   * `ControlPlaneDO`'s exclusive step (`scopeStep`), after `catchUpScopes`. The tenant is marked behind
+   * before the object is asked, and the drain that finds nothing owed clears it.
+   */
+  async scopeWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp): Promise<R> {
+    return this.firstWrite(
+      tenantId,
+      async (owner, version) => (await this.options.sender.tupleFirst(owner, { version, tenantId, op })).result as R,
+      true,
+    );
+  }
+
   // -- the registry's record, the alarm, status --------------------------------
 
   private async recordInRegistry(tenantId: string): Promise<boolean> {
@@ -1087,7 +1195,8 @@ export class DirectoryCutover {
   wanted(): boolean {
     return (
       this.sql.exec(
-        `SELECT 1 FROM ${FLAGS} WHERE state = 'draining' OR recorded_version IS NULL OR recorded_version <> since_version ${this.options.switchedOn ? '' : `OR state = 'on'`} LIMIT 1`,
+        `SELECT 1 FROM ${FLAGS} WHERE state = 'draining' OR recorded_version IS NULL OR recorded_version <> since_version ${this.options.switchedOn ? '' : `OR state = 'on'`}
+         UNION ALL SELECT 1 FROM ${BEHIND} LIMIT 1`,
       ).toArray().length > 0
     );
   }

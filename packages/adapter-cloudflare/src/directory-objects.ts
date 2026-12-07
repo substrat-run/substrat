@@ -68,6 +68,7 @@ import {
   recordCutoverIn,
   recordOwedIn,
   rowChangeOf,
+  type CarriedWrite,
   type CutoverRecord,
   type CutoverSender,
   type DefineRoleFirst,
@@ -448,6 +449,8 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
       if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a tuple of ${input.tenantId} is not ${owner}'s`);
       const touched = new Map<string, { table: string; key: readonly string[] }>();
       const audits: TupleAdminEntry[] = [];
+      // What the directory writes beside the unit's rows: handed in by the caller, or named by the unit.
+      const carried: CarriedWrite[] = [...(input.carried ?? [])];
       const result = runTupleOp(
         {
           sql: this.sql,
@@ -457,6 +460,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
           orgKnown: (tenantId, orgId) =>
             input.op.kind === 'membership' && input.op.orgKnown !== null ? input.op.orgKnown : readOrgRow(this.sql, tenantId, orgId) !== undefined,
           touched: (table, key) => touched.set(JSON.stringify([table, ...key]), { table, key }),
+          carry: (write) => carried.push(write),
         },
         input.tenantId,
         input.op,
@@ -465,7 +469,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
       const now = new Date().toISOString();
       const changes = [...touched.values()].map(({ table, key }) => rowChangeOf(this.sql, table, mirrorKeyColumns(this.sql, table), key));
       for (const change of changes) stampFirstWrite(this.sql, change, input.version, now);
-      return { result, seq: recordOwedIn(this.sql, changes, audits, now, input.carried ?? []) };
+      return { result, seq: recordOwedIn(this.sql, changes, audits, now, carried) };
     });
   }
 
