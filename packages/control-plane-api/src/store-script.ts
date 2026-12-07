@@ -139,6 +139,11 @@ export interface ScopeStoreEnsurerOptions {
   callerPublicKeys: readonly string[];
   /** The `platform` audience's public keys, in the same form. Never one of the caller's. */
   platformPublicKeys: readonly string[];
+  /**
+   * K-67: the one store script whose upload refuses a version 1 envelope (`envelopeMin: 2`), by
+   * its exact name. Absent (the default), every script admits both versions, as before.
+   */
+  envelopeMinScript?: string;
   drivers?: readonly StoreDriverRegistration[];
   /**
    * A release's bytes. With `sha256`, that release: the one the script runs, or the one a
@@ -161,18 +166,22 @@ export interface ScopeStoreEnsurerOptions {
  * changes (a key added, dropped or revoked, an entry or verifier fix) and never when a driver's
  * release does. The fleet rebuild converges every script on it.
  */
-export async function storePlatformFingerprint(keys: Pick<ScopeStoreEnsurerOptions, 'callerPublicKeys' | 'platformPublicKeys'>): Promise<string> {
+export async function storePlatformFingerprint(
+  keys: Pick<ScopeStoreEnsurerOptions, 'callerPublicKeys' | 'platformPublicKeys' | 'envelopeMinScript'>,
+): Promise<string> {
   const probe = 'driver_substrat_probe/probe.py';
-  return buildDigest(
-    withPythonStoreEntry(
-      { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
-      { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
-    ),
+  const built = withPythonStoreEntry(
+    { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
+    { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
   );
+  // K-67: which script refuses version 1 is part of the platform's half, so setting, moving or
+  // clearing it moves the fingerprint and the walk reaches that script. Unset, the digest is the
+  // one it always was, so no script is rebuilt for this change alone.
+  return buildDigest(keys.envelopeMinScript ? { ...built, envelopeMinScript: keys.envelopeMinScript } : built);
 }
 
 /** Everything the upload sends, as one digest, so a script built from anything else differs. */
-async function buildDigest(script: PythonStoreScript): Promise<string> {
+async function buildDigest(script: PythonStoreScript & { readonly envelopeMinScript?: string }): Promise<string> {
   const { modules, ...config } = script;
   const named = modules.map((module) => ({ name: `module/${module.name}/${module.contentType}`, content: module.content }));
   return storeDriverReleaseDigest({
@@ -329,6 +338,7 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
         script: script.scriptName,
         callerPublicKeys: opts.callerPublicKeys,
         platformPublicKeys: opts.platformPublicKeys,
+        ...(opts.envelopeMinScript === script.scriptName ? { envelopeMin: 2 as const } : {}),
       });
     } catch (e) {
       throw new ControlPlaneError(422, e instanceof Error ? e.message : String(e));

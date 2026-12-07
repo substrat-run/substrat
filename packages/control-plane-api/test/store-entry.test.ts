@@ -50,6 +50,12 @@ describe('withStoreEntry', async () => {
       { type: 'plain_text', name: 'SUBSTRAT_STORE_CALLER_KEYS', text: caller.publicKey },
       { type: 'plain_text', name: 'SUBSTRAT_STORE_PLATFORM_KEYS', text: platform.publicKey },
     ]);
+    // K-67: the envelope minimum is bound only when asked for, and then as exactly `2`.
+    expect(withStoreEntry(driverBundle(), { ...options, envelopeMin: 2 }).bindings.at(-1)).toEqual({
+      type: 'plain_text',
+      name: 'SUBSTRAT_STORE_ENVELOPE_MIN',
+      text: '2',
+    });
   });
 
   it.each([

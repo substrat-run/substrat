@@ -18,7 +18,7 @@ import {
   verifyScopeStoreCall,
   type ScopeStoreEnvelope,
 } from '@substrat-run/contracts/scope-store-envelope';
-import { STORE_CALLER_KEYS_VAR, STORE_PLATFORM_KEYS_VAR, STORE_SCRIPT_VAR } from './names.js';
+import { STORE_CALLER_KEYS_VAR, STORE_ENVELOPE_MIN_VAR, STORE_PLATFORM_KEYS_VAR, STORE_SCRIPT_VAR } from './names.js';
 
 export { storeFenceWipeBody, storeObjectFence } from './fence.js';
 
@@ -170,7 +170,8 @@ export const spentNonce: StoreCallRefusal = { ok: false, status: 401, message: '
 /**
  * The verdict on one call. `body` is the request body, read once by the entry, and the same
  * string the driver is handed. A store this upload did not configure refuses everything with
- * 503, so it never reads as the caller's fault.
+ * 503, so it never reads as the caller's fault. A store uploaded with `STORE_ENVELOPE_MIN_VAR`
+ * at `2` refuses a version 1 envelope with 401 `unauthorized: version` (K-67).
  */
 export async function storeCallVerdict(
   headers: { get(name: string): string | null },
@@ -196,5 +197,10 @@ export async function storeCallVerdict(
     script,
     nowSeconds: Math.floor(Date.now() / 1000),
   });
-  return verdict.ok ? verdict : { ok: false, status: 401, message: `unauthorized: ${verdict.refusal}` };
+  if (!verdict.ok) return { ok: false, status: 401, message: `unauthorized: ${verdict.refusal}` };
+  // K-67: once every signer writes version 2, the upload binds the minimum and a validly signed
+  // version 1 envelope is refused here, before any driver code runs. Only exactly `2` is read as
+  // a minimum, so an unbound or malformed value keeps admitting both versions.
+  if (env[STORE_ENVELOPE_MIN_VAR] === '2' && verdict.envelope.v < 2) return { ok: false, status: 401, message: 'unauthorized: version' };
+  return verdict;
 }

@@ -9,6 +9,7 @@ import {
   STORE_ENTRY_PYTHON_VERIFIER_SOURCE,
   STORE_ENTRY_SOURCE,
   STORE_DRIVER_PLACEHOLDER,
+  STORE_ENVELOPE_MIN_VAR,
   STORE_OBJECT_BINDING,
   STORE_OBJECT_CLASS,
   STORE_PLATFORM_KEYS_VAR,
@@ -47,6 +48,11 @@ export interface StoreEntryOptions {
   readonly callerPublicKeys: readonly string[];
   /** Raw Ed25519 public keys, base64url, audience `platform`. Never one of the caller's. */
   readonly platformPublicKeys: readonly string[];
+  /**
+   * K-67: `2` binds `STORE_ENVELOPE_MIN_VAR`, and the entry refuses a validly signed version 1
+   * envelope. Absent, nothing is bound and the script is built exactly as before.
+   */
+  readonly envelopeMin?: 2;
 }
 
 /** A module name the uploader can write and the entry can import: relative, no `..`, JavaScript. */
@@ -86,7 +92,7 @@ function assertDriverClass(className: string, identifier: RegExp): void {
 
 /**
  * The bindings every store entry, JavaScript or Python, is uploaded with: the object namespace,
- * the script's own name and both audiences' public keys. Throws on an empty script name and on
+ * the script's own name and both audiences' public keys, and the envelope minimum when one is asked for. Throws on an empty script name and on
  * keys `scopeStorePublicKeysFrom` refuses, one key for both audiences included.
  */
 function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
@@ -102,6 +108,7 @@ function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
     plainText(STORE_SCRIPT_VAR, options.script),
     plainText(STORE_CALLER_KEYS_VAR, keys.caller.join(',')),
     plainText(STORE_PLATFORM_KEYS_VAR, keys.platform.join(',')),
+    ...(options.envelopeMin === 2 ? [plainText(STORE_ENVELOPE_MIN_VAR, '2')] : []),
   ];
 }
 

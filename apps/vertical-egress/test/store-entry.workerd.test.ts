@@ -103,6 +103,15 @@ beforeAll(async () => {
         durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
       },
       {
+        // The same upload with the envelope minimum the control plane's setting binds (K-67).
+        name: 'minimum',
+        modules,
+        compatibilityDate,
+        compatibilityFlags: uploaded.compatibilityFlags,
+        bindings: { ...uploaded.text, SUBSTRAT_STORE_ENVELOPE_MIN: '2' },
+        durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
+      },
+      {
         // Addresses the store's object class directly, under an id of its own choosing.
         name: 'probe',
         modules: true,
@@ -136,7 +145,7 @@ interface Call {
   /** The envelope version and the actor it signs (K-67). Unset, the signer's default: version 1. */
   v?: 1 | 2;
   actor?: ScopeStoreActor;
-  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported';
+  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported' | 'minimum';
 }
 
 async function call(c: Call = {}): Promise<{ status: number; text: string }> {
@@ -261,6 +270,16 @@ describe('the counter behind the store entry (#2289)', () => {
       await session('k67-v1', { v: 2, actor: 'app' }),
       await session('k67-v1', { v: 2, actor: person }),
     ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+  });
+
+  it('with the envelope minimum bound, refuses a validly signed version 1 call before the driver runs, and admits version 2 (K-67)', async () => {
+    const read = async () => JSON.parse((await call({ worker: 'minimum', op: 'read', v: 2, actor: 'app' })).text) as { result: number };
+    const before = (await read()).result;
+    expect(await call({ worker: 'minimum' })).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect(await call({ worker: 'minimum', op: 'substrat.size', aud: 'platform', key: platformKey })).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect((await read()).result).toBe(before);
+    expect(await call({ worker: 'minimum', v: 2, actor: 'app' })).toEqual({ status: 200, text: JSON.stringify({ result: before + 1 }) });
+    expect((await call({ worker: 'minimum', op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
   });
 
   it('refuses each forged, stale, edited or misaddressed call before the driver runs', async () => {
