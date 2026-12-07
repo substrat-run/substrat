@@ -12,9 +12,10 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8 } from 'fflate';
 import { parseXml } from '@rgrove/parse-xml';
-import { buildEpub, figureRequests, readCover } from '../.vitepress/epub.mjs';
+import { buildEpub, epubArtifacts, figureRequests, readCover } from '../.vitepress/epub.mjs';
+import { ENGLISH, SWEDISH } from '../.vitepress/editions.mjs';
 import { componentOf, figureKey, renderFigures } from '../.vitepress/figures.mjs';
-import { bookChapters } from '../.vitepress/sidebar.mjs';
+import { bookChapters, svBookChapters } from '../.vitepress/sidebar.mjs';
 import { bookHtml } from '../.vitepress/book.mjs';
 
 const SRC = resolve(fileURLToPath(import.meta.url), '../..');
@@ -304,5 +305,40 @@ describe('the package document', () => {
     expect(text(OPF)).toMatch(
       /<meta property="dcterms:modified">\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z<\/meta>/,
     );
+  });
+});
+
+/**
+ * The Swedish edition: a second book, not a second copy of the first. Its own language,
+ * identifier, title page and cover, and only the chapters translated so far — built by
+ * the same code, so the archive rules above hold for it by construction and are not
+ * asserted twice.
+ */
+describe('the Swedish edition', () => {
+  const sv = unzipSync(buildEpub(SRC, readCover(SRC, SWEDISH), rendered, SWEDISH));
+  const svText = (path: string): string => strFromU8(sv[path]!);
+
+  it('is its own book, in Swedish, with its own cover', () => {
+    const opf = svText(OPF);
+    expect(opf).toContain(`<dc:identifier id="book-id">${SWEDISH.id}</dc:identifier>`);
+    expect(SWEDISH.id).not.toBe(ENGLISH.id);
+    expect(opf).toContain('<dc:language>sv</dc:language>');
+    expect(opf).toContain(`<dc:title>${SWEDISH.title}</dc:title>`);
+    expect(svText('EPUB/titlepage.xhtml')).toContain(`<p class="subtitle">${SWEDISH.subtitle}</p>`);
+    expect(svText('EPUB/nav.xhtml')).toContain('<h1>Innehåll</h1>');
+    expect(sv['EPUB/cover.png']).toEqual(readCover(SRC, SWEDISH));
+  });
+
+  it('carries the translated chapters, each strict XML', () => {
+    const chapters = Object.keys(sv).filter((f) => f.startsWith('EPUB/text/'));
+    expect(chapters).toHaveLength(svBookChapters().length);
+    for (const doc of Object.keys(sv).filter((f) => /\.(xhtml|opf|ncx)$/.test(f))) {
+      expect(() => parseXml(svText(doc))).not.toThrow();
+    }
+  });
+
+  it('is served beside the English one, under its own name', async () => {
+    const paths = (await epubArtifacts(SRC, rendered)).map((a) => a.path);
+    expect(paths).toEqual(['book.epub', 'sv/bok.epub']);
   });
 });

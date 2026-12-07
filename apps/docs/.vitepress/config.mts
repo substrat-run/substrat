@@ -6,7 +6,15 @@ import { bookArtifacts } from './book.mjs';
 import { epubArtifacts, figureRequests } from './epub.mjs';
 import { renderFigures } from './figures.mjs';
 import { emitHeaders } from './headers.mjs';
-import { bookSidebar, changelogSidebar, guideSidebar } from './sidebar.mjs';
+import {
+  bookChapters,
+  bookSidebar,
+  chapterSlug,
+  changelogSidebar,
+  guideSidebar,
+  svBookChapters,
+  svBookSidebar,
+} from './sidebar.mjs';
 
 /**
  * The ticket0 support desk every page embeds — named once, because it is read
@@ -58,6 +66,48 @@ export default withMermaid(defineConfig({
     ? [['script', { src: `${WIDGET_API}/widget.js`, 'data-api': WIDGET_API, defer: '' }]]
     : [],
 
+  /*
+   * Two locales, and only the book is translated (#1401's book, in Swedish at /sv/bok/).
+   * The root stays English and keeps every other page; `sv` holds the Swedish edition
+   * alone, so its `link` is the book rather than a Swedish home page that does not exist.
+   *
+   * What a locale buys here: `lang="sv-SE"` on the Swedish pages, the theme's own words
+   * (outline, prev/next, last updated) in Swedish, and a search index of its own. What
+   * it would also do, and must not, is offer Swedish on every page: the theme's language
+   * menu is fed by `useLangs`, which `vite.resolve.alias` below replaces with
+   * theme/langs.ts — a switch that exists on book pages only and follows the chapter.
+   */
+  locales: {
+    root: { label: 'English', lang: 'en-US' },
+    sv: {
+      label: 'Svenska',
+      lang: 'sv-SE',
+      link: '/sv/bok/',
+      description:
+        'Substrat från början till slut: boken om hur plattformen hänger ihop, på svenska.',
+      themeConfig: {
+        // The title goes to the site, not the locale's home, which is the book itself.
+        logoLink: '/',
+        outline: { level: [2, 3], label: 'På den här sidan' },
+        docFooter: { prev: 'Föregående', next: 'Nästa' },
+        lastUpdated: { text: 'Senast uppdaterad' },
+        langMenuLabel: 'Byt språk',
+        returnToTopLabel: 'Till toppen',
+        sidebarMenuLabel: 'Meny',
+        darkModeSwitchLabel: 'Utseende',
+        lightModeSwitchTitle: 'Byt till ljust tema',
+        darkModeSwitchTitle: 'Byt till mörkt tema',
+        skipToContentLabel: 'Hoppa till innehållet',
+        notFound: {
+          title: 'SIDAN FINNS INTE',
+          quote: 'Adressen leder ingenstans. Den kan ha flyttats, eller så finns den inte på svenska.',
+          linkLabel: 'gå till boken',
+          linkText: 'Till boken',
+        },
+      },
+    },
+  },
+
   // The package's own changelog is not a docs page. It was being built and
   // served at /CHANGELOG, where nothing linked to it and nothing indexed it.
   srcExclude: ['CHANGELOG.md'],
@@ -67,6 +117,9 @@ export default withMermaid(defineConfig({
     // source: the docs deploy builds no workspace package first, so there is no `dist`.
     resolve: {
       alias: [
+        // The default theme's language menus, fed from our own `useLangs` (see `locales`).
+        // Matched on the import as the theme writes it, `../composables/langs`.
+        { find: /^.*\/composables\/langs(\.js)?$/, replacement: resolve(import.meta.dirname, 'theme/langs.ts') },
         { find: /^@substrat-run\/elements\/themes\/(.*)$/, replacement: resolve(ELEMENTS_SRC, 'themes/$1') },
         { find: /^@substrat-run\/elements\/(.*)$/, replacement: resolve(ELEMENTS_SRC, '$1.ts') },
         { find: /^@substrat-run\/elements$/, replacement: resolve(ELEMENTS_SRC, 'index.ts') },
@@ -128,6 +181,7 @@ export default withMermaid(defineConfig({
       // the ebook. Inside it, the sidebar is its chapters alone, which is also what
       // gives every chapter the Next link its reading order depends on.
       '/book/': bookSidebar(),
+      '/sv/bok/': svBookSidebar(),
       '/guide/': guideSidebar(),
       '/concepts/': guideSidebar(),
       '/engines/': guideSidebar(),
@@ -142,10 +196,33 @@ export default withMermaid(defineConfig({
 
     outline: { level: [2, 3] },
 
+    // What the book's language switch reads (theme/book-locale.mts): which chapters each
+    // edition has, by the slug both share. The browser cannot list sv/bok/, so the build does.
+    bookSlugs: {
+      en: bookChapters().map((c) => chapterSlug(c.link)),
+      sv: [...svBookChapters().map((c) => chapterSlug(c.link, '/sv/bok/')), 'ordlista'],
+    },
+
     socialLinks: [{ icon: 'github', link: 'https://github.com/substrat-run/substrat' }],
 
     search: {
       provider: 'local',
+      options: {
+        locales: {
+          sv: {
+            translations: {
+              button: { buttonText: 'Sök', buttonAriaLabel: 'Sök' },
+              modal: {
+                displayDetails: 'Visa detaljer',
+                resetButtonTitle: 'Rensa sökningen',
+                backButtonTitle: 'Stäng sökningen',
+                noResultsText: 'Inga träffar för',
+                footer: { selectText: 'välj', navigateText: 'flytta', closeText: 'stäng' },
+              },
+            },
+          },
+        },
+      },
     },
 
     footer: {
