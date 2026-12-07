@@ -312,8 +312,10 @@ export {
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   admitOutsideConnectorRelease,
   approveOutsideConnectorRelease,
+  callOutsideConnector,
   decodeOutsideConnectorRelease,
   liveOutsideConnectorApproval,
   outsideConnectorReleaseKey,
@@ -323,6 +325,7 @@ export {
   type OutsideConnectorApproval,
   type OutsideConnectorRelease,
   type OutsideConnectorReleaseBytes,
+  type OutsideConnectorTransport,
 } from './outside-connectors.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
