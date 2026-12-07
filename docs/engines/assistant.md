@@ -12,8 +12,8 @@ Status: **built** — composed by nothing yet; configured for public npm publica
 > Tracking: [#2283](https://github.com/substrat-run/substrat/issues/2283). The package's own
 > README (`engines/assistant/README.md`) is the composing guide.
 
-The engine is composed **by call**. A host runs the loop (the model, the tools, the streaming),
-and calls the engine's in-scope functions to write what happened. The engine owns the record
+The module is composed **by call**. A host runs the loop (the model, the tools, the streaming),
+and calls the module's in-scope functions to write what happened. The module owns the record
 and its invariants and never talks to a model.
 
 ## What it owns
@@ -57,14 +57,14 @@ and its invariants and never talks to a model.
 5. **An event is bounded** to 64 KiB, a user's message to 32 KiB, both in UTF-8 bytes as
    serialised. A large tool result stays in the operation that produced it.
 6. **Erasure reaches it.** Every table that holds what a person said, or whose thread it was,
-   declares its erasure by delete (K-46). Every event this engine emits is `pseudonymous`, keyed
+   declares its erasure by delete (K-46). Every event this module emits is `pseudonymous`, keyed
    to the thread's owner, so the same erasure redacts its payload; and none carries text, tool
    data, a digest or the owner's id to begin with.
 
 ## Uploaded files
 
 Messages may carry up to five references to CSV, TSV or XLSX files uploaded to the same
-thread, with or without text. The engine records immutable file metadata and checks the
+thread, with or without text. The module records immutable file metadata and checks the
 association before starting a turn. Bytes live in the platform attachment store, outside the
 chat log. The host-facing `/files` entry point authorizes uploads as the owner of an open
 thread and reads as owner or auditor; direct attachment access requires the system-held run
@@ -72,12 +72,12 @@ key. The host supplies authenticated routes and UI.
 
 `readSpreadsheet` in `attachment-extractors` provides structured rows for host import/diff
 tools. Mapping columns, comparing with current entities and proposing mutations belong to
-those tools; mutations still use existing permissions and bound approvals. See the engine
+those tools; mutations still use existing permissions and bound approvals. See the module
 README for composition, limits and formula/date handling.
 
 Uploaded blobs are outside subject erasure: a host must purge files for the subject's threads
 with `purgeAssistantThreadFiles` before shredding the subject, while uploads are stopped.
-The engine's declared erasure covers its own rows and file references, not attachment bytes.
+The module's declared erasure covers its own rows and file references, not attachment bytes.
 
 ## Permissions
 
@@ -92,7 +92,7 @@ The engine's declared erasure covers its own rows and file references, not attac
 `assistant.thread-created`, `turn-started`, `turn-finished`, `approval-requested`,
 `approval-resolved`, `thread-closed`. Milestones only: no text, no tool input or output, no
 approval digest or preview, no principal id. Each is `pseudonymous` with the thread's owner as
-its `subjectId`. The per-event rows are the engine's own record.
+its `subjectId`. The per-event rows are the module's own record.
 
 ## What it will not do
 
