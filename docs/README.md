@@ -166,27 +166,27 @@ How the platform works **today** — present tense. A document here may not open
 
 | document | status | |
 |---|---|---|
-| [api-surface.md](architecture/api-surface.md) | `built` | Every vertical serves its own OpenAPI; Scalar renders it. |
+| [api-surface.md](architecture/api-surface.md) | `built` | Every app serves its own OpenAPI; Scalar renders it. |
 | [broker-lake-pilot.md](architecture/broker-lake-pilot.md) | `built` | The protocol that proves one controlled event of the pilot app reaches the lake through its broker, once, sealed and within seconds, with the drain shipping nothing; the read-only check behind it. |
 | [connections.md](architecture/connections.md) | `built` | The integrations hub: connections, connectors, executor runtime. |
 | [console-data-source.md](architecture/console-data-source.md) | `building` | One query-first contract the console's views read; each source declares what it can answer. |
-| [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-vertical deployments sit on. |
-| [cross-vertical-events.md](architecture/cross-vertical-events.md) | `building` | How one vertical receives another vertical's events in the same tenant — exports, imports, and a watermark the consumer keeps. |
+| [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-app deployments sit on. |
+| [cross-vertical-events.md](architecture/cross-vertical-events.md) | `building` | How one app receives another app's events in the same tenant — exports, imports, and a watermark the consumer keeps. |
 | [dashboard-teams.md](architecture/dashboard-teams.md) | `built` | One login, many teams; team = tenant. |
 | [dashboard.md](architecture/dashboard.md) | `built` | The tenant-facing self-service surface. apps/dashboard. |
 | [dependency-policy.md](architecture/dependency-policy.md) | `built` | Peer vs direct dependencies, and the declared-deps gate. |
 | [error-model.md](architecture/error-model.md) | `built` | One error model — RFC 9457 problem+json, a closed code taxonomy, typed throws that survive the RPC hop. |
-| [generated-entry.md](architecture/generated-entry.md) | `building` | A vertical's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
+| [generated-entry.md](architecture/generated-entry.md) | `building` | An app's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
 | [kernel-design.md](architecture/kernel-design.md) | `canonical` | Technical shape of the plan's decisions, and the K log. |
 | [marketplace-publish.md](architecture/marketplace-publish.md) | `built` | Push to your team, publish to everyone. |
 | [membership.md](architecture/membership.md) | `built` | Membership, invites, and the admin as first consumer. |
 | [multi-scope-manyfold.md](architecture/multi-scope-manyfold.md) | `built` | Multi-scope Manyfold and the Data-tab scope switcher. |
 | [observability.md](architecture/observability.md) | `built` | Piggyback Cloudflare; stamp only what Cloudflare cannot know. |
-| [oidc-only-demos.md](architecture/oidc-only-demos.md) | `built` | Remove the credential store from the verticals. |
-| [orchestration.md](architecture/orchestration.md) | `built` | Portal-driven vertical deploy. Superseded in part by D-37/K-33. |
+| [oidc-only-demos.md](architecture/oidc-only-demos.md) | `built` | Remove the credential store from the apps. |
+| [orchestration.md](architecture/orchestration.md) | `built` | Portal-driven app deploy. Superseded in part by D-37/K-33. |
 | [orphan-attachment-sweep.md](architecture/orphan-attachment-sweep.md) | `built` | How the platform collects attachment bytes no row names, and the runbook for turning it on. |
 | [permission-registry-enforcement.md](architecture/permission-registry-enforcement.md) | `built` | The permission registry, derived from TypeScript. Logged as D-47. |
-| [platform-intents.md](architecture/platform-intents.md) | `built` | How a sandbox-clean vertical requests a privileged platform action. |
+| [platform-intents.md](architecture/platform-intents.md) | `built` | How a sandbox-clean app requests a privileged platform action. |
 | [platform-neutral-surface.md](architecture/platform-neutral-surface.md) | `built` | What Substrat exposes, minus Cloudflare. |
 | [preview-and-snapshots.md](architecture/preview-and-snapshots.md) | `built` | Run a version against a copy of the data. |
 | [scheduler.md](architecture/scheduler.md) | `built` | The platform scheduler. |
@@ -194,9 +194,9 @@ How the platform works **today** — present tense. A document here may not open
 | [scope-local-permissions.md](architecture/scope-local-permissions.md) | `built` | Permission checks off the control-plane hot path. |
 | [self-serve-deploy.md](architecture/self-serve-deploy.md) | `built` | The untrusted trust model and the sandbox contract. |
 | [signature-contact-carrier.md](architecture/signature-contact-carrier.md) | `built` | Reaching a signatory without putting them in the spine. |
-| [sub-transactions.md](architecture/sub-transactions.md) | `built` | Sub-transactions at the engine seam: ctx.atomic. |
+| [sub-transactions.md](architecture/sub-transactions.md) | `built` | Sub-transactions at the module seam: ctx.atomic. |
 | [vertical-auth-detach.md](architecture/vertical-auth-detach.md) | `built` | Pick your issuer at install. All four phases implemented. |
-| [vertical-connectors.md](architecture/vertical-connectors.md) | `building` | A vertical defines its own connector, ships it with substrat push, and the platform runs it in the vertical's worker. |
+| [vertical-connectors.md](architecture/vertical-connectors.md) | `building` | An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker. |
 
 ### `architecture/builder/`
 
@@ -205,9 +205,9 @@ The builder subsystem — one plane, three documents.
 | document | status | |
 |---|---|---|
 | [harness.md](architecture/builder/harness.md) | `building` | Model catalog and harness efficiency. Row 7 open (#663). |
-| [plane.md](architecture/builder/plane.md) | `built` | Tenant-owned verticals, self-serve. |
+| [plane.md](architecture/builder/plane.md) | `built` | Tenant-owned apps, self-serve. |
 | [quality-runs.md](architecture/builder/quality-runs.md) | `building` | What 50 graded todo builds taught us, and what to try next. |
-| [studio.md](architecture/builder/studio.md) | `built` | Chat to vertical, hosted. Its nine proposals landed as D-48..D-56. |
+| [studio.md](architecture/builder/studio.md) | `built` | Chat to app, hosted. Its nine proposals landed as D-48..D-56. |
 
 ### `engines/`
 

@@ -213,12 +213,17 @@ describe('a public read (D-86)', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const internet = vi.fn();
     vi.stubGlobal('fetch', internet);
-    const res = await worker.fetch(new Request('https://feeds.publisher.example/rss'), envWith({ PUBLIC_READ_BUDGET: undefined }));
+    const points: { blobs: string[] }[] = [];
+    const res = await worker.fetch(
+      new Request('https://feeds.publisher.example/rss'),
+      envWith({ PUBLIC_READ_BUDGET: undefined, ANALYTICS: meterInto(points) }),
+    );
     expect(res.status).toBe(503);
     expect(internet).not.toHaveBeenCalled();
+    expect(points.map((p) => p.blobs[1])).toEqual(['unbudgeted']);
   });
 
-  it('refuses with its own 503, sending nothing, when the budget answers no verdict', async () => {
+  it('refuses with its own 503, sending nothing, when the budget answers no verdict, and never meters it as a spent budget', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const internet = vi.fn();
     vi.stubGlobal('fetch', internet);
@@ -229,9 +234,14 @@ describe('a public read (D-86)', () => {
       () => Response.json({ type: 'about:blank', status: 404 }, { status: 404 }),
       () => Response.json({ ok: false }),
     ]) {
-      const out = await worker.fetch(new Request('https://feeds.publisher.example/rss'), envWith({ PUBLIC_READ_BUDGET: answering(res) }));
+      const points: { blobs: string[] }[] = [];
+      const out = await worker.fetch(
+        new Request('https://feeds.publisher.example/rss'),
+        envWith({ PUBLIC_READ_BUDGET: answering(res), ANALYTICS: meterInto(points) }),
+      );
       expect(out.status).toBe(503);
       expect(await out.text()).toMatch(/no verdict/);
+      expect(points.map((p) => p.blobs[1])).toEqual(['unbudgeted']);
     }
     expect(internet).not.toHaveBeenCalled();
   });

@@ -83,9 +83,10 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
   /**
    * #3377 (D-73's state half): providers whose calls carry the connector state they need in the call and
    * answer their writes, which this process applies, instead of being handed the state live,
-   * comma-separated (`scrive`). Still in this process either way: it is the state a hop would carry, not
-   * the hop. Unset, which it is in every environment, every call is handed its state live, as before.
-   * A provider whose spec names no `carriedState` is ignored.
+   * comma-separated (`scrive`, `stripe`: Stripe's sweep answers its writes as compare-and-swaps). Still in
+   * this process either way: it is the state a hop would carry, not the hop. Unset, which it is in every
+   * environment, every call is handed its state live, as before. A provider whose calls name no rows to
+   * carry is ignored.
    */
   CONNECTOR_STATE_IN_CALL?: string;
   /**
@@ -95,6 +96,21 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * too; otherwise the doors are handed as before. Unset in every environment.
    */
   CONNECTOR_DELIVERY_IN_CALL?: string;
+  /**
+   * #3377 (D-73's checkout half): providers whose checkout, opened inside a vertical's request, is one
+   * call of the contract's `checkout` role, carrying the credential, the scope and the vertical's ask,
+   * with the live state and the scope's door beside it, rather than handed the connection's door,
+   * comma-separated (`stripe`). Still in this process either way. Unset in every environment.
+   */
+  CONNECTOR_CHECKOUT_CALL?: string;
+  /**
+   * #3377 (D-73's landing half): providers whose `reconcile` is handed no door into its scope and answers
+   * what it lands (`land`, with the rows it was decided against, `holds`), which this process lands in the
+   * call's one scope, as the connection, once those rows still hold, before applying its writes,
+   * comma-separated (`stripe`). Only where the provider is in `CONNECTOR_STATE_IN_CALL` too; otherwise the
+   * scope's door is handed as before. Unset in every environment.
+   */
+  CONNECTOR_LANDING_IN_ANSWER?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
 
@@ -118,6 +134,19 @@ export function carriesState(env: ConnectorScriptEnv, provider: string): boolean
  */
 export function opensDelivery(env: ConnectorScriptEnv, provider: string): boolean {
   return listed(env.CONNECTOR_DELIVERY_IN_CALL, provider);
+}
+
+/** Whether `provider`'s checkout is a call of the contract's `checkout` role in this environment (`CONNECTOR_CHECKOUT_CALL`). */
+export function checksOutByCall(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_CHECKOUT_CALL, provider);
+}
+
+/**
+ * Whether `provider`'s `reconcile` answers what it lands in this environment, for the platform to land
+ * (`CONNECTOR_LANDING_IN_ANSWER`): only where its calls carry their state too (`CONNECTOR_STATE_IN_CALL`).
+ */
+export function landsByAnswer(env: ConnectorScriptEnv, provider: string): boolean {
+  return carriesState(env, provider) && listed(env.CONNECTOR_LANDING_IN_ANSWER, provider);
 }
 
 /** The two probes, as a registration hands them over. */

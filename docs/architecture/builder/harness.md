@@ -12,7 +12,7 @@ tool call (#663); row 7 of §4 remains open. Written from a research
 pass over opencode/models.dev (2026-08-15). · **Depends on:** [builder-studio.md](./studio.md) (§5.3 the
 provider seam, §5.4 prompt caching — this doc is the concrete follow-through on both),
 [engine-metering.md](../../engines/metering.md) (quantities vs pricing; the studio's rate card is
-vertical vocabulary). · **Touches:** `apps/builder` (pricing, picker, providers),
+app vocabulary). · **Touches:** `apps/builder` (pricing, picker, providers),
 `packages/builder-generator` (the turn loop, the tools).
 
 **What this is:** the inventory of what our turn loop already does to keep LLM calls cheap and
@@ -270,7 +270,7 @@ upgrade path if `workspaceBrief` ever outgrows "file list + recent commits + las
 before.
 
 **Explicit non-adoptions:** opencode's provider transform layer (scale mismatch, see §1
-non-goals); a `task`/subagent tool for context isolation (wrong scale for single-vertical builds;
+non-goals); a `task`/subagent tool for context isolation (wrong scale for single-app builds;
 revisit only if evals show context exhaustion that compaction does not fix); favourites/recents
 picker chrome (internal PoC, §1.1 of builder-studio).
 

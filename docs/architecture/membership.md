@@ -14,10 +14,10 @@ description: Membership, invites, and the admin as first consumer.
 > what is built is in [target-architecture.md](../target-architecture.md) and only there.
 
 **Status:** partly built. Implements plan decision 31; takes the option
-[control-plane](control-plane.md) §3 deferred ("decide it at the second vertical").
+[control-plane](control-plane.md) §3 deferred ("decide it at the second app").
 Built so far: the tombstone with `removeMember`/`listMembers` (#53), the org record and
 branded `OrgId` (#55), the connector executor with correlated audit rows (#61), and the
-invites engine (#62). Remaining: the tenant-admin surface (§8 step 6).
+invites module (#62). Remaining: the tenant-admin surface (§8 step 6).
 
 **K-21** settled revocation (tombstone, never delete) and assignment authority (one
 kernel-resolved set comparison, not N checks); both shipped or are recorded inline.
@@ -26,11 +26,11 @@ in-scope `ctx.members.*` write was wrong, because membership tuples are not scop
 seam is a connector. §4.1 keeps the correction visible rather than quietly rewriting it.
 
 **What this is:** the decision that the Substrat admin's record-keeping half becomes a
-vertical, and that the engines it needs — membership, invites, entitlements-as-plan — are
-the same engines every hosted vertical needs. Plus the one kernel seam that makes it
+app, and that the published modules it needs — membership, invites, entitlements-as-plan — are
+the same published modules every hosted app needs. Plus the one kernel seam that makes it
 possible, and the role-write question that gates self-service.
 
-Read alongside [control-plane](control-plane.md) §3 (what can be a vertical),
+Read alongside [control-plane](control-plane.md) §3 (what can be an app),
 [kernel-design](kernel-design.md) §4.2 (the tuple engine) and §4.3 (identity, the three
 audiences), and [master-plan](../master-plan.md) D-30.
 
@@ -40,14 +40,14 @@ audiences), and [master-plan](../master-plan.md) D-30.
 
 **Substrat's own admin has the same shape as the software it hosts.** It needs members,
 invites, roles, a plan with quotas and expiry, metered usage, and an audit trail. So does
-every vertical on the platform. Today those are filed as five separate control-plane gaps
+every app on the platform. Today those are filed as five separate control-plane gaps
 (#33, #34, #35, #38, #39), which frames them as platform plumbing that the admin happens
 to need.
 
-They are not plumbing. They are product engines with **two consumers**, one of whom is us.
+They are not plumbing. They are product published modules with **two consumers**, one of whom is us.
 
 The consequence of not seeing that: members and billing get built twice — once bespoke
-inside the control plane, once properly as engines when a vertical needs them — and the
+inside the control plane, once properly as published modules when an app needs them — and the
 bespoke one will not be the reusable one, because nothing forced it to be. This is the
 same argument §2 made about the console ("not a feature on a finished kernel; it is what
 forces the shared layer to exist"), applied one level up.
@@ -59,16 +59,16 @@ today. Metering does not (§7).
 
 ## 2. What §3 deferred, and what triggers it now
 
-§3 already concluded that the record-keeping half "can be a vertical, and probably should
+§3 already concluded that the record-keeping half "can be an app, and probably should
 be, eventually", and set the trigger as *"when the platform tenant holds enough data to
-earn a deployment. Decide it at the second vertical."* It also warned, correctly, against
-writing "the admin is never a vertical" into the log.
+earn a deployment. Decide it at the second app."* It also warned, correctly, against
+writing "the admin is never an app" into the log.
 
 The trigger fired, but not for the reason §3 predicted. It is not that the platform tenant
 accumulated data. It is that **self-service changed the population**: thousands of tenants,
 each with a set of members who join, change role, and leave without a human at Substrat
 being involved. That makes membership a product surface rather than an ops task, and a
-product surface is exactly what a vertical is for.
+product surface is exactly what an app is for.
 
 ## 3. The line that does not move
 
@@ -76,11 +76,11 @@ product surface is exactly what a vertical is for.
 
 | Half | Where it runs | Why |
 |---|---|---|
-| **Effecting** — provision, suspend, archive, entitlement flips, hostname issuance, admin-query RPC | Out-of-band host code, always | K-8: module code holds one service binding to its own kernel entrypoint and **never a raw DO namespace binding**. An admin vertical has no addressable path to another vertical's scopes. Not dangerous — **impotent**. |
-| **Record-keeping** — tenant registry, plan and contacts, members and roles, the action trail | A vertical in a platform tenant | Ordinary scope-shaped data. Gets the outbox (audit for free), the tuple engine, and migrations from the kernel instead of reimplemented beside it. |
+| **Effecting** — provision, suspend, archive, entitlement flips, hostname issuance, admin-query RPC | Out-of-band host code, always | K-8: module code holds one service binding to its own kernel entrypoint and **never a raw DO namespace binding**. An admin app has no addressable path to another app's scopes. Not dangerous — **impotent**. |
+| **Record-keeping** — tenant registry, plan and contacts, members and roles, the action trail | An app in a platform tenant | Ordinary scope-shaped data. Gets the outbox (audit for free), the tuple engine, and migrations from the kernel instead of reimplemented beside it. |
 
 The bridge is unchanged too, and already designed: **D-18's triage rule — effects on the
-outside world are connectors.** The control-plane vertical emits
+outside world are connectors.** The control-plane app emits
 `tenant.provision_requested`; a privileged executor outside module code consumes it, acts
 through the host admin surface, and emits the result back. Module code never obtains a
 cross-tenant stub. K-3 and K-8 are untouched.
@@ -150,11 +150,11 @@ it knows what the principal belongs to.
 
 ### 4.2 The seam is a connector (K-22)
 
-The engine owns the invariant; the effect is a connector — **D-18's triage rule**, and the
+The module owns the invariant; the effect is a connector — **D-18's triage rule**, and the
 same bridge [control-plane](control-plane.md) §3 already specifies between the admin's
 effecting and record-keeping halves.
 
-An invite engine owns the state machine and, on accept, emits a fat event inside its own
+An invite module owns the state machine and, on accept, emits a fat event inside its own
 transaction. A privileged executor outside module code consumes it and effects the
 membership through the host admin surface.
 
@@ -187,7 +187,7 @@ uncorrelated rows — which is exactly when someone asks.
 **The executor is the kernel's, mounted once (#1184).** `registerMembershipExecutor(host,
 { actor })` in `@substrat-run/kernel` consumes `member.add-requested` and assigns the role at
 the **tenant** node, and only there. By default it joins no org, and the request's `orgId`
-stays the invites engine's vocabulary. A scope-level role lives in
+stays the invites module's vocabulary. A scope-level role lives in
 the scope's store and membership in the directory, and no single operation spans the two.
 A scope role already has an atomic check-and-grant, `assignScopeRoleBounded`, which is what
 `vertical-auth`'s invite routes use.
@@ -274,7 +274,7 @@ is refused when the joiner was removed after it was requested.
   accepting a NEW invite is refused, and the invite can be resent.
 - The fence is carried by a directory backup and restore like every directory table, and
   cleared with the tenant's other rows on a reap.
-- **The backlog.** Every accept since the invites engine shipped emitted a request nothing
+- **The backlog.** Every accept since the invites module shipped emitted a request nothing
   consumed, so a first drain finds a backlog. The fence is backfilled once from the admin log
   (`membershipFencesBackfillSql`: everyone a tenant-level `unassignRole` or `removeMember` ever
   named) on the construction that creates the table, and on a restore whose dump predates it.
@@ -337,7 +337,7 @@ across thousands of tenants. So the checkpoint has to be cut at the right joint:
 
 | | What it is | Who does it | Why it is safe |
 |---|---|---|---|
-| **Role *definition*** | What permissions a role carries | Stays a reviewed checkpoint — `pnpm lint:permissions`, checked-in `PERMISSIONS.md`, CI-diffed | Changes rarely; it is the vertical's security model. Widening a role must still appear in a PR diff. |
+| **Role *definition*** | What permissions a role carries | Stays a reviewed checkpoint — `pnpm lint:permissions`, checked-in `PERMISSIONS.md`, CI-diffed | Changes rarely; it is the app's security model. Widening a role must still appear in a PR diff. |
 | **Role *assignment*** | Putting a person into an already-defined role | Self-serve, by a tenant admin, gated by an ordinary `ctx.check` | The permission set was reviewed upstream — **provided assignment is bounded by the assigner's own authority (§5.1)**, without which this claim is false. |
 
 This does not weaken D-22/D-29 — it identifies what they were protecting. The checkpoint
@@ -345,7 +345,7 @@ exists so that a *widening of what a role can do* cannot merge unseen. Assigning
 to a reviewed role is a different act, and holding it to the same gate makes self-service
 impossible while protecting nothing.
 
-**Corollary:** a self-serve tenant admin may assign from a fixed, vertical-declared role
+**Corollary:** a self-serve tenant admin may assign from a fixed, app-declared role
 set and may never call `defineRole`. That is a capability boundary, not a UI convention,
 and it should be enforced where the seam in §4 is enforced.
 
@@ -357,7 +357,7 @@ version of this section that omits this subsection is wrong.
 Nothing above stops a tenant admin holding `admin` from assigning someone — or
 themselves — to `owner`, a role strictly more powerful than their own. No `defineRole`
 call is involved, no permission was widened, no diff would show anything, and authority
-that review never granted to that person now exists. The moment a vertical defines any
+that review never granted to that person now exists. The moment an app defines any
 role carrying role-assignment permission, assignment becomes an escalation path and the
 checkpoint is back to protecting nothing.
 
@@ -383,14 +383,14 @@ Three consequences worth pinning before implementation:
    bound for the unnarrowed permission, or narrowing would launder into full authority by
    way of assignment. This follows §4.3's rule that the kernel stays the only place "who
    can do what" is enumerable — the comparison is that enumeration turned inward, and
-   keeping it there is what stops each vertical hand-rolling its own escalation check.
+   keeping it there is what stops each app hand-rolling its own escalation check.
 
 **Bootstrap.** The rule implies a tenant's first admin cannot assign themselves. It does
 not need to: the initial owner is seeded platform-side during provisioning — the effecting
 half (§3), which is out-of-band host code and already holds the authority. Self-service
 begins at the second member, not the first.
 
-## 6. The invites engine (built)
+## 6. The invites module (built)
 
 `@substrat-run/engine-invites`. A state machine that cannot skip states, every mutation
 emitting a fat event, every operation checking a permission — except one, and that
@@ -400,13 +400,13 @@ exception is the interesting part.
 rate-limited. The mechanics came from [booking-social](../rfc/booking-social.md) §"invite,
 don't search" — written for a consumer social graph, and they transferred intact.
 
-**The engine owns the flow; the executor owns the effect.** On accept the engine
+**The module owns the flow; the executor owns the effect.** On accept the module
 *emits* `invites.accepted` and `member.add-requested`, and the kernel's membership executor
 (§4.2) effects the second. An earlier draft of
-this section said the engine "calls the §4 seam", which was the in-scope framing §4.1
-corrects: the engine cannot call anything that writes the directory, because that write
+this section said the module "calls the §4 seam", which was the in-scope framing §4.1
+corrects: the module cannot call anything that writes the directory, because that write
 is outside its transaction. It asks. That is why the seam had to exist first — without
-it the engine can run its entire state machine and then be unable to make anyone a
+it the module can run its entire state machine and then be unable to make anyone a
 member.
 
 **`invites/accept` checks no permission**, deliberately. The recipient is not yet a
@@ -421,15 +421,15 @@ tenants — reintroducing what per-tenant identity pools exist to prevent (§4.3
 was not in the original sketch and is the kind of thing that is free to get right at
 build time and unfixable afterwards.
 
-**Extraction discipline (D-27) is satisfied, narrowly.** Engines are extracted at the
-second vertical, never designed ahead. Membership and invites have two real consumers on
-day one — the admin vertical and the demo verticals — which is the condition, not an
+**Extraction discipline (D-27) is satisfied, narrowly.** Published modules are extracted at the
+second app, never designed ahead. Membership and invites have two real consumers on
+day one — the admin app and the demo apps — which is the condition, not an
 exception to it. This does not license the same reasoning for anything else in this
 document.
 
 ## 7. Metering: priced, not promised
 
-Declaring the admin a vertical does **not** deliver metered billing, and the case for this
+Declaring the admin an app does **not** deliver metered billing, and the case for this
 decision should not lean on it.
 
 D-30 is explicit: meters 1 (active scopes) and 2 (entitlements) fall out free; **3 and 4
@@ -439,12 +439,12 @@ meter 4 needs cross-tenant orders. *"A meter you cannot compute is not a pricing
 it is a data-pipeline project."* (Since 2026-10-23, meter 3 is computable except for exact API
 counts; see the note on D-30 and [control-plane.md §5](control-plane.md#5-billing-meter-do-not-bill).)
 
-So metering is the one item here that **fails the two-consumers test**: no vertical meters
+So metering is the one item here that **fails the two-consumers test**: no app meters
 anything today. It stays deferred (#38, #39) until one does. Entitlements-as-plan (#33) is
 separable — quota, expiry and tier are needed for self-serve signup and need no meters —
 and lands with the tenant-admin surface.
 
-Naming this is the honest half of the decision. Admin-as-vertical *forces the metering
+Naming this is the honest half of the decision. Admin-as-app *forces the metering
 substrate to eventually exist*, which is the same forcing-function argument §1 makes — but
 with a much larger bill attached, and it should be paid deliberately rather than
 discovered.
@@ -461,13 +461,13 @@ discovered.
 4. **The org record (#34, remainder).** `OrgId` becomes a branded ULID and orgs become a
    real directory record (§4.4). Shared with #48, which needs the same
    `orgId ↔ tenantId` row — so these two are done adjacently, not in sequence.
-5. ~~**The connector seam (§4.2) + the invites engine (#35, engine half)**~~ — built.
+5. ~~**The connector seam (§4.2) + the invites module (#35, published module half)**~~ — built.
    The executor drains the outbox inline after commit and stamps `causedBy` on the admin
-   rows it writes; the invites engine emits and never touches the directory itself.
+   rows it writes; the invites module emits and never touches the directory itself.
 6. **The tenant-admin surface (#35, app half; #33).** Its own app, its own auth — the
    tenant sign-in path, self-service, org membership. Not bolted into the staff console: §6's
    two-regimes point means that would be a category error.
-7. **The admin vertical itself** — the platform tenant composing the same engines. This is
+7. **The admin app itself** — the platform tenant composing the same published modules. This is
    where dogfooding is actually collected.
 
 Deferred: metering and billing (#38, #39) per §7. Opportunistic: per-person staff actors
@@ -478,7 +478,7 @@ Deferred: metering and billing (#38, #39) per §7. Opportunistic: per-person sta
 - **This converts a bounded queue into a platform program.** Five issues that could be
   closed one at a time become one sequenced body of work with a kernel change at its root.
   That is the honest cost, and it is how schedules disappear. The discipline that keeps it
-  bounded is the two-consumers test applied per engine, per §1 — membership passes today,
+  bounded is the two-consumers test applied per published module, per §1 — membership passes today,
   metering does not, and nothing else gets grandfathered in on elegance.
 - **The bootstrap chicken-and-egg is real but small.** Who provisions the platform tenant's
   scope? An out-of-band seed. §3 already named this and correctly called it trivial.
@@ -487,9 +487,9 @@ Deferred: metering and billing (#38, #39) per §7. Opportunistic: per-person sta
   incident weapon. The executor pattern is compatible with §3.3's idempotent-and-journaled
   requirement, but the incident path may want to stay synchronous host code even after the
   rest moves.
-- **The audit trail splits** across the vertical's outbox and the executor's log, and needs
+- **The audit trail splits** across the app's outbox and the executor's log, and needs
   correlation. §3 flagged this; it is the main thing that gets worse before it gets better.
-- **`boundary-lint` is unchanged.** The admin vertical is module code and is bound by every
+- **`boundary-lint` is unchanged.** The admin app is module code and is bound by every
   module rule — including that it never touches `_substrat_*` tables. The §4 seam is what
   makes that possible rather than a thing to be worked around.
 - **The identity model still cannot represent a person in two tenants.**
