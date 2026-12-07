@@ -3302,11 +3302,14 @@ describe('mountPlatformSurface — the owner hand-over (#1665)', () => {
     expect(state()).toEqual({ record: B, seats: [B], last: { from: A, to: B, state: 'done' } });
   });
 
-  it("judges, seats and revokes the owner role the scope's type declares, not the app's one (#3962)", async () => {
+  it("judges and seats the owner role the scope's type declares, and takes back both it and the app's one (#3962)", async () => {
     const { w, send } = world({ ownerRole: 'person' });
-    expect((await send({ ...REF, from: A, to: B })).status).toBe(200);
+    const res = await send({ ...REF, from: A, to: B });
+    expect(res.status).toBe(200);
     expect(w.judged).toEqual(['person person']);
-    expect(w.steps).toEqual(['record', `assign ${B} person (person)`, `revoke ${A} person`, 'complete']);
+    // A was seated in the app's `admin` at provisioning, before the type named `person`: that seat goes too.
+    expect(w.steps).toEqual(['record', `assign ${B} person (person)`, `revoke ${A} person`, `revoke ${A} admin`, 'complete']);
+    expect(await res.json()).toMatchObject({ fromRevoked: true });
   });
 
   it('refuses, before the record moves, an owner role the person’s door refuses (#2447) — nothing is seated or revoked', async () => {

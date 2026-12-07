@@ -3582,7 +3582,13 @@ export function mountPlatformSurface<Env extends object>(
       throw new HTTPException(record.outcome === 'already' ? 409 : 500, { message });
     }
     await host.assignScopeRole(body.scopeId, body.to, ownerRoleKey, 'person');
-    const fromRevoked = await host.revokeScopeRole(body.scopeId, body.from, ownerRoleKey);
+    // #3962: a scope provisioned before its type named an owner role seated its owner in the app's
+    // one owner role, and a reconcile only adds the type's beside it. So the hand-over takes back
+    // both: the outgoing owner keeps neither. A revoke of a seat `from` does not hold is a no-op.
+    const revokedTypeRole = await host.revokeScopeRole(body.scopeId, body.from, ownerRoleKey);
+    const revokedAppRole =
+      ownerRoleKey !== deps.ownerRoleKey ? await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey) : false;
+    const fromRevoked = revokedTypeRole || revokedAppRole;
     if (!(await deps.completeOwnerTransfer(c.env, ref, pair))) {
       // Seated and revoked, but the hand-over was no longer the open one to close: it was
       // abandoned (or closed) while this ran. Not a success to report quietly, and not a 409
