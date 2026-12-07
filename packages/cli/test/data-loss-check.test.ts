@@ -111,6 +111,20 @@ const pidRecordingChild = (): { path: string; pid: () => number | undefined; sta
     started: () => (existsSync(startedFile) ? readFileSync(startedFile, 'utf8') : ''),
   };
 };
+/**
+ * The real clock, except the alarm the parent arms at spawn — before the replay process has read
+ * its request, loaded `node:sqlite` and imported the kernel — which waits as long as the machine
+ * needs to start a process. The limit under test is per migration, so it starts when the replay
+ * reaches its first one; a short limit spent on a slow process start reports `the replay`
+ * instead of the migration that never ends.
+ */
+const fromFirstMigration = (): NonNullable<NonNullable<Parameters<typeof checkMigrationDataLoss>[1]>['timer']> => {
+  let armed = 0;
+  return {
+    start: (fire, ms) => setTimeout(fire, armed++ === 0 ? 20_000 : ms),
+    clear: (handle) => clearTimeout(handle),
+  };
+};
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -188,6 +202,7 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     const { result, warn } = await run(inputs([INIT, forever, { version: '0003', sql: 'DROP TABLE notes;' }]), {
       timeoutMs: 1500,
       childPath: child.path,
+      timer: fromFirstMigration(),
     });
     await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 3, notReplayed: 2, key: 'notes@0002' });
     expect(Date.now() - started).toBeLessThan(15_000);
