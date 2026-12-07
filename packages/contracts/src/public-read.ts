@@ -104,5 +104,9 @@ export function publicReadOfJson(text: string | null | undefined): PublicReadDec
  * `PUBLIC_READ_DAILY_REQUESTS`.
  */
 export const PUBLIC_READ_DAILY_REQUESTS_DEFAULT = 10_000;
-/** The bytes those reads may carry in a UTC day (10 GiB), overridden by `PUBLIC_READ_DAILY_BYTES`. */
-export const PUBLIC_READ_DAILY_BYTES_DEFAULT = 10 * 1024 * 1024 * 1024;
+/**
+ * The bytes those reads may carry in a UTC day (10 GiB), overridden by `PUBLIC_READ_DAILY_BYTES`.
+ * Written as a literal, not `10 * 1024 ** 3`: the pass box bundles this module, and esbuild keeps an
+ * unused constant whose value is an expression, which changes `platform-entry.generated.ts`.
+ */
+export const PUBLIC_READ_DAILY_BYTES_DEFAULT = 10_737_418_240;
