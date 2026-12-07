@@ -132,7 +132,7 @@ the CLI derives it at push time:
   "substrat": {
     "slug": "helpdesk",
     "runtimeNeeds": {
-      "entry": "src/worker.ts",
+      "entry": "src/worker.generated.ts",
       "needsNodeCompat": true,
       "build": "pnpm --dir app build && node scripts/gen-assets.mjs",
       "stores": [
@@ -144,7 +144,11 @@ the CLI derives it at push time:
 }
 ```
 
-- `entry` — your worker's entry module.
+- `entry` — your worker's entry module. Declare `substrat.entry` and [`substrat
+  entry`](/reference/cli#entry) generates it (`src/worker.generated.ts`) from your model and
+  permission surface; `push` and `serve` then refuse an entry that is missing or behind those
+  declarations. An entry you write by hand still pushes, unless you pass
+  `--require-generated-entry`.
 - `needsNodeCompat` — set it if you use Node built-ins at runtime (Better Auth does).
 - `build` — an optional command to run before bundling (an SPA build, asset generation).
 - `assets` — the built front end (`directory`, `notFoundHandling`, `runWorkerFirst`), uploaded
@@ -217,10 +221,11 @@ deliberately won't let you bind for yourself:
   send is over the message is kept, because the platform reads it to send, so a backup taken in
   that window still holds it.
 
-  On your local dev server nothing sends mail. `devMailOutbox` from `@substrat-run/adapter-sqlite`
-  (the scaffold's `src/server.ts` wires it) writes each queued mail to `.data/outbox/<request>.eml`,
-  or to `MAIL_OUTBOX_DIR`, logs one line naming the file, and settles it with `email.sent`, so an
-  invitation you send while testing is a file you can open. It does not check `sendsEmail`.
+  Locally nothing sends mail. [`substrat serve`](/reference/cli#serve) writes each queued mail to
+  `.data/outbox/` (or `MAIL_OUTBOX_DIR`) as an `.eml` file and settles it as the platform's drain
+  would, so an invitation you send while testing is a file you can open. A node host of your own
+  gets the same from `devMailOutbox` in `@substrat-run/adapter-sqlite`. Neither checks
+  `sendsEmail`.
 - `provisions` — the apps your manager app creates tenants of (the tenant-provisioner
   request), turned on the same way (`setVerticalTenantProvisioner`).
 - `usesModels` — set it (`"usesModels": true`) if your app answers with a language model.
