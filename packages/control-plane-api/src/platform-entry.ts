@@ -100,7 +100,7 @@ function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string>
  */
 export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined {
   if (bundle.entry === PLATFORM_ENTRY_MODULE) {
-    return 'the bundle names the platform entry as its own, so the vertical entry it wraps is unknown';
+    return 'the bundle names the platform entry as its own, so the app entry it wraps is unknown';
   }
   if (!bundle.modules.some((m) => m.name === bundle.entry)) return 'the bundle holds no module named by its entry';
   let writes = false;

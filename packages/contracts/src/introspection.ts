@@ -836,7 +836,7 @@ function assertNoSpineParent(ddl: string, name: string): void {
   if (spine.length === 0) return;
   throw new Error(
     `refusing this dump: table ${JSON.stringify(name)} declares a foreign key to the platform spine ` +
-      `(REFERENCES ${spine.join(', ')}). The kernel writes those tables itself, and a vertical row ` +
+      `(REFERENCES ${spine.join(', ')}). The kernel writes those tables itself, and an app's row ` +
       'depending on one would make those writes fail, so the dump is not loaded. Nothing was changed.',
   );
 }

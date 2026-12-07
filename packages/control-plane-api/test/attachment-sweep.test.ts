@@ -114,7 +114,7 @@ describe('sweepScopeAttachments (#2314)', () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: s });
       await host.admin.activateScope(staff, t, s);
-      await refusedWithoutCall(t, s, /no vertical/);
+      await refusedWithoutCall(t, s, /no app/);
     });
 
     it('a scope under a suspended tenant', async () => {

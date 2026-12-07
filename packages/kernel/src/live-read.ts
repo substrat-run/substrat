@@ -155,7 +155,7 @@ export function vouchedWithin(entity: EntityRef, opts: { because: string }): Vou
     throw substratError('validation_failed', 'vouchedWithin needs an entity with a type and an id');
   }
   if (!opts?.because?.trim()) {
-    throw substratError('validation_failed', 'vouchedWithin needs a reason: what the vertical checked');
+    throw substratError('validation_failed', 'vouchedWithin needs a reason: what the app checked');
   }
   return branded({ entity: { entityType: entity.entityType, entityId: entity.entityId }, because: opts.because }, VOUCHED);
 }

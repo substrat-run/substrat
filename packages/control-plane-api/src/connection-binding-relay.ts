@@ -121,7 +121,7 @@ async function effectScope(
 ): Promise<Scope & { vertical: string; reach: Exclude<ConnectionReach, 'none'> }> {
   if (!options.proven) throw new ConnectionRelayError(PROVEN_CALLER_REFUSAL, 403);
   const scope = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
-  if (!scope?.vertical) throw new ConnectionRelayError('scope has no vertical bound', 404);
+  if (!scope?.vertical) throw new ConnectionRelayError('scope has no app bound', 404);
   const reach = await connectionReachOfScope(host, actor, scope);
   if (reach === 'none') throw new ConnectionRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
   return { ...scope, vertical: scope.vertical, reach };
