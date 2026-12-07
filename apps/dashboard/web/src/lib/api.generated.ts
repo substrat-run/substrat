@@ -529,7 +529,7 @@ export interface TrafficSeries {
   available: boolean;
 }
 
-/** Every operation this vertical binds to HTTP, one method each. */
+/** Every operation this app binds to HTTP, one method each. */
 export interface DashboardClient {
   /**
    * Bind a hostname to a surface of this app: platform-minted (lands active) or a custom domain (lands pending)

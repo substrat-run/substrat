@@ -991,6 +991,33 @@ function readScopeTypes(
 }
 
 /**
+ * The words an earlier emitter wrote where a heading is matched or a section is compared as text
+ * (D-75). A version pushed before the emitter said app keeps its file, and the base of a diff may
+ * be one: read in today's words, the same surface is the same snapshot, never a renamed section
+ * ranked as breaking. Prose inside a section read by its table is never compared, so it is not here.
+ */
+const EARLIER_WORDS: readonly (readonly [string, string])[] = [
+  // outward-words-allow: the heading an earlier emitter wrote, read as today's
+  ['Other verticals — what each may do here', 'Other apps — what each may do here'],
+  // outward-words-allow: the heading an earlier emitter wrote, read as today's
+  ['Exported events — what leaves this vertical', 'Exported events — what leaves this app'],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ['Another vertical of the SAME tenant receives', 'Another app of the SAME tenant receives'],
+  // outward-words-allow: the heading an earlier emitter wrote, read as today's
+  ['Imported events — what this vertical receives from others', 'Imported events — what this app receives from others'],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ["Delivered from the named vertical's one instance", "Delivered from the named app's one instance"],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ['its grant to this vertical decides', 'its grant to this app decides'],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ['in a tenant where this vertical is installed is', 'in a tenant where this app is installed is'],
+];
+
+/** `text` with each of `EARLIER_WORDS` in today's. */
+export const inTodaysWords = (text: string): string =>
+  EARLIER_WORDS.reduce((t, [earlier, today]) => t.split(earlier).join(today), text);
+
+/**
  * Parse a `PERMISSIONS.md` that `tools/permission-diff.mts` emitted. Sections are found by
  * their heading's words, not their number: the numbering shifts with which sections a vertical
  * has (§4 is grant shapes in one file and "not covered" in another). They are split by
@@ -998,6 +1025,7 @@ function readScopeTypes(
  * same heading; a sub-section no branch below claims is judged whole, like an unknown section.
  */
 export function parsePermissions(text: string): PermissionSnapshot {
+  text = inTodaysWords(text);
   const snap = {
     registry: {} as PermissionSnapshot['registry'],
     roles: {} as Record<string, string[]>,
@@ -1029,9 +1057,9 @@ export function parsePermissions(text: string): PermissionSnapshot {
       for (const cells of rowsOf(body)) {
         snap.schedules[firstKey(cells)] = { keys: codesIn(cells[cells.length - 1] ?? ''), terms: cells.slice(0, -1) };
       }
-    } else if (/^Other verticals\b/.test(heading)) {
-      // | Vertical | Declared by | May invoke | Holds | — one row per declaring module, so the
-      // entry is named by both: two modules naming one vertical are two declarations.
+    } else if (/^Other apps\b/.test(heading)) {
+      // | App | Declared by | May invoke | Holds | — one row per declaring module, so the
+      // entry is named by both: two modules naming one app are two declarations.
       for (const cells of rowsOf(body)) {
         snap.peers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
           keys: codesIn(cells[cells.length - 1] ?? ''),
@@ -1125,12 +1153,12 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   const keysOf = (m: Record<string, { keys: string[] }>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.keys]));
   holders('entity grant shape', keysOf(b.grantShapes), keysOf(h.grantShapes));
   holders('scheduled operation', keysOf(b.schedules), keysOf(h.schedules));
-  // Another vertical of the tenant is ranked as a role is: what it may do here is the keys shown.
-  holders('peer vertical', keysOf(b.peers), keysOf(h.peers));
+  // Another app of the tenant is ranked as a role is: what it may do here is the keys shown.
+  holders('peer app', keysOf(b.peers), keysOf(h.peers));
   for (const [what, bm, hm] of [
     ['entity grant shape', b.grantShapes, h.grantShapes],
     ['scheduled operation', b.schedules, h.schedules],
-    ['peer vertical', b.peers, h.peers],
+    ['peer app', b.peers, h.peers],
   ] as const) {
     for (const name of Object.keys(bm)) {
       if (name in hm && canon(bm[name]!.terms, false) !== canon(hm[name]!.terms, false)) {
@@ -1385,7 +1413,7 @@ export function classifyAsyncApi(baseText: string | null, headText: string | nul
   });
 
   if (!same(b['x-substrat-platform'], h['x-substrat-platform'])) {
-    push('patch', 'x-substrat-platform', "the platform's defaults, restated: nothing this vertical declares");
+    push('patch', 'x-substrat-platform', "the platform's defaults, restated: nothing this app declares");
   }
   if (!same(b.info, h.info)) push('patch', 'info', 'documentation only');
   for (const k of [...new Set([...Object.keys(b), ...Object.keys(h)])].sort()) {

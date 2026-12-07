@@ -289,3 +289,5 @@ _No lifecycle is declared: nothing here moves through stages._
   rather than the expiry waiting for its daily cadence. Its cadence column now reads "when its work is
   due, else every 1440 min". The system principal, its key (`absence:approve`) and every role are
   unchanged.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.

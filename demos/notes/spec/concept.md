@@ -139,4 +139,6 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
 - 2026-11-15: Todo is declared a peer of Notes, allowlisted for no operation, holding one new key
   reserved to it, `todo-peer:admit`, which no operation checks. A call Todo makes for a person
   passes Todo's peer admission, so the peer switch is the operator's lever over it as well.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.
 

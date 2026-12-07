@@ -72,7 +72,7 @@ export interface TeamSummary {
   slug: string;
 }
 
-/** Every operation this vertical binds to HTTP, one method each. */
+/** Every operation this app binds to HTTP, one method each. */
 export interface DashboardAccountClient {
   /**
    * Join a team by an invite link: 200 joined, 202 accepted with access still landing
