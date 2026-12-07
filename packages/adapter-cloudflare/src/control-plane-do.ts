@@ -5503,6 +5503,8 @@ export class ControlPlaneDO extends DurableObject {
           // Its fallback must have landed before the new binding is written here: the removal it owes
           // names the row by hostname alone, so applied later it would remove the binding made below.
           await this.directoryCutover!.catchUpScopes(release.tenant_id);
+          // And its release must have reached the registry before the new claim does, or the claim is refused.
+          await this.directoryCutover!.settleClaimsOf(release.tenant_id);
         } else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
       }
       if (!this.hostnamesCutOver(h.tenantId)) {

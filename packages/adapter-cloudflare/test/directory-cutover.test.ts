@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
+import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { roleDefinition } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { recordOwedIn } from '../src/directory-cutover.js';
@@ -1494,5 +1494,25 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
       await (instance as unknown as { directoryCutover: { drain(id: string): Promise<boolean> } }).directoryCutover.drain(other);
     });
     expect(await holderOf(directory, released)).toEqual([{ tenant_id: t }]);
+  });
+
+  it('a name reclaimed from a released scope leaves the registry before the new holder claims it, whatever order their claim work is due in', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: other });
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    // The new holder has claim work due from long before: a flush takes it first, and a refused claim is final.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT OR REPLACE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, tenantOwnerOf(t), '2000-01-01T00:00:00.000Z'));
+
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
   });
 });
