@@ -542,7 +542,7 @@ describe('derivationOf — create (#2157)', () => {
       }) as const;
     const refusal = (entity: string, hides: string) =>
       `model: 'x/new' declares \`derive: 'create'\`, but '${entity}' declares ${hides} and a natural key, so a replay could ` +
-      "answer a row the kernel hides — whether re-creating one restores it, unarchives it or refuses is the vertical's call, so its handler is written by hand.";
+      "answer a row the kernel hides — whether re-creating one restores it, unarchives it or refuses is the app's call, so its handler is written by hand.";
 
     it.each([
       ['binnedKeyed', '`trash`'],
