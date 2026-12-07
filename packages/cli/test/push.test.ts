@@ -20,7 +20,7 @@ import {
   type PermissionRegistry,
 } from '@substrat-run/contracts';
 import { wranglerConfigFor, readRuntimeNeeds, resolveWranglerConfig, deriveRegistry, permissionDigest, checkPermissionSurface, flattenDeclaredSchedules,
-  flattenDeclaredFreshness, flattenDeclaredEvents, formatPermissionSurface, readVerticalMeta, resolveDeclaredEnvSpec, previewVersion, collectAssets, readAssetsNeed, assertUiIsServed, generatedConfigPath, declaredStoresOf } from '../src/push.js';
+  flattenDeclaredFreshness, flattenDeclaredEvents, formatPermissionSurface, readVerticalMeta, resolveDeclaredEnvSpec, previewVersion, collectAssets, readAssetsNeed, assertUiIsServed, generatedConfigPath, declaredStoresOf, publicReadField } from '../src/push.js';
 
 describe('previewVersion — a FREE prerelease label, never a registry coordinate (#509 (e))', () => {
   const orig = globalThis.fetch;
@@ -381,6 +381,15 @@ describe('readVerticalMeta — slug identity', () => {
     );
     expect(declared.outbound).toEqual(['api.scrive.com', '*.googleapis.com']);
     expect(readVerticalMeta(scratch({ name: 'crm' })).outbound).toBeUndefined();
+  });
+
+  it('sends a declared public read (D-86) normalised, none when undeclared, and stops on a malformed one', () => {
+    expect(publicReadField(readVerticalMeta(scratch({ name: 'feeds', substrat: { publicRead: true } })).publicRead))
+      .toEqual({ publicRead: { maxBytes: 100 * 1024 * 1024 } });
+    expect(publicReadField({ maxBytes: 4096 })).toEqual({ publicRead: { maxBytes: 4096 } });
+    expect(publicReadField(undefined)).toEqual({});
+    expect(publicReadField(false)).toEqual({});
+    expect(() => publicReadField('yes')).toThrow(/package\.json substrat: publicRead is true, false or \{ maxBytes \}/);
   });
 });
 
