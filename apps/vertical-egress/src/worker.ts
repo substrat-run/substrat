@@ -137,6 +137,12 @@ export interface OutboundPolicy {
    * too. Absent (a router that predates it) means only `hostname` counts.
    */
   hostnames?: string[];
+  /**
+   * K-67: the sign-in the directory records for the scope, which the router resolved with the
+   * route. Passed back to the router with a store call, where a person's token is verified against
+   * it. Absent (a router that predates it) or null, a call naming a person is refused.
+   */
+  signIn?: { issuer: string; clientId: string } | null;
 }
 
 export interface Env extends InjectionEnv {
@@ -565,6 +571,7 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
         tenantId: policy.tenant,
         scopeId: policy.scope,
         stores: policy.stores ?? null,
+        signIn: policy.signIn ?? null,
       },
       parsed.data,
       ...(trace.traceparent ? [trace] : []),

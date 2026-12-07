@@ -724,7 +724,7 @@ import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, u
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
-import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
@@ -1254,6 +1254,8 @@ export interface ControlPlaneStub {
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
+  /** K-67: false for a scope the tenant does not hold, or one reaped. */
+  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry): Promise<boolean>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
@@ -10936,6 +10938,19 @@ export class CloudflareScopeHost implements ScopeHost {
           this.adminEntry(actor, 'setScopeExpiresAt', { tenantId, scopeId },
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
+      },
+      recordScopeSignIn: async (actor, tenantId, scopeId, signIn) => {
+        const next = signIn === null ? null : scopeSignIn.parse(signIn);
+        const scope = await this.cp.getScopeRecord(tenantId, scopeId);
+        if (!scope || scope.status === 'reaped') throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        const before = scope.sign_in_issuer && scope.sign_in_client_id
+          ? { issuer: scope.sign_in_issuer, clientId: scope.sign_in_client_id }
+          : null;
+        // A delivery that names what is recorded writes nothing, and leaves no admin row.
+        if (before?.issuer === next?.issuer && before?.clientId === next?.clientId) return;
+        const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, { signIn: before }, { signIn: next }));
+        if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
       keepAlivePendingScopeCopy: async (actor, tenantId, scopeId, moveId, status, expectedExpiresAt, expiresAt) => {
         return this.cp.keepAlivePendingScopeCopy(

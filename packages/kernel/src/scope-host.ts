@@ -243,7 +243,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type PersonProfile, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -3040,6 +3040,23 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
     expiresAt: string | null,
+  ): Promise<void>;
+
+  /**
+   * K-67: record the sign-in a scope's instance was delivered (`substrat:auth`): its issuer and the
+   * app's own client there, or `null` to clear it. The router reads it with the route and verifies
+   * a person's token on a store call against it. Audited when it changes; recording what is already
+   * recorded writes nothing. `not_found` for a scope the tenant does not hold, or one reaped, whose
+   * record a reap clears.
+   *
+   * Optional: only a host whose router reads it records it (`@substrat-run/adapter-cloudflare`).
+   * A host without it records nothing, and a person's token is then refused on every store call.
+   */
+  recordScopeSignIn?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    signIn: ScopeSignIn | null,
   ): Promise<void>;
 
   /** Keep a preview alive only while the same copy move and scope state are pending.

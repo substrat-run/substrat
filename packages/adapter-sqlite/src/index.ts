@@ -16529,6 +16529,11 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'scopes', 'stores_fenced_at', 'stores_fenced_at TEXT');
     // #2993: null on every existing row, which reads as 'home', the one type a scope had before.
     this.ensureColumn(this.directory, 'scopes', 'scope_type', 'scope_type TEXT');
+    // K-67: the sign-in a scope's instance was delivered. The router that reads it is the hosted one, so
+    // this host records none (`HostAdmin.recordScopeSignIn` is optional); the columns keep the two
+    // directories one schema (`lint:spine-ddl`).
+    this.ensureColumn(this.directory, 'scopes', 'sign_in_issuer', 'sign_in_issuer TEXT');
+    this.ensureColumn(this.directory, 'scopes', 'sign_in_client_id', 'sign_in_client_id TEXT');
     // #3530 step 4: an environment's own serving script, NULL on every row (no script of its own).
     // Written out, not looped over the kernel's list: lint:spine-ddl reads each call.
     this.ensureColumn(this.directory, 'app_environments', 'serving_ref', 'serving_ref TEXT');

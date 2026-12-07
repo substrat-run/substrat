@@ -314,6 +314,7 @@ import {
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
+import { recordDeliveredSignIn } from './sign-in-record.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -1053,6 +1054,13 @@ export interface ControlPlaneApiOptions {
    * `issuerConfig: true` has been deployed.
    */
   requireIssuerConfigClaim?: boolean;
+  /**
+   * K-67: record in the directory the sign-in each delivery of `substrat:auth` names (its issuer and
+   * the app's own client, never the secret), which the router verifies a person's token on a store
+   * call against (`sign-in-record.ts`). Off by default: nothing is recorded, nothing backfilled, and
+   * a store call naming a person is refused. Turned on, each instance is recorded at its next delivery.
+   */
+  recordSignIns?: boolean;
   /**
    * Keys the pseudonymizer behind a masked export (#1034, `pseudonymize.ts`). The salt
    * never reaches the dump and no mapping is stored, so it is not a decryption key —
@@ -8358,6 +8366,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       throw e;
     }
+    // K-67: the sign-in it delivered, recorded once the instance holds it.
+    await recordDeliveredSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries);
     return c.json({ applied: input.entries.length });
   });
 
@@ -15935,6 +15945,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
         await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+        await recordDeliveredSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries);
       }
     };
 
@@ -15958,6 +15969,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
             await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+            await recordDeliveredSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries);
           },
         });
       } catch (e) {
@@ -16005,13 +16017,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         };
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
-      await retryTransient(() =>
-        seedInto.configureInstance({
-          tenantId,
-          scopeId: previewId,
-          entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }],
-        }),
-      );
+      const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
+      await retryTransient(() => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }));
+      await recordDeliveredSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth);
       const offered = personas.filter((p) => p.sub);
       return {
         status: 'personas',

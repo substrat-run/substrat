@@ -25,6 +25,8 @@ interface Row {
   outbound_json?: string | null;
   primary?: boolean;
   scope_hostnames?: string[];
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
 }
 
 const row = (over: Partial<Row> = {}): Row => ({
@@ -296,6 +298,35 @@ describe('router', () => {
       // non-primary scope may write to. A pre-field directory row carries no set.
       hostname: 'acme.example.com',
       hostnames: [],
+      // K-67: a row that records no sign-in (or predates the columns) carries none.
+      signIn: null,
+    });
+  });
+
+  it("hands the scope's recorded sign-in to the egress worker, which a person's token is verified against (K-67)", async () => {
+    let options: { outbound?: Record<string, unknown> } | undefined;
+    const fsm = spyVertical();
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({
+        'acme.example.com': row({
+          deployment_ref: 'fsm-01ky535a',
+          sign_in_issuer: 'https://auth.acme.example.com',
+          sign_in_client_id: 'fsm-client',
+        }),
+      }),
+      DISPATCH: {
+        get: (_name: string, _args?: unknown, opts?: { outbound?: Record<string, unknown> }) => {
+          options = opts;
+          return fsm.binding;
+        },
+      },
+    } as unknown as Env;
+
+    await worker.fetch(get('https://acme.example.com/api/x'), env);
+
+    expect(options?.outbound?.OUTBOUND_POLICY).toMatchObject({
+      signIn: { issuer: 'https://auth.acme.example.com', clientId: 'fsm-client' },
     });
   });
 

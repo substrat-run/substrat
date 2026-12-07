@@ -106,6 +106,18 @@ describe('#3395: the routing read model', () => {
           expect: (t) => expect(t?.hostnames).toEqual([sibling, w.host].sort()),
         },
         {
+          // K-67: the sign-in recorded for the scope rides each of its routes, the sibling's too.
+          name: 'a sign-in recorded for the scope',
+          change: () =>
+            sql.exec(`UPDATE scopes SET sign_in_issuer = 'https://auth.example.com', sign_in_client_id = 'app-client' WHERE scope_id = ?`, w.scope),
+          expect: (t) => expect(t?.signIn).toEqual({ issuer: 'https://auth.example.com', clientId: 'app-client' }),
+        },
+        {
+          name: 'the sign-in cleared',
+          change: () => sql.exec(`UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?`, w.scope),
+          expect: (t) => expect(t?.signIn).toBeNull(),
+        },
+        {
           name: 'promote: the serving version moves, and no route is rewritten for it',
           change: () => sql.exec(`UPDATE verticals SET serving_version_id = ? WHERE slug = ?`, `${w.vertical}-v2`, w.vertical),
           expect: (t) => expect(t).toMatchObject({ outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }] }),
@@ -211,6 +223,41 @@ describe('#3395: the routing read model', () => {
       }
       // The sibling's row outlived its scope: an active name that routes nowhere is refused at the edge.
       expect(await env.TEST_ROUTES.get(routeKvKey(sibling), 'json')).toEqual({ v: 1, refused: true });
+    });
+  });
+
+  it("records a scope's sign-in for its own tenant, publishes it only while recorded, and a reap clears it (K-67)", async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: unknown): boolean;
+        transitionScope(tenantId: string, scopeId: string, from: string[], to: string, action: string): unknown;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const signIn = { issuer: 'https://auth.example.com', clientId: 'app-client' };
+      const audit = () => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: { signIn: null }, after: { signIn }, at: AT,
+      });
+      const entry = async () => (await env.TEST_ROUTES.get(routeKvKey(w.host), 'json')) as Record<string, unknown>;
+      const audited = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ?`, w.scope).one()['n'];
+      await dir.settleRouteReadModel();
+      // None recorded: the entry a route has always had, so no published digest moves.
+      expect(await entry()).not.toHaveProperty('sign_in');
+
+      expect(dir.recordScopeSignIn(ulid(), w.scope, signIn, audit()), 'another tenant').toBe(false);
+      expect(audited()).toBe(0);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit())).toBe(true);
+      expect(audited()).toBe(1);
+      await dir.settleRouteReadModel();
+      expect(await entry()).toMatchObject({ sign_in: { issuer: 'https://auth.example.com', client_id: 'app-client' } });
+
+      sql.exec(`UPDATE scopes SET status = 'archived' WHERE scope_id = ?`, w.scope);
+      dir.transitionScope(w.tenant, w.scope, ['archived'], 'reaped', 'reapScope');
+      expect(sql.exec(`SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ?`, w.scope).one()).toEqual({
+        sign_in_issuer: null, sign_in_client_id: null,
+      });
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit()), 'a reaped scope').toBe(false);
     });
   });
 

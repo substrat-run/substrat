@@ -5,6 +5,7 @@ import {
   peerRecording,
   previewCallerMessage,
   routeTarget,
+  scopeSignIn,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerRecording,
@@ -96,6 +97,10 @@ export interface RouteRowLike {
   /** Every active hostname of the same scope (#2005); absent from a pre-field DO, which
    *  resolves `[]` — only the requested hostname is the scope's own. */
   scope_hostnames?: string[];
+  /** K-67: the sign-in recorded for the scope. Absent from a resolver that predates it, and null
+   *  when none is recorded: either resolves `signIn: null`. */
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
 }
 
 /** The one method this needs from the control-plane DO. */
@@ -123,6 +128,16 @@ function scopeStoresOf(json: string | null | undefined): { binding: string; driv
   } catch {
     return [];
   }
+}
+
+/**
+ * K-67: the recorded sign-in, when both halves are there and well formed. A malformed record never
+ * breaks routing: it resolves no sign-in, so a person's token is refused, as with none recorded.
+ */
+function signInOf(row: RouteRowLike): RouteTarget['signIn'] {
+  if (!row.sign_in_issuer || !row.sign_in_client_id) return null;
+  const parsed = scopeSignIn.safeParse({ issuer: row.sign_in_issuer, clientId: row.sign_in_client_id });
+  return parsed.success ? parsed.data : null;
 }
 
 /** A hostname row → what the router dispatches on. Shared with `CloudflareScopeHost`
@@ -170,6 +185,7 @@ export function toRouteTarget(row: RouteRowLike | undefined): RouteTarget | unde
     // defaults to `true` — see RouteRowLike.
     primary: row.primary,
     hostnames: row.scope_hostnames,
+    signIn: signInOf(row),
   });
 }
 

@@ -72,6 +72,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { reconcileThenReassert } from './reconcile.js';
+import { recordDeliveredSignIn } from './sign-in-record.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 
@@ -1449,6 +1450,11 @@ export interface ManagedTenantDeps {
   /** Attach per-tenant store D1 bindings (#301); a NEW tenant's first install mints here. */
   patchScriptBindings?: PatchScriptBindingsFn;
   /**
+   * K-67: record the sign-in a provision delivers (`sign-in-record.ts`), as the configure route
+   * does. The control plane's setting; off by default.
+   */
+  recordSignIns?: boolean;
+  /**
    * The base domain a managed tenant's default hostname is minted under (#3202): the first of
    * the platform's `PLATFORM_BASE_DOMAINS`, as a dashboard install's is. Absent (a self-host, a
    * test), `provision-tenant` binds no hostname, as before.
@@ -1772,11 +1778,9 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
       if (payload.config && Object.keys(payload.config).length) {
         step = `configuring its '${payload.instance.vertical}' instance`;
         try {
-          await vertical.configureInstance({
-            tenantId,
-            scopeId,
-            entries: Object.entries(payload.config).map(([key, value]) => ({ key, value })),
-          });
+          const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
+          await vertical.configureInstance({ tenantId, scopeId, entries });
+          await recordDeliveredSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, tenantId, scopeId, entries);
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
           // the same tolerance the settings route extends. Anything else is transient.
@@ -1863,15 +1867,12 @@ async function registerManagedSignIn(
     hostname: app.hostname,
     clientName: app.name,
   });
+  const delivered = [
+    { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) },
+    { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
+  ];
   try {
-    await app.vertical.configureInstance({
-      tenantId: app.tenantId,
-      scopeId: app.scopeId,
-      entries: [
-        { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) },
-        { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
-      ],
-    });
+    await app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered });
   } catch (e) {
     // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
     // settles failed. The client just ensured would then be listed by nothing and removed by
@@ -1884,6 +1885,7 @@ async function registerManagedSignIn(
     }
     throw e;
   }
+  await recordDeliveredSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, app.tenantId, app.scopeId, delivered);
   const place = placeRegistration.parse({ appScopeId: app.scopeId, clientId: client.clientId, hostname: app.hostname, name: app.name });
   // Every hostname the scope actively answers on, as the dashboard's redirects pass sends them.
   const bound = await deps.host.admin.listHostnames(deps.actor, { scopeId: app.scopeId, status: 'active' });

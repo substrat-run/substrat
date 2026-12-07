@@ -1036,6 +1036,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONFIGURE_REQUIRE_ISSUER_CLAIM?: string;
   /**
+   * K-67: `on` records in the directory the sign-in each delivery of `substrat:auth` names (issuer
+   * and client, never the secret), which the router verifies a person's token on a store call
+   * against. Unset (off): nothing is recorded, and a store call naming a person is refused. Nothing
+   * is backfilled: an instance is recorded at its next delivery.
+   */
+  SCOPE_SIGN_IN_RECORD?: string;
+  /**
    * Keys the pseudonymizer behind a MASKED scope export (#1034). Not a decryption key —
    * it never reaches the dump and no mapping is stored — so what it buys is stability:
    * with it set, two pulls of the same scope read the same, which is what makes a masked
@@ -4584,6 +4591,7 @@ async function drainOneScope(
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
     hostnameDomain: platformBaseDomains(env)[0],
+    recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
@@ -6550,6 +6558,7 @@ export default {
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
+        recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
         verticals: verticalsFor(env),

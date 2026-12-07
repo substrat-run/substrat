@@ -559,6 +559,9 @@ export interface ScopeRow {
   archived_from_status?: string | null;
   /** #2993: added by `SCOPE_COLUMNS_ADDED`; the declared type, NULL for 'home'. */
   scope_type?: string | null;
+  /** K-67: added by `SCOPE_COLUMNS_ADDED`; the sign-in the instance was delivered, or null. */
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
   created_at: string;
 }
 
@@ -599,6 +602,9 @@ export interface RouteRow {
   calls_json: string | null;
   /** Scope stores declared on that same manifest (#2207). Null when the version has none. */
   scope_stores_json: string | null;
+  /** K-67: the sign-in recorded for the scope (`recordScopeSignIn`), both null when none is. */
+  sign_in_issuer: string | null;
+  sign_in_client_id: string | null;
   /** Whether the scope is the real install (`isPrimaryScope`, #2005), decided HERE, where the
    *  kernel is — the router's routing entry deliberately depends on contracts alone. The
    *  egress worker holds a fork or a preview to no third-party egress on it. */
@@ -634,6 +640,8 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                      WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL}
                      THEN json_extract(sv.manifest_json, '$.scopeStores')
                      ELSE NULL END AS scope_stores_json,
+                -- K-67: the sign-in the scope's instance was delivered, which a person's token is verified against.
+                s.sign_in_issuer, s.sign_in_client_id,
                 s.kind, s.forked_from,
                 (SELECT json_group_array(sh.hostname) FROM (
                    -- INDEXED BY: unpinned, the planner reads hostnames_status — every active
@@ -1775,6 +1783,10 @@ const SCOPE_COLUMNS_ADDED = [
   // #2993: the declared type a scope was provisioned as. Null on every row, which reads as 'home':
   // this host provisions no other type yet, and the pure directory writes 'home' as null too.
   'scope_type TEXT',
+  // K-67: the sign-in the scope's instance was last delivered (`recordScopeSignIn`). Null on every
+  // existing row, which records none: nothing is backfilled, a scope's next delivery records it.
+  'sign_in_issuer TEXT',
+  'sign_in_client_id TEXT',
 ] as const;
 
 /**
@@ -4718,6 +4730,8 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE tenant_id = ? AND target_scope_id = ?', tenantId, scopeId);
     }
     if (to === 'reaped') {
+      // K-67: a reaped scope signs nobody in, and its tombstone keeps no issuer.
+      this.sql.exec('UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?', scopeId);
       forgetSwitchesOf(this.kernelSql, scopeId);
       this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
       // #2515: its storage is gone, and its measured days are kept for the invoice (retention ends them).
@@ -5867,6 +5881,18 @@ export class ControlPlaneDO extends DurableObject {
     ).rowsWritten > 0, audit);
     if (written) this.armSnapshotReap(scopeId, expiresAt);
     return written;
+  }
+
+  /**
+   * K-67: record the sign-in a scope's instance was delivered, or clear it (`null`). False for a
+   * scope the tenant does not hold, or one reaped. The route read model's trigger re-publishes the
+   * scope's routes in the same write.
+   */
+  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntryInput): boolean {
+    return this.writeAndAudit(() => this.sql.exec(
+      "UPDATE scopes SET sign_in_issuer = ?, sign_in_client_id = ? WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+      signIn?.issuer ?? null, signIn?.clientId ?? null, scopeId, tenantId,
+    ).rowsWritten > 0, audit);
   }
 
   /** One atomic compare-and-set across the preview row and every entry of its copy move. */

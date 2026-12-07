@@ -29,6 +29,12 @@ export interface StoreCallCaller {
   readonly tenantId: string;
   readonly scopeId: string;
   readonly stores: readonly { readonly binding: string; readonly driver: string }[] | null;
+  /**
+   * K-67: the sign-in the directory records for the scope, which the router resolved with the route
+   * and the egress worker passes on from the dispatch. A person's token is verified against it.
+   * Absent (an egress worker or a dispatch that predates it) or null records none.
+   */
+  readonly signIn?: { readonly issuer: string; readonly clientId: string } | null;
 }
 
 /**
@@ -56,12 +62,6 @@ export interface StoreCallEnv {
    * no call names a person.
    */
   readonly STORE_ACTOR_KEY?: string;
-  /**
-   * K-67: the sign-in issuer the platform records per app, as JSON from `<tenant id>:<app slug>` to
-   * `{ issuer, clientId }` (`store-person.ts`). Set nowhere: no app has one recorded, so a call
-   * carrying a person's token is refused and a call without one is made as the app.
-   */
-  readonly STORE_PERSON_ISSUERS?: string;
   readonly DISPATCH?: {
     get(scriptName: string): { fetch(request: Request): Promise<Response> };
   };
@@ -202,7 +202,7 @@ async function personOf(
   token: string,
   deps: { readonly fetch?: FetchLike; readonly now?: () => number },
 ): Promise<{ ok: true; actor: `person:${string}` } | StoreCallRefusal> {
-  const recorded = recordedIssuerOf(env.STORE_PERSON_ISSUERS, caller.tenantId, caller.vertical);
+  const recorded = recordedIssuerOf(caller.signIn);
   if (!recorded) {
     return refused(
       403,

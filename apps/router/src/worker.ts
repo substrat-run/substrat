@@ -183,8 +183,6 @@ export interface Env {
   STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
-  /** K-67: JSON from `<tenant id>:<app slug>` to the `{ issuer, clientId }` recorded for it. Unset ⇒ none recorded. */
-  STORE_PERSON_ISSUERS?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
@@ -288,6 +286,12 @@ interface OutboundPolicy {
   hostname?: string;
   /** #2005: every active hostname of that scope, from the resolve — its sibling surfaces. */
   hostnames?: string[];
+  /**
+   * K-67: the sign-in the directory records for that scope, from the resolve. A store call carrying
+   * a person's token is verified against it; absent or null, such a call is refused. Set only on a
+   * dispatch from the outside world, whose scope is the one the route resolved.
+   */
+  signIn?: { issuer: string; clientId: string } | null;
 }
 
 /** Headers the router asserts. Any inbound copy is stripped before these are set. */
@@ -324,6 +328,7 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       primary: target.primary,
       hostname,
       hostnames: target.hostnames,
+      signIn: target.signIn,
     };
     const fetcher = env.DISPATCH.get(target.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
     return { fetcher, aud: target.deploymentRef };
