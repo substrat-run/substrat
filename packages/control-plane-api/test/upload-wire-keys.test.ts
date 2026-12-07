@@ -49,8 +49,8 @@ describe('wireKeysRolloutOf: the rollout setting’s one reading', () => {
   });
 
   it.each([
-    ['a second vertical', 'canary:todo,meridian', /one vertical/],
-    ['two separated by a space', 'canary:todo meridian', /one vertical/],
+    ['a second vertical', 'canary:todo,meridian', /one app/],
+    ['two separated by a space', 'canary:todo meridian', /one app/],
     ['no vertical', 'canary:', /registry slug/],
     ['a name the registry never gives', 'canary:Todo', /registry slug/],
     ['an unknown word', 'on', /`off`, `canary:<vertical>` or `fleet`/],
@@ -308,7 +308,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     expect(Object.keys(wireOf(deploymentRefFor(verticalSlug, id)))).toEqual([]);
     expect(Object.values(await recordsOf(verticalSlug)).map((r) => r.record.withheld)).toEqual(['rollout-refused']);
     expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
-      expect.objectContaining({ substrat: 'wire-upload', vertical: verticalSlug, withheld: 'rollout-refused', reason: 'a canary names one vertical' }),
+      expect.objectContaining({ substrat: 'wire-upload', vertical: verticalSlug, withheld: 'rollout-refused', reason: 'a canary names one app' }),
     );
   });
 

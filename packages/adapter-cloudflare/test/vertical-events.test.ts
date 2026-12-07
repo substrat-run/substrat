@@ -548,7 +548,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
   for (const era of ['routes-predate', 'host-predates'] as const) {
     it(`${era} consumer: import-state and import-events answer 501, naming the redeploy`, async () => {
       const old = deployment(env.BOARD_SCOPE, boardImportMod, BOARD_OWNER, era);
-      const said = era === 'routes-predate' ? /predates cross-vertical events/ : /cannot import events.*redeploy it/;
+      const said = era === 'routes-predate' ? /predates cross-app events/ : /cannot import events.*redeploy it/;
       const batch = {
         source: { vertical: CRM_VERTICAL, scopeId: p },
         after: null,
@@ -572,7 +572,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
     // is true, because the route never ran. Never a move reported as made.
     it(`${era} consumer: import-cursor answers 501, and the watermark holds`, async () => {
       const old = deployment(env.BOARD_SCOPE, boardImportMod, BOARD_OWNER, era);
-      const said = era === 'routes-predate' ? /predates cross-vertical events/ : /cannot move an import watermark.*redeploy it/;
+      const said = era === 'routes-predate' ? /predates cross-app events/ : /cannot move an import watermark.*redeploy it/;
       const before = (await board.client.importState({ tenantId: t, scopeId: c })).cursors;
       const e = (await old.client
         .importCursorMove({
@@ -1323,7 +1323,7 @@ describe('the operator’s capability revoke reaches the deployment serving the 
     const refused = await old.admin.revokeCapability(staff, t, s, link.id).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(ControlPlaneError);
     expect((refused as ControlPlaneError).status).toBe(501);
-    expect(String((refused as Error).message)).toMatch(/redeploy the vertical/);
+    expect(String((refused as Error).message)).toMatch(/redeploy the app/);
     expect(await phasesOf(link.id)).toEqual(['intent', 'refused']);
     expect(await exchange(s, link.secret)).toMatchObject({ kind: 'session' });
   });

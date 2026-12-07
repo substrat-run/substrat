@@ -205,7 +205,7 @@ export async function checkRelayCaller(
   const caller = relayCallerOf(request);
   if (!caller) {
     return env.RELAY_REQUIRE_CALLER === 'true'
-      ? { ok: false, error: 'relay refused: this call carries no proven caller (it must come from a dispatched vertical)' }
+      ? { ok: false, error: 'relay refused: this call carries no proven caller (it must come from a dispatched app)' }
       : { ok: true, proven: false };
   }
   const refused: RelayCallerVerdict = { ok: false, error: `relay refused: '${caller.vertical}' may only act for its own scope` };

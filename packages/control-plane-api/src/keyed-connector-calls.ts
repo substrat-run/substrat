@@ -257,11 +257,11 @@ export async function openKeyedConnection(admin: HostAdmin, provider: string, te
   const open =
     (select.account ? await admin.openConnection(t, vertical, provider, select.account, owner) : undefined) ??
     (await admin.openConnection(t, vertical, provider, undefined, owner));
-  if (!open) throw new Error(`no live '${provider}' connection for tenant ${tenant} / vertical '${vertical}'`);
+  if (!open) throw new Error(`no live '${provider}' connection for tenant ${tenant} / app '${vertical}'`);
   if (select.expected !== undefined && open.id !== select.expected) {
     throw new Error(
       `binding names connection ${select.expected}, but the live '${provider}' connection for tenant ${tenant} / ` +
-        `vertical '${vertical}' is ${open.id}. Re-bind the scope against ${open.id}.`,
+        `app '${vertical}' is ${open.id}. Re-bind the scope against ${open.id}.`,
     );
   }
   return open;
