@@ -278,6 +278,8 @@ import type {
 import type {
   JobDriveReport,
   JobHandler,
+  JobPass,
+  JobPassPage,
   JobRun,
   JobRunFilter,
   StartJobRunInput,
@@ -7009,6 +7011,13 @@ export interface ScopeHost {
    * after for the same reason: a record nobody can read is not evidence.
    */
   jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]>;
+
+  /**
+   * D-85: the scope's container pass records, in the order they opened, a page at a time — what each
+   * pass ran on and for how long, and how it ended (`JOB_PASS_LIST_SQL`). Empty while the scope's
+   * pass-record switch is off. Fleet maintenance, no actor, as `jobRuns`.
+   */
+  jobPasses(tenantId: TenantId, scopeId: ScopeId, page?: JobPassPage): Promise<JobPass[]>;
 
   /**
    * Execute ONE connector delivery with this host's directory, credentials and egress —

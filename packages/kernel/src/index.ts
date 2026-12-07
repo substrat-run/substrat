@@ -1314,8 +1314,22 @@ export {
   runDueJobRuns,
   runJobPass,
   startJobRun,
+  // D-85: the pass record.
+  PASS_RECORDS_BINDING,
+  PASS_RECORDS_ON,
+  JOB_PASS_OPEN_SQL,
+  JOB_PASS_STAMP_SQL,
+  JOB_PASS_CLOSE_SQL,
+  JOB_PASS_LIST_SQL,
+  jobPassOf,
+  jobPassPageArgs,
 } from './job-run.js';
 export type {
+  JobPass,
+  JobPassEnd,
+  JobPassOpen,
+  JobPassPage,
+  JobPassRow,
   JobDueKey,
   JobDriveReport,
   JobHandler,

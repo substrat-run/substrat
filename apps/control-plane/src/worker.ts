@@ -117,6 +117,7 @@ import {
   type DirectoryLakeDataset,
   type DirectoryLakeSweepReport,
   PURGE_DUE_BY_EVENT,
+  PASS_RECORDS_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -1454,6 +1455,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PURGE_DUE?: string;
   /**
+   * D-85: `on` makes every pushed vertical's scopes record each container pass
+   * (`SUBSTRAT_PASS_RECORDS`, bound at upload), read back per scope with `jobPasses`. Unset ⇒ no pass
+   * is recorded. Takes effect for a script at its next upload or serve.
+   */
+  VERTICAL_PASS_RECORDS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1682,6 +1689,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    // D-85: off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
