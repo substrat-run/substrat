@@ -138,21 +138,31 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
 
   it("keeps a pair's worker counts when only its container reads rank it, past the worker's own top 200", async () => {
     const at = new Date(Date.now() - 30 * 60_000).toISOString();
-    stub([{ time: at, tenant: 'T1', host: 'low.example', verdict: 'public-read', count: 5000, bytes: 1000 }], (sql) =>
-      sql.includes('ORDER BY reads DESC')
-        ? Array.from({ length: 200 }, (_, i) => ({ app: 'meridian', host: `h${i}.example`, reads: 1000 - i, bytes: 0, capped: 0, overBudget: 0 }))
-        : sql.includes(`blob1 = 'low.example'`)
-          ? [
-              { app: 'meridian', host: 'low.example', reads: 4, bytes: 400, capped: 1, overBudget: 2 },
-              { app: 'other', host: 'low.example', reads: 9, bytes: 9, capped: 0, overBudget: 0 },
-            ]
-          : [],
-    );
+    const sqls: string[] = [];
+    const telemetry = stub([{ time: at, tenant: 'T1', host: 'low.example', verdict: 'public-read', count: 5000, bytes: 1000 }], (sql) => {
+      sqls.push(sql);
+      if (sql.includes('ORDER BY reads DESC')) {
+        return Array.from({ length: 200 }, (_, i) => ({ app: 'meridian', host: `h${i}.example`, reads: 1000 - i, bytes: 0, capped: 0, overBudget: 0 }));
+      }
+      return sql.includes(`blob1 = 'low.example'`)
+        ? [
+            { app: 'meridian', host: 'low.example', reads: 4, bytes: 400, capped: 1, overBudget: 2 },
+            { app: 'other', host: 'low.example', reads: 9, bytes: 9, capped: 0, overBudget: 0 },
+          ]
+        : [];
+    });
     const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
     const rows = await reader.publicReads!({ tenantId: 'T1', hours: 6, apps });
     expect(rows).toHaveLength(200);
     expect(rows[0]).toEqual({ app: 'meridian', host: 'low.example', reads: 5004, bytes: 1400, capped: 1, overBudget: 2 });
     expect(rows.some((r) => r.app === 'other')).toBe(false);
+    // One window for all of it: every meter read names the same instants, none asks `now()`, and the
+    // container's lines are read up to the same end.
+    const ends = sqls.map((q) => /timestamp < toDateTime\((\d+)\)/.exec(q)?.[1]);
+    expect(sqls).toHaveLength(2);
+    expect(sqls.some((q) => q.includes('now()'))).toBe(false);
+    expect(new Set(ends).size).toBe(1);
+    expect(Math.ceil(Math.max(...telemetry.map((b) => b.timeframe.to)) / 1000)).toBe(Number(ends[0]));
   });
 
   it('counts a closed window once, through the cube store, and reads it from there after', async () => {

@@ -1439,12 +1439,15 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           // tenant's apps, from its pass box's `egress` lines through the cached cube (#1877), never
           // a view-time aggregate over the raw lines.
           publicReads: async (input: Parameters<NonNullable<ObservabilityReader['publicReads']>>[0]) => {
-            const worker = await queryPublicReads(opts.egressDataset!, input);
-            if (!input.apps?.length) return worker;
+            if (!input.apps?.length) return queryPublicReads(opts.egressDataset!, input);
+            // One window, resolved once, for the meter's read, every backfill and the container's, so
+            // a line near the edge is in all of them or in none.
+            const now = Date.now();
             const window =
               input.since === undefined && input.until === undefined
-                ? { from: Date.now() - Math.max(1, Math.floor(input.hours)) * 3_600_000, to: Date.now() }
-                : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input));
+                ? { from: now - Math.max(1, Math.floor(input.hours)) * 3_600_000, to: now }
+                : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input, now));
+            const worker = await queryPublicReads(opts.egressDataset!, input, undefined, window);
             const container = await containerPublicReads(logs, { tenantId: input.tenantId, apps: input.apps, ...window }, telemetry);
             // The worker's answer is its own busiest pairs. When that list is full, a pair below it
             // may still rank once its container reads are added, so every container pair the list
@@ -1461,7 +1464,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               const part = await queryPublicReads(opts.egressDataset!, input, {
                 apps: [...new Set(lacking.map((r) => r.app))],
                 hosts: hosts.slice(i, i + HOSTS_PER_READ),
-              });
+              }, window);
               filled.push(...part.filter((r) => wanted.has(key(r))));
             }
             return mergePublicReads([...worker, ...filled], container);
@@ -1893,13 +1896,16 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * `PUBLIC_READ_ROWS_MAX` of the tenant.
      */
     only?: { apps: readonly string[]; hosts: readonly string[] },
+    /** The window as instants already resolved by the caller, so every query it makes reads the same one. */
+    bounds?: { from: number; to: number },
   ): Promise<PublicReadRow[]> {
     const hours = Math.max(1, Math.floor(input.hours));
-    const window = input.since === undefined && input.until === undefined ? null : resolveObservabilityWindow(input);
+    const window =
+      bounds ?? (input.since === undefined && input.until === undefined ? null : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input)));
     const where = window
       ? [
-          `timestamp >= toDateTime(${Math.ceil(Date.parse(window.since) / 1000)})`,
-          `timestamp < toDateTime(${Math.ceil(Date.parse(window.until) / 1000)})`,
+          `timestamp >= toDateTime(${Math.ceil(window.from / 1000)})`,
+          `timestamp < toDateTime(${Math.ceil(window.to / 1000)})`,
         ]
       : [`timestamp > now() - INTERVAL '${hours}' HOUR`];
     where.push(`blob3 = ${aeLiteral(input.tenantId)}`);
