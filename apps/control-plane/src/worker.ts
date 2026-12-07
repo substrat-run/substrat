@@ -1610,6 +1610,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
   STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
   /**
+   * K-67: the exact store script whose upload refuses a version 1 envelope. Setting it moves the
+   * store rebuild's fingerprint, so the walk re-uploads that script. Unset (the default), every
+   * store admits both versions. Set only once both signers have sent that script only version 2
+   * for a week.
+   */
+  STORE_ENVELOPE_MIN_SCRIPT?: string;
+  /**
    * K-67: the store actor keys, base64url, comma-separated, newest first: the router's key, and every
    * older one a session may still be bound under. A subject erasure that names the person's sign-ins
    * finds their actor under each and asks every store to erase it. A secret, never a binding a
@@ -1850,7 +1857,15 @@ function storeEnsurerOptionsOf(env: Env) {
     } catch (e) {
       throw new ControlPlaneError(503, `a scope store is declared and the store public keys are not usable: ${(e as Error).message}`);
     }
-    return { accountId, namespace: dispatchNamespaceOf(env), apiToken, callerPublicKeys: keys.caller, platformPublicKeys: keys.platform };
+    const envelopeMinScript = env.STORE_ENVELOPE_MIN_SCRIPT?.trim() || undefined;
+    return {
+      accountId,
+      namespace: dispatchNamespaceOf(env),
+      apiToken,
+      callerPublicKeys: keys.caller,
+      platformPublicKeys: keys.platform,
+      ...(envelopeMinScript ? { envelopeMinScript } : {}),
+    };
   };
 }
 
