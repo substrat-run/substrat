@@ -810,7 +810,7 @@ async function dispatch(
       // simply not there. Bounded, so a real misconfiguration fails fast instead
       // of hanging — 502, the same answer as a vertical with no binding.
       console.error(
-        `router: vertical '${target.verticalSlug}' not found on retry for ` +
+        `router: app '${target.verticalSlug}' not found on retry for ` +
           `hostname ${hostname} (scope ${target.scopeId})`,
       );
       return answerProblem(502, 'This application is not available.');
@@ -1115,7 +1115,7 @@ export async function handlePeerCall(
         status: 503,
         code: 'unavailable',
         message:
-          `vertical '${decision.vertical}' is installed in this tenant but its deployment did not ` +
+          `app '${decision.vertical}' is installed in this tenant but its deployment did not ` +
           `answer — this is usually a deploy still propagating. Nothing ran; retry.`,
       };
     }
@@ -1514,7 +1514,7 @@ function incoherenceOf(
 ): string | null {
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
-    if (request.connection.vertical !== target.slug) return 'the connection belongs to another vertical than the target';
+    if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.

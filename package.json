@@ -118,7 +118,7 @@
     "lint:secrets-coverage": "node tools/secrets-coverage.mjs",
     "test:docs-union": "node --test tools/docs-union-check.test.mjs",
     "test:docs-parity": "node --test tools/docs-type-parity.test.mjs",
-    "test:docs-outward": "node --test tools/docs-outward-words.test.mjs",
+    "test:docs-outward": "node --test tools/docs-outward-words.test.mjs tools/outward-messages.test.mjs",
     "test:ci-scope": "node --test tools/ci-scope.test.mjs",
     "test:ci-parallel": "node --test tools/ci-parallel.test.mjs",
     "test:secrets-token-probes": "node --test tools/secrets-token-probes.test.mjs",
