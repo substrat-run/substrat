@@ -154,7 +154,7 @@ Provisioning a scope, binding a hostname, granting a role, storing a connection 
 be able to do these — *but only inside their own tenant, never another's.* That boundary does not
 exist yet, and it is the whole project.
 
-The Dashboard-as-a-app gives it the right shape, in two moves the kernel already knows:
+The Dashboard-as-an-app gives it the right shape, in two moves the kernel already knows:
 
 1. **Authorize in-scope, with an ordinary permission.** A Dashboard operation's first line is the
    same as any app's: `assertAllowed(await ctx.check('dashboard:provision-app'))`. The

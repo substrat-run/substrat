@@ -192,7 +192,7 @@ reason it matters, not the mechanism that enforces it.
 | Mode | What runs | Container runtime |
 |---|---|---|
 | **A. Local-native** | `LocalWorkspace` over a real checkout; studio Worker under `wrangler dev` with the container binding unused | **none** |
-| **B. Local container emulation** | `wrangler dev` with the Sandbox binding; image built and run locally | Docker-compatible published module |
+| **B. Local container emulation** | `wrangler dev` with the Sandbox binding; image built and run locally | Docker-compatible container runtime |
 | **C. Deployed** | Cloudflare Containers | n/a (Cloudflare's) |
 
 **Mode A is the default and needs no Docker, Podman, or anything else** — `exec` is
@@ -203,7 +203,7 @@ where the studio is developed day to day, and it is also how §9.6's `evals/` mu
 suite that requires a container runtime is an eval suite that gets run once a quarter.
 
 **Mode B is only for working on the container path itself** — the Dockerfile, `exec` plumbing, the
-preview proxy. `wrangler dev` needs *a Docker-compatible CLI and published module*, not Docker specifically:
+preview proxy. `wrangler dev` needs *a Docker-compatible CLI and container runtime*, not Docker specifically:
 Docker Desktop and Colima are both named in Cloudflare's docs, and `DOCKER_HOST` points Wrangler at
 a non-standard socket when auto-detection fails. So an engineer who never touches §4 never installs
 one.

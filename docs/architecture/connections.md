@@ -384,7 +384,7 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
     dashboard's door always makes a tenant one). It is accepted only when all three hold:
     - the call comes from the app's worker for the scope it names;
     - the scope's running version declares an `on-request` landing for the provider;
-    - the provider's connector opens a scope's own connection: an app-defined provider, or a
+    - the provider's connector opens a scope's own connection: a namespaced provider, or a
       registration marked `scopeOwned`. WooCommerce is the first-party one that is (#3201): a
       app whose scopes are each a store with its own shop connects each shop as that store's,
       so no store is delivered another store's customers. Fortnox is too (#3410), for stores that

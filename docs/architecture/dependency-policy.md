@@ -68,7 +68,7 @@ reliance on newer kernel code is the reviewer's to raise the floor for.
 
 The ceiling is a promise: a published module published today says it works with every 0.x
 kernel after its floor. That holds as long as the kernel's module-facing surface
-evolves additively, the same rule engines keep for apps. A kernel change that
+evolves additively, the same rule the published modules keep for apps. A kernel change that
 breaks it is a change to every published module's claim, and wants the ranges
 narrowed in the same PR.
 

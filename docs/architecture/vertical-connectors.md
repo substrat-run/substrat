@@ -43,7 +43,7 @@ The interfaces are not what stops them. `ConnectorSweeper`, `ConnectionBinder` a
 An app declares connectors in its own source and ships them with `substrat push`. The platform
 keeps every piece of state and authority it holds today — the sealed credential, the bindings, the
 connector state, the sweep schedule, the intent drain, the probe routes — and, for a
-app-defined provider, calls **into the app's own worker** to run the provider code, handing
+namespaced provider, calls **into the app's own worker** to run the provider code, handing
 it a capability narrowed to one connection. The call is dispatched by the router, so the app's
 declared `outbound` hosts (D-46) bound what its connector can reach. Platform connectors are
 unchanged.
@@ -67,7 +67,7 @@ worker, is a different and much smaller surface:
   the egress worker.
 - What it writes, it writes by invoking operations **as the connection principal**. The
   connection's standing grants come from the **running version's** declaration (the platform
-  ignores grants a caller supplies for an app-defined provider), and they are part of the
+  ignores grants a caller supplies for a namespaced provider), and they are part of the
   permission registry and its digest.
 
 What this does **not** claim, stated so nobody relies on it:
@@ -90,9 +90,9 @@ app's credential, no `HostAdmin`, writes only as the connection under reviewed g
 caveat returns in full where a connector would hold credentials connected for **another** app
 — the listed tier (§8), which is not built here.
 
-## 4. Naming: a dot marks an app-defined provider
+## 4. Naming: a dot marks a namespaced provider
 
-A provider is `connectionProvider`: a lowercase slug. An app-defined provider is
+A provider is `connectionProvider`: a lowercase slug. A namespaced provider is
 **`<namespace>.<name>`**, both halves plain slugs (`acme.docbox`). First-party slugs never contain a
 dot, so the two can never collide, and a platform connector added later can never start
 receiving an app's connections.
@@ -354,7 +354,7 @@ declares the provider, and the standing grants are that version's declaration's 
 push's and never the caller's — applied when the connection is created or its credential updated. A
 promote does not revisit existing connections (standing-grant healing, §9). A live connection whose provider no declaration names any more stays
 listed and revocable: a tenant can always withdraw a credential. `lint:connector-grants` keeps
-checking the first-party pairs, and refuses a dotted slug among them; the app-defined ones are
+checking the first-party pairs, and refuses a dotted slug among them; the namespaced ones are
 checked at push.
 
 ## 8. Publishing — the marketplace tiers
@@ -376,11 +376,11 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 
 ## 9. Out of scope
 
-- **OAuth consent rounds.** The platform owns those `redirect_uri`s. An app-defined OAuth provider
+- **OAuth consent rounds.** The platform owns those `redirect_uri`s. A namespaced OAuth provider
   needs its own client and a token-refresh hook. Pasted credentials first.
 - **Webhook ingress.** Poll first, as connections.md §5 did.
 - **Mail senders** (#2098) and **certificates.**
-- **Standing-grant healing** (`reconcileConnectionGrants`). An app-defined connection carries its
+- **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its
   grants from the door that created it; healing them is a follow-up.
 - **Porting the platform connectors** onto `ConnectionContext`. They keep `HostAdmin` until a
   separate change moves them.

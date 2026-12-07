@@ -16,7 +16,7 @@ adapters, the atomic contract suite, and boundary-lint R7; #770, #786)
 > [platform-neutral-surface.md](platform-neutral-surface.md) (the non-Cloudflare mapping)
 > and [platform-intents.md](platform-intents.md) (one of the four things that must roll back).
 >
-> **The gap this closed.** An app composes published module in-scope functions inside **one** scope
+> **The gap this closed.** An app composes published modules' in-scope functions inside **one** scope
 > transaction. The adapter opens the transaction once per operation and rolls back only if
 > the *handler* throws ([adapter-sqlite/src/index.ts:1858](../../packages/adapter-sqlite/src/index.ts#L1858)).
 > There was no boundary at the module call, so an app that caught a published module error was

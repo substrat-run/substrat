@@ -207,7 +207,7 @@ provisions the platform tenant's scope? an out-of-band seed — trivial, but rea
 that, the hand-rolled audit log the split would save is perhaps fifty lines.
 
 So: **build the effecting half out-of-band now** — there is no alternative — and treat
-record-keeping-as-a-app as a sequenced option, taken when the platform tenant holds
+record-keeping-as-an-app as a sequenced option, taken when the platform tenant holds
 enough data to earn a deployment. Decide it at the second app, which is also when
 open question 9 stops being theoretical. What must *not* happen is writing "the admin is
 never an app" into the log: it is false, and it forecloses the dogfooding.

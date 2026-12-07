@@ -698,7 +698,7 @@ shared across a tenant's apps is §13 question 21.
   identical code and different apps are separate deployments with separate DO
   namespaces. Blast radius and versioning are per-app. Orchestrating N such
   deployments is control-plane work (open question 9).
-- **App app code deploys as WFP user workers** with exactly one privileged binding:
+- **App code deploys as WFP user workers** with exactly one privileged binding:
   a service binding to the kernel entrypoint, which authenticates the request, derives
   the principal, and mints capability stubs (`getScope`). **Never a raw DO namespace
   binding** (K-8): WFP supports attaching one, but a raw binding would let app code
