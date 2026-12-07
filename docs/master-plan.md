@@ -26,7 +26,7 @@ Anonymized: **PropCo** = the anchor property-management company · **HouseCo** =
 house-building company · **POSCo** = the point-of-sale company · **MediaCo** = the
 media-subscriptions venture · **the auth platform** = our existing open-source auth
 product · **the FSM vendor** = the incumbent field-service-software vendor · **the kernel
-owner** = the person owning kernel and engines. Public market vendors (competitors,
+owner** = the person owning kernel and published modules. Public market vendors (competitors,
 suppliers, platforms) stay named — they identify no one involved.
 
 ---
@@ -42,7 +42,7 @@ Substrat is a hosted substrate that owns those hard parts and enforces them **at
 so that small teams (including non-engineers wielding AI tools) can build production-grade
 vertical SaaS on top, at AI speed, without the speed being fatal.
 
-We build the substrate. They build the verticals.
+We build the substrate. They build the apps.
 
 ## 2. The problem, with evidence
 
@@ -75,8 +75,8 @@ Substrat puts humans and hard guarantees under the line, and AI velocity above i
 ## 3. The three-layer model
 
 > **Target architecture — the layers stand, and the words change outward.** Five concepts carry the
-> model: scope, module, app, store and dependency. An engine is a module published for reuse, a
-> connector is a module with a network part, and what this plan calls a vertical is an app
+> model: scope, module, app, store and dependency. An *engine* is a module published for reuse, a
+> connector is a module with a network part, and what this plan calls a *vertical* is an app
 > ([target §1](target-architecture.md#1-the-model-and-its-words)).
 
 Everything in this plan hangs off one architectural and commercial decomposition:
@@ -87,43 +87,43 @@ framework, events/audit/reporting spine, module system, notifications, jobs, bil
 entitlements, GDPR machinery, app shell. Owns **no domain entities** — no customer table,
 no work-order table. Instead it offers attachment contracts (documents, comments, activity
 timeline, custom fields, audit events) that bind to opaque `(entity_type, entity_id)` refs
-the vertical defines.
+the app defines.
 
-**Engines**. Domain machinery shared across verticals but too domain-shaped for the kernel:
-work orders + time reporting, scheduling, ticketing/ärende, protocol/checklist engine,
-asset hierarchies, portal shells. Headless, versioned modules. Engines own **invariants**
+**Published modules**. Domain machinery shared across apps but too domain-shaped for the kernel:
+work orders + time reporting, scheduling, ticketing/ärende, protocol/checklist published module,
+asset hierarchies, portal shells. Headless, versioned modules. Published modules own **invariants**
 (state machines can't skip states; time entries are append-only; signed protocols are
 immutable; every mutation emits an event; every access passes the permission check).
-Verticals own everything with a user's fingerprints on it: vocabulary, extra states
-(substates refining engine states — decision 26), form fields, triggers, UI, pricing
-logic, branschprotokoll content. Design test: **if a vertical
-ever needs to fork an engine, the engine drew its line wrong.**
+Apps own everything with a user's fingerprints on it: vocabulary, extra states
+(substates refining published module states — decision 26), form fields, triggers, UI, pricing
+logic, branschprotokoll content. Design test: **if an app
+ever needs to fork a published module, the module drew its line wrong.**
 
-Composition rule: **star topology — engines talk to the kernel, never to each other.**
-No engine imports or calls a sibling; composition happens through three kernel-mediated
+Composition rule: **star topology — published modules talk to the kernel, never to each other.**
+No published module imports or calls a sibling; composition happens through three kernel-mediated
 channels: opaque refs (attachment contracts bind to `(entity_type, entity_id)` without
-knowing what it is), events (an engine reacts to another's schema-versioned events on the
-spine — a contract, not a call), and vertical-owned orchestration (synchronous flows
-needing two engines are wired in the vertical, where the glue is visible and
-agent-editable). This keeps the semver matrix at N kernel contracts instead of N² engine
-pairs (the Odoo addon treadmill, avoided) and keeps each engine independently licensable.
-Corollary test: **if two engines need chatty synchronous communication, they are one
-engine drawn wrong** — which is why "work orders + time reporting" is one engine, not two.
+knowing what it is), events (a published module reacts to another's schema-versioned events on the
+spine — a contract, not a call), and app-owned orchestration (synchronous flows
+needing two published modules are wired in the app, where the glue is visible and
+agent-editable). This keeps the semver matrix at N kernel contracts instead of N² published module
+pairs (the Odoo addon treadmill, avoided) and keeps each module independently licensable.
+Corollary test: **if two published modules need chatty synchronous communication, they are one
+published module drawn wrong** — which is why "work orders + time reporting" is one module, not two.
 
-Engine reuse is the plan's least-proven hypothesis: no field precedent shows hardened
-domain engines shared across verticals without forking (a survey of the platform landscape
+Published module reuse is the plan's least-proven hypothesis: no field precedent shows hardened
+domain published modules shared across apps without forking (a survey of the platform landscape
 in July 2026 found none — Medusa's module pattern, the closest analogue, is unproven
-outside e-commerce). Two disciplines de-risk it. **Engines are extracted, not designed**: domain machinery lives as
-vertical code until a second vertical with a different shape needs it; the extraction
-(case 2's ärende engine, §8.5) is the proof, never a prior bet. And the placement spectrum
-(§6, decision 27) bounds the form: an engine is only right in the middle of
-build → template → engine → integrate — shared invariants, reshapeable behavior. If either
-half fails for a capability, it exits the engine form rather than forcing verticals to
+outside e-commerce). Two disciplines de-risk it. **Published modules are extracted, not designed**: domain machinery lives as
+app code until a second app with a different shape needs it; the extraction
+(case 2's ärende published module, §8.5) is the proof, never a prior bet. And the placement spectrum
+(§6, decision 27) bounds the form: a published module is only right in the middle of
+build → template → published module → integrate — shared invariants, reshapeable behavior. If either
+half fails for a capability, it exits the module form rather than forcing apps to
 fork.
 
-**Verticals**. The businesses. Branschmoduler, workflows, GTM, customer relationships.
+**Apps**. The businesses. Branschmoduler, workflows, GTM, customer relationships.
 Owned by whoever builds and sells them (initially: the friend's companies). Built at AI
-speed on kernel + engines.
+speed on kernel + published modules.
 
 ## 4. Why runtime enforcement is the moat
 
@@ -137,15 +137,15 @@ ServiceNow ACLs (2023 mass exposures from misconfigured public ACLs), Salesforce
 defaulting to system mode. Substrat guarantees are defaults of the substrate, not
 configuration surfaces the builder — human or AI — can get wrong.
 
-Substrat inverts this. Generated vertical code **cannot**:
+Substrat inverts this. Generated app code **cannot**:
 
 - reach another tenant's data — data access only exists as capability-scoped RPC into the
   owning scope's Durable Object, which validates the caller against its own ACL;
 - leak tenants in reporting — the only analytical path is a query gateway that injects
   tenant predicates;
-- call third-party APIs raw — credentials live in the integrations hub; verticals see only
+- call third-party APIs raw — credentials live in the integrations hub; apps see only
   the connector interface;
-- skip the audit log — events are emitted by the engine below the API surface, not by the
+- skip the audit log — events are emitted by the module below the API surface, not by the
   calling code.
 
 When the guarantees live below the API surface, it stops mattering who — or what — wrote
@@ -154,7 +154,7 @@ careful," and it is the one property that survives model improvement: even a fut
 writes flawless tenancy code doesn't solve the **trust** problem. Someone has to underwrite
 that isolation, audit, and GDPR hold structurally. That someone is Substrat.
 
-The two human checkpoints that stay non-negotiable even in a fully AI-driven vertical shop:
+The two human checkpoints that stay non-negotiable even in a fully AI-driven app shop:
 schema migrations and permission definitions get reviewed by a person. Everything else
 iterates at AI speed with contained blast radius.
 
@@ -178,7 +178,7 @@ the auth platform as a product.
 ### 5.2 Storage: two shapes behind one contract
 
 The kernel contract is `getScope(tenantId, scopeId) → RPC stub`; where the data physically
-lives is the vertical's storage decision.
+lives is the app's storage decision.
 
 **Shape A — DO-per-scope with embedded SQLite as primary store.** The Durable Object *is*
 the database (SQLite-backed DOs, 10GB/DO, PITR). Right for small, document-centric,
@@ -210,7 +210,7 @@ by the event stream — application code never writes to the lake. R2 SQL mature
 H1 2026 (aggregations, CTEs, ~196 functions, JOINs, window functions, dashboard querying;
 automatic compaction + snapshot expiration in R2 Data Catalog fixed the small-files
 brittleness). Still open beta: re-benchmark against a realistic synthetic (≈50M ledger
-events / 500 scopes) before locking in. Fallback (DuckDB or external engine reading the
+events / 500 scopes) before locking in. Fallback (DuckDB or external published module reading the
 same Iceberg catalog) changes nothing architecturally — **Iceberg is the contract, the
 query engine is replaceable.**
 
@@ -225,7 +225,7 @@ Tier 1 balances.
 GDPR in an immutable lake: PII tokenized/encrypted per-subject with crypto-shredding for
 erasure; pseudonymous keys and transaction facts remain. Bokföringslagen's 7-year retention
 maps cleanly: PII erasable, facts retained. This is a kernel convention every event producer
-follows, not a per-vertical invention.
+follows, not a per-app invention.
 
 > **Target architecture — the paragraph below is behind the code.** The drain can now seal each
 > payload that carries personal data under its subject's own key on the way out, so that an erasure
@@ -265,9 +265,9 @@ commercial meaning.
 The DatoCMS/Salesforce metadata-driven-schema question dissolves once the kernel owns no
 entities. Modules own their tables and Drizzle migrations (Odoo-addon pattern); tenants get
 typed custom fields (JSONB + field-definition registry) and a configurable protocol/checklist
-engine. Full EAV costs indexes, query plans, reporting, and type safety to buy flexibility
-no current vertical needs. Declared flexibility must stay queryable, though: registering
-a custom field materializes a typed index, and engine list APIs accept declared fields as
+published module. Full EAV costs indexes, query plans, reporting, and type safety to buy flexibility
+no current app needs. Declared flexibility must stay queryable, though: registering
+a custom field materializes a typed index, and published module list APIs accept declared fields as
 filter/sort predicates (decision 26, kernel-design §7.5) — the obligations that keep
 "typed custom fields" from decaying into an unqueryable blob.
 
@@ -276,7 +276,7 @@ filter/sort predicates (decision 26, kernel-design §7.5) — the obligations th
 Narrow, aggressively typed SDK (small API surface = small hallucination surface; invalid
 states unrepresentable in TypeScript). Agent-oriented docs shipped as skills / CLAUDE.md
 conventions. An MCP server for the platform itself (scaffold a module, inspect a tenant's
-schema, dry-run a migration, tail events). Reference verticals as few-shot material.
+schema, dry-run a migration, tail events). Reference apps as few-shot material.
 CI guardrails: lint rules banning raw DB/fetch access; contract tests every module must pass.
 
 **Contract-first, code-native** (amended 2026-07-12, decision 22 — supersedes the
@@ -291,17 +291,17 @@ direction: validators are **generated from** the vendor's published OAS — whoe
 contract authors it in their native form; everything else is derived. Skills, generated
 SDKs, the MCP server's tools, and the §5.7 adapter-conformance tests are all **derived
 from the contracts package**, never hand-maintained beside it; a module manifest that
-declares its API and events in schema form is what makes an engine self-describing — to
+declares its API and events in schema form is what makes a published module self-describing — to
 agents now, to strangers buying it later. Spec *tooling* (registries, portals, pipelines)
 is deferred per the one-step-ahead rule (§6).
 
 **The agent loop is the acceptance test.** The measure of everything above: Claude Code,
-pointed at the module manifest, the specs, and one reference vertical, scaffolds a
-complete new vertical — schema, permissions, screens, workflows — with the platform
+pointed at the module manifest, the specs, and one reference app, scaffolds a
+complete new app — schema, permissions, screens, workflows — with the platform
 pushing back mechanically instead of via prompting: the typed SDK rejects invalid states
 at compile time, lint blocks raw access, contract tests and dry-run migrations fail fast,
 and the two human checkpoints (§4) gate exactly what agents must never self-approve.
-"Can an agent build a vertical unaided up to the checkpoints?" was the recurring benchmark;
+"Can an agent build an app unaided up to the checkpoints?" was the recurring benchmark;
 eight runs were made, and their records left the tree with D-82. **The standing obligation
 is retired (D-57)** and nothing replaces it — `apps/builder/evals` regression-tests the studio's own generator,
 which is a different question. So the unaided-agent claim currently has no standing test,
@@ -312,7 +312,7 @@ and D-57 is the reason to run 009 before it re-enters a pitch.
 The auth-platform adapter pattern, applied kernel-wide: every kernel contract is a pure TypeScript
 interface, and every kernel service ships at least two adapters — the Cloudflare-native one
 (DO / D1 / R2 / Queues; production) and a **pure SQLite/Node one** (local dev, CI,
-self-host). No kernel or engine code imports a Cloudflare API directly; only adapters do.
+self-host). No kernel or published module code imports a Cloudflare API directly; only adapters do.
 
 The subtle case is the Durable Object, because it isn't just storage — it is the
 consistency and enforcement domain (§5.2, §5.4). So the adapter boundary sits at the
@@ -323,7 +323,7 @@ semantics. Tier 2 follows the same logic — Iceberg is already the contract (§
 pure adapter writes the same event stream locally, queried via DuckDB. Queues, cron, and
 workflow state get a SQLite-backed job-table adapter.
 
-What this buys: fast deterministic local dev and CI (vibe-coded verticals run contract
+What this buys: fast deterministic local dev and CI (vibe-coded apps run contract
 tests against real kernel semantics without a Cloudflare account); a §9 escrow story that
 is literally true rather than aspirational — single-node, but runnable; and the hedge
 against Cloudflare pricing/product/deprecation risk that Iceberg-as-contract alone doesn't
@@ -371,14 +371,14 @@ integrations hub (Fortnox, BankID-sign, EDI). The full adapter set beyond storag
 - **Notification transports** — the email/SMS/push provider is an adapter, per-tenant
   selectable (enterprise tenants will demand their own SMTP/SES). *Built differently from
   first written (K-47, #118): dispatch, templates, preferences and delivery tracking are
-  not kernel but `engine-notifications`, an engine composed by call. The kernel's part is
+  not kernel but `engine-notifications`, a published module composed by call. The kernel's part is
   the transactional send intent (`requestEmail`) and the outcome events its settle writes
   back; `adapter-email` is the transport behind it.*
 - **Search backends** — the search contract is kernel; FTS (SQLite FTS5 / D1) is an adapter,
   already implied by the two-adapter rule. *Semantic matching is not an adapter beside the
   scope (K-57, #1576): its index is scope-local, filled asynchronously through a host-supplied
   embedder seam, and an external index exists only as a scope-store driver, never as a shared
-  service. Nothing is built until a vertical needs it.*
+  service. Nothing is built until an app needs it.*
 
 What must **never** become an adapter: the event spine, tenancy/permission model,
 entitlements, and the module manifest — those are the product. Swapping them out is
@@ -396,7 +396,7 @@ is the RFC reviewer's first question; the answer must not be "team muscle"):
    join first-class; DO APIs land JS-first; Rust arrives via bindings with bundle-size and
    interop costs; Go compiles to WASM badly. To argue the language you must argue the
    runtime — §5.2 and the adapter hedge (§5.7) answer that.
-2. **The boundary is where the value is.** Verticals will be TypeScript regardless of the
+2. **The boundary is where the value is.** Apps will be TypeScript regardless of the
    kernel (React UIs, prompt-to-app tools emit TS, agents perform best in it). "Invalid
    states unrepresentable" (§5.6) materializes at the SDK boundary; a Rust or Go kernel
    exports its types only as generated bindings — two sources of truth at the most
@@ -434,13 +434,13 @@ targets the standards surface (fetch, WebCrypto, streams — WinterTC profile: r
 Workers, Node, Bun, Deno); platform specifics live only in adapters; external contracts
 (Iceberg, OTel, OIDC, AsyncAPI) cover the rest. Door left open, cheaply: the module
 manifest may later admit WASM component modules for hot paths (parsers, crypto, gateway
-internals) or polyglot engines — additive, never a platform bet.
+internals) or polyglot published modules — additive, never a platform bet.
 
 **Build & distribution.** pnpm monorepo → published npm packages: `@substrat-run/sdk`,
-adapters (`adapter-cloudflare`, `adapter-sqlite`), engines as manifest-carrying packages,
+adapters (`adapter-cloudflare`, `adapter-sqlite`), published modules as manifest-carrying packages,
 the specs, the CLI (`substrat dev` = pure-SQLite composition locally, §5.7), skills + MCP
 server. Semver everywhere (§6); AGPL + commercial licensing (§9). Runtime distribution:
-hosted control plane; verticals deploy as user workers we upload with our own
+hosted control plane; apps deploy as user workers we upload with our own
 credentials — ordinary Workers today, Workers-for-Platforms when script count or
 isolation demands it (D-34; the same mechanism §9 relies on for per-tenant cost
 attribution). WfP is verified to fit and is a paid add-on we have not bought, so it is
@@ -449,58 +449,58 @@ playbook, applied deliberately.
 
 ## 6. Kernel components and build/buy
 
-Principle: **build contracts and control planes, buy engines.** Build what is the moat and
+Principle: **build contracts and control planes, buy published modules.** Build what is the moat and
 what nobody sells in the needed shape; adopt substrate everywhere else.
 
 Behind every row sits one axis — the **placement spectrum** (decision 27):
-**build bespoke → copy a template → adopt an engine → integrate via API.** Moving right, a
+**build bespoke → copy a template → adopt a published module → integrate via API.** Moving right, a
 capability gains inherited guarantees and maintenance and loses reshapeability: an
 integration's functionality is fixed (you get auth or payments exactly as the provider
-ships them); an engine's behavior is reshapeable within invariants (substates, custom
+ships them); a published module's behavior is reshapeable within invariants (substates, custom
 fields, workflows — decision 26); a template is fully mutable and fully unmaintained;
 bespoke is simply yours. Two tests place each capability:
 
 1. **Guarantee-surface coupling.** Does its data participate in the permission tree, audit
    log, tenant isolation, GDPR machinery, reporting? If yes it must live inside — kernel
-   contract or engine — because an external API can exchange *outcomes* but cannot enforce
+   contract or published module — because an external API can exchange *outcomes* but cannot enforce
    our permissions on *its* objects. This is why documents are a kernel service despite a
    world full of document APIs (a second enforcement regime is the exact leak the kernel
    exists to prevent — table below), and why entitlement *checks* are kernel while the
    billing *rail* is an adapter.
-2. **Reshaping need.** Do verticals need to change the behavior — states, fields,
-   vocabulary, flows? High need with shared invariants → engine. High need without shared
-   invariants → template or vertical code. No need → integrate: auth, payments, e-signing,
+2. **Reshaping need.** Do apps need to change the behavior — states, fields,
+   vocabulary, flows? High need with shared invariants → published module. High need without shared
+   invariants → template or app code. No need → integrate: auth, payments, e-signing,
    SMS are commodity semantics with someone else's compliance moat.
 
-Capabilities can straddle: scheduling is an engine (double-booking and working-time
+Capabilities can straddle: scheduling is a published module (double-booking and working-time
 invariants live on our data) while calendar *sync* (CalDAV/Google) is an integration;
-billing splits three ways (table below). The spectrum also bounds engine ambition: an
-engine is only the right form in the middle, where invariants are shared and behavior is
-not. A capability that drifts to either end — so divergent per vertical that the shared
-invariants vanish, or so commoditized that an API wins — should exit the engine form in
+billing splits three ways (table below). The spectrum also bounds published module ambition: an
+published module is only the right form in the middle, where invariants are shared and behavior is
+not. A capability that drifts to either end — so divergent per app that the shared
+invariants vanish, or so commoditized that an API wins — should exit the module form in
 the direction the spectrum points.
 
 | Component | Call | Notes |
 |---|---|---|
 | Identity / auth | **Adapter (ours default)** | Authentication is a swappable identity adapter (OIDC-shaped); our auth platform is the reference implementation and default (dogfooding + §5.1 product synergy). The kernel owns the directory and tenancy tree — identity providers authenticate people, they never own org structure. Extend: end-user identity (boende, styrelse, consumers) as first-class, BankID-heavy. |
-| Permissions | **Build model, adapt engine** | Role @ node in tenancy tree + capability grants (entity-narrowable for portal users). The **model** is kernel-owned — it is enforcement input, never delegated to an auth provider. The **evaluation engine** is an adapter behind the same check API: built-in constrained relationship-tuple engine (FGA-shaped, decision 23), OpenFGA-swappable. |
+| Permissions | **Build model, adapt published module** | Role @ node in tenancy tree + capability grants (entity-narrowable for portal users). The **model** is kernel-owned — it is enforcement input, never delegated to an auth provider. The **evaluation engine** is an adapter behind the same check API: built-in constrained relationship-tuple engine (FGA-shaped, decision 23), OpenFGA-swappable. |
 | Nested tenancy + provisioning | **Build** | The crown jewel. Directory/registry, per-scope storage, migration orchestration, reconciliation. Largely exists from the auth platform. |
 | Module system | **Build (thin)** | Manifest (migrations, permissions, events, extension points), entitlement flags, attachment contracts. Mostly conventions. |
-| Integrations framework | **Build** | Connection store + token refresh, connector interface, webhook ingress (signatures, replay protection), outbox with idempotent retries, per-tenant config + health. Steal Nango's interface design; own it for EU sovereignty. Connectors accrete per vertical need: Fortnox, Visma, BankID, Swish, Peppol, Kivra, fastAPI, EDI (Ahlsell/Rexel/Sonepar). |
-| Documents + metadata | **Extract, then re-platform the source** | Our document product's engine extracts into the kernel service (R2 + versioning + search + retention + tenancy-tree permissions; when semantic search is built, its index is scope-local and an external one only a scope-store driver, K-57); the product then re-platforms onto the kernel piecemeal (the POSCo pattern) and becomes kernel consumer #2 — proving the contracts on a collaboration-shaped product and exercising Shape A, realtime, and search. Never the reverse: documents behind an external product's own permission regime would be a second enforcement system — the exact leak the kernel exists to prevent. |
-| Events / audit / reporting | **Build spine, buy engines** | Event contract (schema-versioned, tenant-tagged, PII-classified), Pipelines→Iceberg, query gateway. Audit log is a product feature, not just ops. |
+| Integrations framework | **Build** | Connection store + token refresh, connector interface, webhook ingress (signatures, replay protection), outbox with idempotent retries, per-tenant config + health. Steal Nango's interface design; own it for EU sovereignty. Connectors accrete per app need: Fortnox, Visma, BankID, Swish, Peppol, Kivra, fastAPI, EDI (Ahlsell/Rexel/Sonepar). |
+| Documents + metadata | **Extract, then re-platform the source** | Our document product's published module extracts into the kernel service (R2 + versioning + search + retention + tenancy-tree permissions; when semantic search is built, its index is scope-local and an external one only a scope-store driver, K-57); the product then re-platforms onto the kernel piecemeal (the POSCo pattern) and becomes kernel consumer #2 — proving the contracts on a collaboration-shaped product and exercising Shape A, realtime, and search. Never the reverse: documents behind an external product's own permission regime would be a second enforcement system — the exact leak the kernel exists to prevent. |
+| Events / audit / reporting | **Build spine, buy published modules** | Event contract (schema-versioned, tenant-tagged, PII-classified), Pipelines→Iceberg, query gateway. Audit log is a product feature, not just ops. |
 | Workflows | **Adopt + conventions** | Cloudflare Workflows for durable execution; kernel adds module-owned definitions, human-approval steps, event emission. **No visual BPMN builder — tarpit.** |
 | Jobs & scheduling | **Adopt + conventions** | Queues, cron; per-tenant scheduling conventions. |
 | Notifications | **Buy transport, build dispatch** | Transport is an adapter, per-tenant selectable (Resend/SES, Nordic SMS 46elks-class); dispatch, templates, preferences and delivery tracking are `engine-notifications`, composed by call over the kernel's send intent (§5.7, K-47). |
-| Billing & entitlements | **Buy billing, build entitlements** | Three billings, three layers: (1) platform billing = kernel — entitlements are enforcement input (they gate module loading; an engine can't gate the system that loads engines), billing rail is an adapter (Stripe default, Fortnox-invoice rail for Swedish B2B, §5.7); (2) verticals billing their customers = engine territory at most (fakturaunderlag engine per §8.4; reskontra/avisering stays out per §7.5 boundary — Fortnox/Visma connectors); (3) end-customer payments = vertical domain + payment connectors (Swish, cards). |
+| Billing & entitlements | **Buy billing, build entitlements** | Three billings, three layers: (1) platform billing = kernel — entitlements are enforcement input (they gate module loading; a published module can't gate the system that loads published modules), billing rail is an adapter (Stripe default, Fortnox-invoice rail for Swedish B2B, §5.7); (2) apps billing their customers = published module territory at most (fakturaunderlag published module per §8.4; reskontra/avisering stays out per §7.5 boundary — Fortnox/Visma connectors); (3) end-customer payments = app domain + payment connectors (Swish, cards). |
 | GDPR machinery | **Build** | DSAR export, crypto-shredding erasure, retention policies. Nobody sells it in this shape; a genuine selling point in these markets. |
 | Certification & assurance programme | **Build** | Not a kernel component but a kernel *obligation*, and the only row whose cost is mostly not engineering — ISMS, control mapping, evidence pipeline, auditor-facing export, CUEC list, trust page, sub-processor register, DPA templates (decision 32). Placement note (decision 27): the *evidence* is guarantee-surface-coupled and therefore lives inside — it is generated from the same spine that enforces the controls, and a compliance product reading a second, reconstructed history would be the exact leak the kernel exists to prevent. The *audit* is bought (an external auditor, by definition). Compliance-automation vendors (Vanta/Drata-class) are an adapter-shaped buy for the workflow, never for the evidence. |
 | Import / migration tooling | **Build** | Staging, mapping, validation, dry-run. Every förvaltar-OS sale is a migration out of Vitec/Fast2/the FSM vendor — turn the biggest sales barrier into onboarding. |
 | Search | **Build (thin)** | Tenant-scoped, cross-module: modules register searchable entities via the attachment contract; FTS in scope SQLite/D1; semantic matching scope-local, never a shared index (K-57); permission filtering applied to results at the gateway. Table stakes in every B2B app; retrofit is ugly. |
-| Document generation + e-sign | **Build generation, buy signing** | Templated PDFs (protokoll, fakturaunderlag, styrelserapporter) as a service over the documents engine; e-signing via BankID-sign/Scrive-class connector; signed artifacts immutable, evidence stored. The verticals' *outputs are signed documents* — this is not optional. |
+| Document generation + e-sign | **Build generation, buy signing** | Templated PDFs (protokoll, fakturaunderlag, styrelserapporter) as a service over the documents published module; e-signing via BankID-sign/Scrive-class connector; signed artifacts immutable, evidence stored. The apps' *outputs are signed documents* — this is not optional. |
 | Mobile field capture (offline) | **Build (scoped hard)** | Offline-first for **append-only capture flows only** — time entries, checklist ticks, photos, notes — as a mutation queue of event-shaped writes replayed into the scope DO. No general offline CRUD (sync/conflict tarpit). Binds the data design day one: capture flows must be event-shaped. |
 | Inbound channels | **Build ingress, buy parsing** | Email-to-ärende (felanmälan), per-tenant/scope addresses, attachment capture; SMS later. Ticketing table stakes; notifications row is outbound-only without this. |
-| AI gateway | **Build gateway, buy models** | Verticals will ship AI features (summarize ärende history, draft replies, RAG over scope documents — the search index it reads is scope-local, K-57). Kernel provides the governed path: per-tenant metering, PII rules from the event classification, audited AI actions. The 2026 expectation (Retool Agents, Agentforce) and a natural §9 usage meter. |
+| AI gateway | **Build gateway, buy models** | Apps will ship AI features (summarize ärende history, draft replies, RAG over scope documents — the search index it reads is scope-local, K-57). Kernel provides the governed path: per-tenant metering, PII rules from the event classification, audited AI actions. The 2026 expectation (Retool Agents, Agentforce) and a natural §9 usage meter. |
 | Realtime | **Adopt (DO-native)** | Subscription contract (WebSocket/SSE) on scope DOs — portals and dispatch boards get live updates nearly free on this architecture; make it a contract, not an accident. |
 | Platform ops console | **Build (internal first)** | Registry/tenant health UI, migration + reconciliation status, billing state, consented **and audited** support impersonation (view-as-user, §7.8). Needed internally regardless; later it's the enterprise admin story. |
 | API surface | **Build (cheap early)** | Per-tenant keys, rate limits, signed outbound webhooks. Contract-first: zod-openapi→OAS, emitted + CI-diffed (§5.6, decision 22). |
@@ -509,12 +509,12 @@ the direction the spectrum points.
 | Observability per tenant | **Convention + adapter** | OpenTelemetry is the contract; tenant/scope IDs on every trace and error; APM vendor swappable (Datadog/Sentry/Better Stack) (§5.7). Default backend is Cloudflare-native ([design/observability.md](./architecture/observability.md)); an external APM slots in behind the same proxy later. |
 | Feature flags | **Adopt** | On entitlements, or GrowthBook. |
 
-Sequencing discipline: **kernel work is never more than one step ahead of a vertical that
+Sequencing discipline: **kernel work is never more than one step ahead of an app that
 needs it.** Kernel-first only where retrofit is brutal: tenancy model, permission model,
 event schema, module manifest, i18n. Everything else earns its way in when a second
 consumer proves the contract (the auth-platform extraction pattern, applied deliberately).
 Version every kernel contract (RPC interfaces, event schemas, manifest) with semver from
-day one — the moment two verticals depend on it, unversioned changes halt both roadmaps.
+day one — the moment two apps depend on it, unversioned changes halt both roadmaps.
 
 ## 7. Market landscape
 
@@ -524,7 +524,7 @@ Every ingredient exists as a standalone company — WorkOS/Clerk (identity+orgs)
 (tenant-virtualized Postgres), Nango/Paragon (integrations), Inngest/Trigger.dev (jobs),
 Stripe (billing) — and nobody has bundled the substrate, because the substrate alone has no
 buyers; only products built on it do. Hence: **Substrat is an internal architecture
-investment justified by owned verticals, with category optionality on top** — the auth-platform
+investment justified by owned apps, with category optionality on top** — the auth-platform
 playbook.
 
 Stated against the strongest incumbents rather than the weakest: the market today forces a
@@ -547,14 +547,14 @@ multi-tenant vertical SaaS, in the EU. That intersection is the category.
 - **Base44 (Wix)**: the partial exception among AI-natives — auth, roles, and row-level
   security are **platform primitives enforced at runtime**, not generated code. Nearest
   AI-native articulation of the Substrat model, and proof the idea is in the air. But:
-  single-app-shaped (no tenancy tree, no engines, no B2B SaaS shape), weakest portability
+  single-app-shaped (no tenancy tree, no published modules, no B2B SaaS shape), weakest portability
   in the field (exported frontends die without the Base44 SDK), inside Wix — and the
   platform's own auth was bypassed in 2025
   ([Wiz](https://www.wiz.io/blog/critical-vulnerability-base44)). Validates the category;
   doesn't occupy it.
 - **Templates/boilerplates** (MakerKit, ShipFast, Open SaaS, Bullet Train): closest
   articulation of "LLM-friendly foundation," but guarantees are conventions that erode with
-  every edit; no nested tenancy, no provisioning, no engines; $199–649 one-time economics
+  every edit; no nested tenancy, no provisioning, no published modules; $199–649 one-time economics
   ([ShipFast](https://shipfa.st/), [MakerKit](https://makerkit.dev/)).
 - **Baseplate.dev** (Half Dome Labs): nearest neighbor by pitch ("AI writes the logic,
   nobody wrote the foundation"). Deterministic codegen, Diff3-preserving regeneration —
@@ -562,7 +562,7 @@ multi-tenant vertical SaaS, in the EU. That intersection is the category.
   generate the foundation and leave; we are the foundation and stay. Cleanest contrast for
   positioning.
 - **Enterprise low-code (LCAP)** (OutSystems, Mendix, Appian, Power Apps, ServiceNow App
-  Engine): the strongest existing answer — they genuinely solve permissions, audit,
+  Published module): the strongest existing answer — they genuinely solve permissions, audit,
   governance, and compliance as a hosted platform, and their pricing proves the
   willingness to pay ([OutSystems from ~$36k/yr entry, enterprise $100k+](https://www.outsystems.com/pricing-and-editions/);
   [Mendix from ~€52.50/user/mo](https://www.mendix.com/pricing/);
@@ -600,7 +600,7 @@ multi-tenant vertical SaaS, in the EU. That intersection is the category.
   isolation ("a module is unaware of any resources other than its own"), cross-module
   associations via link tables without foreign keys, per-module TypeScript migrations
   ([docs](https://docs.medusajs.com/learn/fundamentals/modules/isolation)): independent
-  convergence on the engine model (§3, §5.5), shipping in production. But
+  convergence on the module model (§3, §5.5), shipping in production. But
   e-commerce-scoped, no native multi-tenancy (builders run an instance per tenant), and
   no enforcement layer — it validates the module architecture, not the tenancy or trust
   product.
@@ -608,8 +608,8 @@ multi-tenant vertical SaaS, in the EU. That intersection is the category.
 ### 7.3 Unclaimed differentiators
 
 Runtime enforcement instead of conventions · nested B2B tenancy as first-class · hardened
-domain engines (nobody ships a work-order engine as a platform module — platform companies
-lack the vertical operators to derive them from) · EU data sovereignty at SME price points
+domain published modules (nobody ships a work-order module as a platform module — platform companies
+lack the domain operators to derive them from) · EU data sovereignty at SME price points
 (a real purchasing criterion in our markets; the hyperscaler platforms now sell EU
 residency — Microsoft EU Data Boundary, Salesforce Hyperforce EU — but only at enterprise
 prices inside their runtimes; the developer/SME layer — Retool, Replit, the AI-natives —
@@ -620,7 +620,7 @@ todo apps; we demo a förvaltningsbolag running five offices).
 
 Lovable/Replit pushing toward production-grade from above; Supabase/Convex adding B2B
 primitives from below; Salesforce descending downmarket with AI. Durable ground: enforcement
-architecture + compliance machinery + vertical depth is a **trust** moat, not a capability
+architecture + compliance machinery + domain depth is a **trust** moat, not a capability
 moat — model improvements don't erode it (same reason auth didn't stop being a product when
 LLMs learned OAuth).
 
@@ -630,7 +630,7 @@ app has no tenants, and unopinionated wins there — but for their B2B slice, wh
 (§2) are exactly what the kernel enforces. The option costs nothing to keep alive: the
 integration surface a Lovable-class tool needs is the same manifest + specs + MCP loop
 already being built for Claude Code (§5.6). Strictly post-operator-proof optionality, not
-a case; it would also require a self-serve tier and support surface the vertical play
+a case; it would also require a self-serve tier and support surface the vertical-software play
 doesn't. The vibe-code-hardening consultancies may be the cheaper first channel ("migrate
 your Lovable app onto Substrat" as their remediation product).
 
@@ -639,11 +639,11 @@ and slow: it asks a buyer to follow a claim about runtime architecture before th
 value it. Inherited certification (decision 32) is the same moat stated in a sentence a
 procurement officer prices immediately — *you inherit our controls and your audit evidence
 generates itself* — which matters more than depth in early GTM. It also splits by
-audience, and the split determines where to push it. To **buyers of verticals** it is
-invisible plumbing: they never learn Substrat exists, they only notice the vertical
+audience, and the split determines where to push it. To **buyers of apps** it is
+invisible plumbing: they never learn Substrat exists, they only notice the app
 cleared procurement, so it is a win-rate lever and not a message. To **builders of
-verticals** — the licensing channel, where the substrate business lives — it is plausibly
-the strongest purchase driver available, because engines save them months of build while
+apps** — the licensing channel, where the substrate business lives — it is plausibly
+the strongest purchase driver available, because published modules save them months of build while
 certification saves them a market entry they might never manage alone. That completes the
 convergence answer: Lovable and Supabase can converge on capability, and neither converges
 on being an audited operator of someone else's regulated workload.
@@ -652,7 +652,7 @@ on being an audited operator of someone else's regulated workload.
 
 - **Swedish FSM / arbetsorder** (the FSM vendor's market): crowded — Hantverksdata Entré, Mowin,
   Minuba, Coredination, Trinax, Fieldly, Next, Bygglet, SmartDok. The FSM vendor's moat is decades of
-  vertical depth: OVK-protokoll, F-gas registerföring, borrprotokoll→SGU, EDI grossist
+  domain depth: OVK-protokoll, F-gas registerföring, borrprotokoll→SGU, EDI grossist
   pricing, ROT-fördelning. Fortnox integration is table stakes.
 - **Fastighetssystem**: Vitec and Momentum are the legacy giants, Fast2 acquired by
   Addnode/SWG 2023, **Pigello** is the modern challenger (200+ bolag, covers ekonomi,
@@ -668,13 +668,13 @@ on being an audited operator of someone else's regulated workload.
     [Minuba ~109–269 SEK by role](https://minuba.se/priser/) ·
     [Bygglet per package, 1,049–2,289 SEK/mo](https://bygglet.com/paket-och-priser/).
     A 20-person installation firm lands around **5–10k SEK/mo** — the revenue an FSM
-    vertical competes for.
+    app competes for.
   - Fastighetssystem: [Momentum packages 5,900–25,200 SEK/mo](https://www.momentum.se/prisplan-fastighet/)
     (rare public pricing, sized by apartment count); Pigello and Vitec are quote-only —
     proxy: [~11,580 SEK/mo for ~500 apartments](https://businesswith.se/system/pigello/).
   - Board portals price **per BRF**: [Boardeaser 599–999 SEK/mo, BRFs from ~299 SEK/mo](https://boardeaser.com/priser/brf/)
     — a direct market anchor for per-scope platform pricing (§9).
-  - Modular per-engine precedent: [Fortnox sells modules at 89–369 SEK/mo](https://www.fortnox.se/produkt/prislista)
+  - Modular per-module precedent: [Fortnox sells modules at 89–369 SEK/mo](https://www.fortnox.se/produkt/prislista)
     on top of packages; [Odoo €19.90–29.90/user/mo](https://www.odoo.com/pricing).
 
 ### 7.6 Price anchors (what the ingredients cost à la carte, 2026)
@@ -698,17 +698,17 @@ willingness-to-pay evidence for a platform fee:
 | Boilerplate | MakerKit / ShipFast | $199–649 one-time | [makerkit.dev](https://makerkit.dev/) |
 | Post-hoc hardening | consultancies | £1.5k–5k fixed per app; ~$6k–32k year-one true cost | [originalobjective.com](https://www.originalobjective.com/software-development/vibe-coding-production-support) |
 
-Read: a vertical team assembling identity + orgs + integrations + jobs + a compliance
+Read: an app team assembling identity + orgs + integrations + jobs + a compliance
 story from parts pays roughly **$1–3k/mo before writing a line of domain code** — and still
-owns the glue. That bracket is the à-la-carte anchor for kernel pricing. The verticals
+owns the glue. That bracket is the à-la-carte anchor for kernel pricing. The apps
 themselves price against per-user incumbents (§7.5 numbers).
 
-### 7.7 Who gains most: the niche-vertical cost curve
+### 7.7 Who gains most: the niche-market cost curve
 
 A production-grade foundation costs roughly the same to build whether the product will
 serve 50 seats or 50,000 — tenancy, auth, audit, and GDPR don't get cheaper because the
 market is small. Horizontal players amortize that fixed cost over enormous N. A niche
-vertical (CRM for one trade, order management for one supply chain, förvaltning for one
+app (CRM for one trade, order management for one supply chain, förvaltning for one
 region) cannot — which is why niche B2B prices run at multiples of volume tools (visible
 in §7.5: package-priced fastighetssystem at 5,900–25,200 SEK/mo against volume FSM at a
 few hundred SEK per user), and why the long tail below "fundable SaaS" stays on
@@ -719,19 +719,19 @@ kernel converts the foundation from a fixed build into a per-tenant fee. **The r
 gain is therefore largest exactly where the user base is smallest** — enterprise-priced
 niche services with high ACV and few seats. Their buyers also demand the most compliance
 (procurement checklists, SSO, audit trails, DSAR) — which is the kernel's product, not the
-vertical's problem. Consequences:
+app's problem. Consequences:
 
-- **ICP sharpened**: the ideal Substrat vertical is small-N, high-ACV, compliance-touched —
+- **ICP sharpened**: the ideal Substrat app is small-N, high-ACV, compliance-touched —
   the segment where foundation cost, not demand, is the binding constraint. Every owned
-  vertical (§8) already has this shape.
+  app (§8) already has this shape.
 - **Pricing headroom**: a kernel fee that is a rounding error against niche ACVs is still
   an order of magnitude cheaper than building the foundation once. Price the kernel on
-  value per vertical, not cost-plus — and expect it to differ across verticals.
-- **Revenue math flips**: small-N verticals yield few scopes, so per-scope fees alone
-  under-monetize them; the value-based platform fee and engine licensing carry the load
+  value per app, not cost-plus — and expect it to differ across apps.
+- **Revenue math flips**: small-N apps yield few scopes, so per-scope fees alone
+  under-monetize them; the value-based platform fee and published module licensing carry the load
   there, while per-scope pricing shines in many-scope shapes (förvaltning, chains).
 
-The portfolio statement of the same fact: **no single niche vertical can justify building
+The portfolio statement of the same fact: **no single niche market can justify building
 the foundation; a portfolio of them can — but only if the foundation is shared.** That is
 the substrate business.
 
@@ -743,7 +743,7 @@ Product mechanics to adopt:
   debuggable if an admin can render any screen as any role @ any node. Build into the app
   shell and as an MCP tool ("show what boende X sees in scope Y") — also the single best
   demo prop for the permission model.
-- **Ambient tenancy, zero-argument** (OutSystems O11): the vertical never passes
+- **Ambient tenancy, zero-argument** (OutSystems O11): the app never passes
   tenant/scope IDs — context is ambient in the RPC stub. O11 proves the ergonomics work;
   its successor *dropping* the feature proves substrate tenancy can't be a bolt-on — it is
   the kernel's reason to exist.
@@ -761,9 +761,9 @@ Product mechanics to adopt:
   ecosystems bracket the upgrade design space — Salesforce ISVs push managed-package
   upgrades into every subscriber org centrally, without customer action; Odoo Community
   outsources migration scripts to an under-funded nonprofit and upgrades lag releases by
-  up to a year. Engine upgrades must be a kernel workflow the engine owner executes
+  up to a year. Published module upgrades must be a kernel workflow the module owner executes
   fleet-wide (kernel-design §5.3's journal + sweep is the substrate), never an artifact
-  verticals apply themselves (§11; kernel-design open question 12).
+  apps apply themselves (§11; kernel-design open question 12).
 
 Commercial lessons:
 
@@ -807,7 +807,7 @@ missing feature:
   certifications, integrator armies, indemnification; the platform-landscape research's
   cleanest finding is that winning that tier has historically required owning the runtime
   (Salesforce/SAP/ServiceNow). The code-ownership + eject stance is the right trade for
-  SME/midmarket EU verticals and deliberately the wrong one there.
+  SME/midmarket EU vertical software and deliberately the wrong one there.
 - **Data- or scale-heavy single tenants.** The scope-per-customer shape caps around 10 GB
   of hot state per scope (§5.2); a tenant with hundreds of millions of hot rows in one org
   does not fit the architecture. Tier 2 widens analytical reads, not the per-scope write
@@ -851,7 +851,7 @@ one full month-end and diff the fakturaunderlag.**
 FSM instead of subscribing. Decision 8 stands until re-ratified at a human checkpoint —
 what needs answering first is what then plays the roles the subscription was bought for
 (production system, requirements spec, diff target for the parallel run), and what the
-fallback is if the engine is not field-ready in time.
+fallback is if the module is not field-ready in time.
 
 Customer-zero bias to guard: PropCo validates the FSM core, not the regulated
 branschmoduler (F-gas, OVK, borr) — those need a design partner from that world later; keep
@@ -861,9 +861,9 @@ the core honestly generic.
 
 Deliberately different shape: lead-centric and project-centric. Lead → offert → kontrakt →
 husprojekt (long-running, milestones) → leverans → eftermarknad, where eftermarknad is the
-same ärende/arbetsorder engine bound to a delivered house. Customer portal for the byggresa.
+same ärende/arbetsorder published module bound to a delivered house. Customer portal for the byggresa.
 Proves the attachment contracts are generic, not secretly förvaltnings-shaped. Starts only
-when case 1's ärende engine is extractable — its whole point is reuse.
+when case 1's ärende published module is extractable — its whole point is reuse.
 
 ### 8.3 Case 3 — POSCo adopts kernel services (hardener)
 
@@ -873,8 +873,8 @@ Fortnox sync → integrations hub, events → reporting spine. The same hardener
 
 ### 8.4 Case 4 — FSM-vendor competitor (derived, not built)
 
-Once case 1's arbetsorder/tid/protokoll/schemaläggning engine runs in the field, an
-installations-FSM is that engine + new asset vocabulary + vertical protocol packs + EDI.
+Once case 1's arbetsorder/tid/protokoll/schemaläggning published module runs in the field, an
+installations-FSM is that module + new asset vocabulary + app protocol packs + EDI.
 Find one design-partner kylfirma/ventilationsföretag — plausibly one of PropCo's own
 subcontractors.
 
@@ -887,9 +887,9 @@ different category, only available to someone who *is* a large beställare. Tech
 §5.4 productized.
 
 **Settled 2026-07-19 (§11): no acquisition.** The "buy the vendor outright and re-platform
-over years" branch — decades of vertical knowledge and distribution at 10x the commitment —
+over years" branch — decades of domain knowledge and distribution at 10x the commitment —
 is closed, not deferred. The live question moved in the other direction: **build the FSM
-rather than subscribe to it**, then resell. That is this section's engine arriving earlier
+rather than subscribe to it**, then resell. That is this section's published module arriving earlier
 and without decision 8's bridge underneath it; the reselling half is unchanged. The cost is
 carried in §8.1 and §11, not here.
 
@@ -899,7 +899,7 @@ carried in §8.1 and §11, not here.
    built as part of case 1, not before it.
 2. Case 1 as the vehicle; FSM-vendor bridge signed; POSCo's auth-platform adoption runs early in
    parallel (existing muscle).
-3. Case 2 when the ärende engine extracts. 4. Parallel-run month-end → PropCo migrates.
+3. Case 2 when the ärende published module extracts. 4. Parallel-run month-end → PropCo migrates.
 5. Subcontractor network opens as first external market. 6. Branschmoduler + head-on FSM-vendor
    competition from a position of running product and captive distribution.
 
@@ -908,27 +908,27 @@ kernels become the reason nothing ships.
 
 ## 9. Commercial structure
 
-**Ownership map** (write down before code): kernel — the kernel owner's side. Engines — the
+**Ownership map** (write down before code): kernel — the kernel owner's side. Published modules — the
 kernel owner's side as licensed modules, friend's teams contribute domain knowledge under
-CLA (the AGPL+CLA muscle proven on the auth platform). Verticals — the friend's companies: branschlogik, GTM, customers. If
-engines end up on the friend's side, the "platform" is an empty substrate and should be priced
+CLA (the AGPL+CLA muscle proven on the auth platform). Apps — the friend's companies: branschlogik, GTM, customers. If
+published modules end up on the friend's side, the "platform" is an empty substrate and should be priced
 as one — be honest about which product is being sold.
 
 **Fee model — four meters, priced asymmetrically.** Two user populations exist: the
 customer's staff, and the customer's customers (boende, styrelse, subcontractors,
 consumers). They must not be priced the same way. And the meters weigh differently per
-vertical shape (§7.7): many-scope verticals monetize through meters 1 and 4; small-N,
-high-ACV niche verticals through a value-based platform fee and engine licensing — don't
-flat-rate the kernel across verticals.
+app shape (§7.7): many-scope apps monetize through meters 1 and 4; small-N,
+high-ACV niche apps through a value-based platform fee and published module licensing — don't
+flat-rate the kernel across apps.
 
 1. **Base platform fee** per tenant + per active scope. Precedent: the whole market prices
    orgs (Clerk ~$0.60–1/org/mo at volume, WorkOS $125/connection/mo, §7.6); per-scope is
    the kernel's natural unit and maps to per-BRF/per-filial value — and the end market
    already pays per scope (board portals at ~299–999 SEK/mo per BRF, §7.5).
-2. **Per-engine licensing**: entitlement flags are already SKUs — pricing per engine is the
+2. **Per-module licensing**: entitlement flags are already SKUs — pricing per published module is the
    module system turned commercial. Swedish SMEs accept modular pricing (Fortnox sells per
-   module; Odoo per app). Licensed engines carry the small rev-share kicker; full revenue
-   share on someone else's vertical means auditing their P&L forever — avoid.
+   module; Odoo per app). Licensed published modules carry the small rev-share kicker; full revenue
+   share on someone else's app means auditing their P&L forever — avoid.
 3. **Usage** (Tier-2 events retained, storage GB, API calls): generous included tiers,
    transparent cost-plus overage — WFP makes per-tenant attribution clean. Rule: usage fees
    track cost, never profit — punishing full audit trails punishes the moat.
@@ -936,13 +936,13 @@ flat-rate the kernel across verticals.
    high-value event; per-transaction fee scales with the network rather than seats and is
    structurally unavailable to single-company tools.
 
-Staff seats are the **vertical's** revenue (their GTM, priced against §7.5 incumbents);
-the kernel charges the vertical, not the end customer. End-users are never seat-priced —
+Staff seats are the **app's** revenue (their GTM, priced against §7.5 incumbents);
+the kernel charges the app, not the end customer. End-users are never seat-priced —
 bundled MAU with overage (the Clerk shape) — or portal and network adoption dies.
 
-**Engines and integrations as a revenue stream** — three forms: (a) design partners fund
-engine v1 as paid development, IP stays kernel-side under the CLA (new engines get built
-without speculative kernel investment — the one-step-ahead rule holds); (b) the engine then
+**Published modules and integrations as a revenue stream** — three forms: (a) design partners fund
+published module v1 as paid development, IP stays kernel-side under the CLA (new published modules get built
+without speculative kernel investment — the one-step-ahead rule holds); (b) the module then
 licenses per-tenant/mo as a module; (c) connectors: table-stakes ones (Fortnox, BankID)
 bundled, premium ones (EDI grossist, branschprotokoll packs) priced per connection —
 the market already does this (Fieldly retails EDI at 399 SEK/mo, §7.5; Merge's
@@ -961,10 +961,10 @@ Converts "existential dependency on the kernel owner" into "we pay for the good 
 we could self-host in a pinch" — made literally true by the pure-SQLite adapters (§5.7),
 single-node but runnable — and is the same pitch that sells to strangers later.
 
-**Who builds the verticals** — verify before pricing anything. The friend has salespeople
-and operators; vertical teams on Substrat need one or two technically-literate people
+**Who builds the apps** — verify before pricing anything. The friend has salespeople
+and operators; app teams on Substrat need one or two technically-literate people
 wielding AI against a platform designed for it (which matches the team he has), plus the
-two human checkpoints (§4). If capacity is thinner: the kernel owner's team builds vertical v1 as
+two human checkpoints (§4). If capacity is thinner: the kernel owner's team builds app v1 as
 paid work, handover priced explicitly.
 
 **Governance day one**: where the kernel legally lives (own entity or clearly owned
@@ -978,16 +978,16 @@ now; a negotiation after PropCo runs on it.
 2. **N=1 economics**: platform fee from one group won't fund the kernel for years.
    Mitigation: §9 framings; auth-platform convergence.
 3. **Convergence** from Lovable-above / Supabase-below / Salesforce-downmarket.
-   Mitigation: trust moat (§7.4), EU positioning, vertical depth.
+   Mitigation: trust moat (§7.4), EU positioning, domain depth.
 4. **Team spread**: ~7 people, two companies, now three-plus initiatives. Mitigation:
    staggered sequencing (§8.5); PropCo runs on the FSM vendor until the parallel-run test passes.
 5. **Customer-zero bias**: PropCo validates FSM core, not regulated branschmoduler.
    Mitigation: design partner from the trades before case 4 ships modules.
 6. **Live-product risk (POSCo)**: replatforming a POS breaks it. Mitigation: service
    adoption only, each step reversible.
-7. **Cross-ownership friction**: kernel and verticals owned by different people.
+7. **Cross-ownership friction**: kernel and apps owned by different people.
    Mitigation: §9 governance, escrow/AGPL, decision log.
-8. **R2 SQL beta risk**: mitigated by Iceberg-as-contract; engine swappable.
+8. **R2 SQL beta risk**: mitigated by Iceberg-as-contract; published module swappable.
 9. **Cloudflare concentration**: the entire runtime sits on one vendor — pricing, limits,
    deprecations, or Cloudflare moving up-stack. Mitigation: adapter rule (§5.7) — contracts
    are pure interfaces, the pure-SQLite adapter stays green in CI, DO is an adapter not a
@@ -1015,7 +1015,7 @@ now; a negotiation after PropCo runs on it.
   **Answered 2026-07-19: neither.** No acquisition — §8.4's "10x commitment" branch is
   closed. But the friend is now considering **building** the FSM rather than subscribing to
   the vendor, and reselling it. Read narrowly this changes less than it sounds: the FSM he
-  would build *is* case 1's arbetsorder/tid/protokoll engine reaching the field, and
+  would build *is* case 1's arbetsorder/tid/protokoll published module reaching the field, and
   reselling it is case 4 exactly as written (§8.4, network wedge included). What it removes
   is the **bridge** — and decision 8 bought three things with one signature: a production
   system for PropCo this fall, a living requirements spec (every friction an observed
@@ -1026,7 +1026,7 @@ now; a negotiation after PropCo runs on it.
   fakturaunderlag, so the month-end diff has a target that costs nothing and exports no
   data to a competitor. What it cannot replace is decision 8's actual rationale — *don't
   run a business on a half-built tool* — so name the fallback before the build starts: if
-  the engine is not field-ready by month X, does PropCo sign the vendor after all?
+  the module is not field-ready by month X, does PropCo sign the vendor after all?
 - Who, concretely, are the friend's builders? Names, hours, stack fluency. **Partially
   answered 2026-07-19** (identifying detail is deliberately kept out of this repo — the
   companies are real and this document is public; pseudonyms only): the group is one
@@ -1037,7 +1037,7 @@ now; a negotiation after PropCo runs on it.
   v1) means part of the customer's own P&L is out of scope for v1 — the migration story
   must not assume the whole company moves; and §8.1's "self-built board portal" is a
   shipped product with real board users, making case 1 a portal *migration*, not a
-  greenfield portal. Still open, and §9's "who builds the verticals" cannot be priced
+  greenfield portal. Still open, and §9's "who builds the apps" cannot be priced
   without it: names, hours, stack fluency. Note this **sharpens rather than softens risk
   11** — mapping the group does not diversify it; five businesses inside one ownership
   structure fail together.
@@ -1149,11 +1149,11 @@ now; a negotiation after PropCo runs on it.
   integration (Lovable/Bolt-class), Claude Code templates, or hardening consultancies as
   resellers? What would a self-serve tier have to cost? Shape and gotchas worked out in
   [design/generated-verticals.md](./strategy/generated-verticals.md) (proposed, not scheduled);
-  two of its findings bear on this choice regardless of the channel: a generated vertical's
+  two of its findings bear on this choice regardless of the channel: a generated app's
   **permission diff needs a competent reviewer** — if that is the builder themselves, the
   checkpoint is a rubber stamp and the thesis voids (§6.1 there), which is an argument for
   the consultancies-as-resellers entry; and the channel succeeding **breaks §5.5's
-  one-deployment-per-vertical** (§6.3 there), since a builder is a vertical owner and N
+  one-deployment-per-app** (§6.3 there), since a builder is an app owner and N
   deployments would equal N generated apps.
 - Offline scope for fältpersonal (case 1): which flows must actually work offline
   (basements, machine rooms), and is append-only capture sufficient? Binds the
@@ -1161,10 +1161,10 @@ now; a negotiation after PropCo runs on it.
 - Document-product re-platforming (decision 17): when does it start, and who owns it given
   team spread (risk 4)? Extraction is case-1-timed; the re-platform must not become a
   third greenfield.
-- Engine upgrade execution across deployed verticals (§7.8 push-upgrades lesson): kernel-design §5.3
-  pins per-scope migration mechanics within one deployment, but who runs an engine
-  version upgrade across verticals — including engines licensed to strangers (§9) — and
-  what revalidates vertical-declared substates and custom fields against the new engine
+- Published module upgrade execution across deployed apps (§7.8 push-upgrades lesson): kernel-design §5.3
+  pins per-scope migration mechanics within one deployment, but who runs a published module
+  version upgrade across apps — including published modules licensed to strangers (§9) — and
+  what revalidates app-declared substates and custom fields against the new published module
   version? The most documented failure mode across every platform ecosystem studied;
   kernel-design open question 12.
 
@@ -1269,7 +1269,7 @@ now; a negotiation after PropCo runs on it.
 3. Derive the **technical RFC** for the techy friend (architecture-first, alternatives
    considered, risks and open questions as questions; deliberately unpolished; ask him to
    break it).
-4. Milestone one: the **15-minute demo** — toy vertical scaffolded by Claude Code on the
+4. Milestone one: the **15-minute demo** — toy app scaffolded by Claude Code on the
    kernel from the module manifest + specs (§5.6); show generation succeed and
    cross-tenant access **fail** at the boundary.
 5. Clarify the FSM-vendor question (subscribe vs acquire) with the friend before fall.
