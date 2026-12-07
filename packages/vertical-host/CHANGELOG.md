@@ -1,5 +1,23 @@
 # @substrat-run/vertical-host
 
+## 0.246.0
+
+### Minor Changes
+
+- f23ca92: A scope-store call can be made for the signed-in person (K-67). Host code passes the person's access token as `onBehalf` (`getScopeStore`'s options, or `door.storeCall`); the router verifies it against the issuer the platform records for the app, signs a pseudonymous person on the store envelope's version 2 and strips the token, or refuses with `substrat.person_refused`. No issuer is recorded for any app by default, so a call with a token is refused and every other call is made as the app, as before. A host with no router in front of its store refuses a token, and a direct binding hands the driver the actor `app`. `@substrat-run/contracts/store-actor` adds `storePersonActor` and `storeSessionActorVerdict`, the rule a driver ties a session to its actor by.
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/vertical-auth@0.44.0
+
 ## 0.245.0
 
 ### Minor Changes

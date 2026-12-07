@@ -32,13 +32,72 @@
  *    the hold. A lapsed hold fails rather than continues because v0 has no version check on resume
  *    (§5.5): a process must not act on an entity others were free to change while it waited.
  *
- * What v0 does NOT do, stated so an absence reads as intent (target §6 rows): the operation that
- * starts a process answers as it did (no 200/202 with a status address); a lifecycle's waiting
- * state does not admit any writes through the hold; there is no compensation; and the kernel still
- * serialises per operation (K-6), so a step is one ordinary invoke.
+ * 4. **A step another person approves** (broker RFC §5.7). A process declares named `approvals`,
+ *    each with the key that may answer it. A person holding that key on the held entity answers with
+ *    `ctx.jobs.approve` from an operation of their own; the starter may not answer their own. The
+ *    handler asks `pass.approval(name)`: unanswered, the pass PARKS (the run stays `running`, no
+ *    attempt is spent, the hold stands, and it is re-checked at most every `PROCESS_WAIT_RECHECK_MS`
+ *    or as soon as the answer lands); denied, the process fails; approved, the answer names the
+ *    approver and opens THEIR door (`approval.scope()`), so the approved step runs as them, with
+ *    their own checks, and is the second writer the hold lets through.
+ * 5. **Compensations, as the app on the person's behalf** (§5.6, §5.7). A step may declare how to
+ *    undo it (`pass.step(name, fn, retry, { compensate })`): an operation and its input, from the
+ *    step's result. When the process fails for good — a refusal, a denial, a step out of retries —
+ *    the kernel runs the compensations of the steps that completed — listed on the ledger as each
+ *    completed, so the handler need not reach them again — in reverse, skipping any already done,
+ *    through the module's
+ *    SYSTEM door (`system:<module>`, so a person's revoked role never stops the cleanup), marked with
+ *    the pass so it may write the held entity, each keyed to the run so a replay is answered from
+ *    the record. Each one done is written to the run's step ledger with the starter it acted for;
+ *    the approval is written there with its approver. A compensation that fails keeps the run
+ *    `running` and is tried again on the backoff, and the run is marked compensating first
+ *    (`PROCESS_COMPENSATING_STEP`), so every later pass only finishes the undoing and fails with
+ *    the original reason: cleanup is never dropped, and a process half undone never goes on. A
+ *    process whose hold has lapsed undoes nothing more (`PROCESS_NOT_COMPENSATED_NOTE`, naming the
+ *    steps not undone and, apart from them, any an earlier pass undid under the hold): a compensation writes from what the process last saw, and others were free to change
+ *    the entity since, so undoing could replace their change — the rule a lapsed hold follows for
+ *    every step. Erasing the approver or
+ *    the starter tombstones those rows and stops a live run there (`redactSubjectJobRuns`), as
+ *    erasure stops any run holding the person's data: it compensates nothing.
+ * 6. **Needs action** (§5.6). A step declared `repeatSafe: false` is marked started before it runs.
+ *    If a pass ends without knowing whether it took effect — the process stopped mid-step, or the
+ *    step threw with no error code that says it did not run — the run PARKS with
+ *    `PROCESS_NEEDS_ACTION_NOTE` on its record and does not repeat the step. The starter answers
+ *    with `ctx.jobs.resolve`: `retry` runs the step again, `abandon` fails the process (and
+ *    compensates what came before it).
+ *
+ * A process pass ends `done`, waiting, or failed: it never commits a cursor part-way, because a
+ * commit drops the step ledger the approvals and the memos live in.
+ *
+ * Approve and resolve are refused (`process_busy`) while a pass holds the run's live lease: an
+ * answer either lands before the pass that will read it is claimed, or after the pass that did not
+ * see it has parked and released the run — never in between, where the park would bury it.
+ *
+ * The hold is complete (broker RFC §5.5) in three more rules:
+ *
+ * 7. **Beyond the addressed entity** (`ProcessDeclaration.holds`): each entry names an entity, the
+ *    payload field carrying its id, and the key the caller must pass on it. A run holds every one of
+ *    them beside the addressed entity, on the same terms and until the same expiry. The extra
+ *    entities live in the run's `hold_terms` column (JSON), beside the three columns of the first.
+ * 8. **What the lifecycle admits while it waits** (`ProcessDeclaration.admits`): the operations the
+ *    hold on the ADDRESSED entity lets through, derived from that entity's declared lifecycle with
+ *    `admittedIn(…, waitingState)`. It never lifts the hold on an entity held through `holds`. An admitted operation still runs its own check and its own `assertTransition`,
+ *    so the lifecycle, not the hold, judges what it may do in the waiting state. Snapshotted on the
+ *    run when it starts, so a run keeps the terms it started under.
+ * 9. **A write that announces nothing is still seen** (`watchHeldTarget`). An operation that
+ *    addresses a held entity by its declared target, and changes any row while it runs, is refused
+ *    like an event would be, even when it emitted nothing. A read changes no row and passes, and the
+ *    rows the kernel writes answering a process (`approve`, `resolve`) are not counted. What is
+ *    still not seen: a write through an operation that addresses no held entity, and announces
+ *    nothing — the kernel knows no table for an entity, only the target an operation declares.
+ *
+ * What it does NOT do, stated so an absence reads as intent (target §6 rows): the operation that
+ * starts a process answers as it did (no 200/202 with a status address); there is no version check
+ * on resume; a process without a hold waits for an answer with no deadline but its start key; and
+ * the kernel still serialises per operation (K-6), so a step is one ordinary invoke.
  */
-import { substratError, type EntityRef, type OperationTarget } from '@substrat-run/contracts';
-import type { ScopedSql } from './scope-host.js';
+import { substratError, type EntityRef, type LifecycleDef, type OperationTarget, type PermissionKey } from '@substrat-run/contracts';
+import type { ScopedSql, ScopeStub } from './scope-host.js';
 
 /** What a process declares, beside the job's `version`, `start` and `payload`. */
 export interface ProcessDeclaration {
@@ -47,6 +106,100 @@ export interface ProcessDeclaration {
    * the entity is writable again, and the process fails at its next step.
    */
   readonly holdMs: number;
+  /**
+   * Entities the run holds beyond the one its operation addresses (broker RFC §5.5's `holds: [...]`).
+   * Each is read off the run's parsed payload (`idFrom`), and taken only by a caller who passes
+   * `permission` on it. Held on the same terms and until the same expiry as the addressed entity.
+   */
+  readonly holds?: readonly ProcessHold[];
+  /**
+   * The operations the hold on the addressed entity lets through while the run waits: the writes that
+   * entity's lifecycle admits in its waiting state (`admittedIn(lifecycle, state)`). An entity held
+   * through `holds` admits nothing. Each still runs its own check and its own
+   * transition assertion; every other writer is refused.
+   */
+  readonly admits?: readonly string[];
+  /**
+   * The steps another person approves, by name (a lowercase slug): each with the key that may answer
+   * it, checked as the approver on the entity the run holds (scope-wide when it holds none). A key
+   * the module's manifest declares.
+   */
+  readonly approvals?: Readonly<Record<string, { readonly permission: PermissionKey }>>;
+}
+
+/** One entity a process holds beside the one its operation addresses. */
+export interface ProcessHold {
+  /** The entity type, as events and `EntityRef`s name it. */
+  readonly entity: string;
+  /** The payload field carrying its id. */
+  readonly idFrom: string;
+  /** The key the caller must pass on that entity to take the hold. */
+  readonly permission: string;
+}
+
+/**
+ * The operations `lifecycle` admits in `state`: the ones that move the entity out of it (`on`) and the
+ * ones legal in it that move nothing (`allow`). What a process waiting with the entity in `state`
+ * declares as its `admits`, so the lifecycle decides what passes the hold.
+ */
+export function admittedIn(lifecycle: LifecycleDef, state: string): string[] {
+  const def = lifecycle.states[state];
+  if (!def) throw new Error(`admittedIn: '${state}' is not a state of the lifecycle over '${lifecycle.field}'`);
+  return [...new Set([...Object.keys(def.on ?? {}), ...(def.allow ?? [])])].sort();
+}
+
+/** What a run holds beyond its first entity, as the `hold_terms` column carries it (JSON). */
+export interface HoldTerms {
+  readonly also: readonly EntityRef[];
+  readonly admits: readonly string[];
+}
+
+/** `hold_terms` read back; a column that does not decode holds nothing more and admits nothing. */
+export function holdTermsOf(raw: string | null | undefined): HoldTerms {
+  if (!raw) return { also: [], admits: [] };
+  try {
+    const parsed = JSON.parse(raw) as Partial<HoldTerms>;
+    return {
+      also: Array.isArray(parsed.also) ? parsed.also : [],
+      admits: Array.isArray(parsed.admits) ? parsed.admits.filter((a): a is string => typeof a === 'string') : [],
+    };
+  } catch {
+    return { also: [], admits: [] };
+  }
+}
+
+/** An answered approval, as `pass.approval(name)` hands it to the step that needs it. */
+export interface ProcessApproval {
+  /** Who approved: the principal the approved step runs as. */
+  readonly by: string;
+  /** The approver's door for this pass: their checks, and the hold's exemption. */
+  scope(): Promise<ScopeStub>;
+}
+
+/** What a process step may declare beside its name, body and retry policy. */
+export interface ProcessStepOptions<T> {
+  /**
+   * How to undo the step once it completed, should the process fail for good: an operation of this
+   * host and its input, from the step's result. Run as `system:<module>`, so the job's declared
+   * `permissions` hold its key.
+   */
+  compensate?: (result: T) => { readonly operation: string; readonly input: unknown };
+  /**
+   * False when running the step twice is not safe. A pass that ends without knowing whether it took
+   * effect then parks the run for a person (`PROCESS_NEEDS_ACTION_NOTE`) instead of repeating it.
+   * Default true.
+   */
+  repeatSafe?: boolean;
+}
+
+/** What a host hands the job driver for one process run (`runDueJobRuns`'s `process`). */
+export interface ProcessPassHooks {
+  /** The approvals the run's job declares, by name. */
+  readonly approvals: ReadonlySet<string>;
+  /** `principal`'s door for this pass, marked with it (an approved step's). */
+  openAs(principal: string, pass: object): Promise<ScopeStub>;
+  /** The run module's system door, marked with this pass: where compensations run. */
+  openCompensation(pass: object): Promise<ScopeStub>;
 }
 
 /** The longest hold a process may declare: a week, the longest an approval is asked to wait. */
@@ -64,6 +217,70 @@ export const PROCESS_HOLD_EXPIRED_NOTE = 'the hold on the entity this process ad
 /** The run's `last_error` when a process run carries no starter (erased, or written by hand). */
 export const PROCESS_NO_STARTER_NOTE = 'this process run records no starter, so no step can run as anyone';
 
+/** The run's `last_error` when a person denied one of its approvals. */
+export const PROCESS_APPROVAL_DENIED_NOTE = 'an approval this process waited for was denied';
+
+/**
+ * The run's `last_error` while it waits for a person to say what became of a step that is not safe
+ * to repeat (`ctx.jobs.resolve`). Followed by `: step '<name>'` and what the pass knew.
+ */
+export const PROCESS_NEEDS_ACTION_NOTE = 'needs action';
+
+/** The run's `last_error` when its starter abandoned a step that needed action. */
+export const PROCESS_STEP_ABANDONED_NOTE = 'a step whose outcome was not known was abandoned by the person who started this process';
+
+/** The run's `last_error` when a process pass returned without finishing: a process does not commit part-way. */
+export const PROCESS_UNFINISHED_NOTE = 'a process pass ended without finishing or waiting; a process does not commit part-way';
+
+/**
+ * Added to the run's `last_error` when it failed with its hold already lapsed, followed by the steps
+ * left as they are (`not undone: …`) and any an earlier pass undid while it still held the entity
+ * (`already undone: …`), so a person never undoes one of those twice. A compensation writes from what the process last saw; once the hold lapsed,
+ * others were free to change the entity, and undoing would replace their change. A person judges.
+ */
+export const PROCESS_NOT_COMPENSATED_NOTE = 'undoing stopped, because the hold had lapsed and others were free to change the entity since';
+
+/** The run's `last_error` while a compensation could not run; followed by its error. Retried on the backoff. */
+export const PROCESS_COMPENSATION_FAILED_NOTE = 'a compensation failed and will be tried again';
+
+/** The longest a parked process waits before its next re-check (start key, hold), when nothing wakes it. */
+export const PROCESS_WAIT_RECHECK_MS = 60 * 60_000;
+
+/**
+ * The prefix of the step ledger rows the kernel writes for a process. A process step's own name may
+ * not start with it (`process_step_name_reserved`), so no step reads or overwrites one.
+ */
+export const PROCESS_LEDGER_PREFIX = ':';
+
+/** The step ledger row an approval's answer is written to. */
+export const processApprovalStep = (name: string): string => `:approval:${name}`;
+
+/** The step ledger row a compensation that ran is recorded in. */
+export const processCompensatedStep = (step: string): string => `:compensated:${step}`;
+
+/**
+ * The step ledger row that lists a process's compensations, in the order their steps completed:
+ * `[{ step, operation, input }]`. Written as each compensatable step completes, BEFORE its result,
+ * so what to undo never depends on the handler reaching the step again; dropped with the ledger
+ * when the run ends `done`.
+ */
+export const PROCESS_COMPENSATIONS_STEP = ':compensations';
+
+/**
+ * The step ledger row a process writes before its first compensation, holding why it is failing.
+ * While it stands, every pass only finishes the compensations and fails the run with that reason,
+ * whatever it finds then: a process half undone never goes on.
+ */
+export const PROCESS_COMPENSATING_STEP = ':compensating';
+
+/** A step's ledger `last_error` while it is running and not safe to repeat. */
+export const PROCESS_STEP_STARTED = ':started';
+
+/** A step's ledger `last_error` once its starter abandoned it (`ctx.jobs.resolve`). */
+export const PROCESS_STEP_ABANDONED = ':abandoned';
+
+const APPROVAL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+
 /**
  * What a process step's invoke carries into the scope: the run, and the lease the pass holds on it.
  * Host code only — never an `InvokeOptions` field — and honoured only while that lease is still the
@@ -79,6 +296,18 @@ export function assertProcessDeclaration(where: string, declaration: ProcessDecl
   const { holdMs } = declaration;
   if (!Number.isInteger(holdMs) || holdMs < 1 || holdMs > PROCESS_HOLD_MAX_MS) {
     throw new Error(`${where}: a process's holdMs is a positive integer of at most ${PROCESS_HOLD_MAX_MS}`);
+  }
+  for (const hold of declaration.holds ?? []) {
+    if (![hold?.entity, hold?.idFrom, hold?.permission].every((v) => typeof v === 'string' && v.length > 0)) {
+      throw new Error(`${where}: each of a process's holds names an entity, the payload field carrying its id, and a permission`);
+    }
+  }
+  for (const operation of declaration.admits ?? []) {
+    if (typeof operation !== 'string' || operation.length === 0) throw new Error(`${where}: a process admits operations by name`);
+  }
+  for (const [name, approval] of Object.entries(declaration.approvals ?? {})) {
+    if (!APPROVAL_NAME.test(name)) throw new Error(`${where}: approval '${name}' is not a lowercase slug (${APPROVAL_NAME.source})`);
+    if (typeof approval?.permission !== 'string') throw new Error(`${where}: approval '${name}' names the key that answers it`);
   }
 }
 
@@ -112,33 +341,98 @@ export function processPassHolds(sql: ScopedSql, pass: ProcessPass | undefined):
 }
 
 /**
- * The live run holding `entity` at `now`, or null. Seeks the running runs only, through the due
- * index's leading `status`, so it costs what is in flight, not what the scope ever ran.
+ * The live run holding `entity` at `now`, or null — as the addressed entity or one of its `holds`.
+ * Seeks the running runs only, through the due index's leading `status`, so it costs what is in
+ * flight, not what the scope ever ran. A run whose `admits` names `operation` does not hold its
+ * ADDRESSED entity against it: that write is one the entity's lifecycle admits while the process
+ * waits. `admits` is derived from that one entity's lifecycle, so it never lifts the hold on an
+ * entity the run holds through `holds`.
  */
-export function holdingRunOf(sql: ScopedSql, entity: EntityRef, now: string, exceptRunId?: string): string | null {
-  const [row] = sql.query<{ id: string }>(
-    `SELECT id FROM _substrat_job_runs
-      WHERE status = 'running' AND hold_entity_type = ? AND hold_entity_id = ? AND hold_until > ?
-        AND id IS NOT ?
-      LIMIT 1`,
-    [entity.entityType, entity.entityId, now, exceptRunId ?? null],
+export function holdingRunOf(sql: ScopedSql, entity: EntityRef, now: string, exceptRunId?: string, operation?: string): string | null {
+  const rows = sql.query<{ id: string; hold_terms: string | null; addressed: number | null }>(
+    `SELECT id, hold_terms, (hold_entity_type = ? AND hold_entity_id = ?) AS addressed FROM _substrat_job_runs AS r
+      WHERE status = 'running' AND hold_until > ? AND id IS NOT ?
+        AND ((hold_entity_type = ? AND hold_entity_id = ?)
+          OR EXISTS (SELECT 1 FROM json_each(r.hold_terms, '$.also') AS j
+                      WHERE json_extract(j.value, '$.entityType') = ? AND json_extract(j.value, '$.entityId') = ?))`,
+    [entity.entityType, entity.entityId, now, exceptRunId ?? null, entity.entityType, entity.entityId, entity.entityType, entity.entityId],
   );
-  return row?.id ?? null;
+  const holder = rows.find(
+    (row) => operation === undefined || !row.addressed || !holdTermsOf(row.hold_terms).admits.includes(operation),
+  );
+  return holder?.id ?? null;
+}
+
+function heldConflict(entity: EntityRef, holder: string): Error {
+  return substratError('conflict', `${entity.entityType}:${entity.entityId} is held by a process in progress (run ${holder}); try again when it ends`, {
+    reason: ENTITY_HELD,
+  });
 }
 
 /**
  * Refuse an event about an entity a process holds, unless it comes from that process's own step
- * (`pass`, verified against the run's live lease). Called by both adapters before an event is
- * written; the throw rolls the operation back.
+ * (`pass`, verified against the run's live lease) or from an operation the holding run admits.
+ * Called by both adapters before an event is written; the throw rolls the operation back.
  */
-export function refuseHeldEntity(sql: ScopedSql, entity: EntityRef, now: string, pass?: ProcessPass): void {
+export function refuseHeldEntity(sql: ScopedSql, entity: EntityRef, now: string, pass?: ProcessPass, operation?: string): void {
   const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
-  const holder = holdingRunOf(sql, entity, now, own);
-  if (holder !== null) {
-    throw substratError('conflict', `${entity.entityType}:${entity.entityId} is held by a process in progress (run ${holder}); try again when it ends`, {
-      reason: ENTITY_HELD,
-    });
-  }
+  const holder = holdingRunOf(sql, entity, now, own, operation);
+  if (holder !== null) throw heldConflict(entity, holder);
+}
+
+/** What `watchHeldTarget` hands back: asked after the handler, before the commit. */
+export interface HeldTargetWatch {
+  assertUnchanged(): void;
+}
+
+/**
+ * Rows the kernel wrote on an operation's behalf answering a process (`ctx.jobs.approve`,
+ * `ctx.jobs.resolve`): the run's own ledger and wake, never the held entity. One per invocation,
+ * shared by the operation's job verbs and its `watchHeldTarget`, which does not count them.
+ */
+export interface ProcessAnswerTally {
+  rows: number;
+}
+
+/** The connection's changed-row count, which `watchHeldTarget` and the answer tally both read. */
+export function totalChanges(sql: ScopedSql): number {
+  return Number(sql.query<{ n: number }>('SELECT total_changes() AS n')[0]?.n ?? 0);
+}
+
+/**
+ * Rule 6: an operation addressing a held entity (its declared `target`, read off its parsed input) is
+ * watched while it runs, so a write that changes rows without emitting is refused like one that
+ * announces itself. Null — nothing to watch — when the operation addresses nothing, the entity is
+ * not held, the call is the holding process's own step, or the holding run admits the operation.
+ * The watch counts the connection's changed rows, so a write anywhere during the operation counts:
+ * an operation that addresses a held entity is taken to write it if it writes at all — except the
+ * rows the kernel wrote answering a process (`answers`): an approver's or a starter's answer comes
+ * naturally from an operation on the held entity, and the run's ledger is not the entity.
+ */
+export function watchHeldTarget(
+  sql: ScopedSql,
+  target: OperationTarget | undefined,
+  operation: string,
+  input: unknown,
+  now: string,
+  pass?: ProcessPass,
+  answers?: ProcessAnswerTally,
+): HeldTargetWatch | null {
+  if (!target) return null;
+  const id = (input as Record<string, unknown> | null | undefined)?.[target.idFrom];
+  if (typeof id !== 'string' || id.length === 0) return null;
+  const entity: EntityRef = { entityType: target.entity, entityId: id };
+  const own = processPassHolds(sql, pass) ? pass!.runId : undefined;
+  const holder = holdingRunOf(sql, entity, now, own, operation);
+  if (holder === null) return null;
+  const before = totalChanges(sql);
+  const answeredBefore = answers?.rows ?? 0;
+  return {
+    assertUnchanged() {
+      const answered = (answers?.rows ?? 0) - answeredBefore;
+      if (totalChanges(sql) - before !== answered) throw heldConflict(entity, holder);
+    },
+  };
 }
 
 /**

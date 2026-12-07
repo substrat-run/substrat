@@ -71,8 +71,11 @@ interface EntryDeclaration {
   services?: string;
   people?: { resolve?: string; profile?: string };
   refreshTokens?: boolean;
-  /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
-  signUp?: { role?: string; record?: string };
+  /**
+   * Open sign-up (#3378): the role a newcomer is given, the operation making their record, and the
+   * declared setting each install opens or closes it with.
+   */
+  signUp?: { role?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
@@ -326,9 +329,9 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; record?: string } | undefined;
+  let signUp: { role: string; record?: string; setting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, record } = decl.signUp ?? {};
+    const { role, record, setting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) cannot(`${rel}: substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) cannot(`${rel}: substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) cannot(`${rel}: substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -342,7 +345,15 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       const keys = Object.keys(op.input?.shape ?? {});
       if (keys.length > 0) cannot(`${rel}: '${record}' takes { ${keys.join(', ')} }; the door runs a sign-up's record operation with no input`);
     }
-    signUp = { role, ...(record !== undefined ? { record } : {}) };
+    // The setting each install opens or closes it with: a key its envSpec declares, and no secret.
+    if (setting !== undefined) {
+      const declared = Array.isArray(provision.envSpec)
+        ? (provision.envSpec as Array<{ key?: unknown; secret?: unknown }>).find((spec) => spec?.key === setting)
+        : undefined;
+      if (!declared) cannot(`${rel}: substrat.entry.signUp.setting names '${setting}', which no envSpec in ${s.permissions} declares`);
+      if (declared.secret === true) cannot(`${rel}: substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`);
+    }
+    signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
