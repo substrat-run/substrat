@@ -18,13 +18,15 @@
  * ways where its apex is a name too. An address is matched as the URL spells its hostname, an IPv6
  * one in brackets.
  *
- * It denies names, not addresses: an address literal outside the metadata ones listed, and a name
- * that resolves to a private address, get past it. Refusing those needs a rule in the gate itself,
- * as a public read refuses every address literal; a list of strings cannot hold it.
+ * It denies names, not addresses. Every address literal is refused by a rule in the gate itself
+ * (`judgeEgress`'s `isEgressAddressLiteral`), as a public read refuses one, since a list of strings
+ * cannot hold it. A name that resolves to a private address still gets past both: that is DNS's
+ * answer, which the gate never sees.
  *
  * Imports nothing, so a gate can bundle it without the rest of contracts
- * (`@substrat-run/contracts/egress-deny`). Fed to nothing yet: the gate (`defineEgressGate`) is bound
- * nowhere, and takes its list from whoever defines it.
+ * (`@substrat-run/contracts/egress-deny`). The gate is fed it: `defineEgressGate` given no list
+ * builds this one from the platform's domains its deployment names (`SUBSTRAT_PLATFORM_DOMAINS`).
+ * The gate itself is still bound nowhere.
  */
 
 /** The private-network suffixes, as wildcards: what a public read refuses as a private name (D-86). */

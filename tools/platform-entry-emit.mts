@@ -73,8 +73,12 @@ const {
 const PASS_BOX_CEILING_BYTES = 16_000;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
-/** It imports nothing but `cloudflare:workers` and contracts' zod-free gate rule (3 745 bytes when written); this refuses one that grew a dependency. */
-const EGRESS_GATE_CEILING_BYTES = 5_000;
+/**
+ * It imports nothing but `cloudflare:workers` and contracts' zod-free gate rule and deny list (3 745
+ * bytes when written, 5 676 once it was fed the platform's deny list and refused address literals, §8
+ * row 39); this refuses one that grew a dependency.
+ */
+const EGRESS_GATE_CEILING_BYTES = 6_000;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
 /** Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. */
