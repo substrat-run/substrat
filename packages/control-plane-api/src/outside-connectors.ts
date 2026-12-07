@@ -365,7 +365,19 @@ export const OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON = 'outside_connector_rol
  */
 export type OutsideConnectorTransport = (release: OutsideConnectorRelease, request: Request) => Promise<Response>;
 
-/** An answer's body, read no further than `max` bytes. Null when it is longer. */
+/** Cancels a body the protocol will not read, best-effort: a failed cancel must not mask the refusal. */
+async function discard(body: ReadableStream<Uint8Array> | ReadableStreamDefaultReader<Uint8Array> | null | undefined): Promise<void> {
+  try {
+    await body?.cancel();
+  } catch {
+    // the refusal the caller is about to throw is the answer; the stream is abandoned either way
+  }
+}
+
+/**
+ * An answer's body, read no further than `max` bytes. Null when it is longer. A read that fails (the
+ * connection lost after a 200's headers) rejects, for the caller to read as an answer outside the protocol.
+ */
 async function boundedText(response: Response, max: number): Promise<string | null> {
   if (!response.body) return '';
   const reader = response.body.getReader();
@@ -376,7 +388,7 @@ async function boundedText(response: Response, max: number): Promise<string | nu
     if (done) break;
     total += value.byteLength;
     if (total > max) {
-      await reader.cancel();
+      await discard(reader);
       return null;
     }
     chunks.push(value);
@@ -444,10 +456,15 @@ export async function callOutsideConnector(input: {
   }
   const broken = (why: string) => new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);
   if (response.status !== 200) {
-    await response.body?.cancel();
+    await discard(response.body);
     throw broken(`status ${response.status}`);
   }
-  const text = await boundedText(response, OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES);
+  let text: string | null;
+  try {
+    text = await boundedText(response, OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES);
+  } catch (e) {
+    throw broken(`an answer that broke off: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+  }
   if (text === null) throw broken(`an answer over ${OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES} bytes`);
   let json: unknown;
   try {

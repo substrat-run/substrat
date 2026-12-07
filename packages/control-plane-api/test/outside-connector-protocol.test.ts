@@ -168,6 +168,9 @@ describe('the connector worker protocol, held by a fixture outside release (#261
     ['a body that is not JSON', answering(200, 'not json', 'text/plain')],
     ['a body that is not a connector answer', answering(200, JSON.stringify({ fine: true }))],
     ['a probe result that is not a probe', answering(200, JSON.stringify({ ok: true, result: { ok: 'yes' }, state: [], uses: [] }))],
+    ['an answer that breaks off after its headers', async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new TextEncoder().encode('{"ok":true,')); c.error(new Error('connection reset')); },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })],
     ['an answer longer than the protocol reads', answering(200, `{"ok":true,"result":"${'x'.repeat(OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES)}","state":[],"uses":[]}`)],
   ])('reads %s as an answer outside the protocol (502)', async (_what, transport) => {
     await expect(callWith(calls.probe, { transport })).rejects.toMatchObject({ status: 502 });
