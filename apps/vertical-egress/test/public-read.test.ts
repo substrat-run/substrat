@@ -218,6 +218,24 @@ describe('a public read (D-86)', () => {
     expect(internet).not.toHaveBeenCalled();
   });
 
+  it('refuses with its own 503, sending nothing, when the budget answers no verdict', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internet = vi.fn();
+    vi.stubGlobal('fetch', internet);
+    const answering = (res: () => Response) =>
+      ({ idFromName: (n: string) => n, get: () => ({ fetch: async () => res() }) }) as unknown as DurableObjectNamespace;
+    for (const res of [
+      () => new Response('<html>oops</html>', { status: 500 }),
+      () => Response.json({ type: 'about:blank', status: 404 }, { status: 404 }),
+      () => Response.json({ ok: false }),
+    ]) {
+      const out = await worker.fetch(new Request('https://feeds.publisher.example/rss'), envWith({ PUBLIC_READ_BUDGET: answering(res) }));
+      expect(out.status).toBe(503);
+      expect(await out.text()).toMatch(/no verdict/);
+    }
+    expect(internet).not.toHaveBeenCalled();
+  });
+
   it('starts each UTC day from zero, and settles nothing from a day already past', () => {
     const limits = { requests: 1, bytes: 100 };
     const spent: BudgetDay = { day: '2026-12-06', requests: 1, bytes: 100 };

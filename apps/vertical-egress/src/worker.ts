@@ -601,9 +601,14 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: n
   let verdict: { ok: boolean; used: BudgetDay };
   try {
     const res = await stub.fetch('https://public-read-budget/admit', { method: 'POST', body: JSON.stringify({ day, limits, reserve: reserved }) });
-    verdict = (await res.json()) as { ok: boolean; used: BudgetDay };
+    if (!res.ok) throw new Error(`the budget answered ${res.status}`);
+    const answer = (await res.json()) as Partial<{ ok: unknown; used: Partial<BudgetDay> }>;
+    if (typeof answer.ok !== 'boolean' || typeof answer.used?.requests !== 'number' || typeof answer.used.bytes !== 'number') {
+      throw new Error('the budget answered no verdict');
+    }
+    verdict = answer as { ok: boolean; used: BudgetDay };
   } catch {
-    return unavailable('the budget public reads are counted against could not be reached, so none is sent; try again (D-86)');
+    return unavailable('the budget public reads are counted against could not be reached or gave no verdict, so none is sent; try again (D-86)');
   }
   if (!verdict.ok) {
     const reset = secondsToUtcMidnight(now);
