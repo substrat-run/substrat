@@ -61,12 +61,13 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
 
   type Point = { time: string; tenant: string; host: string; verdict: string; count: number; bytes: number };
   /** The Analytics Engine SQL answers `meter`; the telemetry query answers `lines` inside its timeframe. */
-  const stub = (lines: Point[]) => {
+  const stub = (lines: Point[], meter?: (sql: string) => Array<Record<string, unknown>>) => {
     const telemetry: Array<Record<string, any>> = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init: { body?: string }) => {
         if (!String(url).includes('/telemetry/query')) {
+          if (meter) return Response.json({ data: meter(init.body ?? '') });
           return Response.json({ data: [{ app: 'meridian', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }] });
         }
         const body = JSON.parse(init.body ?? '{}');
@@ -133,6 +134,25 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     const frames = telemetry.map((b) => [b.timeframe.from, b.timeframe.to]);
     expect(frames).toContainEqual([Date.parse(at('10:00:30')), Date.parse(at('10:01:00'))]);
     expect(frames).toContainEqual([Date.parse(at('10:30:00')), Date.parse(at('10:30:30'))]);
+  });
+
+  it("keeps a pair's worker counts when only its container reads rank it, past the worker's own top 200", async () => {
+    const at = new Date(Date.now() - 30 * 60_000).toISOString();
+    stub([{ time: at, tenant: 'T1', host: 'low.example', verdict: 'public-read', count: 5000, bytes: 1000 }], (sql) =>
+      sql.includes('ORDER BY reads DESC')
+        ? Array.from({ length: 200 }, (_, i) => ({ app: 'meridian', host: `h${i}.example`, reads: 1000 - i, bytes: 0, capped: 0, overBudget: 0 }))
+        : sql.includes(`blob1 = 'low.example'`)
+          ? [
+              { app: 'meridian', host: 'low.example', reads: 4, bytes: 400, capped: 1, overBudget: 2 },
+              { app: 'other', host: 'low.example', reads: 9, bytes: 9, capped: 0, overBudget: 0 },
+            ]
+          : [],
+    );
+    const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
+    const rows = await reader.publicReads!({ tenantId: 'T1', hours: 6, apps });
+    expect(rows).toHaveLength(200);
+    expect(rows[0]).toEqual({ app: 'meridian', host: 'low.example', reads: 5004, bytes: 1400, capped: 1, overBudget: 2 });
+    expect(rows.some((r) => r.app === 'other')).toBe(false);
   });
 
   it('counts a closed window once, through the cube store, and reads it from there after', async () => {

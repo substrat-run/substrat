@@ -1446,7 +1446,25 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
                 ? { from: Date.now() - Math.max(1, Math.floor(input.hours)) * 3_600_000, to: Date.now() }
                 : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input));
             const container = await containerPublicReads(logs, { tenantId: input.tenantId, apps: input.apps, ...window }, telemetry);
-            return mergePublicReads(worker, container);
+            // The worker's answer is its own busiest pairs. When that list is full, a pair below it
+            // may still rank once its container reads are added, so every container pair the list
+            // lacks is read from the meter too, before the combined ranking; otherwise it would
+            // carry its container counts alone.
+            const key = (r: { app: string; host: string }) => JSON.stringify([r.app, r.host]);
+            const had = new Set(worker.map(key));
+            const lacking = worker.length >= PUBLIC_READ_ROWS_MAX ? container.filter((r) => !had.has(key(r))) : [];
+            const filled: PublicReadRow[] = [];
+            const HOSTS_PER_READ = 50;
+            const hosts = [...new Set(lacking.map((r) => r.host))];
+            const wanted = new Set(lacking.map(key));
+            for (let i = 0; i < hosts.length; i += HOSTS_PER_READ) {
+              const part = await queryPublicReads(opts.egressDataset!, input, {
+                apps: [...new Set(lacking.map((r) => r.app))],
+                hosts: hosts.slice(i, i + HOSTS_PER_READ),
+              });
+              filled.push(...part.filter((r) => wanted.has(key(r))));
+            }
+            return mergePublicReads([...worker, ...filled], container);
           },
         }
       : {}),
@@ -1869,6 +1887,12 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
   async function queryPublicReads(
     dataset: string,
     input: { tenantId: string; hours: number; since?: string; until?: string },
+    /**
+     * Narrowed to these apps and hosts, and not ranked: every pair among them is answered (some
+     * pairs of the cross product are then dropped by the caller). Absent, the busiest
+     * `PUBLIC_READ_ROWS_MAX` of the tenant.
+     */
+    only?: { apps: readonly string[]; hosts: readonly string[] },
   ): Promise<PublicReadRow[]> {
     const hours = Math.max(1, Math.floor(input.hours));
     const window = input.since === undefined && input.until === undefined ? null : resolveObservabilityWindow(input);
@@ -1883,6 +1907,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     // could count it is metered `unbudgeted` by the egress worker and is not a spent budget, so it is
     // not read here.
     where.push(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
+    const anyOf = (column: string, values: readonly string[]) => `(${values.map((v) => `${column} = ${aeLiteral(v)}`).join(' OR ')})`;
+    if (only) where.push(anyOf('index1', only.apps), anyOf('blob1', only.hosts));
     const left = `(blob2 = 'public-read' OR blob2 = 'capped')`;
     const sql = `
       SELECT
@@ -1895,8 +1921,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       FROM ${aeDataset(dataset)}
       WHERE ${where.join(' AND ')}
       GROUP BY app, host
-      ORDER BY reads DESC
-      LIMIT ${PUBLIC_READ_ROWS_MAX}
+      ${only ? '' : 'ORDER BY reads DESC'}
+      LIMIT ${only ? Math.max(1, only.apps.length * only.hosts.length) : PUBLIC_READ_ROWS_MAX}
       FORMAT JSON`;
     const rows = await analyticsEngineSql(sql);
     return rows.map((r) => ({
