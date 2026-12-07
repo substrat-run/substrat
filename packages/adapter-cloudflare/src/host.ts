@@ -7761,7 +7761,8 @@ export class CloudflareScopeHost implements ScopeHost {
       try {
         await this.drainExecutors(tenantId, scopeId, null);
       } catch (err) {
-        console.error('substrat: executor drain after a cross-app delivery failed', err);
+        // outward-words-allow: a log line, searched by its words; a rename breaks a saved search
+        console.error('substrat: executor drain after a cross-vertical delivery failed', err);
       }
     }
     return result;
