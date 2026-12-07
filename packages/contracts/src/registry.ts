@@ -333,6 +333,7 @@ export type AdmissionStatus = z.infer<typeof admissionStatus>;
  * points at a version whose admission is only this note, and a staff `admitVersion`
  * clears it (the human vouch, recorded).
  */
+// outward-words-allow: a value stored in vertical_versions.admission_note and compared by equality
 export const AUTO_ADMISSION_NOTE = 'auto-admitted: private vertical';
 
 /**

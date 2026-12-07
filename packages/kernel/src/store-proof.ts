@@ -119,7 +119,7 @@ export async function mintStoreProof(deps: StoreProofVerbDeps, binding: unknown,
     throw substratError('validation_failed', `${VERB}: '${String(binding)}' is not a store binding`);
   }
   if (!storeCatalogOperation.safeParse(operation).success) {
-    throw substratError('validation_failed', `${VERB}: '${String(operation)}' is not a store operation a vertical may call`);
+    throw substratError('validation_failed', `${VERB}: '${String(operation)}' is not a store operation an app may call`);
   }
   const op = operation as string;
   const key = deps.keyOf(binding, op);

@@ -14286,7 +14286,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(
           c,
           'conflict',
-          `this push would CREATE a new vertical '${slug}' — a separate lineage beside ${named}. ` +
+          `this push would CREATE a new app '${slug}' — a separate lineage beside ${named}. ` +
             `Installs of the existing lineage never update from pushes to '${slug}'. If you meant to ` +
             `update it, fix the project's identity first: package.json \`substrat.slug\` and ` +
             `\`substrat.tenant\` (or --tenant) decide where a push lands. To deliberately run a ` +

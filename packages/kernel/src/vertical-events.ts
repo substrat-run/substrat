@@ -410,10 +410,10 @@ export async function importCursorSourceOf(
   from: string,
 ): Promise<{ vertical: string; scopeId: ScopeId }> {
   if (consumer.vertical === null) {
-    throw substratError('precondition_failed', `scope ${consumer.scopeId} runs no vertical, so it imports nothing`);
+    throw substratError('precondition_failed', `scope ${consumer.scopeId} runs no app, so it imports nothing`);
   }
   if (from === consumer.vertical) {
-    throw substratError('precondition_failed', `'${from}' is this scope's own vertical — an edge names ANOTHER vertical`);
+    throw substratError('precondition_failed', `'${from}' is this scope's own app — an edge names ANOTHER app`);
   }
   const [self, producer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.scopeId) {
@@ -616,9 +616,9 @@ export function moveImportCursor(
 /** The note a withheld event's dead letter carries at the consumer. Names the reason, never the content. */
 export function withheldNote(reason: WithheldEvent['reason'], vertical: string): string {
   const why: Record<WithheldEvent['reason'], string> = {
-    pii: 'it is classified as carrying personal data, and only piiClass none crosses a vertical boundary',
+    pii: 'it is classified as carrying personal data, and only piiClass none crosses an app boundary',
     version: 'its schemaVersion is not the one this module declares, so a parse here would reject it (K-39)',
-    cascade: `its cause chain has already crossed ${EXPORT_HOP_CAP} vertical boundaries`,
+    cascade: `its cause chain has already crossed ${EXPORT_HOP_CAP} app boundaries`,
     undecodable: 'the stored row does not decode (#1636)',
   };
   return `withheld by '${vertical}' (#1705): ${why[reason]} — nothing was delivered`;

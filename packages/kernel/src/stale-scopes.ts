@@ -217,7 +217,7 @@ export function staleScopeFindingsAt(
       [],
     ),
     'vertical-gone',
-    (r) => `its vertical ${r.vertical} is gone from the registry`,
+    (r) => `its app ${r.vertical} is gone from the registry`,
   );
   add(
     sql(

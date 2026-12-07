@@ -115,7 +115,7 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
     }
   }
   if (!types.has(HOME_SCOPE_TYPE)) {
-    throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
+    throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every app has one`);
   }
   // #2995: what a host acts on when it writes a parent link. Every child type is declared, none is
   // the home type, and a child type holds no children of its own: one level.
@@ -210,7 +210,7 @@ export function operationNotInScopeType(operation: string, type: string) {
 export function scopeTypeRoleRefusal(plan: ScopeTypePlan, type: string, roleKey: string): string | null {
   if (!plan.declared || !plan.typedRoles.has(roleKey)) return null;
   if (plan.roles.get(type)?.has(roleKey)) return null;
-  return `role '${roleKey}' does not exist on a '${type}' scope: the vertical declares it on other scope types only`;
+  return `role '${roleKey}' does not exist on a '${type}' scope: the app declares it on other scope types only`;
 }
 
 /**
