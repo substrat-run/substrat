@@ -562,7 +562,9 @@ export const JOB_PASS_EGRESS_OF_SQL = `SELECT host, requests, bytes FROM _substr
 /**
  * D-85: add one request and its bytes to the egress of `owner`'s OPEN pass on a run, under the host's
  * own row while the pass has fewer than `JOB_PASS_EGRESS_MAX_HOSTS` named hosts (or already has this
- * one), else under '*'. A pass whose record is closed, or never opened (the switch off), takes nothing.
+ * one), else under '*'. A pass whose record is closed, or never opened (the switch off), takes nothing,
+ * and so does one whose run no longer holds its lease (a takeover, or an erasure that settled the run
+ * under it): `JOB_PASS_LIST_SQL` already reads that pass as lost, so a late report must not add to it.
  *
  * Params: host, max hosts, host, bytes, run_id, lease_owner.
  */
@@ -573,6 +575,7 @@ export const JOB_PASS_EGRESS_SQL = `INSERT INTO _substrat_job_pass_egress (pass_
                THEN ? ELSE '*' END,
           1, ?
      FROM _substrat_job_passes p
+     JOIN _substrat_job_runs r ON r.id = p.run_id AND r.status = 'running' AND r.lease_owner = p.lease_owner
     WHERE p.run_id = ? AND p.lease_owner = ? AND p.ended_at IS NULL
    ON CONFLICT (pass_id, host) DO UPDATE SET requests = requests + 1, bytes = bytes + excluded.bytes`;
 

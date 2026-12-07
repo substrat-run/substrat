@@ -136,6 +136,17 @@ describe('a pass record on its way to the usage ledger (D-85, K-70)', () => {
     expect(announced().map((e) => [e.payload.outcome, e.payload.endedAt, e.payload.egress])).toEqual([['lost', T1, []]]);
   });
 
+  it.each([
+    ['a takeover claimed its run', `UPDATE _substrat_job_runs SET lease_owner = 'lease-b' WHERE id = 'run-1'`],
+    ['an erasure settled its run under it', `UPDATE _substrat_job_runs SET status = 'failed' WHERE id = 'run-1'`],
+  ])('counts no egress on a pass read as lost once %s, though its record is still open', (_, settle) => {
+    const { db, sql } = ledger();
+    open(db, 'lease-a');
+    db.exec(settle);
+    expect(recordJobPassEgress(sql, 'run-1', 'lease-a', 'a.example', 5)).toBe(false);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM _substrat_job_pass_egress').get()).toEqual({ n: 0 });
+  });
+
   it('with no stamp (the switch off), a close writes its record and announces nothing', () => {
     const { db, sql, announced } = ledger();
     open(db, 'lease-a');
