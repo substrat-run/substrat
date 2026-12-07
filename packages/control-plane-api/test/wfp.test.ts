@@ -33,6 +33,7 @@ async function metadataOf(
     issuerMailBroker?: { app: string; service: string };
     purgeDue?: 'event';
     passRecords?: 'on';
+    processResume?: 'on';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -56,6 +57,7 @@ async function metadataOf(
     ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
+    ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -218,9 +220,12 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await plain('event')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_PURGE_DUE', text: 'event' }]);
   });
 
-  it('binds the pass-record switch only when the platform turns it on (D-85)', async () => {
-    const plain = (await metadataOf({}, { passRecords: 'on' }))['bindings'] as { type: string; name: string }[];
-    expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_PASS_RECORDS', text: 'on' }]);
+  it.each([
+    ['the pass-record switch (D-85)', { passRecords: 'on' as const }, 'SUBSTRAT_PASS_RECORDS'],
+    ['the process resume switch (process v1)', { processResume: 'on' as const }, 'SUBSTRAT_PROCESS_RESUME'],
+  ])('binds %s only when the platform turns it on', async (_name, extra, binding) => {
+    const plain = (await metadataOf({}, extra))['bindings'] as { type: string; name: string }[];
+    expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: binding, text: 'on' }]);
   });
 
   it('a bundle that names no version declares no plain_text binding at all', async () => {

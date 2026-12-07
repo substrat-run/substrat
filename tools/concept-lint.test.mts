@@ -125,20 +125,32 @@ test('against a base: a changed permission snapshot also needs an entry', () => 
   assert.deepEqual(run(r.root, 'HEAD~1').map((o) => o.rule), ['undocumented-change']);
 });
 
-test("against a base: the scaffold's permissions move with no entry, since its log is its owner's", () => {
+/** The scaffold at its own path, synced, committed with `permissions`; then `next` re-emitted and synced over it. */
+function scaffoldMove(permissions: string, next: string) {
   const r = repo();
   const at = (f: string) => `${SCAFFOLD}/${f}`;
   r.write(at('model.json'), model(['id']));
-  r.write(at('PERMISSIONS.md'), PERMISSIONS);
-  r.write(at('spec/concept.md'), syncConcept(DOC, { model: JSON.parse(model(['id'])), permissionsMd: PERMISSIONS }));
+  r.write(at('PERMISSIONS.md'), permissions);
+  r.write(at('spec/concept.md'), syncConcept(DOC, { model: JSON.parse(model(['id'])), permissionsMd: permissions }));
   r.git('add', '-A');
   r.git('commit', '-qm', 'seed');
-  const reworded = PERMISSIONS.replace('## 2. Roles', '## 2. Roles — as defined by this app');
-  r.write(at('PERMISSIONS.md'), reworded);
-  r.write(at('spec/concept.md'), syncConcept(readFileSync(join(r.root, at('spec/concept.md')), 'utf8'), { model: JSON.parse(model(['id'])), permissionsMd: reworded }));
+  r.write(at('PERMISSIONS.md'), next);
+  r.write(at('spec/concept.md'), syncConcept(readFileSync(join(r.root, at('spec/concept.md')), 'utf8'), { model: JSON.parse(model(['id'])), permissionsMd: next }));
   r.git('add', '-A');
-  r.git('commit', '-qm', 'reword');
-  assert.deepEqual(run(r.root, 'HEAD~1'), []);
+  r.git('commit', '-qm', 'move');
+  return run(r.root, 'HEAD~1').map((o) => o.rule);
+}
+
+test("against a base: the scaffold's PERMISSIONS.md re-emitted in D-75's words alone needs no entry, since its log is its owner's", () => {
+  const before = PERMISSIONS.replace('## 2. Roles', "## 2. Roles — as defined by this vertical's provisioning code\n\nA composed engine's key is declared by the engine.");
+  const after = PERMISSIONS.replace('## 2. Roles', "## 2. Roles — as defined by this app's provisioning code\n\nA composed module's key is declared by the module.");
+  assert.deepEqual(scaffoldMove(before, after), []);
+});
+
+test('against a base: a moved scaffold role still needs an entry, and so does a renamed key in code', () => {
+  assert.deepEqual(scaffoldMove(PERMISSIONS, PERMISSIONS.replace('| `member` | `list:create` |', '| `member` | `list:create`, `list:manage` |')), ['undocumented-change']);
+  const keyed = PERMISSIONS.replace(/`list:create`/g, '`vertical:create`');
+  assert.deepEqual(scaffoldMove(keyed, keyed.replace(/`vertical:create`/g, '`app:create`')), ['undocumented-change']);
 });
 
 test('a base that is not in the checkout is a refusal, never a pass', () => {

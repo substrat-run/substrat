@@ -218,6 +218,9 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_LEASE_MIN_MS',
   'JOB_LEASE_MS',
   'JOB_LEASE_TOO_SHORT_NOTE',
+  // §6 row 30: a process end's ledger records — the read, the bound and the commit's drop, which both
+  // adapters' job stores run in the transaction that ends the run.
+  'JOB_LEDGER_READ_SQL',
   // D-85 (#3752): declared jobs and ctx.jobs.start; both adapters build the verb, arm the alarm and fail an unplaced run.
   'JOB_NOT_PLACED_NOTE',
   // D-85: the pass record — the statements both adapters' job stores run, and the read's row mapping.
@@ -233,6 +236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_RUN_MISS_SQL',
   'JOB_RUN_PATCH_SQL',
   'JOB_RUN_RENEW_SQL',
+  'JOB_STEPS_DROP_SQL',
+  'JOB_STEP_RECORDS_MAX',
   'JOB_STEP_RECORD_SQL',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
@@ -307,13 +312,19 @@ export const INDEX_VALUE_EXPORTS = [
   'PROCESS_APPROVAL_DENIED_NOTE',
   'PROCESS_APPROVER_REFUSED_NOTE',
   'PROCESS_COMPENSATION_FAILED_NOTE',
+  'PROCESS_DEADLINE_NOTE',
+  'PROCESS_ENTITY_CHANGED',
+  'PROCESS_ENTITY_CHANGED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
   'PROCESS_NEEDS_ACTION_NOTE',
   'PROCESS_NOT_COMPENSATED_NOTE',
   'PROCESS_NO_STARTER_NOTE',
+  'PROCESS_RESUME_BINDING',
+  'PROCESS_RESUME_ON',
   'PROCESS_STARTER_REFUSED_NOTE',
   'PROCESS_STEP_ABANDONED_NOTE',
+  'PROCESS_UNDO_NOT_APPLIED_NOTE',
   'PROCESS_UNFINISHED_NOTE',
   'PROCESS_WAIT_RECHECK_MS',
   'PROVISIONED_VERSIONS_SQL',
@@ -507,6 +518,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
   'assertProcessApproval',
+  'assertProcessUnchanged',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
   'assertRebindReviewCurrent',
@@ -871,6 +883,8 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunDueAt',
   // D-85: the run-end event a declared run writes with its outcome; both adapters' job stores call it.
   'jobRunEndedOutbox',
+  // §6 row 30: a process run's ledger records, built beside `jobRunEndedOutbox` by both adapters.
+  'jobRunLedgerOutbox',
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
@@ -1046,6 +1060,8 @@ export const INDEX_VALUE_EXPORTS = [
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
+  'processDeadlineOf',
+  'processDueBy',
   'processPassHolds',
   'processStepRefusal',
   'projectDirectoryLakeRow',
@@ -1209,6 +1225,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reportHandoff',
   // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
   'requestConnect',
+  // #3374 (b): and a mailed connect link, which the platform mints and mails.
+  'requestConnectLink',
   // #3374 (d)(1): the relay writes, asked for by writing.
   'requestConnectLinkRevoke',
   'requestConnectionBind',

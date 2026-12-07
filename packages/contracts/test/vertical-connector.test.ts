@@ -323,6 +323,19 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
+  it('takes a checkout (#3377) for a connection of the provider it names, as every other role', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: {} };
+    const ask = { reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' };
+    const checkout = { role: 'checkout', provider: 'stripe', connection, scopeId: '01HZ0000000000000000000001', checkout: ask, state: [] };
+    expect(connectorScriptCallRequest.parse(checkout)).toMatchObject({ role: 'checkout', checkout: { reference: 'order-1' } });
+    const scrive = { ...connection, provider: 'scrive' };
+    for (const call of [checkout, { role: 'probe', provider: 'stripe', connection, state: [] }]) {
+      const parsed = connectorScriptCallRequest.safeParse({ ...call, connection: scrive });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues[0]).toMatchObject({ path: ['connection', 'provider'], message: 'the connection is for scrive, not stripe' });
+    }
+  });
+
   it('carries a per-call config on a whole-connection sweep (#3377), only on a first-party call', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'planima', externalAccountRef: null, expiresAt: null, secret: {} };
     const binding = { scopeId: '01HZ0000000000000000000001', operation: 'maintenance/record-plan', permission: 'plan:record', options: {}, declared: {}, boundAt: '2026-06-01T00:00:00.000Z' };

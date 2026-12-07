@@ -12,7 +12,9 @@ import {
   type ConnectionActivitySource,
   type ConnectionProbe,
   type ConnectionUseOutcomeWire,
+  type ConnectorCallOpened,
   type ConnectorCallResponse,
+  type ConnectorCallState,
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
@@ -23,10 +25,20 @@ import {
   type ConnectorHandler,
   type FetchLike,
   type MailSendResult,
+  type OpenedAttachmentStream,
   type OutboundMail,
   type ScopeHost,
+  type SealedSecret,
 } from '@substrat-run/kernel';
-import { ConnectorCallFailed, connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
+import {
+  ConnectorCallFailed,
+  connectionStateOf,
+  openFirstPartyConnection,
+  withCarriedState,
+  type CarriedStateSelection,
+  type CredentialGuard,
+  type DeliveryConnection,
+} from '@substrat-run/control-plane-api';
 import { enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
@@ -68,6 +80,29 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * calls the provider but records no use. Set it in TEST only, for as long as a measurement takes.
    */
   PROBE_CONNECTOR_HOP?: string;
+  /**
+   * #3377 (D-73's state half): providers whose calls carry the connector state they need in the call and
+   * answer their writes, which this process applies, instead of being handed the state live,
+   * comma-separated (`scrive`, `stripe`: Stripe's sweep answers its writes as compare-and-swaps). Still in
+   * this process either way: it is the state a hop would carry, not the hop. Unset, which it is in every
+   * environment, every call is handed its state live, as before. A provider whose calls name no rows to
+   * carry is ignored.
+   */
+  CONNECTOR_STATE_IN_CALL?: string;
+  /**
+   * #3377 (D-73's delivery half): providers whose dispatch carries what this process opened for it (its
+   * sealed cells, its attachments declared and their bytes beside the call) instead of being handed the
+   * delivery's doors, comma-separated (`scrive`). Only where the provider is in `CONNECTOR_STATE_IN_CALL`
+   * too; otherwise the doors are handed as before. Unset in every environment.
+   */
+  CONNECTOR_DELIVERY_IN_CALL?: string;
+  /**
+   * #3377 (D-73's checkout half): providers whose checkout, opened inside a vertical's request, is one
+   * call of the contract's `checkout` role, carrying the credential, the scope and the vertical's ask,
+   * with the live state and the scope's door beside it, rather than handed the connection's door,
+   * comma-separated (`stripe`). Still in this process either way. Unset in every environment.
+   */
+  CONNECTOR_CHECKOUT_CALL?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
 
@@ -77,6 +112,25 @@ const listed = (value: string | undefined, provider: string): boolean =>
 /** Whether `provider`'s calls go to its script in this environment. */
 export function runsAsScript(env: ConnectorScriptEnv, provider: string): boolean {
   return listed(env.REMOTE_CONNECTORS, provider);
+}
+
+/** Whether `provider`'s calls carry their connector state in the call in this environment (`CONNECTOR_STATE_IN_CALL`). */
+export function carriesState(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_STATE_IN_CALL, provider);
+}
+
+/**
+ * Whether `provider`'s dispatch carries what the platform opened for it (its sealed cells and attachment
+ * bytes) in the call in this environment (`CONNECTOR_DELIVERY_IN_CALL`), rather than handing the
+ * delivery's doors beside it.
+ */
+export function opensDelivery(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_DELIVERY_IN_CALL, provider);
+}
+
+/** Whether `provider`'s checkout is a call of the contract's `checkout` role in this environment (`CONNECTOR_CHECKOUT_CALL`). */
+export function checksOutByCall(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_CHECKOUT_CALL, provider);
 }
 
 /** The two probes, as a registration hands them over. */
@@ -106,7 +160,8 @@ export interface InProcessCall {
   /**
    * #3377 (Scrive): the call's connection state, read and written as the call runs, for a connector
    * whose ledger a call re-reads after it writes. In process only: a hop carries state as a
-   * snapshot in and writes out, so a connector handed this writes through it and answers none.
+   * snapshot in and writes out, so a connector handed this writes through it and answers none. A
+   * call that carries its state ({@link ConnectorScriptSpec.carriedState}) is handed none.
    */
   state?: ConnectionContext['state'];
   /**
@@ -115,6 +170,12 @@ export interface InProcessCall {
    * stream. In process only: neither the key nor the stream crosses a hop.
    */
   delivery?: Pick<DeliveryConnection, 'unseal' | 'openAttachmentStream'>;
+  /**
+   * #3377 (Scrive): the bytes of each attachment a dispatch's call declares opened (`opened.attachments`),
+   * in the order declared, beside the call and never inside it. A call that carries what was opened is
+   * handed no {@link delivery}.
+   */
+  attachments?: readonly OpenedAttachmentStream['body']['stream'][];
   /**
    * #3377 (Microsoft 365's bind): record each use against the call's connection as it settles. In
    * process only, for a call that may throw (`rethrow`): its answer, and the uses it carries, never
@@ -154,6 +215,23 @@ export interface ConnectorScriptSpec {
    * a probe carries no state.
    */
   readonly probeState?: string;
+  /**
+   * #3377 (Scrive): which of the connection's state a call carries, when this environment carries it in
+   * the call (`CONNECTOR_STATE_IN_CALL`) rather than handing it beside the call live. The connector's
+   * own code, run here before the call; control-plane-api's `withCarriedState` reads the rows, holds a
+   * writing call's lease, and applies the writes it answers.
+   */
+  carriedState?(call: { role: string; event?: { payload: unknown }; record?: string }): CarriedStateSelection;
+  /**
+   * #3377 (Scrive): what the platform opens for a dispatch when this environment carries it in the call
+   * (`CONNECTOR_DELIVERY_IN_CALL`): the sealed cells the connector will read and the attachments it will
+   * send, named from the event and the ledger the call is handed. The connector's own code, run here
+   * before the call, so a delivery that sends nothing names nothing and no cell is opened for it (D-5).
+   */
+  deliveryOpens?(
+    event: { type: string; occurredAt: string; payload: unknown },
+    ledger: Pick<ConnectionContext['state'], 'get'>,
+  ): Promise<{ cells: SealedSecret[]; attachments: string[] }>;
 }
 
 /** The longest key the contract carries; a row under a longer one is left out of a probe's state. */
@@ -487,10 +565,32 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * so the connector answers from the call alone. Per wiring rather than for every spec, because a
  * connector reads a call's own `config` over what its caller hands beside it, and only a connector
  * moved onto it has been checked to read the same values either way.
+ *
+ * #3377 (D-73's state half): `carried`, with a spec that names `carriedState`, carries the rows the
+ * connector names in the call instead of handing the state live, and applies the writes it answers
+ * fenced on the lease the connector names (`withCarriedState`). A call that finds the lease held is
+ * thrown as `CarriedStateBusy` before anything is read or sent, which the routed dispatch
+ * (`connectorDispatchHandler`) defers to a later pass without spending an attempt.
+ *
+ * #3377 (D-73's delivery half): `opened`, with a spec that names `deliveryOpens`, opens the sealed cells
+ * and attachments the connector names here and carries them in the call (`opened`, the bytes beside it)
+ * instead of handing the delivery's doors (`delivery`). Only on a call that also carries its ledger
+ * (`carried`): the names are read off the rows the call carries, inside its lease, so a redelivery opens
+ * nothing and the dispatch reads the same rows that decided what was opened. With the ledger live, the
+ * two reads could part, so `opened` hands the delivery's doors instead, as `delivery` does.
  */
 export function placedDispatch(
   spec: ConnectorScriptSpec,
-  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[]; own?: true; config?: true },
+  deps: {
+    bindings?: PlatformBindings;
+    scope?: ConnectorScopeDoor;
+    delivery?: true;
+    opened?: true;
+    quietWithout?: readonly string[];
+    own?: true;
+    config?: true;
+    carried?: true;
+  },
 ): ConnectorHandler {
   return async (ctx, event) => {
     if (spec.events && !spec.events.includes(event.type)) return;
@@ -513,45 +613,105 @@ export function placedDispatch(
       if (typeof value !== 'string') throw new Error(`the stored credential of connection ${conn.id} holds a non-string value under '${key}'`);
       secret[key] = value;
     }
-    const response = await spec.serve(
-      {
-        role: 'dispatch',
+    const request = (state: ConnectorCallState, opened?: ConnectorCallOpened): ConnectorScriptCallRequest => ({
+      role: 'dispatch',
+      provider: spec.provider,
+      connection: {
+        id: conn.id,
+        tenantId: ctx.tenantId,
+        vertical: ctx.vertical,
         provider: spec.provider,
-        connection: {
-          id: conn.id,
-          tenantId: ctx.tenantId,
-          vertical: ctx.vertical,
-          provider: spec.provider,
-          // The drain's opened connection carries no account, and a provider with one connection per
-          // (tenant, vertical) names none: Bolagsverket's probe answers `accountRef: null`.
-          externalAccountRef: null,
-          expiresAt: conn.expiresAt === null ? null : instant.parse(conn.expiresAt),
-          secret,
-        },
-        scopeId: ctx.scopeId,
-        binding: stored ? contractBindingOf(stored) : null,
-        event,
-        state: [],
-        ...(deps.config ? { config: spec.config() } : {}),
+        // The drain's opened connection carries no account, and a provider with one connection per
+        // (tenant, vertical) names none: Bolagsverket's probe answers `accountRef: null`.
+        externalAccountRef: null,
+        expiresAt: conn.expiresAt === null ? null : instant.parse(conn.expiresAt),
+        secret,
       },
-      {
-        // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
-        fetch: spec.guard
-          ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
-          : conn.fetch,
-        ...(deps.scope ? { scope: deps.scope } : {}),
-        ...(deps.delivery
-          ? {
-              state: connectionStateOf(ctx.admin, conn.id),
-              delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) },
-            }
-          : {}),
-        rethrow: true,
-      },
-    );
+      scopeId: ctx.scopeId,
+      binding: stored ? contractBindingOf(stored) : null,
+      event,
+      state,
+      ...(deps.config ? { config: spec.config() } : {}),
+      ...(opened ? { opened } : {}),
+    });
+    // Opened only on a call that carries its ledger: what to open and whether the dispatch sends are then read
+    // off the same rows, inside the lease. Over a live ledger a concurrent write could land between the two
+    // reads, and the dispatch would find a cell nobody opened, so the delivery's doors are handed instead.
+    const opens = Boolean(deps.opened && deps.carried && spec.carriedState && spec.deliveryOpens);
+    const doors = Boolean(deps.delivery || (deps.opened && !opens));
+    const io: InProcessCall = {
+      // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
+      fetch: spec.guard
+        ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
+        : conn.fetch,
+      ...(deps.scope ? { scope: deps.scope } : {}),
+      ...(doors ? { delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) } } : {}),
+      rethrow: true,
+    };
+    // Opened: the platform opens what the connector names for this delivery, read off the rows the call
+    // carries, and the call carries it; no door into the connection goes beside it.
+    const serve = async (carried: ConnectorCallState, ledger: Pick<ConnectionContext['state'], 'get'>, live: InProcessCall) => {
+      if (!opens || !spec.deliveryOpens) return spec.serve(request(carried), live);
+      const opening = await openDelivery(conn, await spec.deliveryOpens(event, ledger));
+      try {
+        return await spec.serve(request(carried, opening.opened), { ...live, attachments: opening.streams });
+      } finally {
+        await opening.release();
+      }
+    };
+    const state = connectionStateOf(ctx.admin, conn.id);
+    // Carried: the rows the connector names ride in the call and its writes are applied here, fenced on the
+    // instance's lease. Otherwise a delivery is handed its state live and writes through it.
+    const response =
+      deps.carried && spec.carriedState
+        ? await withCarriedState(state, spec.carriedState({ role: 'dispatch', event }), (carried) => serve(carried, rowsOf(carried), io))
+        : await serve([], state, { ...io, ...(doors ? { state } : {}) });
     if (!response.ok) throw new ConnectorCallFailed(response);
-    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which no first-party call carries yet`);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes to a call handed its state live, which writes through it`);
   };
+}
+
+/** A carried call's rows, read as the ledger they are. */
+const rowsOf = (carried: ConnectorCallState): Pick<ConnectionContext['state'], 'get'> => {
+  const rows = new Map(carried.map((r) => [r.key, r.value]));
+  return { get: async (key) => rows.get(key) };
+};
+
+/**
+ * Open what a dispatch's call carries (#3377): each named cell by the connection's key, its value carried
+ * beside the cell it came from, and each named attachment as a stream, declared in the call and its bytes
+ * handed beside it in the same order. An attachment the scope does not hold is left out, so the connector
+ * reads it as the door would have answered it. `release` cancels a stream the call left unread.
+ */
+async function openDelivery(
+  conn: Pick<DeliveryConnection, 'unseal' | 'openAttachmentStream'>,
+  names: { cells: readonly SealedSecret[]; attachments: readonly string[] },
+): Promise<{ opened: ConnectorCallOpened; streams: OpenedAttachmentStream['body']['stream'][]; release(): Promise<void> }> {
+  const streams: OpenedAttachmentStream['body']['stream'][] = [];
+  const release = async () => {
+    for (const stream of streams) {
+      try {
+        await stream.getReader().cancel();
+      } catch {
+        // Read already, or still locked by its reader: nothing left to release.
+      }
+    }
+  };
+  try {
+    const cells: ConnectorCallOpened['cells'] = [];
+    for (const cell of names.cells) cells.push({ keyId: cell.keyId, ciphertext: cell.ciphertext, value: await conn.unseal(cell) });
+    const attachments: ConnectorCallOpened['attachments'] = [];
+    for (const id of names.attachments) {
+      const opened = await conn.openAttachmentStream(id);
+      if (!opened) continue;
+      streams.push(opened.body.stream);
+      attachments.push({ id, filename: opened.record.filename, contentType: opened.contentType, length: opened.body.length });
+    }
+    return { opened: { cells, attachments }, streams, release };
+  } catch (e) {
+    await release();
+    throw e;
+  }
 }
 
 /**
@@ -709,10 +869,14 @@ export function placedSend(
  * projection); without it, the open's error is the read's. What the connector throws reaches the route
  * as it was thrown. The opened `fetch` records each use as it is made, so the uses the answer reports
  * again are not recorded twice.
+ *
+ * #3377 (D-73's state half): `carried`, with a spec that names `carriedState`, carries the rows the
+ * connector names in the call, as the connector projects them for a read (Scrive's without their
+ * callback tokens), instead of handing the state live.
  */
 export function placedActivity(
   spec: ConnectorScriptSpec,
-  io: { timeoutMs?: number } = {},
+  io: { timeoutMs?: number; carried?: true } = {},
 ): (
   host: ScopeHost,
   row: { id: string; tenantId: string; vertical: string },
@@ -737,26 +901,28 @@ export function placedActivity(
       if (typeof value !== 'string') throw new Error(`the stored credential of connection ${id} holds a non-string value under '${key}'`);
       secret[key] = value;
     }
-    const response = await spec.serve(
-      {
-        role: 'activity',
+    const request = (state: ConnectorCallState): ConnectorScriptCallRequest => ({
+      role: 'activity',
+      provider: spec.provider,
+      connection: {
+        id,
+        tenantId: tenantIdSchema.parse(row.tenantId),
+        vertical: row.vertical,
         provider: spec.provider,
-        connection: {
-          id,
-          tenantId: tenantIdSchema.parse(row.tenantId),
-          vertical: row.vertical,
-          provider: spec.provider,
-          externalAccountRef: conn.connection.externalAccountRef,
-          expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
-          secret,
-        },
-        state: [],
-        source: opts.source,
-        live: opts.live,
-        config: spec.config(),
+        externalAccountRef: conn.connection.externalAccountRef,
+        expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+        secret,
       },
-      { fetch: conn.fetch, state: conn.state, rethrow: true },
-    );
+      state,
+      source: opts.source,
+      live: opts.live,
+      config: spec.config(),
+    });
+    // Carried: the rows the connector names ride in the call, as a read's (no lease, and a write refused).
+    const response =
+      io.carried && spec.carriedState
+        ? await withCarriedState(conn.state, spec.carriedState({ role: 'activity' }), (carried) => spec.serve(request(carried), { fetch: conn.fetch, rethrow: true }))
+        : await spec.serve(request([]), { fetch: conn.fetch, state: conn.state, rethrow: true });
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which an activity read never does`);
     // Handed on unparsed, as an in-process probe is: the route parses it.

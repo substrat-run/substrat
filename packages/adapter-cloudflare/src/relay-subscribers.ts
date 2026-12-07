@@ -1,10 +1,14 @@
 import {
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerPairIn,
   isPrimaryScopeRow,
+  namedEnvironmentScopeIn,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
+  type PeerTenant,
+  type SwitchSql,
 } from '@substrat-run/kernel';
-import { importDeliveryOfManifestJson, importsOfManifestJson, type RelaySubscriber } from '@substrat-run/contracts';
+import { importDeliveryOfManifestJson, importsOfManifestJson, type RelaySubscriber, type TenantId } from '@substrat-run/contracts';
 import type { PeerCallerState } from './peer-call-target.js';
 
 /**
@@ -21,9 +25,12 @@ import type { PeerCallerState } from './peer-call-target.js';
  *
  * The caller is held to the same rule a peer call's caller is (#1706, gates 3 and 4): its scope
  * record names the app it claims, in this tenant, and it is a live primary install of a live tenant.
- * A named environment's scope is not admitted: the relay refuses it as an install (D-83), so it is
- * answered `not-primary` here as a preview is. Only a caller in state `ok` is answered with
- * subscribers.
+ * A named environment's scope is answered only when the router asks (`environments`, D-83, #3530:
+ * cross-app events per environment, behind the same switch as the relay between two environments'
+ * brokers): then its subscribers are the apps whose PAIR of it (the environment of the caller's name,
+ * or the one a person paired it with, `environmentPeerPairIn`) is live and runs a version that imports
+ * the type, and never an app's production install. Otherwise it is answered `not-primary`, as a preview
+ * is. Only a caller in state `ok` is answered with subscribers.
  *
  * Which installs count: every live primary scope of the tenant whose app is not the caller's, on the
  * version its script runs (the serving version where it has one, its bound version otherwise, the
@@ -41,8 +48,22 @@ export interface RelaySubscribersRow {
 
 /** The method the router reads it through: `ControlPlaneDO.relaySubscribers`. */
 export interface RelaySubscribersReader {
-  relaySubscribers(tenantId: string, callerScopeId: string, callerVertical: string, type: string): RelaySubscribersRow | Promise<RelaySubscribersRow>;
+  relaySubscribers(
+    tenantId: string,
+    callerScopeId: string,
+    callerVertical: string,
+    type: string,
+    opts?: { environments?: boolean },
+  ): RelaySubscribersRow | Promise<RelaySubscribersRow>;
 }
+
+/** The kernel's two-method handle over the directory's storage, for its environment rules. This read never writes. */
+const readSql = (sql: SqlStorage): SwitchSql => ({
+  all: (q, ...params) => sql.exec(q, ...params).toArray() as Record<string, unknown>[],
+  run: () => {
+    throw new Error('readRelaySubscribers is a read');
+  },
+});
 
 export function readRelaySubscribers(
   sql: SqlStorage,
@@ -50,6 +71,7 @@ export function readRelaySubscribers(
   callerScopeId: string,
   callerVertical: string,
   type: string,
+  opts?: { environments?: boolean },
 ): RelaySubscribersRow {
   const caller = sql
     .exec(
@@ -62,10 +84,15 @@ export function readRelaySubscribers(
     | { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; tenant_status: string | null; tenant_slug: string | null }
     | undefined;
   const slug = caller?.tenant_id === tenantId ? caller.tenant_slug : null;
+  const known = !!caller && caller.tenant_id === tenantId && samePeerVertical(caller.vertical, callerVertical, slug);
+  // D-83 (#3530): the named environment the caller is the live scope of, for a router that asked.
+  const environment = known && opts?.environments === true && !isPrimaryScopeRow(caller)
+    ? namedEnvironmentScopeIn(readSql(sql), tenantId, callerScopeId)
+    : null;
   const state: PeerCallerState =
-    !caller || caller.tenant_id !== tenantId || !samePeerVertical(caller.vertical, callerVertical, slug)
+    !known
       ? 'unknown'
-      : !isPrimaryScopeRow(caller)
+      : !isPrimaryScopeRow(caller) && environment === null
         ? 'not-primary'
         : caller.status !== 'active' || caller.tenant_status !== 'active'
           ? 'inactive'
@@ -103,8 +130,16 @@ export function readRelaySubscribers(
     }>;
 
   const byApp = new Map<string, RelaySubscriber>();
+  const tenant: PeerTenant = { id: tenantId as TenantId, slug };
+  // Production's install for production's caller; for a named environment's, the scope of its pair.
+  const answers = (s: { scope_id: string; vertical: string; kind: string | null; forked_from: string | null }): boolean => {
+    if (environment === null) return isPrimaryScopeRow(s);
+    if (isPrimaryScopeRow(s)) return false;
+    const pair = environmentPeerPairIn(readSql(sql), tenant, environment, s.vertical) ?? environment.name;
+    return namedEnvironmentScopeIn(readSql(sql), tenantId, s.scope_id)?.name === pair;
+  };
   for (const s of installs) {
-    if (!isPrimaryScopeRow(s) || byApp.has(s.vertical)) continue;
+    if (byApp.has(s.vertical) || !answers(s)) continue;
     // Rebuilt from the two extracted paths, so the readers' three answers apply unchanged. A stored
     // manifest that is not JSON extracts nothing, so it is read as unreadable here, not as "none".
     const stored =
