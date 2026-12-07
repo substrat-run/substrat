@@ -1286,7 +1286,7 @@ export async function carryRelay(
       app: decision.vertical,
       scopeId: decision.scopeId,
       // The pair's environment, so the receiving deployment hands it to that environment's broker.
-      ...(decision.targetEnvironment !== null ? { environment: decision.targetEnvironment } : {}),
+      ...(decision.targetEnvironment !== undefined ? { environment: decision.targetEnvironment } : {}),
     },
     message: handoff.message,
   });

@@ -22,7 +22,7 @@ const key = { tenantId: 'T', callerScopeId: 'C', callerVertical: 'acme/board-roo
 type Decision = PeerReadModelComparison['directory'];
 const dispatch = (scopeId = 'S1', depth = 1): Decision => ({
   outcome: 'dispatch', tenantId: 'T', scopeId, vertical: 'acme/crm', callerTenantSlug: 'acme', deploymentRef: 'crm',
-  outboundHosts: [], calls: [], depth, environment: null, targetEnvironment: null,
+  outboundHosts: [], calls: [], depth, environment: null,
 });
 const refused: Decision = { outcome: 'refused', code: 'forbidden', message: 'suspended' };
 const T0 = Date.parse('2026-12-01T00:00:00.000Z');

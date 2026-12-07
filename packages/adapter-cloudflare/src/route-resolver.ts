@@ -407,9 +407,10 @@ export type PeerCallDecision =
       environment: string | null;
       /**
        * D-83 (#3530): the named environment the TARGET is the scope of: the caller's own name, or the
-       * one a person paired it with. Null exactly when `environment` is.
+       * one a person paired it with. Absent exactly when `environment` is null, so production's decision
+       * is the one it always was, in a log line and a read-model comparison alike.
        */
-      targetEnvironment: string | null;
+      targetEnvironment?: string;
     }
   | {
       /**
@@ -788,7 +789,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     calls: jsonList(row.target.calls_json),
     depth: caller.depth + 1,
     environment,
-    targetEnvironment: environment === null ? null : (row.caller.pair ?? environment),
+    ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
   };
 }
 
