@@ -441,6 +441,39 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     }
   });
 
+  it('refuses a second rewind of the registry while one is in progress, so neither can take the other’s fence off', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    let entered!: () => void;
+    const inObject = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let schedule!: (rewound: { rewindingTo: string; undo: string }) => void;
+    const first: RewindableRegistry = {
+      rewindState: async () => ({ session: 'registry-before' }),
+      rewind: () => new Promise((resolve) => (schedule = resolve)),
+    };
+    const [row, walk] = await withSender(
+      directory,
+      (base) => ({ parked: async (owner) => (entered(), await held, base.parked(owner)) }),
+      async (cutover, state) => {
+        const on = cutover.cutOver(t, 'on', 'staff:test');
+        await inObject;
+        const a = rewindRegistryFenced(first, cutover, { bookmark: 'a' });
+        while (!schedule) await new Promise((resolve) => setTimeout(resolve, 1));
+        // The second, while the first's call is out: refused, and the first's fence is untouched.
+        await expect(() => rewindRegistryFenced(first, cutover, { bookmark: 'b' })).rejects.toThrow(/already in progress/);
+        schedule({ rewindingTo: 'a', undo: 'u' });
+        await a;
+        release();
+        return [await on, state.storage.sql.exec(`SELECT fenced, rewinding FROM directory_mirror_cutover_walk`).one()] as const;
+      },
+    );
+    expect(walk).toEqual({ fenced: 'registry-before', rewinding: 'registry-before' });
+    expect(row.state).toBe('off');
+    expect(await flagsOf(directory, t)).toEqual([]);
+  });
+
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);

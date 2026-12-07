@@ -749,6 +749,7 @@ const ADOPTIONS = 'directory_mirror_cutover_adoptions';
 interface Walk {
   epoch: number;
   fenced: string | null;
+  rewinding: string | null;
   wanted_at: string | null;
   tenant_id: string | null;
 }
@@ -808,9 +809,10 @@ const DIRECTORY_DDL = [
   // stands (`wanted_at`, `tenant_id`; null: at the oldest), kept across passes and restarts, so a page of
   // wants that keep failing cannot hide the rest; the registry's `epoch` as this directory knows it,
   // moved on by each rewind of the registry; and `fenced`, the registry instance the last rewind replaces
-  // on its restart, whose answers come from the storage before the restore and are ignored.
+  // on its restart, whose answers come from the storage before the restore and are ignored; and
+  // `rewinding`, the instance a rewind is in progress for, so a second one is refused until it resolves.
   `CREATE TABLE IF NOT EXISTS ${WALK} (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL DEFAULT 0,
-     fenced TEXT, wanted_at TEXT, tenant_id TEXT)`,
+     fenced TEXT, rewinding TEXT, wanted_at TEXT, tenant_id TEXT)`,
   // `DIRECTORY_CUTOVER_AUTHORITY=registry`: the last want of each tenant this directory decided, by its
   // identity in the registry (`wanted_at`, `seq`), and the verdict (`refusal` null: adopted). Written in
   // the transaction that decides it, before the registry is told, so telling the registry is a delivery
@@ -1194,9 +1196,10 @@ export class DirectoryCutover {
 
   /** The walk's row: the registry's epoch as this directory knows it, the instance a rewind fenced, the cursor. */
   private walk(): Walk {
-    return (this.sql.exec(`SELECT epoch, fenced, wanted_at, tenant_id FROM ${WALK} WHERE id = 1`).toArray()[0] as Walk | undefined) ?? {
+    return (this.sql.exec(`SELECT epoch, fenced, rewinding, wanted_at, tenant_id FROM ${WALK} WHERE id = 1`).toArray()[0] as Walk | undefined) ?? {
       epoch: 0,
       fenced: null,
+      rewinding: null,
       wanted_at: null,
       tenant_id: null,
     };
@@ -1204,9 +1207,10 @@ export class DirectoryCutover {
 
   private setWalk(walk: Walk): void {
     this.sql.exec(
-      `INSERT INTO ${WALK} (id, epoch, fenced, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
-      walk.epoch, walk.fenced, walk.wanted_at, walk.tenant_id,
+      `INSERT INTO ${WALK} (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, rewinding = excluded.rewinding,
+         wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
+      walk.epoch, walk.fenced, walk.rewinding, walk.wanted_at, walk.tenant_id,
     );
   }
 
@@ -1332,7 +1336,12 @@ export class DirectoryCutover {
     this.newestWant.clear();
     const prior = this.options.transaction(() => {
       const walk = this.walk();
-      this.setWalk({ epoch: walk.epoch + 1, fenced: session ?? walk.fenced, wanted_at: null, tenant_id: null });
+      // One rewind at a time: a rewind of this very instance in progress (not refused, and no new instance
+      // has answered since, which a rewind of a new id shows) refuses the second, durably across restarts.
+      if (session !== undefined && walk.rewinding === session) {
+        throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}a registry rewind is already in progress; ask again once it has been refused or the registry has restarted`);
+      }
+      this.setWalk({ ...walk, epoch: walk.epoch + 1, fenced: session ?? walk.fenced, rewinding: session ?? walk.rewinding, wanted_at: null, tenant_id: null });
       return walk.fenced;
     });
     await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
@@ -1346,7 +1355,7 @@ export class DirectoryCutover {
   registryRewindNotScheduled(session: string, prior: string | null): void {
     this.options.transaction(() => {
       const walk = this.walk();
-      if (walk.fenced === session) this.setWalk({ ...walk, fenced: prior });
+      if (walk.rewinding === session) this.setWalk({ ...walk, fenced: walk.fenced === session ? prior : walk.fenced, rewinding: null });
     });
   }
 
