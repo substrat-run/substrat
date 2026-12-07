@@ -521,7 +521,8 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * #3377 (D-73's state half): `carried`, with a spec that names `carriedState`, carries the rows the
  * connector names in the call instead of handing the state live, and applies the writes it answers
  * fenced on the lease the connector names (`withCarriedState`). A call that finds the lease held is
- * thrown as `CarriedStateBusy` before anything is read or sent, which the drain retries.
+ * thrown as `CarriedStateBusy` before anything is read or sent, which the routed dispatch
+ * (`connectorDispatchHandler`) defers to a later pass without spending an attempt.
  */
 export function placedDispatch(
   spec: ConnectorScriptSpec,

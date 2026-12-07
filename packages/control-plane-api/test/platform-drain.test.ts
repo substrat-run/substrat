@@ -36,6 +36,7 @@ import {
   archiveScopeHandler,
   provisionTenantHandler,
   setEntitlementsHandler,
+  CarriedStateBusy,
   connectorDispatchHandler,
   modelUsageHandler,
   sweepRunsHandler,
@@ -904,6 +905,22 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
     expect(report.pending).toBe(1);
     expect(settled[0]!.status).toBe('pending');
     expect(settled[0]!.lastError).toMatch(/no live 'scrive' connection/);
+  });
+
+  // #3377: a carried call that finds its rows' lease held (a reconcile of the same signing instance) sent
+  // nothing, so it spends no attempt, even the last one, which would settle a withdrawal failed.
+  it('defers a delivery whose carried state another call holds, settling nothing and counting no attempt', async () => {
+    const req = intent('connector:scrive', { attempts: MAX_PLATFORM_REQUEST_ATTEMPTS - 1, payload: { executorId: 'scrive', event: routedEvent() } });
+    const { client, settled } = fakeTransport([req]);
+    const { host } = recordingHost();
+    host.dispatchConnector = async () => {
+      throw new CarriedStateBusy("another call holds the state of 'scrive:dispatch:i1'");
+    };
+
+    const report = await drainScopePlatformRequests(client, ctx, { 'connector:scrive': connectorDispatchHandler({ host, connector }) });
+
+    expect(report).toEqual({ drained: 1, done: 0, failed: 0, pending: 1 });
+    expect(settled).toEqual([]);
   });
 
   // #618. The production case: three signature requests failed on a permanent 409 since
