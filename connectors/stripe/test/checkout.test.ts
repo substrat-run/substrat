@@ -251,6 +251,49 @@ describe('stripe connector — opening a checkout', () => {
   });
 });
 
+describe('stripe connector — opening a checkout over the contract (#3377)', () => {
+  it('opens one session as one checkout call carrying its scope and the webhook origin, and answers the same ask from it', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { byCall: true });
+    await w.bind();
+    const answer = await w.checkout();
+    expect(answer).toMatchObject({ connectionId: w.connId, checkoutId: expect.stringMatching(/^cs_test_/), live: false });
+    expect(await w.checkout()).toEqual(answer);
+    // The origin the endpoint is registered under reaches the connector only in the call's configuration.
+    const call = { role: 'checkout', scopeId: w.scopeId, config: { callbackBase: CALLBACK_BASE } };
+    expect(w.served).toEqual([call, call]);
+    expect(mock.sessions.size).toBe(1);
+    expect(mock.endpoints).toEqual([expect.objectContaining({ url: expect.stringMatching(new RegExp(`^${CALLBACK_BASE}/hooks/stripe/${w.connId}/`)) })]);
+  });
+
+  it('keeps a refusal’s own status through the call, so the relay answers the vertical as before', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { byCall: true });
+    await expect(w.checkout()).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/nowhere to land/) });
+    await w.bind();
+    const err = await w.checkout({ currency: 'ISK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '100' }] }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StripeCheckoutRefusal);
+    expect(err).toMatchObject({ status: 400 });
+    expect(posts(mock)).toEqual([]);
+  });
+
+  it('serves a checkout call only for Stripe, and only with the ledger and the scope’s door', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    const call = {
+      role: 'checkout',
+      provider: 'stripe',
+      connection: { id: w.connId, tenantId: w.tenantId, vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: mock.secret },
+      scopeId: w.scopeId,
+      checkout: { reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' },
+      state: [],
+    };
+    await expect(runStripeCall(call, { fetch: mock.fetch })).rejects.toThrow(/checkout is not served/);
+    await expect(runStripeCall({ ...call, provider: 'shopify' }, { fetch: mock.fetch })).rejects.toThrow(/serves stripe, not shopify/);
+    expect(mock.requests).toEqual([]);
+  });
+});
+
 describe('stripe connector — hearing the outcome', () => {
   it('lands a card payment from the webhook once, reads it from Stripe, and then refuses the reference', async () => {
     const mock = new StripeMock();

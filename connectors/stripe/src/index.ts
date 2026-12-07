@@ -54,11 +54,13 @@ export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeSc
 export {
   runStripeCall,
   stripeCallOptionsOf,
+  stripeCheckoutCalls,
   stripeReturnCalls,
   STRIPE_PROBE_TIMEOUT_MS,
   STRIPE_CHECKOUT_TIMEOUT_MS,
   STRIPE_CALLBACK_TIMEOUT_MS,
   STRIPE_SWEEP_TIMEOUT_MS,
+  type StripeCallCheckout,
   type StripeCallDeps,
   type StripeCallLanding,
 } from './call.js';

@@ -47,6 +47,7 @@ import {
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
+  firstPartyCheckout,
   firstPartyPassReturnDoor,
   firstPartyReturnDoor,
   mintedConnectionDoor,
@@ -175,6 +176,7 @@ import {
   stripeConnectionActivity,
   stripeCredentialSummary,
   stripeCredentialHosts,
+  stripeCheckoutCalls,
   stripeReturnCalls,
   stripeSweepPass,
   sweepStripe,
@@ -188,6 +190,7 @@ import {
 import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
 import {
   carriesState,
+  checksOutByCall,
   opensDelivery,
   placedActivity,
   placedBind,
@@ -1090,10 +1093,13 @@ const ICS: ConnectorRegistration = {
  * keyed on. A bind is refused before anything is opened while the connection does not hold the key in
  * the scope; the connector answers that a Stripe binding carries no options, and the platform keeps
  * the binding at the connector's key, in its shape (`keyedBindings`, as WooCommerce's and Shopify's).
- * The checkout, the webhook and the sweep are no role of the contract (the call says why) and are
- * handed one connection's door, built here from the host and bound to the connection id, with a
- * `fetch` bounded and recorded against it, so the connector is never handed the host. Every row stays
- * at its key, in its shape.
+ * The sweep is one `reconcile` call per checkout row, made over the connection the pass opened. With
+ * `stripe` in `CONNECTOR_CHECKOUT_CALL` (unset everywhere), the checkout is one call of the contract's
+ * `checkout` role (`firstPartyCheckout`), after the binding is read here, so an unbound scope is still
+ * refused before the credential is opened; otherwise it is handed the connection's door, as before.
+ * The webhook is no role of the contract (the call says why) and is handed one connection's door,
+ * built here from the host and bound to the connection id, with a `fetch` bounded and recorded against
+ * it, so the connector is never handed the host. Every row stays at its key, in its shape.
  */
 function stripeOptions(env: ConnectorEnv): StripeConnectorOptions {
   return {
@@ -1161,8 +1167,18 @@ const STRIPE: ConnectorRegistration = {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
       const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      if (checksOutByCall(env, 'stripe')) {
+        // Read before the credential is opened, as the door path does: an unbound scope reaches nothing.
+        if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId))) {
+          throw new ConnectionRelayError(`connection ${door.connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`, 409);
+        }
+        const { reference, currency, lines, successUrl, cancelUrl, customerEmail, expiresInMinutes } = request;
+        const checkout = { reference, currency, lines, successUrl, cancelUrl, ...(customerEmail !== undefined ? { customerEmail } : {}), ...(expiresInMinutes !== undefined ? { expiresInMinutes } : {}) };
+        return await firstPartyCheckout({ connectionId: door.connectionId, open: () => door.open(at) }, 'stripe', { scopeId, checkout }, stripeCheckoutCalls(stripeOptions(env)));
+      }
       return await createStripeCheckout({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) }, scopeId, request, stripeOptions(env));
     } catch (err) {
+      if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
       // Stripe or the network, in words that may carry the account's detail: staff's log, not the answer.
       console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });

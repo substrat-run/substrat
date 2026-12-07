@@ -1,7 +1,19 @@
-import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import {
+  connectionCheckoutRequest,
+  connectionId,
+  connectorCallFailureOf,
+  connectorScriptCallRequest,
+  instant,
+  scopeId,
+  tenantId,
+  z,
+  type ConnectionCheckoutResult,
+  type ConnectorCallResponse,
+  type ConnectorScriptCallRequest,
+} from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
-import type { StripeScopeDoor, StripeState } from './connection.js';
-import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
+import type { StripeConnection, StripeScopeDoor, StripeState } from './connection.js';
+import { createStripeCheckout, probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
 
 /**
  * Stripe over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
@@ -50,24 +62,27 @@ import { probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripe
  * landing is decided and swapped inside it. What decides WHICH rows (the pass's cursor and cap), the
  * webhook registration and the pruning of settled rows stay the pass's own (`sweepStripe`).
  *
- * The rest of the payment round trip is no role of the contract, and is handed one connection's door
- * instead (`StripeConnectionDoor`, `StripeReturnDoor`):
+ * The checkout (#3377) is the contract's `checkout` role, a first-party call made inside the
+ * vertical's request: the call carries the credential, the scope the payment lands in and what the
+ * vertical asked for, and answers `connectionCheckoutResult`. Like a `reconcile`, it is served in the
+ * control plane's process with the ledger, live, and a door into that one scope handed beside it
+ * (`checkout`), and refused without them: a reference is claimed and its session published by compare
+ * and swap as the call runs, and reopening a reference may land the outcome of the session it replaces.
+ * Contracts added the role after this connector's peer floor, so it is read with this connector's own
+ * schema before the contract's parser, which at the floor does not know it.
  *
- * - **the checkout** opens a session inside the vertical's request and answers its page, which no
- *   role does;
- * - **the webhook** reads the connection's own ledger (the checkouts it opened) and lands each
- *   outcome in the scope its row names, through that scope's binding;
- * - both write that ledger by compare and swap as they run (a reference's claim, a checkout's landed
- *   status), which a hop's state snapshot cannot carry. So they run in the control plane's process,
- *   against the live state.
+ * The webhook is no role of the contract, and is handed one connection's door instead
+ * (`StripeReturnDoor`): it reads the connection's own ledger (the checkouts it opened), lands each
+ * outcome in the scope its row names, through that scope's binding, and writes the ledger by compare
+ * and swap as it runs. So it runs in the control plane's process, against the live state.
  *
  * A probe, a bind or a reconcile that fails answers `ok: false` with what the drain decides from
  * beside its message: the status, who refused (#841) and the taxonomy code and permission key of a
  * refusal that was the platform's (contracts' `connectorCallFailureOf`, read by the drain's own rules),
  * as WooCommerce's and Bolagsverket's do. The platform rebuilds such an answer as the error it reads
- * (`ConnectorCallFailed`), with the status and attribution the thrown error had. Only a `reconcile`
- * still has its throw handed back in process (`rethrow`): its caller is the sweep's pass door, which
- * reads the throw.
+ * (`ConnectorCallFailed`), with the status and attribution the thrown error had. A `reconcile` and a
+ * `checkout` still have their throw handed back in process (`rethrow`): the sweep's pass door reads the
+ * first, and the checkout relay answers the vertical from the second (`StripeCheckoutRefusal`'s status).
  */
 
 /** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
@@ -85,8 +100,8 @@ export interface StripeCallDeps {
   /** The configuration for a call that carries none. */
   options?: StripeCallOptions;
   /**
-   * In process only: a `reconcile` throws what the connector threw instead of answering `ok: false`.
-   * Every other role answers its failure with the facts the drain reads, whatever this says.
+   * In process only: a `reconcile` or a `checkout` throws what the connector threw instead of answering
+   * `ok: false`. Every other role answers its failure with the facts the drain reads, whatever this says.
    */
   rethrow?: boolean;
   /**
@@ -94,6 +109,20 @@ export interface StripeCallDeps {
    * connection's ledger, live, and a door into the one scope the call names.
    */
   landing?: StripeCallLanding;
+  /**
+   * In process only: what a `checkout` is served with, and without which it is refused: this
+   * connection's ledger, live, and a door into the one scope the call names. Handed separately from a
+   * `reconcile`'s, so a caller serving one role is not serving the other, and never carried: a checkout
+   * claims its reference and publishes its session against the live ledger as it runs.
+   */
+  checkout?: StripeCallCheckout;
+}
+
+/** The doors a `checkout` is handed beside the call, in process: see {@link StripeCallDeps.checkout}. */
+export interface StripeCallCheckout {
+  /** The ledger, live. */
+  state: StripeState;
+  scope(): Promise<StripeScopeDoor>;
 }
 
 /** The doors a `reconcile` is handed beside the call, in process: see {@link StripeCallDeps.landing}. */
@@ -111,13 +140,53 @@ export interface StripeCallLanding {
 const ERROR_MAX = 600;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
 
-/** The options a call's configuration names: the API base, for a deployment pointed at a stub. */
+/**
+ * The options a call's configuration names: the API base, for a deployment pointed at a stub, and the
+ * control plane's public origin a checkout registers the webhook endpoint under (absent, poll-only).
+ */
 export function stripeCallOptionsOf(config: Record<string, string> | undefined): StripeCallOptions {
-  const { apiBase, ...rest } = config ?? {};
+  const { apiBase, callbackBase, ...rest } = config ?? {};
   const unknown = Object.keys(rest);
   if (unknown.length > 0) throw new Error(`unknown Stripe configuration: ${unknown.join(', ')}`);
-  return apiBase ? { apiBase } : {};
+  return { ...(apiBase ? { apiBase } : {}), ...(callbackBase ? { callbackBase } : {}) };
 }
+
+/**
+ * The contract's `checkout` call (`connectorCheckoutCall` in contracts), as this connector reads it.
+ * Its own copy because the role is newer than this connector's peer floor, whose parser refuses it;
+ * built from schemas the floor has, and as strict as the contract's.
+ */
+const stripeCheckoutCall = z
+  .object({
+    role: z.literal('checkout'),
+    provider: z.literal('stripe'),
+    connection: z
+      .object({
+        id: connectionId,
+        tenantId,
+        vertical: z.string().min(1),
+        provider: z.literal('stripe'),
+        externalAccountRef: z.string().nullable(),
+        expiresAt: instant.nullable(),
+        secret: z.record(z.string(), z.string()),
+      })
+      .strict(),
+    scopeId,
+    checkout: connectionCheckoutRequest.omit({ tenantId: true, scopeId: true, provider: true }),
+    state: z.array(z.unknown()),
+    config: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+type StripeCheckoutCall = z.infer<typeof stripeCheckoutCall>;
+
+const isCheckoutCall = (body: unknown): boolean =>
+  typeof body === 'object' && body !== null && (body as { role?: unknown }).role === 'checkout';
+
+const notACall = (error: { issues: readonly { path: readonly PropertyKey[]; message: string }[] }): Error => {
+  const issue = error.issues[0];
+  // Where, never the values: a call carries a credential.
+  return new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
+};
 
 /**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
@@ -125,12 +194,9 @@ export function stripeCallOptionsOf(config: Record<string, string> | undefined):
  * answers the contract's response: a probe's verdict is its `result`.
  */
 export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promise<ConnectorCallResponse> {
+  if (isCheckoutCall(body)) return runCheckoutCall(body, deps);
   const parsed = connectorScriptCallRequest.safeParse(body);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    // Where, never the values: a call carries a credential.
-    throw new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
-  }
+  if (!parsed.success) throw notACall(parsed.error);
   const req = parsed.data;
   if (req.provider !== 'stripe') throw new Error(`this connector serves stripe, not ${req.provider}`);
   const served = ['probe-candidate', 'probe', 'bind', ...(deps.landing ? ['reconcile'] : [])];
@@ -154,6 +220,42 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
   }
 }
 
+/** A `checkout` call: read with this connector's own schema, then served with the live doors it was handed. */
+async function runCheckoutCall(body: unknown, deps: StripeCallDeps): Promise<ConnectorCallResponse> {
+  const parsed = stripeCheckoutCall.safeParse(body);
+  if (!parsed.success) {
+    // Another provider's checkout is the same error as another provider's probe.
+    const provider = (body as { provider?: unknown }).provider;
+    if (typeof provider === 'string' && provider !== 'stripe') throw new Error(`this connector serves stripe, not ${provider}`);
+    throw notACall(parsed.error);
+  }
+  const req = parsed.data;
+  if (!deps.checkout) throw new Error('checkout is not served by this connector without its ledger and the scope’s door');
+  const options = req.config !== undefined ? { ...deps.options, ...stripeCallOptionsOf(req.config) } : (deps.options ?? {});
+  try {
+    const result = await checkoutOver(req, deps.checkout, deps.fetch, options);
+    // The ledger is written through the live state the call was handed; every provider call went
+    // through the platform's recorded `fetch`.
+    return { ok: true, result, state: [], uses: [] };
+  } catch (e) {
+    if (deps.rethrow) throw e;
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
+  }
+}
+
+/** Open the checkout over the connection the call carries, reaching the one scope it names and no other. */
+function checkoutOver(req: StripeCheckoutCall, doors: StripeCallCheckout, fetch: FetchLike, options: StripeCallOptions): Promise<ConnectionCheckoutResult> {
+  const { secret, ...connection } = req.connection;
+  const conn: StripeConnection = {
+    connection,
+    secret,
+    fetch,
+    state: doors.state,
+    scope: (id) => (id === req.scopeId ? doors.scope() : Promise.reject(new ConnectorRefusal(`this checkout reaches scope ${req.scopeId} alone`))),
+  };
+  return createStripeCheckout({ connectionId: connection.id, state: doors.state, open: async () => conn }, req.scopeId, req.checkout, options);
+}
+
 async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptions, deps: StripeCallDeps): Promise<unknown> {
   if (req.role === 'probe-candidate') return probeStripeSecret(req.secret, { ...options, fetch: deps.fetch, timeoutMs: STRIPE_PROBE_TIMEOUT_MS });
   if (req.role === 'probe') return probeStripeConnection({ secret: req.connection.secret, fetch: deps.fetch }, options);
@@ -173,12 +275,6 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
   throw new ConnectorRefusal(`${req.role} is not served by the Stripe connector`);
 }
 
-/**
- * The ledger as a call carries it (`state`), read as a live one is. Its rows are written by compare and
- * swap alone: each swap is checked against what this call holds now and, when it holds, kept to be
- * answered over the row as the call carried it (`expected`, `null` for none). A put is refused: no
- * reconcile makes one, and a call that holds no lease has no other way to write.
- */
 /**
  * A carried reconcile's door into its scope, held to the binding the call carried: with the live ledger
  * handed beside the call, the binding is re-read just before the landing and a changed one (unbound, or
@@ -205,6 +301,12 @@ function landingHeldToBinding(
   };
 }
 
+/**
+ * The ledger as a call carries it (`state`), read as a live one is. Its rows are written by compare and
+ * swap alone: each swap is checked against what this call holds now and, when it holds, kept to be
+ * answered over the row as the call carried it (`expected`, `null` for none). A put is refused: no
+ * reconcile makes one, and a call that holds no lease has no other way to write.
+ */
 function carriedLedger(rows: readonly { key: string; value: unknown }[]): {
   state: StripeState;
   swaps(): { key: string; expected: unknown; value: unknown }[];
@@ -234,6 +336,24 @@ function carriedLedger(rows: readonly { key: string; value: unknown }[]): {
       },
     },
     swaps: () => [...swapped].map(([key, value]) => ({ key, expected: carried.get(key) ?? null, value })),
+  };
+}
+
+/**
+ * What the platform's checkout door (`firstPartyCheckout` in `@substrat-run/control-plane-api`) makes
+ * a checkout call through, in process (#3377): the configuration the call carries (the API base, and
+ * the origin the webhook endpoint is registered under), and the call served by {@link runStripeCall}
+ * with the ledger and the call's one scope's door handed beside it. `options` are what no call
+ * carries (a test's clock). What the connector threw reaches the caller as thrown.
+ */
+export function stripeCheckoutCalls(options: StripeCallOptions): {
+  config(): Record<string, string>;
+  serve(request: unknown, io: { fetch: FetchLike; state: StripeState; scope(): Promise<StripeScopeDoor> }): Promise<ConnectorCallResponse>;
+} {
+  const { apiBase, callbackBase, ...rest } = options;
+  return {
+    config: (): Record<string, string> => ({ ...(apiBase ? { apiBase } : {}), ...(callbackBase ? { callbackBase } : {}) }),
+    serve: (request, io) => runStripeCall(request, { fetch: io.fetch, checkout: { state: io.state, scope: io.scope }, options: rest, rethrow: true }),
   };
 }
 
