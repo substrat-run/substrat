@@ -10,6 +10,8 @@ import {
   PROCESS_UNDO_NOT_APPLIED_NOTE,
   PROCESS_ENTITY_CHANGED,
   PROCESS_ENTITY_CHANGED_NOTE,
+  PROCESS_DEADLINE_NOTE,
+  PROCESS_DEADLINE_PASSED,
   PROCESS_LEDGER_PREFIX,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
@@ -1679,6 +1681,11 @@ export async function runJobPass(options: {
             const said = message(err);
             throw stop(new ProcessStepRefused(said.startsWith(PROCESS_ENTITY_CHANGED_NOTE) ? said : PROCESS_ENTITY_CHANGED_NOTE));
           }
+          // Process v1 (rule 11): the step's invoke found the deadline of a process that holds nothing
+          // passed, in its own transaction, so nothing ran. The process takes its failure path.
+          if (errorCodeOf(err) === 'conflict' && (err as SubstratError).extensions?.reason === PROCESS_DEADLINE_PASSED) {
+            throw stop(new ProcessStepRefused(PROCESS_DEADLINE_NOTE));
+          }
           throw err;
         }
       },
@@ -1695,7 +1702,12 @@ export async function runJobPass(options: {
   const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
     const at = now();
     const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
-    const holdUntil = processDueBy(run);
+    // Process v1 (rule 11): a recorded deadline counts only while the scope runs under the resume
+    // switch; the scope is asked only when there is one to count. Unanswered, it is taken as off: the
+    // run then waits for its next re-check, whose step check holds the deadline if the switch is on.
+    const resume =
+      !run.hold_until && holdTermsOf(run.hold_terms).deadline !== undefined && proc?.resume ? await proc.resume().catch(() => false) : false;
+    const holdUntil = processDueBy(run, resume);
     const patched = await settle(store, run, owner, at, {
       status: 'running',
       attempts: run.attempts,

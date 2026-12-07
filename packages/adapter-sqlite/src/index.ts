@@ -1028,6 +1028,7 @@ import {
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  totalChanges,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -8219,7 +8220,7 @@ export class SqliteScopeHost implements ScopeHost {
             // Process v1 (rule 10): a process's invoke — a step's, or a compensation's — re-reads the
             // change mark in its own transaction, so an admitted write that committed after the step's
             // re-check stops it here, and a compensation addressing that entity never undoes over it.
-            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, target, parsed);
+            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8791,6 +8792,7 @@ export class SqliteScopeHost implements ScopeHost {
   private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
+      resume: async () => this.processResume,
       openAs: (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async () => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
@@ -17373,7 +17375,9 @@ export class SqliteScopeHost implements ScopeHost {
         const r = delegatedRevokeSql(principal, permission, `${entity.entityType}:${entity.entityId}`, at);
         rt.db.prepare(r.sql).run(...r.params);
       },
-      atomic: createAtomic(runSub, { passed, signals }),
+      // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
+      // discarded, so a held entity's watch counts only what the operation kept.
+      atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(spineSql(rt.db)) } } : {}) }),
       noteTransition: noteTransitionInto(signals),
       // #3540: the schedule named is due no later than `at`, written in this operation's transaction.
       scheduleDue: (operation: string, due: Instant) => noteScheduleDue(spineSql(rt.db), this.dueSchedules, operation, due),
