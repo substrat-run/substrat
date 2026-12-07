@@ -156,10 +156,31 @@ written from the declarations the rest of the project is emitted from.
 }
 ```
 
-`out`, `model`, `operations` and `ownerRole` are required. `join` (the operation a person's first
-arrival runs with `{ displayName }`), `world` (a module exporting `WORLD`, the sample a seeded
-preview holds), `document` (a module exporting `API_DOCUMENT`), `attachments` and `routes` (a module
-exporting `mountRoutes`, the project's own routes beside its operations) are optional.
+`out`, `model`, `operations` and `ownerRole` are required. The rest are optional:
+
+| Field | What it adds |
+|---|---|
+| `join` | the operation a person's first arrival runs, with `{ displayName }` |
+| `world` | a module exporting `WORLD`, the sample a seeded preview and `substrat serve` seat |
+| `document` | a module exporting `API_DOCUMENT`, served at `/api/openapi.json` and rendered at `/api/docs` beside the app's event contract |
+| `attachments` | `true`: the door serves and removes files at `/api/attachments/:id` |
+| `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
+| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section |
+| `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
+| `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
+| `people` | `{ "resolve": "<master>/resolve-person" }`, for a plugin that takes its people from another app |
+| `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
+| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+
+**Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
+owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
+runs `record`, an operation that takes no input, as them. Sign-up runs last, so an invite still
+decides the role it was sent with. The role must be one the provision module defines, never the
+owner's or a service account's, and a plugin that takes its people from another app opens none.
+It is off unless declared: a tenant cannot open it. With `setting`, a non-secret key the provision
+module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
+`open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
+shut, while whoever is already bound still signs in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -879,13 +900,13 @@ migrations with a new token. `--ack-migrations` without a token is refused; see
 ### `scope domain`
 
 ```bash
-substrat scope domain <scopeId> --domain crm-test.ahero.se [--surface app]
+substrat scope domain <scopeId> --domain test.app.example.com [--surface app]
 ```
 
 Binds a **custom domain** to any scope you own — not just a prod app, but a preview or a long-lived
 test environment. The hostname resolves to the *scope*, and the router serves whatever version that
 scope is bound to, so a custom domain on a [pinned test preview](/guide/environments-and-previews#a-long-lived-test-environment)
-gives it a stable address like `crm-test.ahero.se`. It walks the same DNS-validation + certificate
+gives it a stable address like `test.app.example.com`. It walks the same DNS-validation + certificate
 issuance as a prod domain (`verifying` → `active`); publish the CNAME/TXT it prints, then
 [`substrat hostnames verify <hostname>`](#hostnames) re-polls. A scope carrying a bound domain is
 protected from reaping while it resolves.
@@ -895,8 +916,8 @@ protected from reaping while it resolves.
 ```bash
 substrat hostnames helpdesk                    # list an install's hostname bindings
 substrat hostnames bind helpdesk --surface app [--domain d] [--scope <id>]
-substrat hostnames verify crm-test.ahero.se    # re-poll a custom domain's DNS/cert issuance
-substrat hostnames unbind crm-test.ahero.se    # remove a binding
+substrat hostnames verify test.app.example.com    # re-poll a custom domain's DNS/cert issuance
+substrat hostnames unbind test.app.example.com    # remove a binding
 ```
 
 The install-addressed view of the hostname map. `hostnames bind` attaches a hostname to a named
