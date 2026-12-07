@@ -188,15 +188,15 @@ const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID ?? '8cbb7553a78d4d4bc4159906
 const namespace = opt('--namespace') ?? 'substrat-verticals';
 let orphanScripts = [];
 let wfpNote = '';
-/** Every vertical and every recorded version, read once for phases 3 and 4. */
+/** Every vertical, every recorded version and every channel, read once for phases 3 and 4. */
 let recorded;
 const recordedVersions = async () => {
   if (!recorded) {
     const verticals = await cpAll('/verticals');
-    const versionLists = await Promise.all(
-      verticals.map((v) => cpAll(`/verticals/${encodeURIComponent(v.slug)}/versions`)),
-    );
-    recorded = { verticals, versions: versionLists.flat() };
+    const read = (what) =>
+      Promise.all(verticals.map((v) => cpAll(`/verticals/${encodeURIComponent(v.slug)}/${what}`).then((rows) => rows.map((r) => ({ verticalSlug: v.slug, ...r })))));
+    const [versionLists, channelLists] = await Promise.all([read('versions'), read('channels')]);
+    recorded = { verticals, versions: versionLists.flat(), channels: channelLists.flat() };
   }
   return recorded;
 };
@@ -237,8 +237,8 @@ if (!flag('--pass-applications') && REAP_PASSES === null) {
   passApplications = classifyPassApplications(
     await readPassApplicationInventory({ fetch, account: cfAccount, token: cfToken }),
   );
-  const { verticals, versions } = await recordedVersions();
-  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, scopes, now });
+  const { verticals, versions, channels } = await recordedVersions();
+  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels, scopes, now });
 }
 /** What --apply deletes in phase 4: nothing, unless the setting names a level. */
 const passReap = !passApplications || REAP_PASSES === null

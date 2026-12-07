@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   APPLICATION_MAX_PAGES,
+  BUILT_VERSION_WINDOW,
   PASSES_BINDING,
   PASS_APPLICATION_PREFIX,
   classifyPassApplications,
@@ -140,6 +141,8 @@ const NOW = Date.parse('2026-12-07T12:00:00Z');
 // Old against any clock this runs under: the tool reads the real one.
 const OLD = '2020-01-01T00:00:00.000Z';
 const NEW = new Date(NOW - 60_000).toISOString();
+/** Ten versions newer than OLD and older than a week, with no script that binds an application. */
+const PADDING = Array.from({ length: BUILT_VERSION_WINDOW }, (_, i) => ({ id: `ver-p${i}`, deploymentRef: `p-${i}`, createdAt: `2021-01-0${1 + (i % 9)}T00:00:0${i}.000Z` }));
 
 /**
  * Run tools/cleanup-orphans.mjs against a synthetic control plane and Cloudflare: `v-1` binds
@@ -155,9 +158,11 @@ const runCleanup = (args) => {
     'http://cp.test/api/hostnames?limit=200': { entries: [], nextCursor: null },
     'http://cp.test/api/verticals?limit=200': { entries: [{ slug: 'v' }], nextCursor: null },
     'http://cp.test/api/verticals/v/versions?limit=200': {
-      entries: [{ id: 'ver-1', deploymentRef: 'v-1', createdAt: OLD }, { id: 'ver-2', deploymentRef: 'v-2', createdAt: OLD }],
+      // Ten newer versions put `ver-1` outside the window the studio's Run reuses from.
+      entries: [{ id: 'ver-1', deploymentRef: 'v-1', createdAt: OLD }, { id: 'ver-2', deploymentRef: 'v-2', createdAt: OLD }, ...PADDING],
       nextCursor: null,
     },
+    'http://cp.test/api/verticals/v/channels?limit=200': { entries: [{ channel: 'prod', versionId: 'ver-p0', servingVersionId: 'ver-p0' }], nextCursor: null },
     ...Object.fromEntries(Object.entries(whole).map(([p, b]) => [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${p}`, b])),
     // One genuinely orphaned dispatch script, so --apply has something of its own to delete.
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}?per_page=1000`]: ok([{ id: 'v-1' }, { id: 'v-2' }, { id: 'stray' }]),
@@ -207,7 +212,7 @@ test('--reap-pass-applications lets --apply reap up to its level, and without --
   assert.throws(() => runCleanup(['--apply', '--reap-pass-applications', 'everything']), /takes one of orphaned, retired/);
 });
 
-test('an application is retired only when every script binding it is an old version archive script no scope lives in', () => {
+test("an application is retired only when every script binding it is an old version archive script no scope lives in and the studio's Run cannot reuse", () => {
   const NS = 'substrat-verticals';
   const active = (name, ...boundBy) => ({ name, id: `app-${name}`, namespaceId: `ns-${name}`, boundBy: boundBy.map((b) => (typeof b === 'string' ? { namespace: NS, script: b } : b)) });
   const input = {
@@ -225,18 +230,35 @@ test('an application is retired only when every script binding it is an old vers
         active('unrecorded', 'stray'),
         active('elsewhere', { namespace: 'other-env', script: 'v-old' }),
         active('mixed', 'v-old', 'v-preview'),
+        active('run-serving', 'v-rs'),
+        active('run-major', 'v-rm'),
+        active('run-channel', 'v-rc'),
+        active('run-window', 'v-rw'),
       ],
     },
     namespace: NS,
-    verticals: [{ slug: 'todo', servingRef: 'todo', earlierMajors: [{ ref: 'todo_m2' }] }],
+    verticals: [
+      { slug: 'todo', servingRef: 'todo', earlierMajors: [{ ref: 'todo_m2' }] },
+      { slug: 'app', servingRef: 'app', servingVersionId: 'ver-rs', earlierMajors: [{ ref: 'app_m1', versionId: 'ver-rm' }] },
+    ],
+    // A promote whose serve has not landed yet: the channel names a version the serving script does not run.
+    channels: [{ verticalSlug: 'app', channel: 'prod', versionId: 'ver-rc', servingVersionId: 'ver-rs' }],
     versions: [
-      { id: 'ver-old', deploymentRef: 'v-old', createdAt: OLD },
-      { id: 'ver-reaped', deploymentRef: 'v-reaped', createdAt: OLD },
-      { id: 'ver-preview', deploymentRef: 'v-preview', createdAt: OLD },
-      { id: 'ver-served', deploymentRef: 'v-served', createdAt: OLD },
-      { id: 'ver-young', deploymentRef: 'v-young', createdAt: NEW },
-      { id: 'ver-undated', deploymentRef: 'v-undated', createdAt: 'not a time' },
-      { id: 'ver-todo', deploymentRef: 'todo', createdAt: OLD },
+      ...[
+        { id: 'ver-old', deploymentRef: 'v-old', createdAt: OLD },
+        { id: 'ver-reaped', deploymentRef: 'v-reaped', createdAt: OLD },
+        { id: 'ver-preview', deploymentRef: 'v-preview', createdAt: OLD },
+        { id: 'ver-served', deploymentRef: 'v-served', createdAt: OLD },
+        { id: 'ver-young', deploymentRef: 'v-young', createdAt: NEW },
+        { id: 'ver-undated', deploymentRef: 'v-undated', createdAt: 'not a time' },
+        { id: 'ver-rs', deploymentRef: 'v-rs', createdAt: OLD },
+        { id: 'ver-rm', deploymentRef: 'v-rm', createdAt: OLD },
+        { id: 'ver-rc', deploymentRef: 'v-rc', createdAt: OLD },
+        ...PADDING,
+      ].map((v) => ({ ...v, verticalSlug: 'app' })),
+      { id: 'ver-todo', verticalSlug: 'todo', deploymentRef: 'todo', createdAt: OLD },
+      // Old, and still among its vertical's newest ten.
+      { id: 'ver-rw', verticalSlug: 'small', deploymentRef: 'v-rw', createdAt: OLD },
     ],
     scopes: [
       { id: 's-reaped', status: 'reaped', servingRef: null, verticalVersionId: 'ver-reaped' },
@@ -250,7 +272,10 @@ test('an application is retired only when every script binding it is an old vers
   const r = retiredPassApplications(input);
   assert.deepEqual(names(r.retired), ['old', 'reaped-only']);
   const why = Object.fromEntries(r.kept.map((k) => [k.name, k.reason]));
-  assert.deepEqual(Object.keys(why), ['preview', 'served', 'young', 'undated', 'stable', 'major', 'unrecorded', 'elsewhere', 'mixed']);
+  assert.deepEqual(Object.keys(why), [
+    'preview', 'served', 'young', 'undated', 'stable', 'major', 'unrecorded', 'elsewhere', 'mixed',
+    'run-serving', 'run-major', 'run-channel', 'run-window',
+  ]);
   assert.match(why.preview, /s-preview \(active\) runs its version ver-preview on per-version dispatch/);
   assert.match(why.served, /s-served \(archived\) is served from it/);
   assert.match(why.young, /recorded less than 168 h ago/);
@@ -260,6 +285,11 @@ test('an application is retired only when every script binding it is an old vers
   assert.match(why.unrecorded, /no recorded version's archive script/);
   assert.match(why.elsewhere, /'other-env' is not the dispatch namespace this directory describes/);
   assert.match(why.mixed, /v-preview/);
+  // The studio's Run binds a preview to these versions' own scripts and uploads nothing (`versionBuiltFrom`).
+  assert.match(why['run-serving'], /ver-rs is app's serving version, which the studio's Run may bind a preview to/);
+  assert.match(why['run-major'], /ver-rm is an earlier major's version of app/);
+  assert.match(why['run-channel'], /ver-rc is the version app's prod channel names/);
+  assert.match(why['run-window'], /ver-rw is one of small's newest 10 versions/);
 
   // A partial inventory may have missed a live binder, so it retires nothing.
   const partial = retiredPassApplications({ ...input, classified: { ...input.classified, complete: false } });
@@ -279,4 +309,9 @@ test('the delete deletes exactly what it is handed, counts one already gone, and
   assert.deepEqual(r.map((x) => [x.name, x.ok, x.gone ?? false]), [['one', true, false], ['two', true, true], ['three', false, false], ['four', false, false]]);
   assert.match(r[2].error, /answered 500/);
   assert.match(r[3].error, /no application id/);
+});
+
+test("the window of reusable versions is the control plane's own (BUILT_VERSION_WINDOW)", () => {
+  const source = readFileSync(join(root, 'packages/control-plane-api/src/built-version.ts'), 'utf8');
+  assert.equal(Number(/export const BUILT_VERSION_WINDOW = (\d+);/.exec(source)?.[1]), BUILT_VERSION_WINDOW);
 });

@@ -216,6 +216,13 @@ export async function readPassApplicationInventory({ fetch, account, token, conc
  */
 export const RETIRED_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * How many of a vertical's newest versions the studio's Run may reuse: `BUILT_VERSION_WINDOW` in
+ * packages/control-plane-api/src/built-version.ts, which this tool cannot import without a build.
+ * pass-applications.test.mjs reads that file and fails when the two differ.
+ */
+export const BUILT_VERSION_WINDOW = 10;
+
 /** What `--reap-pass-applications` may name: what an `--apply` run may delete, beyond reporting. */
 export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
 
@@ -230,6 +237,11 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  * - is the archive script (`deploymentRef`) of a recorded version, and of no vertical's serving
  *   script or earlier major (those are served in place, and every promote re-uploads them);
  * - belongs to versions all recorded at least `minAgeMs` before `now`;
+ * - belongs to no version the studio's Run may reuse (`versionBuiltFrom`): Run binds a preview to an
+ *   existing version's own archive script and uploads nothing, so a reused version whose application
+ *   was deleted fails every pass at start until the next release. Those are prod's channel
+ *   `versionId` and `servingVersionId`, the vertical's `servingVersionId` and each earlier major's
+ *   `versionId`, and the newest `BUILT_VERSION_WINDOW` versions of each vertical;
  * - and serves no scope: no scope in any status but `reaped` names it as its `servingRef`, and none
  *   without a `servingRef` (per-version dispatch, where the bound version's own script holds the
  *   data) is bound to one of those versions. Archived and suspended scopes keep their data, so they
@@ -243,18 +255,43 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  * @param {object} input
  * @param {{ complete: boolean, active: Array<{ name: string, id: string | null, namespaceId: string | null, boundBy: Array<{ namespace: string, script: string }> }> }} input.classified
  * @param {string} input.namespace
- * @param {Array<{ slug: string, servingRef?: string | null, earlierMajors?: Array<{ ref?: string | null }> }>} input.verticals
- * @param {Array<{ id: string, deploymentRef: string | null, createdAt: string }>} input.versions
+ * @param {Array<{ slug: string, servingRef?: string | null, servingVersionId?: string | null, earlierMajors?: Array<{ ref?: string | null, versionId?: string | null }> }>} input.verticals
+ * @param {Array<{ id: string, verticalSlug?: string, deploymentRef: string | null, createdAt: string }>} input.versions
+ * @param {Array<{ verticalSlug: string, channel: string, versionId?: string | null, servingVersionId?: string | null }>} [input.channels]
  * @param {Array<{ id: string, status: string, servingRef?: string | null, verticalVersionId?: string | null }>} input.scopes
  * @param {string | number | Date} input.now
  * @param {number} [input.minAgeMs]
  */
-export function retiredPassApplications({ classified, namespace, verticals, versions, scopes, now, minAgeMs = RETIRED_MIN_AGE_MS }) {
+export function retiredPassApplications({ classified, namespace, verticals, versions, channels = [], scopes, now, minAgeMs = RETIRED_MIN_AGE_MS }) {
   const at = new Date(now).getTime();
   const served = new Set();
+  /** Each version the studio's Run may reuse, and why (`versionBuiltFrom`). */
+  const reusable = new Map();
+  const reuse = (id, why) => {
+    if (id && !reusable.has(id)) reusable.set(id, why);
+  };
   for (const v of verticals) {
     if (v.servingRef) served.add(v.servingRef);
-    for (const m of v.earlierMajors ?? []) if (m?.ref) served.add(m.ref);
+    reuse(v.servingVersionId, `${v.slug}'s serving version`);
+    for (const m of v.earlierMajors ?? []) {
+      if (m?.ref) served.add(m.ref);
+      reuse(m?.versionId, `an earlier major's version of ${v.slug}`);
+    }
+  }
+  for (const ch of channels) {
+    if (ch.channel !== 'prod') continue;
+    reuse(ch.versionId, `the version ${ch.verticalSlug}'s prod channel names`);
+    reuse(ch.servingVersionId, `the version ${ch.verticalSlug}'s prod channel serves`);
+  }
+  const bySlug = new Map();
+  for (const v of versions) {
+    const list = bySlug.get(v.verticalSlug) ?? [];
+    list.push(v);
+    bySlug.set(v.verticalSlug, list);
+  }
+  for (const [slug, list] of bySlug) {
+    const newest = [...list].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1));
+    for (const v of newest.slice(0, BUILT_VERSION_WINDOW)) reuse(v.id, `one of ${slug ?? 'its vertical'}'s newest ${BUILT_VERSION_WINDOW} versions`);
   }
   const versionsByRef = new Map();
   for (const v of versions) {
@@ -284,6 +321,10 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
       const recordedAt = new Date(v.createdAt).getTime();
       if (Number.isNaN(recordedAt)) return `'${script}' binds it, and its version ${v.id} carries no time it was recorded`;
       if (!(at - recordedAt >= minAgeMs)) return `'${script}' binds it, and its version ${v.id} was recorded less than ${Math.round(minAgeMs / 3_600_000)} h ago`;
+    }
+    for (const v of recorded) {
+      const why = reusable.get(v.id);
+      if (why) return `'${script}' binds it, and its version ${v.id} is ${why}, which the studio's Run may bind a preview to`;
     }
     const scope = onScript.get(script);
     if (scope) return `'${script}' binds it, and the scope ${scope.id} (${scope.status}) is served from it`;
