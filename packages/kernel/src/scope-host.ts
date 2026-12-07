@@ -119,6 +119,7 @@ import type {
   EnvironmentServeAcknowledgement,
   EnvironmentServeChange,
   EnvironmentEffects,
+  PeerRecording,
   ConnectionReach,
   PeerInstanceResolution,
   CreateOrgInput,
@@ -3444,6 +3445,20 @@ export interface HostAdmin {
     input: { tenantId: TenantId; vertical: string; name: string },
     effects: EnvironmentEffects,
   ): Promise<{ changed: boolean; before: EnvironmentEffects }>;
+  /**
+   * Give a named environment a scrubbed recording to answer its peer calls to `target` from while that
+   * app has no environment of its name, or take it away with `null` (D-83, #3530, kernel
+   * `setEnvironmentPeerRecordingIn`): a choice a person makes per environment. `prod` and a name that is
+   * no environment are `not_found`; a recording that is not scrubbed is `validation_failed`. Audited
+   * when it changed, naming the target and never the recording; `changed: false` writes nothing.
+   * Answering from it is the router's, and only while its switch is on (`ENVIRONMENT_RECORDED_PEER_CALLS`).
+   */
+  setEnvironmentPeerRecording(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    recording: PeerRecording | null,
+  ): Promise<{ changed: boolean; had: boolean }>;
   /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given

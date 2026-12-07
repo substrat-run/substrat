@@ -954,6 +954,10 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
     expect(refusing.settings[4]).toEqual({ name: WIRE_ENVELOPE_MIN_VAR, text: '2' });
     expect(wireEnvelopeMinOf(refusing.settings[4]!.text)).toBe(2);
     expect((await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 1 })).settings).toEqual(given.settings);
+    // The flip (follow-on 7): told `signed-only`, the state the entry reads is that, and nothing else moves.
+    const flipped = await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', state: 'signed-only' });
+    expect(flipped.settings).toEqual([...given.settings.slice(0, 3), { name: WIRE_STATE_VAR, text: 'signed-only' }]);
+    expect(wireStateOf({ routerKeys: router, platformKeys: platform, state: 'signed-only' })).toBe('signed-only');
   });
 
   it('the capability record’s schema names the very version and states this module does', () => {
