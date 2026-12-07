@@ -1,5 +1,16 @@
 # @substrat-run/connector-scrive
 
+## 0.22.0
+
+### Minor Changes
+
+- 49dde95: A first-party dispatch can carry what the platform opened for it, the delivery half of a hop (D-73, #3377). Contracts' `connectorCallOpened` is an optional `opened` on a first-party dispatch: each sealed cell's value beside the cell it came from, and each attachment declared by id, filename, content type and length, its bytes beside the call in the order declared. Scrive serves a dispatch from it when handed no delivery doors, and `scriveDeliveryOpens` names what to open from the event and the ledger, so a redelivery opens nothing. The control plane opens them and carries them behind `CONNECTOR_DELIVERY_IN_CALL=scrive`, which no environment sets. Off, the delivery's doors are handed beside the call, as before.
+- 8c43a57: A first-party connector's state can travel in the call instead of beside it, the state half of a hop (D-73, #3377). `withCarriedState` carries the rows a connector names, holds a lease on a call that writes (a routed delivery that finds it held is deferred, spending no attempt), and applies only the writes the call may make, fenced on that lease. A connection's state gains `putFenced`. Scrive's dispatch, activity read and reconcile serve the ledger their call carries and answer their writes when no live ledger is handed (`scriveCallState` names the rows), and the control plane carries it behind `CONNECTOR_STATE_IN_CALL=scrive`, which no environment sets. Off, the ledger is handed live, as before.
+
+### Patch Changes
+
+- 415e795: What a builder's tools write and say uses app and published module instead of vertical and engine (D-75): the `PERMISSIONS.md` text and the generated entry's and client's comments, `model-emit`'s refusals, `boundary-lint`'s rule messages, and the bump classifier's labels. The classifier reads a `PERMISSIONS.md` written in the earlier words as the same surface, so regenerating one ranks as prose only.
+
 ## 0.21.0
 
 ### Minor Changes

@@ -1,5 +1,25 @@
 # @substrat-run/vertical-egress
 
+## 0.2.106
+
+### Patch Changes
+
+- 04a3c2d: D-86: a worker's public reads are counted against a daily budget per (tenant, app), reads and bytes (`PUBLIC_READ_DAILY_REQUESTS_DEFAULT`, `PUBLIC_READ_DAILY_BYTES_DEFAULT`), held by a `PublicReadBudget` Durable Object in the egress worker; past it a public read is refused with a 429 and `retry-after`. Only behind `PUBLIC_READ=on`, off in every environment.
+- 4fc8ae0: D-86: a team's public reads per app and host — `GET /tenants/:id/public-reads` on the control plane, read from the egress meter when its dataset is named, and a card on the dashboard's Pulse view that shows only when the plane answers. The egress worker meters a public read refused because no budget could count it as `unbudgeted`, so the card's over-budget count is only reads refused for a spent budget.
+- f676c00: D-86: an app's worker may declare a public read (`substrat.publicRead`: `true` or `{ maxBytes }`). The push carries it on the manifest, the route read lifts it beside the outbound hosts (`RouteTarget.publicRead`), and the router hands it to the egress worker, which admits a `GET` or `HEAD` to an undeclared public host as a public read only behind `PUBLIC_READ=on`, off in every environment.
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+  - @substrat-run/contracts@0.242.0
+
 ## 0.2.105
 
 ### Patch Changes
