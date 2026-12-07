@@ -8542,13 +8542,16 @@ function scopeClass(
             mintEventId: (ms: number) => this.mintEventId(ms),
             version: this.env.SUBSTRAT_VERSION_ID ?? null,
           };
-          const st = jobRunEndedOutbox(run, stamp);
-          if (!st) return;
-          // §6 row 30: a process run's step ledger goes out first, so its end is the last word.
+          // §6 row 30: a process run's step ledger goes out first, so its end is the last word — built
+          // first too, since the outbox is read in id order and the ids are minted as each event is built.
+          // `jobRunLedgerOutbox` writes nothing for a run `jobRunEndedOutbox` would not announce.
           const ledger = run.started_by
             ? (this.sql.exec(JOB_LEDGER_READ_SQL, id, JOB_STEP_RECORDS_MAX).toArray() as unknown as JobLedgerRow[])
             : [];
-          for (const rec of jobRunLedgerOutbox(run, ledger, stamp)) this.sql.exec(rec.sql, ...rec.params);
+          const records = jobRunLedgerOutbox(run, ledger, stamp);
+          const st = jobRunEndedOutbox(run, stamp);
+          if (!st) return;
+          for (const rec of records) this.sql.exec(rec.sql, ...rec.params);
           this.sql.exec(st.sql, ...st.params);
           ended = true;
         }),

@@ -8854,13 +8854,14 @@ export class SqliteScopeHost implements ScopeHost {
         mintEventId: (ms: number) => rt.mintEventId(ms),
         version: this.versionId,
       };
+      // §6 row 30: a process run's step ledger goes out first, so its end is the last word — built
+      // first too, since the outbox is read in id order and the ids are minted as each event is built.
+      // `jobRunLedgerOutbox` writes nothing for a run `jobRunEndedOutbox` would not announce.
+      const ledger = ended.started_by ? (readLedger.all(id, JOB_STEP_RECORDS_MAX) as JobLedgerRow[]) : [];
+      const records = jobRunLedgerOutbox(ended, ledger, stamp);
       const st = jobRunEndedOutbox(ended, stamp);
       if (!st) return;
-      // §6 row 30: a process run's step ledger goes out first, so its end is the last word.
-      const ledger = ended.started_by ? (readLedger.all(id, JOB_STEP_RECORDS_MAX) as JobLedgerRow[]) : [];
-      for (const rec of jobRunLedgerOutbox(ended, ledger, stamp)) {
-        db.prepare(rec.sql).run(...rec.params);
-      }
+      for (const rec of records) db.prepare(rec.sql).run(...rec.params);
       db.prepare(st.sql).run(...st.params);
       endedHere = true;
     };
