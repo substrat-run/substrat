@@ -143,6 +143,25 @@ describe('a public read (D-86)', () => {
     ]);
   });
 
+  it('never caps a HEAD or a 304 by the length it announces: no body follows either', async () => {
+    const points: { blobs: string[]; doubles?: number[] }[] = [];
+    const env = envWith({ ANALYTICS: meterInto(points) });
+
+    vi.stubGlobal('fetch', async () => new Response(null, { headers: { 'content-length': '209715200' } }));
+    const head = await worker.fetch(new Request('https://files.example/big', { method: 'HEAD' }), env);
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-length')).toBe('209715200');
+
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 304, headers: { 'content-length': '209715200' } }));
+    const unchanged = await worker.fetch(new Request('https://files.example/big', { headers: { 'if-none-match': '"v1"' } }), env);
+    expect(unchanged.status).toBe(304);
+
+    expect(points.map((p) => [p.blobs[1], p.doubles?.[0]])).toEqual([
+      ['public-read', 0],
+      ['public-read', 0],
+    ]);
+  });
+
   it('hands a redirect back unfollowed, so the next hop is judged on its own', async () => {
     const points: { blobs: string[] }[] = [];
     vi.stubGlobal('fetch', async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/' } }));
