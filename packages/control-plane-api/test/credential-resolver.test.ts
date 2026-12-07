@@ -46,7 +46,7 @@ describe('resolveInjectedCredential', () => {
     scopes?: Record<string, { vertical: string; kind: string; forkedFrom: string | null }>;
     reach?: ConnectionReach;
     connectors?: VerticalConnectorDeclaration[];
-    open?: OpenConnection | undefined | 'several';
+    open?: OpenConnection | undefined | 'several' | 'broken';
     scheme?: CredentialInjectionScheme | null;
   }
 
@@ -69,7 +69,8 @@ describe('resolveInjectedCredential', () => {
       open: async (...args) => {
         opened.push(args);
         const scripted = world.open;
-        if (scripted === 'several') throw new Error(`several live ${PROVIDER} connections for tenant ${TENANT}`);
+        if (scripted === 'several') throw new Error(`tenant ${TENANT} has multiple live '${PROVIDER}' connections for vertical '${SLUG}' — pass externalAccountRef to select one`);
+        if (scripted === 'broken') throw new Error('the directory did not answer');
         return 'open' in world
           ? scripted
           : { id: connectionId.parse('01JZ00000000000000000000C7'), tenantId: TENANT, vertical: SLUG, provider: PROVIDER, secret: { apiKey: SECRET_VALUE, region: 'eu' }, expiresAt: null };
@@ -123,6 +124,14 @@ describe('resolveInjectedCredential', () => {
     expect(credentialResolution.parse(answer)).toEqual(answer);
     expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
     expect(JSON.stringify(answer)).not.toContain(TENANT);
+  });
+
+  it('rethrows a failure to open, with or without an account named, so it never reads as a refusal', async () => {
+    for (const r of [ref(), ref({ account: 'acct-1' })]) {
+      await expect(resolveInjectedCredential(deps({ open: 'broken' }).d, caller(), r)).rejects.toThrow('the directory did not answer');
+    }
+    // An account named makes the several-live refusal impossible, so even that wording is a failure.
+    await expect(resolveInjectedCredential(deps({ open: 'several' }).d, caller(), ref({ account: 'acct-1' }))).rejects.toThrow(/multiple live/);
   });
 
   it.each([
