@@ -13,17 +13,23 @@
  * recorded entry matches is refused, with no fall-back to any instance of the target app.
  *
  * **Scrubbed, always.** A recorded result is the target app's data. A recording is only accepted
- * `scrubbed: true`, as {@link scrubPeerRecording} writes it (the scrub connector recordings take,
- * `scrubJsonValue`), and a live input is scrubbed the same way before it is matched, so an input
- * holding an e-mail address still finds the call the scrubbed recording kept. The scrub cannot know
- * which other strings are a person's data: read the scrubbed file before giving it.
+ * `scrubbed: true`, as {@link scrubPeerRecording} writes it. A result takes the scrub connector
+ * recordings take (`scrubJsonValue`). An input is matched, so it takes `digestScrubJsonValue`: what
+ * that scrub would redact becomes a digest of the original rather than one constant, and a live input
+ * is digested the same way before it is matched. Two recorded inputs that differed in a redacted field
+ * (`{ key: 'a' }` and `{ key: 'b' }`, two e-mail addresses) still differ, and a live input answers
+ * only with its own entry's result. The scrub cannot know which other strings are a person's data,
+ * and a digest hides a secret but not a guessable value such as an e-mail address: read the scrubbed
+ * file before giving it.
  *
  * **Matched exactly.** A call is answered by the first entry whose operation is the call's and whose
  * input is the call's, compared as canonical JSON (`canonicalJson`: object keys sorted, an absent
- * input equal to `null`). Nothing is pattern-matched or generated.
+ * input equal to `null`). Nothing is pattern-matched or generated. A recorded input holding a value
+ * passed to the scrub as one of `secrets` matches only a live input holding the same value, which the
+ * router does not know to digest: such a call is refused, never answered with another entry's result.
  */
 import { z } from 'zod';
-import { scrubJsonValue, type ScrubOptions } from './dev-recording.js';
+import { digestScrubJsonValue, scrubJsonValue, type ScrubOptions } from './dev-recording.js';
 import { canonicalJson } from './idempotency.js';
 
 /** The most calls one recording holds. */
@@ -56,16 +62,21 @@ export const peerRecording = z
   });
 export type PeerRecording = z.infer<typeof peerRecording>;
 
-/** A copy of `recording` with every input and result scrubbed, marked `scrubbed`. See the module note for its limits. */
-export function scrubPeerRecording(recording: PeerRecording, options: ScrubOptions = {}): PeerRecording {
+/**
+ * A copy of `recording` with every input digest-scrubbed and every result scrubbed, marked `scrubbed`.
+ * Scrubbing a scrubbed recording again changes nothing. See the module note for its limits.
+ */
+export async function scrubPeerRecording(recording: PeerRecording, options: ScrubOptions = {}): Promise<PeerRecording> {
   return {
     version: 1,
     scrubbed: true,
-    calls: recording.calls.map((call) => ({
-      operation: call.operation,
-      ...(call.input === undefined ? {} : { input: scrubJsonValue(call.input, options) }),
-      result: scrubJsonValue(call.result, options),
-    })),
+    calls: await Promise.all(
+      recording.calls.map(async (call) => ({
+        operation: call.operation,
+        ...(call.input === undefined ? {} : { input: await digestScrubJsonValue(call.input, options) }),
+        result: scrubJsonValue(call.result, options),
+      })),
+    ),
   };
 }
 
@@ -74,11 +85,11 @@ export type PeerRecordedAnswer = { recorded: true; result: unknown } | { recorde
 
 /**
  * Answer one call from a recording: the first entry with the call's operation and, compared as
- * canonical JSON after the same scrub the recording took, the call's input. `{ recorded: false }`
+ * canonical JSON after the digest scrub the recording's inputs took, the call's input. `{ recorded: false }`
  * when none matches, which the caller refuses: there is nothing behind a recording to fall back to.
  */
-export function answerFromPeerRecording(recording: PeerRecording, operation: string, input: unknown): PeerRecordedAnswer {
-  const key = canonicalJson(scrubJsonValue(input ?? null));
+export async function answerFromPeerRecording(recording: PeerRecording, operation: string, input: unknown): Promise<PeerRecordedAnswer> {
+  const key = canonicalJson(await digestScrubJsonValue(input ?? null));
   for (const call of recording.calls) {
     if (call.operation === operation && canonicalJson(call.input ?? null) === key) return { recorded: true, result: call.result };
   }

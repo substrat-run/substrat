@@ -1704,7 +1704,7 @@ async function cmdEnvironment(): Promise<void> {
         console.error(`${file} is not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
         process.exit(1);
       }
-      recording = scrubPeerRecording(parsed.data);
+      recording = await scrubPeerRecording(parsed.data);
     }
     const r = await setEnvironmentPeerRecording({ controlPlaneUrl, header, slug, name, target, recording });
     console.log(

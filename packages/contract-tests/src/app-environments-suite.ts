@@ -420,7 +420,7 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       const since = new Date(Date.now() - 1_000).toISOString();
       const input = { tenantId: t, vertical: app, name: 'recorded' };
       const target = 'env-target/ledger';
-      const recording = scrubPeerRecording({
+      const recording = await scrubPeerRecording({
         version: 1, scrubbed: false,
         calls: [{ operation: 'invoice/list', input: { customer: 'ada@example.com' }, result: { invoices: [{ id: 'i1', to: 'ada@example.com' }] } }],
       });
