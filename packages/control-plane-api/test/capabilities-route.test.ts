@@ -411,7 +411,7 @@ describe('GET /tenants/:t/scopes/:s/capabilities (#1686)', () => {
       const link = await mintLink('R6');
       const old = Object.create(host.admin) as typeof host.admin;
       old.revokeCapability = async () => {
-        throw new ControlPlaneError(501, 'the deployment serving scope x predates the capability revoke (#1686) — redeploy the vertical, then retry. Nothing was revoked.');
+        throw new ControlPlaneError(501, 'the deployment serving scope x predates the capability revoke (#1686) — redeploy the app, then retry. Nothing was revoked.');
       };
       const skewed = createControlPlaneApi({
         host: new Proxy(host, { get: (target, prop) => (prop === 'admin' ? old : Reflect.get(target, prop, target)) }),
