@@ -496,8 +496,16 @@ async function publicRead(
   const out = new Headers(upstream.headers);
   for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
   out.delete(EGRESS_HEADER);
+  // A HEAD, a 1xx, a 204 or a 304 carries no body whatever its content-length says (a HEAD
+  // repeats the length the GET would carry), so only a response that can have one is capped.
+  const bodiless =
+    request.method.toUpperCase() === 'HEAD' ||
+    upstream.body === null ||
+    upstream.status < 200 ||
+    upstream.status === 204 ||
+    upstream.status === 304;
   const declared = Number(upstream.headers.get('content-length') ?? NaN);
-  if (Number.isFinite(declared) && declared > max) {
+  if (!bodiless && Number.isFinite(declared) && declared > max) {
     await upstream.body?.cancel();
     meter(env, hostname, 'capped', undefined, 0);
     logRefusal(env, 'capped', hostname, policy.slug);
@@ -514,9 +522,10 @@ async function publicRead(
     metered = true;
     meter(env, hostname, verdict, undefined, bytes);
   };
-  if (upstream.body === null || upstream.status === 101) {
+  if (bodiless || upstream.body === null) {
+    await upstream.body?.cancel();
     done('public-read');
-    return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
+    return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers: out });
   }
   const capped = upstream.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
