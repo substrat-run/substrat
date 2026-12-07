@@ -306,7 +306,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links', '_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links', '_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state', '_substrat_connection_grants'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -432,6 +432,10 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
     const on = await flip(directory, t, 'on');
+    // A tenant flipped before its connection grants moved (the eighth family): a grant's record rides the tuple here.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`UPDATE directory_mirror_cutover SET tables = replace(tables, '|_substrat_connection_grants|', '|') WHERE tenant_id = ?`, t),
+    );
     // Switched off on a scope: nothing is written, in the object or the directory.
     await runInDurableObject(directory, (_i, state) =>
       insertOf(state.storage.sql, '_substrat_system_switches', { tenant_id: t, scope_id: world.scope, module_id: 'mod-x', position: 'off' }),
@@ -990,10 +994,10 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     expect(await directory.listConnectorState(C.fresh)).toEqual([{ key: 'cursor', value: '"b"' }, { key: 'page', value: '2' }]);
     await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_connections SET label = 'Fortnox' WHERE id = ?`, C.fresh));
 
-    // A scope's grant: the connection judged in the object, the record (this directory's) written here.
+    // A scope's grant: the connection judged and the record written first in the object (the eighth family).
     expect(await directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
 
-    // Revoked first in the object, its credential and state with it; its grant record tombstones with the fallback.
+    // Revoked first in the object, its credential, state and grant records with it; the directory gets them with the fallback.
     const revokedAt = '2026-11-30T00:00:00.000Z';
     const revoked = entry(t, 'revokeConnection');
     const again = entry(t, 'revokeConnection');
@@ -1058,5 +1062,166 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     // The dual-write copies all of it to the object, unflagged: its rows were never the object's to drop.
     await directory.settleDirectoryMirror();
     expect(await connectionRowsIn(tenantObject(t), t)).toEqual(await connectionRowsIn(directory, t));
+  });
+});
+
+// -- the eighth family: a connection's grants --------------------------------------------------------
+
+const GRANTS = '_substrat_connection_grants';
+const THEIRS = `conn-${ulid()}`;
+const grantsIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec(
+        `SELECT connection_id, permission, scope_id, vertical, expires_at, granted_by, granted_at, revoked_at FROM ${GRANTS}
+          WHERE tenant_id = ? ORDER BY connection_id, permission, COALESCE(scope_id, '')`,
+        tenantId,
+      )
+      .toArray(),
+  );
+const tenantGrant = (w: World, connectionId: string, permission: string) => ({
+  connectionId, tenantId: w.t, permission, scopeId: null, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW,
+});
+const grantRow = (w: World, permission: string, scopeId: string | null) => ({
+  connection_id: w.connection, tenant_id: w.t, vertical: 'meridian', permission, scope_id: scopeId, expires_at: null,
+  granted_by: 'staff:seed', granted_at: NOW, revoked_at: null,
+});
+/**
+ * The tenant's connection and scope run one vertical, another tenant holds a connection, and two grant
+ * records come from before the flip: a tenant-wide one (its target keyed `''`) and a scope's.
+ */
+const withGrants = (sql: SqlStorage, w: World): void => {
+  withMeridianScope(sql, w);
+  sql.exec(`UPDATE _substrat_connections SET vertical = 'meridian', revoked_at = NULL WHERE id = ?`, w.connection);
+  insertOf(sql, '_substrat_connections', { id: THEIRS, tenant_id: w.other, vertical: 'meridian', revoked_at: null });
+  insertOf(sql, GRANTS, grantRow(w, 'audit:read', null));
+  insertOf(sql, GRANTS, grantRow(w, 'audit:read', w.scope));
+};
+
+describe('directory cut-over, connection grants (K-68 step 3e)', () => {
+  it('a verified tenant grants and revokes on its connections first in its own object, reads the grants there, and flipping it off returns them to the directory with no difference', async () => {
+    const { directory, world } = await verified(withGrants);
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain(GRANTS);
+
+    // Tenant-wide: judged, recorded and its tuple written first in the object; the directory gets them with the admin row.
+    const granted = entry(t, 'grantToConnection');
+    expect(await directory.grantConnectionInDirectory(tenantGrant(world, world.connection, 'tickets:read'), granted as never)).toEqual({ vertical: 'meridian' });
+    // A re-grant upserts the same key, in either store.
+    expect(await directory.grantConnectionInDirectory({ ...tenantGrant(world, world.connection, 'tickets:read'), expiresAt: FAR }, entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
+    // A scope's, its scope read here and handed in.
+    const scoped = entry(t, 'grantToConnection');
+    expect(await directory.grantConnectionInDirectory(scopeGrant(world, world.connection), scoped as never)).toEqual({ vertical: 'meridian' });
+    expect(await adminIds(directory, [granted.id, scoped.id])).toEqual([granted.id, scoped.id].sort());
+
+    // Refused as the directory refuses, writing nothing: a scope running another vertical, another tenant's connection, an unknown scope.
+    const before = await grantsIn(tenantObject(t), t);
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE scopes SET vertical = 'other' WHERE scope_id = ?`, world.scope));
+    await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), permission: 'tickets:write' }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/runs 'other'/);
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE scopes SET vertical = 'meridian' WHERE scope_id = ?`, world.scope));
+    await expect(() => directory.grantConnectionInDirectory(tenantGrant(world, THEIRS, 'tickets:read'), entry(t, 'grantToConnection') as never)).rejects.toThrow(/belongs to tenant/);
+    await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), scopeId: ulid() }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/unknown scope/);
+    expect(await grantsIn(tenantObject(t), t)).toEqual(before);
+
+    expect(await grantsIn(directory, t)).toEqual(before);
+    expect(before.filter((g) => g['permission'] === 'tickets:read')).toMatchObject([
+      { scope_id: null, expires_at: FAR, revoked_at: null },
+      { scope_id: world.scope, revoked_at: null },
+    ]);
+    expect((await tuplesIn(tenantObject(t), t)).filter((r) => r['subject'] === `connection:${world.connection}`)).toMatchObject([
+      { relation: 'granted:tickets:read', object: `tenant:${t}`, expires_at: FAR },
+    ]);
+    // A directory write of a cut-over tenant's grant records is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE ${GRANTS} SET granted_by = 'x' WHERE tenant_id = ?`, t))).rejects.toThrow(/directory cut-over/);
+    // The gather read is the object's: a record planted in the directory's copy is not what it answers.
+    await asFallback(directory, (sql) => insertOf(sql, GRANTS, grantRow(world, 'drift:read', null)));
+    expect((await directory.listConnectionGrants(t)).map((g) => g.permission)).not.toContain('drift:read');
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM ${GRANTS} WHERE permission = 'drift:read'`));
+
+    // The scope's grant revoked first in the object, with its admin row; a second revoke moves nothing and writes none.
+    const revoked = entry(t, 'revokeFromConnection');
+    const again = entry(t, 'revokeFromConnection');
+    const scopeRevoke = { connectionId: world.connection, tenantId: t, permission: 'tickets:read', scopeId: world.scope, revokedAt: NOW };
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: true }, revoked as never)).toEqual({ changed: true });
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: false }, again as never)).toEqual({ changed: false });
+    expect(await adminIds(directory, [revoked.id, again.id])).toEqual([revoked.id]);
+    // A tuple the coordinator removed while a racing revocation had already tombstoned the record moves no
+    // row here, and is still audited, as the directory audits it.
+    const raced = entry(t, 'revokeFromConnection');
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: true }, raced as never)).toEqual({ changed: false });
+    expect(await adminIds(directory, [revoked.id, again.id, raced.id])).toEqual([revoked.id, raced.id].sort());
+
+    // Revoking the connection tombstones every live record of it first in the object, and the directory's with the fallback.
+    const revokedAt = '2026-11-30T00:00:00.000Z';
+    expect(await directory.revokeConnection(world.connection, revokedAt)).toBe(true);
+    expect(await directory.listConnectionGrants(t)).toEqual([]);
+    const settled = await grantsIn(tenantObject(t), t);
+    expect(settled.filter((g) => g['revoked_at'] === null)).toEqual([]);
+    expect(settled.filter((g) => g['revoked_at'] === revokedAt)).toHaveLength(3);
+    expect(await grantsIn(directory, t)).toEqual(settled);
+    await expect(() => directory.grantConnectionInDirectory(tenantGrant(world, world.connection, 'tickets:read'), entry(t, 'grantToConnection') as never)).rejects.toThrow(/is revoked/);
+
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', recorded: true });
+    expect(await grantsIn(directory, t)).toEqual(settled);
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, missing: 0, extra: 0, differs: 0 });
+  });
+
+  it('a record queued or parked under its rowid, from before the table took its declared key, lands under the declared key', async () => {
+    const { directory, world } = await verified(withGrants);
+    const t = world.t;
+    const owner = `tenant:${t}`;
+    // The directory's half: a row queued under its rowid (a build from before the key), as the flush finds it
+    // after the deploy, and one naming a rowid an upsert has since replaced, which sends nothing.
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      insertOf(sql, GRANTS, grantRow(world, 'legacy:read', null));
+      sql.exec(`DELETE FROM directory_mirror_outbox`);
+      sql.exec(`INSERT INTO directory_mirror_outbox (tbl, row_key, target) SELECT ?, json_array(rowid), ? FROM ${GRANTS} WHERE permission = 'legacy:read'`, GRANTS, owner);
+      sql.exec(`INSERT INTO directory_mirror_outbox (tbl, row_key, target) VALUES (?, json_array(999999), ?)`, GRANTS, owner);
+    });
+    await directory.settleDirectoryMirror();
+    const keysIn = () =>
+      runInDurableObject(tenantObject(t), (_i, state) =>
+        (state.storage.sql.exec(`SELECT row_key FROM directory_mirror_rows WHERE tbl = ? AND json_extract(row_key, '$[1]') GLOB '*:read' ORDER BY row_key`, GRANTS).toArray() as { row_key: string }[]).map((r) => r.row_key),
+      );
+    expect(await keysIn()).toContain(JSON.stringify([world.connection, 'legacy:read', '']));
+    expect((await grantsIn(tenantObject(t), t)).map((g) => g['permission'])).toContain('legacy:read');
+
+    // The object's half: a change parked under a rowid, and a batch from a directory on the previous build.
+    const legacy = (rowid: number, permission: string, scopeId: string | null) => ({
+      table: GRANTS, key: JSON.stringify([rowid]), row: { rowid, ...grantRow(world, permission, scopeId) },
+    });
+    await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql.exec(
+        `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, 1, ?, 'refused', ?)`,
+        GRANTS, JSON.stringify([777]), JSON.stringify(legacy(777, 'parked:read', world.scope)), NOW,
+      ),
+    );
+    const applied = await tenantObject(t).applyMirror(owner, 'global', {
+      version: 1_000_000,
+      changes: [legacy(888, 'batch:read', null), { table: GRANTS, key: JSON.stringify([889]), row: null }],
+    });
+    expect(applied).toMatchObject({ applied: 1, stale: 1, parked: 0, healed: 1 });
+    expect((await grantsIn(tenantObject(t), t)).map((g) => g['permission'])).toEqual(expect.arrayContaining(['batch:read', 'parked:read']));
+    expect(await keysIn()).toEqual(expect.arrayContaining([
+      JSON.stringify([world.connection, 'batch:read', '']),
+      JSON.stringify([world.connection, 'parked:read', world.scope]),
+    ]));
+    expect(await keysIn()).not.toContain(JSON.stringify([888]));
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0 });
+
+    // An older change sent under a rowid settles only what was parked under it at its version or before: a
+    // newer one parked there stays, and heals over it.
+    const newer = legacy(555, 'race:read', null);
+    await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql.exec(
+        `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, 2000000, ?, 'refused', ?)`,
+        GRANTS, JSON.stringify([555]), JSON.stringify({ ...newer, row: { ...newer.row, expires_at: FAR } }), NOW,
+      ),
+    );
+    expect(await tenantObject(t).applyMirror(owner, 'global', { version: 1_500_000, changes: [legacy(555, 'race:read', null)] })).toMatchObject({ applied: 1, healed: 1 });
+    expect((await grantsIn(tenantObject(t), t)).filter((g) => g['permission'] === 'race:read')).toMatchObject([{ expires_at: FAR }]);
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0 });
   });
 });

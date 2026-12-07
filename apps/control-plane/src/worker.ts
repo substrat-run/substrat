@@ -56,6 +56,7 @@ import {
   type CredentialResolution,
   type CredentialResolver,
   CONNECT_PROVIDER_KIND,
+  CONNECT_LINK_SEND_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
@@ -119,6 +120,7 @@ import {
   type DirectoryLakeSweepReport,
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
+  PROCESS_RESUME_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -264,8 +266,12 @@ import {
   relayConnectUrl,
   redeemConnectRequest,
   connectRequestDrainHandler,
+  connectLinkSendHandler,
+  connectLinkUrlOf,
+  mintConnectLinkUrl,
   relayWriteIntentHandlers,
   type RelayWriteIntentDeps,
+  type ConnectLinkSendDeps,
   relayConnectLinkMint,
   relayConnectLinkList,
   relayConnectLinkRevoke,
@@ -1003,6 +1009,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ENVIRONMENT_OWN_MAIL?: string;
   /**
+   * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
+   * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
+   * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
+   */
+  CONNECT_LINK_SEND?: string;
+  /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
    * enough is what `pnpm lake:smoke` checks. The catalog's write token never reaches a worker.
@@ -1410,6 +1422,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_ANALYTICS_DATASET?: string;
   /**
+   * D-86: the dataset the egress worker meters into (`substrat_egress`), for a team's read of its
+   * public reads (`GET /tenants/:id/public-reads`). Per environment and never defaulted, for
+   * ROUTER_ANALYTICS_DATASET's reason. Unset or empty ⇒ the route 501s and the dashboard shows no
+   * public reads: the switch for that view, empty in production.
+   */
+  EGRESS_ANALYTICS_DATASET?: string;
+  /**
    * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474). One name
    * for both halves: the uploader binds it on every pushed script as `SUBSTRAT_BROKER_TELEMETRY`,
    * and a trace read takes each delivery from it. Per environment and never defaulted, for
@@ -1472,6 +1491,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   UNBOUND_CREDENTIAL_SERVE?: string;
   /**
+   * K-64: `on` makes a child scope follow its parent onto another script: born on its parent's
+   * script and version, moved after it by `adopt-major` and an environment's serve, and never moved
+   * between majors alone (`childScopesFollow` in control-plane-api, `childFollowsParent` on the
+   * provision-child drain). Unset, a move takes only the scope it names, as before.
+   */
+  CHILD_SCOPES_FOLLOW?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -1514,6 +1540,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * is recorded. Takes effect for a script at its next upload or serve.
    */
   VERTICAL_PASS_RECORDS?: string;
+  /**
+   * Process v1: `on` makes every pushed vertical's scopes check a process's entity on resume and bound
+   * a process that holds nothing by a deadline (`SUBSTRAT_PROCESS_RESUME`, bound at upload). Unset ⇒
+   * processes behave as v0. Takes effect for a script at its next upload or serve.
+   */
+  VERTICAL_PROCESS_RESUME?: string;
   /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
@@ -1768,6 +1800,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
+    // Process v1: off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -2084,6 +2118,8 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
     ...(env.REQUESTS_FROM_ROUTER_SINCE ? { requestsFromRouterSince: env.REQUESTS_FROM_ROUTER_SINCE } : {}),
     // #1691: the same never-defaulted rule for the connector-call dataset.
     connectorCallsDataset: env.CONNECTOR_ANALYTICS_DATASET,
+    // D-86: the egress worker's dataset, for a team's public reads. Same never-defaulted rule.
+    ...(env.EGRESS_ANALYTICS_DATASET?.trim() ? { egressDataset: env.EGRESS_ANALYTICS_DATASET.trim() } : {}),
     // K-69 (#3540): the scope-work dataset the uploader binds on each app's script, read for what a
     // fixed cadence costs each tenant (`GET /meters/scope-work`). Same never-defaulted rule.
     ...(env.SCOPE_WORK_DATASET?.trim() ? { scopeWorkDataset: env.SCOPE_WORK_DATASET.trim() } : {}),
@@ -2389,6 +2425,34 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     currentMailIn: ({ tenantId, scopeId }) => mailInAddressOf(mailInAddressBook(host, tenantId), scopeId),
   };
 }
+/**
+ * The mint, the re-sign and the mail the drain's `connect-link-send` handler runs (#3374 (b)). The
+ * mint is the relay's own core under the relay's actor, so the admin log reads the same either way;
+ * the mail is the `send-email` handler's platform sender and capability check.
+ */
+function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLinkSendDeps {
+  const options = {
+    ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+    connectState: connectStateKeysOf(env),
+    flows: connectFlowsFor(),
+  };
+  const mail = sendEmailDepsOf({
+    host,
+    actor: SWEEP_ACTOR,
+    transport: transportFor(env),
+    platformFrom: (name) => senderFor(env, name),
+    senders: mailSendersFor(env),
+  });
+  return {
+    enabled: env.CONNECT_LINK_SEND === 'on',
+    mint: (input) => mintConnectLinkUrl(host, CONNECTION_RELAY_ACTOR, input, options),
+    resign: (key) => connectLinkUrlOf(host, CONNECTION_RELAY_ACTOR, key, options),
+    revoke: (key) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, key),
+    mayEmail: mail.mayEmail,
+    sendAsPlatform: mail.sendAsPlatform,
+  };
+}
+
 // The actor review intake reads a builder tenant's entitlements as: a subject for the access log,
 // not the builder's audited actor.
 const REVIEW_ENTITLEMENT_READER = platformActorId.parse('01JZ00000000000000000000RV');
@@ -4656,6 +4720,7 @@ async function drainOneScope(
         actor: SWEEP_ACTOR,
         resolveVerticalForScope,
         patchScriptBindings: patchScriptBindingsFor(env),
+        ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childFollowsParent: true } : {}),
       }),
       [ARCHIVE_SCOPE_KIND]: archiveScopeHandler({ host, actor: SWEEP_ACTOR }),
       // #1706: the asynchronous leg of a peer call. Module code runs inside the scope DO,
@@ -4700,6 +4765,9 @@ async function drainOneScope(
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
+      // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
+      // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
+      [CONNECT_LINK_SEND_KIND]: connectLinkSendHandler(connectLinkSendDepsFor(env, host)),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -6698,6 +6766,7 @@ export default {
         deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
+        ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

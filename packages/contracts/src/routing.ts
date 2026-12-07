@@ -207,6 +207,13 @@ export const routeTarget = z.object({
    */
   outboundHosts: z.array(z.string()).nullable().default(null),
   /**
+   * The public read the same version declares (D-86), from the same manifest in the same read: the
+   * most bytes one read may carry. The router hands it to the egress worker beside `outboundHosts`,
+   * which admits a request to an undeclared host as a public read only with it. Null = none, which
+   * is also what a resolver that predates the field parses to: undeclared hosts stay refused.
+   */
+  publicRead: z.object({ maxBytes: z.number() }).nullable().default(null),
+  /**
    * The declared outgoing PEER calls of the code this dispatch will run (#1706) — the
    * `calls` list from the same manifest `outboundHosts` comes from, joined in the same
    * directory read. The router hands it to the egress worker as a dispatch parameter and

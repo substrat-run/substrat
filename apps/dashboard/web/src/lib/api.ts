@@ -29,6 +29,8 @@ export type ConnectionSweepRow = ConnectionSweepView['rows'][number];
 export type EntityCoverage = FieldCoverageView['entities'][number];
 export type FieldCoverageRow = EntityCoverage['fields'][number];
 export type ConnectorCallsBucket = ConnectorCallsView['buckets'][number];
+/** D-86: this team's public reads per app and host, and whether the plane can read them at all. */
+export type PublicReadsView = Awaited<ReturnType<DashboardClient['publicReads']>>;
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
 export type OverlaySpan = AppOverlays['spans'][number];
@@ -920,6 +922,8 @@ export const api = {
     teamApi(teamId).teamTraffic(obsWindow(q)),
   connectorCalls: (teamId: string, q: { hours?: number; since?: string; until?: string } = {}) =>
     teamApi(teamId).connectorCalls({ hours: q.hours === undefined ? undefined : String(q.hours), since: q.since, until: q.until }),
+  publicReads: (teamId: string, q: { hours?: number; since?: string; until?: string } = {}) =>
+    teamApi(teamId).publicReads({ hours: q.hours === undefined ? undefined : String(q.hours), since: q.since, until: q.until }),
   businessVolumes: (teamId: string, q: { scopeIds?: string[]; hours?: number; since?: string; until?: string } = {}) =>
     teamApi(teamId).businessVolumes(obsWindow(q)),
   /** `since`/`until` are the chart's time cursor — a window ending in the past, which

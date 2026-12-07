@@ -35,8 +35,12 @@ import {
   eventId,
   JOB_RUN_ENDED,
   JOB_RUN_ENTITY_TYPE,
+  JOB_STEP_RECORDED,
   jobRunEndedPayload,
+  jobStepRecordedPayload,
+  principalId,
   substratError,
+  type Actor,
   type CheckSubject,
   type Decision,
   type EntityRef,
@@ -50,14 +54,18 @@ import {
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
 import {
+  approvalOf,
   assertProcessDeclaration,
   ENTITY_HELD,
   holdEntityOf,
   holdingRunOf,
+  PROCESS_LEDGER_PREFIX,
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_STARTED,
   processApprovalStep,
   processApprovalTarget,
+  processCompensatedStep,
+  processDeadlineOf,
   totalChanges,
   type HoldTerms,
   type ProcessAnswerTally,
@@ -256,6 +264,16 @@ export interface JobVerbDeps {
    * operation's `watchHeldTarget` does not take them for a write to the held entity.
    */
   answers?: ProcessAnswerTally;
+  /**
+   * Process v1 (`process.ts` rule 11), the host's resume switch: a process that holds nothing records
+   * its deadline when it starts. Off (the default), it has none, as in v0.
+   */
+  processResume?: boolean;
+  /**
+   * §6 row 30: the W3C trace id of the call, recorded on a run it starts, so the events the run's end
+   * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
+   */
+  traceId?: string | null;
 }
 
 const VERB = 'ctx.jobs.start';
@@ -436,6 +454,12 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       }
       const startedBy = process ? String(deps.subject.id) : null;
       const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
+      // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written
+      // into its terms as it starts, so the run keeps the terms it started under.
+      const terms: HoldTerms | null =
+        hold?.terms ?? (process && hold === null && deps.processResume === true
+          ? { also: [], admits: [], deadline: processDeadlineOf(deps.now, process) }
+          : null);
       if (!process && input.holdFor !== undefined) {
         throw substratError('validation_failed', `${VERB}: '${job}' is not a process, so it holds nothing`, { reason: 'job_not_a_process' });
       }
@@ -445,8 +469,8 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         `INSERT INTO _substrat_job_runs
            (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
             last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version,
-            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms)
-         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?
+            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms, trace_id)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM _substrat_job_runs
              WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
@@ -454,7 +478,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         [
           runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
           startedBy, hold?.entity?.entityType ?? null, hold?.entity?.entityId ?? null, hold?.until ?? null,
-          hold?.terms ? JSON.stringify(hold.terms) : null,
+          terms ? JSON.stringify(terms) : null, deps.traceId ?? null,
           moduleId, job, instance,
         ],
       );
@@ -601,7 +625,182 @@ export function jobRunEndedOutbox(
     piiClass: 'none',
     payload,
   });
-  return kernelOutboxInsertSql(event, stamp.version);
+  return kernelOutboxInsertSql(event, stamp.version, run.trace_id ?? null);
+}
+
+/**
+ * §6 row 30: the most `job.step-recorded` events one run's end writes. The outbox has no per-transaction
+ * cap of its own (the platform-request caps, `MAX_PENDING_PLATFORM_REQUESTS` and
+ * `MAX_PENDING_CONNECTOR_DISPATCHES`, 32 each, bound intents, not events), and a process's ledger grows
+ * with every step it takes across its parked passes, so the bound is set here, at the same order: the
+ * end of a run writes at most this many records, then one `omitted` record counting the rest, then
+ * `job.run-ended`. The records that name a person (approvals, compensations) are written first.
+ */
+export const JOB_STEP_RECORDS_MAX = 32;
+
+/** The ledger rows that name a person, and are kept once a process ends: `:approval:<name>`, `:compensated:<step>`. */
+const NAMES_A_PERSON = `(substr(step, 1, 10) = ':approval:' OR substr(step, 1, 13) = ':compensated:')`;
+
+/**
+ * A step row that records an act: it finished (a memo) or says why not (an error, or the kernel's
+ * `:started` / `:abandoned` marks). A row with neither is a placeholder for a step that never ran — a
+ * door deferral before the call (`runJobPass`) takes its started mark back that way — and is no act.
+ */
+const RAN = `(result IS NOT NULL OR last_error IS NOT NULL)`;
+
+/**
+ * §6 row 30: a process run's step ledger, read for its end — the rows that record an act (every step
+ * that ran, and the rows that name a person; never the kernel's bookkeeping or a step that never ran), those naming a person first, then
+ * oldest first, at most `JOB_STEP_RECORDS_MAX`, each with how many there are in all. A step's memo is
+ * never read: `result` is returned only for a row that names a person, and `completed` says whether a
+ * step finished. Both adapters read it in the transaction that ends the run, before `jobRunLedgerOutbox`.
+ *
+ * Params: run_id, limit.
+ */
+export const JOB_LEDGER_READ_SQL = `SELECT step, CASE WHEN ${NAMES_A_PERSON} THEN result END AS result,
+     (result IS NOT NULL) AS completed, attempts, last_error, recorded_at, COUNT(*) OVER () AS total
+   FROM _substrat_job_steps
+  WHERE run_id = ? AND ((substr(step, 1, 1) != ':' AND ${RAN}) OR ${NAMES_A_PERSON})
+  ORDER BY ${NAMES_A_PERSON} DESC, recorded_at, step
+  LIMIT ?`;
+
+/** One ledger row, as `JOB_LEDGER_READ_SQL` returns it. */
+export interface JobLedgerRow {
+  readonly step: string;
+  /** The row's JSON for a row that names a person; null for a step (its memo is not read). */
+  readonly result: string | null;
+  /** 1 when the step finished (its memo is written), else 0. */
+  readonly completed: number;
+  readonly attempts: number;
+  readonly last_error: string | null;
+  readonly recorded_at: string;
+  /** How many rows record an act, in all: more than were read means some are left out. */
+  readonly total: number;
+}
+
+/**
+ * §6 row 30: the statement a COMMITTED pass drops its run's step ledger with. A job's ledger stays per
+ * pass, as `job-run.ts` argues. A process commits only when it ends `done` (`process.ts`), and keeps the
+ * rows that name a person — who answered each approval, whom each compensation acted for — for as long
+ * as the run's record is kept, as a failed run keeps its whole ledger; its memos and the kernel's
+ * bookkeeping (which holds the app's compensation inputs) go as they always did. An adapter runs it
+ * after the run's end is announced, so the announcement reads the steps it drops.
+ *
+ * Params: run_id, run_id.
+ */
+export const JOB_STEPS_DROP_SQL = `DELETE FROM _substrat_job_steps WHERE run_id = ?
+   AND NOT (${NAMES_A_PERSON}
+            AND EXISTS (SELECT 1 FROM _substrat_job_runs WHERE id = ? AND started_by IS NOT NULL AND status != 'running'))`;
+
+/** What one ledger row says about who acted, or null for a row that records no act (or no longer can). */
+interface LedgerRecord {
+  readonly actor: Actor;
+  readonly subject: string;
+  readonly fields: Record<string, unknown>;
+}
+
+/** The `step` of the record that counts what a run's end left out (`JOB_STEP_RECORDS_MAX`). */
+export const JOB_STEP_RECORDS_OMITTED = ':omitted';
+
+const APPROVAL_PREFIX = processApprovalStep('');
+const COMPENSATED_PREFIX = processCompensatedStep('');
+
+const isPrincipal = (v: unknown): v is string => typeof v === 'string' && principalId.safeParse(v).success;
+
+function ledgerRecordOf(row: JobLedgerRow, moduleId: string, starter: string): LedgerRecord | null {
+  if (row.step.startsWith(APPROVAL_PREFIX)) {
+    const answer = approvalOf(row.result);
+    if (!answer || !isPrincipal(answer.by)) return null;
+    return {
+      actor: answer.by as Actor,
+      subject: answer.by,
+      fields: { kind: 'approval', approval: row.step.slice(APPROVAL_PREFIX.length), by: answer.by, approved: answer.approved },
+    };
+  }
+  if (row.step.startsWith(COMPENSATED_PREFIX)) {
+    type Compensated = { operation?: unknown; as?: unknown; onBehalfOf?: unknown } | null;
+    let done: Compensated = null;
+    try {
+      done = row.result === null ? null : (JSON.parse(row.result) as Compensated);
+    } catch {
+      return null; // a tombstone: an erasure reached it
+    }
+    if (typeof done?.operation !== 'string' || typeof done.as !== 'string' || !isPrincipal(done.onBehalfOf)) return null;
+    return {
+      actor: { system: moduleId } as Actor,
+      subject: done.onBehalfOf,
+      fields: { kind: 'compensation', of: row.step.slice(COMPENSATED_PREFIX.length), operation: done.operation, as: done.as, onBehalfOf: done.onBehalfOf },
+    };
+  }
+  // The kernel's own bookkeeping (`:compensations`, `:compensating`) records no act, and neither does a
+  // step that never ran (a placeholder a deferral left: no memo, no error). The read leaves both out.
+  if (row.step.startsWith(PROCESS_LEDGER_PREFIX)) return null;
+  if (!row.completed && row.last_error === null) return null;
+  const outcome =
+    row.completed ? 'completed'
+    : row.last_error === PROCESS_STEP_ABANDONED ? 'abandoned'
+    : row.last_error === PROCESS_STEP_STARTED ? 'unknown'
+    : 'failed';
+  // The kernel's record: whether the step ran through the starter's door or an approver's, its own
+  // writes already name their actor.
+  return { actor: KERNEL_ACTOR, subject: starter, fields: { kind: 'step', startedBy: starter, outcome, attempts: row.attempts } };
+}
+
+/**
+ * §6 row 30: the outbox writes that carry a process run's step ledger out of its scope, one
+ * `job.step-recorded` per row that records an act, in the ledger's order; none for a run that is not
+ * an ended process (no starter — never one, or erased — or not declared).
+ *
+ * An adapter calls it where it calls `jobRunEndedOutbox`, with the ledger `JOB_LEDGER_READ_SQL` read
+ * in the same transaction, and writes these first. Each event is about the run (`job-run`, its id),
+ * acted by the approver (an approval), the module's system principal (a compensation) or the kernel
+ * (a step), classified `pseudonymous` with the person it names as its subject — so
+ * the outbox's erasure blanks it and the lake seals it — and carries the trace of the call that
+ * started the run. A row that does not read (a tombstone, a principal that does not parse) is left
+ * out rather than failing the write that ends the run. At most `JOB_STEP_RECORDS_MAX` records, then one
+ * `omitted` record (`JOB_STEP_RECORDS_OMITTED`, classified `none`: it names nobody) counting the rest.
+ */
+export function jobRunLedgerOutbox(
+  run: JobRunRow,
+  ledger: readonly JobLedgerRow[],
+  stamp: OutcomeEventStamp,
+): { sql: string; params: (string | number | null)[] }[] {
+  if ((run.status !== 'done' && run.status !== 'failed') || run.definition_version == null) return [];
+  const starter = run.started_by;
+  if (!isPrincipal(starter)) return [];
+  const endedAt = run.ended_at ?? stamp.now;
+  const out: { sql: string; params: (string | number | null)[] }[] = [];
+  const base = { runId: run.id, module: run.module_id, job: run.job, instance: run.instance };
+  const write = (actor: Actor, piiClass: 'none' | 'pseudonymous', subject: string | undefined, payload: unknown): void => {
+    const event = domainEvent.safeParse({
+      id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
+      type: JOB_STEP_RECORDED,
+      schemaVersion: 1,
+      occurredAt: endedAt,
+      tenantId: stamp.tenantId,
+      scopeId: stamp.scopeId,
+      actor,
+      entity: { entityType: JOB_RUN_ENTITY_TYPE, entityId: run.id },
+      piiClass,
+      ...(subject !== undefined ? { subjectId: subject } : {}),
+      payload,
+    });
+    if (event.success) out.push(kernelOutboxInsertSql(event.data, stamp.version, run.trace_id ?? null));
+  };
+  const read = ledger.slice(0, JOB_STEP_RECORDS_MAX);
+  for (const row of read) {
+    const record = ledgerRecordOf(row, run.module_id, starter);
+    if (!record) continue;
+    const payload = jobStepRecordedPayload.safeParse({ ...base, step: row.step, recordedAt: row.recorded_at, ...record.fields });
+    if (payload.success) write(record.actor, 'pseudonymous', record.subject, payload.data);
+  }
+  // The rest, counted rather than written: the bound is per run's end, whatever the ledger's length.
+  const omitted = Math.max(0, ...ledger.map((r) => Number(r.total))) - read.length;
+  if (omitted > 0) {
+    const payload = jobStepRecordedPayload.safeParse({ ...base, step: JOB_STEP_RECORDS_OMITTED, recordedAt: endedAt, kind: 'omitted', count: omitted });
+    if (payload.success) write(KERNEL_ACTOR, 'none', undefined, payload.data);
+  }
+  return out;
 }
 
 /** A done run's last cursor, decoded; a cursor that does not decode is carried as its text. */

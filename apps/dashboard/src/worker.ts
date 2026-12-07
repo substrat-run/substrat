@@ -4710,6 +4710,23 @@ async function connectorCallsIn({ c, node }: TeamContext, input: RouteInput<'das
 }
 
 /**
+ * MY public reads per app and host (D-86), on Pulse's window. The plane reads them with this team's
+ * tenant as its predicate; a plane with no egress dataset 501s, which answers `available: false`.
+ */
+async function publicReadsIn({ c, node }: TeamContext, input: RouteInput<'dashboard/public-reads'>) {
+  const hours = chartHours(input.hours);
+  const window = chartWindow(input.since, input.until, hours);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const rows = await telemetry(c, node.tenantId, 'public-reads', { hours, ...window }, () =>
+    cp.publicReads({ hours, ...window }).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 501) return null;
+      throw e;
+    }),
+  );
+  return { available: rows !== null, rows: rows ?? [] };
+}
+
+/**
  * Business volumes on Pulse's clock (#1750): for each of MY apps, every move its running
  * version's declared lifecycles let the outbox count exactly (`lifecycleMovesOf`), with
  * today's count, yesterday's, and a series over the card's window.
@@ -6476,6 +6493,7 @@ const routeHandlers = {
   'dashboard/app-observability-metrics': async (ctx, input) => appObservabilityMetricsIn(ctx, input),
   'dashboard/tenant-metrics-series': async (ctx, input) => tenantMetricsSeriesIn(ctx, input),
   'dashboard/connector-calls': async (ctx, input) => connectorCallsIn(ctx, input),
+  'dashboard/public-reads': async (ctx, input) => publicReadsIn(ctx, input),
   'dashboard/business-volumes': async (ctx, input) => businessVolumesIn(ctx, input),
   'dashboard/team-traffic': async (ctx, input) => teamTrafficIn(ctx, input),
   'dashboard/app-metrics': async (ctx, input) => appMetricsIn(ctx, input),

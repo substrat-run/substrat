@@ -12,7 +12,7 @@
  * A run of a job no module declares (the kernel's own text run, a host's `startJobRun`) writes none.
  */
 import { z } from 'zod';
-import { PUBLIC_READ_MAX_BYTES_CEILING, PUBLIC_READ_MAX_BYTES_DEFAULT } from './public-read.js';
+import { publicReadDeclarationOf } from './public-read.js';
 
 export const JOB_RUN_ENDED = 'job.run-ended';
 
@@ -42,6 +42,87 @@ export const jobRunEndedPayload = z.strictObject({
   result: z.unknown().optional(),
 });
 export type JobRunEndedPayload = z.infer<typeof jobRunEndedPayload>;
+
+/**
+ * §6 row 30: one record of a process run's step ledger, as the run's end ships it.
+ *
+ * A process run (Track C, the kernel's `process.ts`) keeps a step ledger in its scope: each step it
+ * took as the person who started it, each approval with the person who answered it, and each
+ * compensation with the person it acted for. When the run ends, the transaction that writes
+ * `job.run-ended` writes one of these per record, just before it, so the ledger is readable where
+ * the outbox goes (the lake, a trace read by the starting call's trace id) and not only in the scope.
+ *
+ * Who acted is in the envelope as well as here: the actor is the approver for an approval and the
+ * module's system principal for a compensation, so a reader that is handed envelopes only (the
+ * lake's) still sees it. A step's record is the kernel's: the step's own writes are already on the
+ * outbox under the person whose door made them. The payload is classified `pseudonymous` with the named
+ * person as the subject, so a subject erasure blanks it and the lake seals it under their key.
+ *
+ * Never the step's memo (what it returned), its error text, or a compensation's input: those are
+ * the app's data, and a record of who acted does not need them.
+ */
+export const JOB_STEP_RECORDED = 'job.step-recorded';
+
+const stepRecordBase = {
+  runId: z.string().min(1),
+  module: z.string().min(1),
+  job: z.string().min(1),
+  instance: z.string().min(1),
+  /** The ledger row: the kernel's `:approval:<name>` / `:compensated:<step>`, or (a `step` record) the step's own name. */
+  step: z.string().min(1),
+  /** When the ledger row was last written. */
+  recordedAt: z.string().min(1),
+};
+
+export const jobStepRecordedPayload = z.discriminatedUnion('kind', [
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('step'),
+    /** The step's own name, as the job named it: `pass.step` has always admitted '', so a record does too. */
+    step: z.string(),
+    /**
+     * The person who started the process. A step runs as them, or as the approver of the approval it
+     * waited on: the ledger does not say which, and the step's own writes name their actor.
+     */
+    startedBy: z.string().min(1),
+    /**
+     * `completed`; `failed` (it threw, out of retries); `unknown` (not safe to repeat, and the pass
+     * ended without knowing whether it took effect); `abandoned` (the starter said so).
+     */
+    outcome: z.enum(['completed', 'failed', 'unknown', 'abandoned']),
+    attempts: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('approval'),
+    /** The approval, as the process declares it. */
+    approval: z.string().min(1),
+    /** The person who answered: the principal the approved step ran as. */
+    by: z.string().min(1),
+    approved: z.boolean(),
+  }),
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('compensation'),
+    /** The step it undid, by its own name ('' included, as `step` admits it). */
+    of: z.string(),
+    /** The operation it ran, as `system:<module>`. */
+    operation: z.string().min(1),
+    as: z.string().min(1),
+    /** The person it acted for: the process's starter. */
+    onBehalfOf: z.string().min(1),
+  }),
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('omitted'),
+    /**
+     * How many records the run's end left out: it writes a bounded number (the kernel's
+     * `JOB_STEP_RECORDS_MAX`), those naming a person first, and counts the rest here.
+     */
+    count: z.number().int().positive(),
+  }),
+]);
+export type JobStepRecordedPayload = z.infer<typeof jobStepRecordedPayload>;
 
 // ── D-85 (#3752): where a container-placed job's passes run ─────────────────────────────────
 // In contracts, not the kernel, because `substrat push` (Apache-2.0) reads the same declaration.
@@ -98,17 +179,7 @@ export function containerPlacementOf(job: string, raw: unknown): ContainerPlacem
   if (retry !== undefined && (!Number.isSafeInteger(retry) || retry < 1 || retry > 20)) {
     throw new Error(`${where}: maxAttempts is an integer from 1 to 20`);
   }
-  let publicRead: { maxBytes: number } | undefined;
-  if (r.publicRead === true) publicRead = { maxBytes: PUBLIC_READ_MAX_BYTES_DEFAULT };
-  else if (typeof r.publicRead === 'object' && r.publicRead !== null) {
-    const max = (r.publicRead as { maxBytes?: unknown }).maxBytes ?? PUBLIC_READ_MAX_BYTES_DEFAULT;
-    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 1 || max > PUBLIC_READ_MAX_BYTES_CEILING) {
-      throw new Error(`${where}: publicRead.maxBytes is a whole number of bytes, at most ${PUBLIC_READ_MAX_BYTES_CEILING}`);
-    }
-    publicRead = { maxBytes: max };
-  } else if (r.publicRead !== undefined && r.publicRead !== false) {
-    throw new Error(`${where}: publicRead is true, false or { maxBytes }`);
-  }
+  const publicRead = publicReadDeclarationOf(r.publicRead, where);
   return {
     runtime: r.runtime,
     instance,

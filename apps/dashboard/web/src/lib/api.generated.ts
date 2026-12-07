@@ -1376,6 +1376,13 @@ export interface DashboardClient {
   promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true }>;
 
   /**
+   * This team's public reads per app and host (D-86)
+   *
+   * `GET /observability/public-reads` — `dashboard/public-reads`
+   */
+  publicReads(input: { hours?: string; since?: string; until?: string }): Promise<{ available: boolean; rows: { app: string; host: string; reads: number; bytes: number; capped: number; overBudget: number }[] }>;
+
+  /**
    * Run one read-only SQL statement against this app scope
    *
    * `POST /apps/{scopeId}/query` — `dashboard/query-app-scope`
@@ -2017,6 +2024,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/observability/metrics", "GET", undefined, input),
     promoteDeployment: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote`, "POST", omit(input, ["slug"]), undefined),
+    publicReads: (input: Args) =>
+      send("/observability/public-reads", "GET", undefined, input),
     queryAppScope: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/query`, "POST", omit(input, ["scopeId"]), undefined),
     readAppBrokerQueue: (input: Args) =>
