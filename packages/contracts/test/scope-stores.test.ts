@@ -181,7 +181,7 @@ describe('a scope store is declared by binding and driver (#2208)', () => {
     expect(() => assertDeclaredScopeStores({ scopeStores: stores, vertical: 'modeling-studio' })).not.toThrow();
     const named: StoreDriverRegistration = { driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, verticals: ['notes'], dumpPageMaxBytes: 1000 };
     expect(() => assertDeclaredScopeStores({ scopeStores: stores, vertical: 'notes' })).toThrow(
-      "deploy refused: scope store 'GRAPH' declares driver 'graph', which does not serve vertical 'notes'.",
+      "deploy refused: scope store 'GRAPH' declares driver 'graph', which does not serve app 'notes'.",
     );
     expect(() => assertDeclaredScopeStores({ scopeStores: stores, drivers: [named], vertical: 'notes' })).not.toThrow();
     expect(() => assertDeclaredScopeStores({ scopeStores: stores, drivers: [named], vertical: 'other' })).toThrow(/does not serve app 'other'/);
