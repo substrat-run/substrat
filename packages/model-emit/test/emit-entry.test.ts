@@ -171,6 +171,12 @@ describe('renderEntry', () => {
     expect(renderEntry({ ...BASE, signUp: { role: 'member' } })).toContain("  signUp: { role: 'member' },\n});");
   });
 
+  it("names the setting each install opens or closes sign-up with, when declared (#3378)", () => {
+    expect(renderEntry({ ...BASE, envSpec: true, signUp: { role: 'member', setting: 'SIGN_UP' } })).toContain(
+      "  // Each install opens or closes it with its SIGN_UP setting: `open` (or no value) or `closed`.\n  signUp: { role: 'member', setting: 'SIGN_UP' },\n});",
+    );
+  });
+
   it('serves the scopes through the supervisor when declared, and changes nothing else (#3466)', () => {
     const object = renderEntry(BASE);
     const out = renderEntry({ ...BASE, supervisor: { app: 'todo' } });
@@ -190,6 +196,8 @@ describe('renderEntry', () => {
     ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
     ["a sign-up giving the owner seat's role", { signUp: { role: 'admin' } }, /owner seat's role/],
     ['a sign-up beside people', { signUp: { role: 'member' }, people: { master: 'todo', resolve: 'todo/resolve-person' } }, /opens no sign-up/],
+    ['a sign-up setting that is not a setting key', { envSpec: true, signUp: { role: 'member', setting: 'sign-up' } }, /"sign-up" is not a setting key/],
+    ['a sign-up setting with no envSpec', { signUp: { role: 'member', setting: 'SIGN_UP' } }, /exports none/],
     ['a sign-up record that is not an operation', { signUp: { role: 'member', record: 'sign-up' } }, /signUp: "sign-up" is not an operation name/],
     ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
     ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],

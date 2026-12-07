@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { matchesOutboundHost, outboundHost } from './outbound-host.js';
+import type { CredentialInjectionScheme } from './credential-injection.js';
 
 /**
  * D-81: a connection's credential is bound to the host its connector declares, and is never sent
@@ -73,28 +74,35 @@ export function outboundCoversHost(host: string, outbound: readonly string[]): b
   return outbound.some((d) => d.startsWith('*.') && (suffix === d.slice(1) || suffix.endsWith(d.slice(1))));
 }
 
-/** A field as {@link credentialBindingProblems} reads it: its key, whether it is secret, and where it may go. */
+/** A field as {@link credentialBindingProblems} reads it: its key, whether it is secret, where it may go, and how it is injected. */
 export interface BoundField {
   key: string;
   secret: boolean;
   sentTo?: CredentialBinding;
+  injectAs?: CredentialInjectionScheme;
 }
 
 /**
  * D-81's push refusal for one connector's fields: a secret field names the hosts it may be sent to,
  * and every one of them is a host the version's `outbound` declares, since the credential could
- * not reach one it does not. A non-secret field never names any: it is not a credential.
+ * not reach one it does not. A non-secret field never names any, and declares no injection scheme
+ * (`injectAs`): it is not a credential. A secret field that declares one is held to its `sentTo`
+ * like any other, so an injected value goes nowhere its binding does not name.
  */
 export function credentialBindingProblems(provider: string, fields: readonly BoundField[], outbound: readonly string[]): string[] {
   const problems: string[] = [];
   for (const f of fields) {
     if (!f.secret) {
       if (f.sentTo) problems.push(`connector ${provider} field ${f.key}: sentTo is for a secret field, and this one is not secret`);
+      if (f.injectAs) problems.push(`connector ${provider} field ${f.key}: injectAs is for a secret field, and this one is not secret`);
       continue;
     }
     if (!f.sentTo) {
       problems.push(`connector ${provider} field ${f.key}: a secret field names no host it may be sent to (sentTo)`);
       continue;
+    }
+    if (f.injectAs && f.sentTo.hosts.length === 0) {
+      problems.push(`connector ${provider} field ${f.key}: injectAs on a field sent nowhere (sentTo.hosts is empty), so it could never be injected`);
     }
     for (const host of f.sentTo.hosts) {
       if (!outboundCoversHost(host, outbound)) {

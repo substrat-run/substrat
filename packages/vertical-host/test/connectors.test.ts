@@ -5,6 +5,7 @@ import { ConnectorRefusal, type ConnectorResponse, type FetchLike } from '@subst
 import {
   declareConnectorEvents,
   defineConnectors,
+  injectedConnector,
   runConnectorCall,
   type ConnectorCallDeps,
   type ConnectorDefinition,
@@ -295,6 +296,41 @@ describe('runConnectorCall', () => {
     const bare = harness(def());
     expect(await bare.run(bindReq({}))).toMatchObject({ ok: true, result: { options: {} } });
     expect(await bare.run(bindReq({ folder: '/in' }))).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/takes no binding options/) });
+  });
+});
+
+describe('injectedConnector (Track D, #3476)', () => {
+  const injectedFields = [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] }, injectAs: { as: 'bearer' as const } }];
+
+  it('declares credential: injected, hands a scoped hook no secret whatever the call carried, and keeps it for the probe', async () => {
+    const seen: Record<string, string[]> = {};
+    const c = injectedConnector({
+      label: 'docbox',
+      description: 'A document box.',
+      fields: injectedFields,
+      probeCandidate: async () => PROBED,
+      probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
+      sweep: async (ctx) => {
+        seen.sweep = Object.keys(ctx);
+        await ctx.land({ file: 'a.pdf' });
+        return { landed: 1 };
+      },
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, fields: injectedFields });
+    const { run, calls } = harness(c);
+    // A connection-level call serves no scope, so nothing can be injected for it: the probe holds the credential.
+    expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
+    // A platform that still sends the credential on a scoped call: the hook is not handed it.
+    expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
+    expect(seen.probe).toContain('secret');
+    expect(seen.sweep).toBeDefined();
+    expect(seen.sweep).not.toContain('secret');
+    expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
+  });
+
+  it('refuses to declare a secret field that is not injected', () => {
+    const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
+    expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);
   });
 });
 

@@ -1272,7 +1272,7 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
   it('is read, never an unread section, and restated unchanged ranks nothing', () => {
     const snap = parsePermissions(typed());
     expect(snap.unread).toEqual({});
-    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'] });
+    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'], ownerRole: null });
     expect(classifyPermissions(typed(), typed()).bump).toBe('none');
   });
 
@@ -1354,6 +1354,20 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
     expect(classifyPermissions(typed(), incomplete)).toMatchObject({
       bump: 'major', changes: [change('scope types', 'major', /no row for list:read/)],
     });
+  });
+
+  it('reads the owner role column, and ranks a type naming or changing its owner role as a flagged minor (#3962)', () => {
+    const owned = (record: string) =>
+      typed()
+        .replace('| Reached |\n| --- | --- | --- | --- | --- | --- |', '| Reached | Owner role |\n| --- | --- | --- | --- | --- | --- | --- |')
+        .replace('| `record` | directly |', '| `record` | directly | — |')
+        .replace('| through its parent |', `| through its parent | ${record} |`);
+    expect(parsePermissions(owned('`viewer`')).scopeTypes?.record?.ownerRole).toBe('viewer');
+    expect(parsePermissions(owned('`viewer`')).scopeTypes?.home?.ownerRole).toBeNull();
+    expect(classifyPermissions(typed(), owned('`viewer`'))).toMatchObject({
+      bump: 'minor', changes: [change('scope type record', 'minor', /seats its owner in viewer, was the app's owner role/)],
+    });
+    expect(parsePermissions(owned('`viewer`, `member`')).scopeTypesUnreadable).toMatch(/owner role is not one role/);
   });
 
   it('a section this classifier cannot read is major when it changed, and nothing when it did not', () => {

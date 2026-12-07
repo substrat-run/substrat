@@ -252,6 +252,16 @@ export interface WireWalkAudit {
    * problem, never a key.
    */
   readonly refused?: string;
+  /**
+   * The state the pass gave the scripts it gave lists to (RFC wire-signing follow-on 7): `dual`, or
+   * `signed-only` once the control plane's down-channel setting asked for it and the flip's gate held
+   * when the pass began. The newest applied pass that names it is what an upload follows, so an upload
+   * gives `signed-only` only after a person's walk admitted it. Absent on a pass refused before it
+   * walked, and on a row written before the flip existed: both read as `dual`.
+   */
+  readonly downChannel?: 'dual' | 'signed-only';
+  /** Why the pass gave `dual` when the setting asked for `signed-only`: fixed sentences, never a key. */
+  readonly downChannelHeld?: readonly string[];
 }
 
 /** Forget a vertical's records, with the vertical. */

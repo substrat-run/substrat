@@ -1,5 +1,42 @@
 # @substrat-run/control-plane-api
 
+## 0.247.0
+
+### Minor Changes
+
+- 46f1028: A vertical-defined connector can hold no credential on its scoped calls (Track D): `injectedConnector` in `@substrat-run/vertical-host/connectors` declares `credential: 'injected'`, and `bind`, `sweep` and `dispatch` get a context without `secret`. The declaration refuses one whose secret field lacks `injectAs`, and the platform sends those calls no secret (`callConnectionFor`). The probe and a whole-connection sweep keep the credential, since they serve no scope. Connectors defined as before are unchanged.
+- 7ada012: A vertical-defined connector's secret field may declare `injectAs` (a bearer token, or the value alone in one named header): how the platform would inject it into an app's request that names it by reference (Track D). `injectionSchemeOf` reads it; a push refuses `injectAs` on a field that is not secret. The credential resolver now answers the scheme a field declares and refuses a field that declares none.
+- a656ccd: `resolveInjectedCredential`: the resolver credential injection in the egress worker asks (Track D). It opens only the caller's own connection of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and injection scheme, or a refusal that names no value. Nothing calls it unless the control plane's resolver switch is on. A credential value with a leading or trailing space, which a header would trim, is refused rather than sent changed.
+- 3804b30: D-81: a serve can refuse a version whose vertical-defined connector holds a secret field naming no host, pushed before a push refused one. With `unboundCredentialServe: 'refuse'` (the control plane's `UNBOUND_CREDENTIAL_SERVE=refuse`), a promote refuses it before anything moves, its in-place upload refuses it again, and so does an environment's serve, each a `conflict` with reason `credential_unbound` naming every connector and field. Off by default: such a version is served as before. New exports `unboundCredentialRefusal` and `CREDENTIAL_UNBOUND_REASON`.
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/kernel@0.247.0
+
+## 0.246.0
+
+### Minor Changes
+
+- 902ac00: An outside connector's release can be uploaded, approved by a person and revoked on its exact bytes (#2614, outside-connectors.md §2). Contracts carry the release manifest and upload shape (`outsideConnectorManifest`, `outsideConnectorReleaseUpload`) and three admin actions; hosts write each step as one admin-log row (`HostAdmin.recordOutsideConnectorRelease`). The control plane names a release by the digest it takes of the bytes it received (`bundleDigestOf`, as a listed version is admitted, #3612), keeps the bytes content-addressed and hashes them again on every read, and reads a release's live approval back from the admin log on every ask, refusing when the log cannot be read. The routes answer 501 unless the control plane is given a store for the bytes (`outsideConnectorReleases`). Nothing runs a release yet.
+- 01b36d3: Every event records the W3C trace id of the call that emitted it: a `trace_id` column on the outbox, stamped by both scope hosts from `InvokeOptions.traceId` or the request now running, lifted onto the drained event as `traceId`. The events lake writes it once its stream is recreated with the new schema and the control plane's `LAKE_EVENTS_TRACE_ID` is on (off by default). The control plane names the delivery broker's Analytics Engine dataset in each environment.
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+
 ## 0.245.0
 
 ### Minor Changes

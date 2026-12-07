@@ -39,6 +39,7 @@
 
 import { SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
 import type { ModuleErasureCounts } from './module-erasure.js';
+import { PROCESS_LEDGER_PREFIX } from './process.js';
 
 /**
  * The one key a redacted intent payload carries, and nothing else in the system does.
@@ -441,6 +442,19 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   }
   // A run reached only through a step is still rewritten: its note and its status are
   // what stop the tombstoned memo being replayed.
+  // Process: the rows the kernel writes into a process's ledger name a person outright, with no
+  // classified envelope for the read above to match — an approval's approver (`by`), a
+  // compensation's starter (`onBehalfOf`). Tombstoned, and the run settled like any other a step
+  // reached: an erased approver's answer must not open their door for the approved step.
+  const reserved = sql(
+    'SELECT run_id, step, result FROM _substrat_job_steps WHERE substr(step, 1, 1) = ? AND instr(result, ?) > 0',
+    [PROCESS_LEDGER_PREFIX, needle],
+  ) as { run_id: string; step: string; result: string }[];
+  for (const s of reserved) {
+    if (!processLedgerNames(s.result, subjectId)) continue;
+    sql(JOB_STEP_REDACTION_SQL, [tombstone, REDACTED_JOB_NOTE, s.run_id, s.step]);
+    runs.add(s.run_id);
+  }
   for (const id of runs) if (!hits.has(id)) hits.set(id, { payload: false, cursor: false });
 
   // Process v0: a process the person started names them as its starter, and would go on acting as
@@ -497,6 +511,16 @@ function isRedactedPayloadText(text: string, subjectId: string): boolean {
  *
  * Params: tombstone, note, run_id, step.
  */
+/** Whether a process ledger row (`process.ts`) names `subjectId` as its approver or the starter it acted for. */
+function processLedgerNames(result: string, subjectId: string): boolean {
+  try {
+    const row = JSON.parse(result) as { by?: unknown; onBehalfOf?: unknown };
+    return row.by === subjectId || row.onBehalfOf === subjectId;
+  } catch {
+    return false;
+  }
+}
+
 const JOB_STEP_REDACTION_SQL = `UPDATE _substrat_job_steps
      SET result = ?, last_error = ?
    WHERE run_id = ? AND step = ?`;

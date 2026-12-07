@@ -2909,6 +2909,16 @@ export const wireAuthRecord = z
      * report names each such script as blocking `signed-only`. Only beside an envelope version.
      */
     streamMarker: z.literal(1).optional(),
+    /**
+     * `1` when the uploaded bundle carries the scope's nonce store (RFC wire-signing §4): its own
+     * scope host has `claimWireNonceLocal` and builds the nonce tables, which an upload and the fleet
+     * walk read from the vertical's own modules, never the platform's entry. A version without it
+     * answers every signed call that changes state with the `no-nonce-store` fault, which `dual`
+     * counts and serves through the legacy credential and `signed-only` cannot, so the flip gives
+     * `signed-only` only to a script that records it (follow-on 7). Absent on a bundle without it and
+     * on a record written before it was read. Only beside an envelope version.
+     */
+    nonceStore: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -2995,6 +3005,9 @@ export const wireAuthRecord = z
     }
     if (r.streamMarker !== undefined && r.envelope === null) {
       ctx.addIssue({ code: 'custom', path: ['streamMarker'], message: 'the stream marker is verified only by an entry that verifies an envelope' });
+    }
+    if (r.nonceStore !== undefined && r.envelope === null) {
+      ctx.addIssue({ code: 'custom', path: ['nonceStore'], message: 'the nonce store is spent only by an entry that verifies an envelope' });
     }
     if (r.envelopeMin !== undefined && r.withheld !== null) {
       ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });

@@ -30,6 +30,7 @@
  * that role as a new principal. With `record`, the vertical's own operation then runs once as them
  * and answers a record it made for them, and the door gives them the shapes declared on its type,
  * only if nobody holds them there yet. Off unless named: a vertical that names none admits nobody so.
+ * With `setting`, a declared setting, each install opens or closes it for itself.
  *
  * And, when the worker names its `invites`, it mounts the two routes that make one:
  *
@@ -281,7 +282,8 @@ export interface WorkerDoorDeps<E extends object> {
   /**
    * Open sign-up (#3378): someone signed in and bound to nobody here, whom neither the owner seat
    * nor an invite admits, and whose issuer verified their address, is admitted as a new principal
-   * holding `role` alone. Off unless named. Not with `people`: a dependent owns no people.
+   * holding `role` alone. Off unless named. Not with `people`: a dependent owns no people. With
+   * `setting`, each install opens or closes it for itself.
    */
   signUp?: DoorSignUp;
   /**
@@ -315,6 +317,31 @@ export interface DoorSignUp {
   role: string;
   /** The vertical's operation, run once as the newcomer, answering the record made for them. */
   record?: (scope: ScopeStub) => Promise<unknown>;
+  /**
+   * The declared setting (a key of `envSpec`, not a secret) that opens or closes sign-up on one
+   * install: the install's own value, delivered from its Settings → Environment, then the binding,
+   * then the declared default, as every setting resolves. `open` (trimmed, in any case) or no value
+   * (unset, or the empty string) keeps sign-up open; `closed`, a value of blanks only, or any other
+   * value closes it there, so a mistyped value never admits anyone. Absent: sign-up is open on every
+   * install, as before.
+   */
+  setting?: string;
+}
+
+/** The values a sign-up `setting` takes (#3378): `open` (or none) admits newcomers, anything else does not. */
+export const SIGN_UP_OPEN = 'open';
+export const SIGN_UP_CLOSED = 'closed';
+
+/**
+ * Whether one install's settings leave its sign-up open (#3378): always, when the vertical names no
+ * setting; otherwise only for `open` (trimmed, in any case) or no value (unset, or exactly empty). A
+ * value of blanks only is a value, and closes it.
+ */
+export function signUpOpenOn(open: Pick<DoorSignUp, 'setting'>, settings: Readonly<Record<string, string | undefined>>): boolean {
+  if (open.setting === undefined) return true;
+  const value = settings[open.setting];
+  if (value === undefined || value === '') return true;
+  return value.trim().toLowerCase() === SIGN_UP_OPEN;
 }
 
 /** The host verb a sign-up with a `record` gives its shapes with (#3378). `CloudflareScopeHost` has it. */
@@ -633,6 +660,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
     throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);
   }
+  if (deps.signUp?.setting !== undefined) {
+    const declared = deps.envSpec.find((s) => s.key === deps.signUp!.setting);
+    if (!declared) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', which envSpec does not declare`);
+    if (declared.secret) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', a secret; whether sign-up is open is no secret`);
+  }
   const people = deps.people;
 
   /** `delegation` admits a delegated token on the `peer` channel only: the dependent's call door. */
@@ -808,7 +840,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       principal = deps.admitByAddress === false
         ? await directory.claimOwnerByAddress(node.scopeId, subject.sub, verifiedEmailOf(subject))
         : await admit(env, node, directory, subject);
-      if (!principal && deps.signUp) principal = await signUp(env, node, directory, subject, deps.signUp);
+      // The routed scope's settings: whether sign-up is open is the install's, like its sign-in.
+      if (!principal && deps.signUp && signUpOpenOn(deps.signUp, instance.settings)) {
+        principal = await signUp(env, node, directory, subject, deps.signUp);
+      }
     }
     return { node, subject, principal, identity: instance.identity, instance, place };
   };
