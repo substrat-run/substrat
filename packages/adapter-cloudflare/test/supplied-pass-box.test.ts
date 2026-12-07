@@ -162,6 +162,8 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     globalThis.fetch = (async () => new Response('hello')) as typeof fetch;
     const read = await exit('on', 1_000).fetch(new Request('https://example.com/a'));
     // The request is counted before the container has the answer: a pass may use only the status and commit.
+    // Nothing is read, or counted, from the body until the container asks for it (no speculative pull).
+    await settled();
     expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
     expect(await read.text()).toBe('hello');
     expect(counted.at(-1)).toEqual({ runId: 'r6', host: 'example.com', bytes: 5, requests: 0 });

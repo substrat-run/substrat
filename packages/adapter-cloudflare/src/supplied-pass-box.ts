@@ -441,7 +441,8 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         controller.enqueue(next.value);
       },
       cancel: (reason) => reader.cancel(reason),
-    });
+      // No speculative pull: a chunk is read, and counted, only when the container asks for one.
+    }, { highWaterMark: 0 });
     await count(0);
     return new Response(capped, { status: upstream.status, headers: out });
   }
