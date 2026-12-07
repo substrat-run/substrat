@@ -2,6 +2,7 @@ import {
   callDepthMessage,
   callsDeclares,
   PEER_CALL_DEPTH_MAX,
+  peerRecording,
   previewCallerMessage,
   routeTarget,
   undeclaredCallMessage,
@@ -367,9 +368,9 @@ export interface PeerCallTargetRowLike {
   pinned?: true;
   /**
    * D-83 (#3530): the recording a named environment with no pair is answered from, handed only to a
-   * router that asked (`recorded`), beside `not-installed`. A directory from before never sets it.
+   * router that asked (`recorded`), beside `not-installed`, as JSON text. A directory from before never sets it.
    */
-  recorded?: PeerRecording;
+  recorded?: string;
 }
 
 /**
@@ -685,6 +686,17 @@ export const unpairedEnvironmentMessage = (caller: string, target: string, envir
   `and nothing but production calls production (D-83): name a pinned preview of '${target}' tagged ` +
   `'${environment}' as an environment (substrat environment add ${environment}), or call from production.`;
 
+/** The directory's recording, parsed; null for none or one this code cannot read, which is refused as no pair. */
+function recordingOf(raw: string | undefined): PeerRecording | null {
+  if (raw === undefined) return null;
+  try {
+    const parsed = peerRecording.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
 function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike): PeerCallDecision {
   if (row.caller.state === 'unknown') {
@@ -727,8 +739,9 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   const environment = row.caller.environment ?? null;
   // D-83 (#3530): no pair, and a recording the environment was given for the target app: answered from
   // it. A directory hands one only to a resolver that asked, so this is reached only while switched on.
-  if (environment !== null && row.outcome === 'not-installed' && row.recorded !== undefined) {
-    return { outcome: 'recorded', environment, vertical: target, recording: row.recorded };
+  const recording = environment !== null && row.outcome === 'not-installed' ? recordingOf(row.recorded) : null;
+  if (environment !== null && recording !== null) {
+    return { outcome: 'recorded', environment, vertical: target, recording };
   }
   if (environment !== null && (row.outcome !== 'resolved' || !row.target)) {
     return { outcome: 'refused', code: 'not_found', message: unpairedEnvironmentMessage(caller.vertical, target, environment) };

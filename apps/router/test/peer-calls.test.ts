@@ -76,7 +76,7 @@ function directory(shape: DirectoryShape = {}) {
                 }
               : null,
           // As the directory does: only to a router that asked.
-          ...(opts?.recorded === true && shape.recorded !== undefined ? { recorded: shape.recorded } : {}),
+          ...(opts?.recorded === true && shape.recorded !== undefined ? { recorded: JSON.stringify(shape.recorded) } : {}),
         };
       },
     }),

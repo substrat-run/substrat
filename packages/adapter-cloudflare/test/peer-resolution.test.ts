@@ -201,7 +201,9 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   await host.admin.setEnvironmentPeerRecording(actor, { tenantId: tenant, vertical: desk, name: 'qa' }, crm, recording);
   await host.admin.setEnvironmentPeerRecording(actor, { tenantId: tenant, vertical: desk, name: 'staging' }, crm, recording);
   const recorded = (caller: ReturnType<typeof id>) => dir.peerCallTarget(tenant, caller, desk, crm, { environments: true, recorded: true });
-  expect(await recorded(deskQa)).toMatchObject({ outcome: 'not-installed', target: null, recorded: recording });
+  const qa = await recorded(deskQa);
+  expect(qa).toMatchObject({ outcome: 'not-installed', target: null });
+  expect(JSON.parse(qa.recorded!)).toEqual(recording);
   expect(await read(deskQa)).not.toHaveProperty('recorded');
   expect(await recorded(deskStaging)).not.toHaveProperty('recorded');
   expect(await recorded(deskProd)).not.toHaveProperty('recorded');

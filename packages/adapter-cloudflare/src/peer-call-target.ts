@@ -11,7 +11,7 @@ import {
   type PeerTenant,
   type SwitchSql,
 } from '@substrat-run/kernel';
-import type { PeerRecording, ScopeId, ScopeStatus, TenantId } from '@substrat-run/contracts';
+import type { ScopeId, ScopeStatus, TenantId } from '@substrat-run/contracts';
 
 /**
  * The directory's answer to "may this caller place a peer call to `vertical`, and to which
@@ -53,9 +53,10 @@ export interface PeerCallTargetRow {
    * D-83 (#3530): the recording a named environment's call to an app with no pair is answered from
    * (`environmentPeerRecordingIn`). Set only for a router that asked (`recorded`), only beside
    * `not-installed` for an environment's caller, and only when the environment was given one. Never
-   * published: the read model holds no environment's answer.
+   * published: the read model holds no environment's answer. JSON text, as `outbound_json` is, so the
+   * row stays a type Durable Object RPC carries; the resolver parses it (`peerRecording`).
    */
-  recorded?: PeerRecording;
+  recorded?: string;
   /**
    * #3707: set by `ControlPlaneDO.peerCallTarget` alone, and only when the router asked (`explain`,
    * which `PEER_READ_MODEL=on` alone sends) and the call is residency-pinned (K-36), so that router can
@@ -241,7 +242,7 @@ export function readPeerCallTarget(
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
       target,
-      ...(recorded !== null ? { recorded } : {}),
+      ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {
       target: resolved ? { serving_ref: resolved.serving_ref, version_ref: resolved.version_ref } : null,

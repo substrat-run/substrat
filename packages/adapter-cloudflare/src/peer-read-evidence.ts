@@ -171,7 +171,7 @@ function comparisonOf(line: Record<string, unknown>): PeerReadModelComparison | 
 function onReadOf(line: Record<string, unknown>): PeerReadModelOnRead | undefined {
   const { key, source, outcome, reason, at } = line;
   if (!isObject(key) || !['tenantId', 'callerScopeId', 'callerVertical', 'vertical'].every((f) => isString(key[f]))) return undefined;
-  if (!SOURCES.includes(source as RouteReadSource) || (outcome !== 'dispatch' && outcome !== 'refused')) return undefined;
+  if (!SOURCES.includes(source as RouteReadSource) || !['dispatch', 'refused', 'recorded'].includes(outcome as string)) return undefined;
   if (source === 'directory' ? !REASONS.includes(reason as PeerDirectoryReason) : reason !== undefined) return undefined;
   if (!isString(at) || Number.isNaN(Date.parse(at))) return undefined;
   return line as unknown as PeerReadModelOnRead;
