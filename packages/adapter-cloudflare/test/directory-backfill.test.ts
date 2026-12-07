@@ -2,7 +2,9 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
-import { MIRRORED_TABLES, mirrorOwnerRowsSql, mirrorTargetsSql } from '../src/directory-mirror.js';
+import { MIRRORED_TABLES, mirrorKeyColumns, mirrorOwnerRowsSql, mirrorTargetsSql } from '../src/directory-mirror.js';
+import { readOwnerRows } from '../src/directory-mirror-backfill.js';
+import { compareMirrorRange } from '../src/directory-mirror-verify.js';
 import { forgetTheSwitch, insertOf, NOW, seed } from './directory-split-fixture.js';
 
 /**
@@ -67,6 +69,28 @@ describe('directory backfill (K-68 step 3c)', () => {
         }
       }
     });
+  });
+
+  it('a cursor saved by rowid before the grants took a declared key reads the table again from its start, on both sides', async () => {
+    const GRANTS = '_substrat_connection_grants';
+    const directory = backfillDirectory();
+    const { t, keys } = await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const world = seed(sql);
+      insertOf(sql, GRANTS, { connection_id: world.connection, permission: 'tickets:read', scope_id: null });
+      // The fill stopped inside the table on the previous build, its cursor the row's rowid.
+      const page = readOwnerRows(sql, (table) => mirrorKeyColumns(sql, table), [GRANTS], `tenant:${world.t}`, { ord: 0, after: '[1]' }, {
+        rows: 10, bytes: Number.MAX_SAFE_INTEGER, spanTables: false,
+      });
+      return { t: world.t, keys: page.changes.map((c) => c.key) };
+    });
+    expect(keys).toHaveLength(1);
+    expect(JSON.parse(keys[0]!)).toHaveLength(3);
+    // The object's half of a comparison handed the same saved cursor answers rather than refusing it.
+    const compared = await runInDurableObject(tenantObject(t), (_i, state) =>
+      compareMirrorRange(state.storage.sql, { table: GRANTS, after: '[1]', upTo: null, rows: [] }),
+    );
+    expect(compared.missing).toEqual([]);
   });
 
   it('fills every owner from rows written before the mirror, through the apply path, and claims what they hold', async () => {

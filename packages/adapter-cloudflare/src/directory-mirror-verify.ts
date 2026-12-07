@@ -37,6 +37,7 @@ import {
   mirrorKeyTermSql,
   mirrorKeyWhereSql,
   mirrorOwnerRowsSql,
+  mirrorCursorOf,
   mirrorRowDigest,
   mirrorTargetsSql,
   objectKindOfOwner,
@@ -85,7 +86,7 @@ export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequ
   const keyExprs = keys.map((k) => mirrorKeyTermSql(k, 't'));
   const tuple = `(${keyExprs.join(', ')})`;
   const marks = `(${keyExprs.map(() => '?').join(', ')})`;
-  const after = req.after === null ? null : (JSON.parse(req.after) as MirrorValue[]);
+  const after = mirrorCursorOf(req.after, keys);
   const upTo = req.upTo === null ? null : (JSON.parse(req.upTo) as MirrorValue[]);
   const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null].filter((w) => w !== null);
   const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
