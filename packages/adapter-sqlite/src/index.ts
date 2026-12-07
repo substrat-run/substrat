@@ -1016,6 +1016,11 @@ import {
   createJobVerbs,
   declaredJobsOf,
   jobRunEndedOutbox,
+  jobRunLedgerOutbox,
+  JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
+  JOB_STEPS_DROP_SQL,
+  type JobLedgerRow,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
   assertProcessApproval,
@@ -8839,21 +8844,27 @@ export class SqliteScopeHost implements ScopeHost {
     // D-85: a declared run's end goes to the outbox in the transaction of the write that ended it.
     const runById = db.prepare('SELECT * FROM _substrat_job_runs WHERE id = ?');
     let endedHere = false;
+    const readLedger = db.prepare(JOB_LEDGER_READ_SQL);
     const announceEnd = (id: string): void => {
       const ended = row(runById.get(id));
-      const st =
-        ended &&
-        jobRunEndedOutbox(ended, {
-          tenantId: rt.tenantId,
-          scopeId: rt.scopeId,
-          now: now(),
-          mintEventId: (ms) => rt.mintEventId(ms),
-          version: this.versionId,
-        });
-      if (st) {
-        db.prepare(st.sql).run(...st.params);
-        endedHere = true;
-      }
+      if (!ended) return;
+      const stamp = {
+        tenantId: rt.tenantId,
+        scopeId: rt.scopeId,
+        now: now(),
+        mintEventId: (ms: number) => rt.mintEventId(ms),
+        version: this.versionId,
+      };
+      // §6 row 30: a process run's step ledger goes out first, so its end is the last word — built
+      // first too, since the outbox is read in id order and the ids are minted as each event is built.
+      // `jobRunLedgerOutbox` writes nothing for a run `jobRunEndedOutbox` would not announce.
+      const ledger = ended.started_by ? (readLedger.all(id, JOB_STEP_RECORDS_MAX) as JobLedgerRow[]) : [];
+      const records = jobRunLedgerOutbox(ended, ledger, stamp);
+      const st = jobRunEndedOutbox(ended, stamp);
+      if (!st) return;
+      for (const rec of records) db.prepare(rec.sql).run(...rec.params);
+      db.prepare(st.sql).run(...st.params);
+      endedHere = true;
     };
     // The flag is read after the transaction commits, so a rolled-back end announces nothing.
     const afterCommit = <T>(fn: () => T): T => {
@@ -8890,7 +8901,8 @@ export class SqliteScopeHost implements ScopeHost {
     const claimRun = db.prepare(JOB_RUN_CLAIM_SQL);
     const renewRun = db.prepare(JOB_RUN_RENEW_SQL);
     const recordStepRow = db.prepare(JOB_STEP_RECORD_SQL);
-    const dropSteps = db.prepare('DELETE FROM _substrat_job_steps WHERE run_id = ?');
+    // §6 row 30: an ended process keeps its ledger, the record of who acted.
+    const dropSteps = db.prepare(JOB_STEPS_DROP_SQL);
     // D-85: the pass record rides on the run writes; with no open record each changes nothing.
     const openPassRow = db.prepare(JOB_PASS_OPEN_SQL);
     const stampPass = db.prepare(JOB_PASS_STAMP_SQL);
@@ -8915,10 +8927,11 @@ export class SqliteScopeHost implements ScopeHost {
       // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
-      dropSteps.run(id);
       const at = now();
       closePass.run(at, at, 'committed', id, owner);
       if (p.status !== 'running') announceEnd(id);
+      // After the end is announced (§6 row 30): the announcement reads the steps this drops.
+      dropSteps.run(id, id);
       return true;
     });
     const patchTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {
@@ -17384,6 +17397,8 @@ export class SqliteScopeHost implements ScopeHost {
         ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
         minted,
         ...(answers ? { answers } : {}),
+        // §6 row 30: the call's trace, recorded on a run it starts.
+        traceId: rt.traceId,
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
@@ -17971,6 +17986,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_until', 'hold_until TEXT');
     // process.ts: what a hold covers beyond its first entity. NULL = nothing more, right for every run there.
     this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
+    // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
+    this.ensureColumn(db, '_substrat_job_runs', 'trace_id', 'trace_id TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');

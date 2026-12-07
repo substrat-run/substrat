@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from '@substrat-run/contracts';
-import { createJobVerbs, declaredJobsOf, jobRunEndedOutbox, type JobDeclarations } from '../src/job-start.js';
+import {
+  createJobVerbs,
+  declaredJobsOf,
+  JOB_STEP_RECORDS_MAX,
+  JOB_STEP_RECORDS_OMITTED,
+  jobRunEndedOutbox,
+  jobRunLedgerOutbox,
+  type JobDeclarations,
+  type JobLedgerRow,
+} from '../src/job-start.js';
 import type { JobRunRow } from '../src/job-run.js';
 
 /**
@@ -101,5 +110,39 @@ describe('jobRunEndedOutbox (D-85)', () => {
       endedAt: '2026-12-02T10:00:00.000Z',
     });
   });
-});
 
+  // §6 row 30: the ledger's records ride out beside the end, for a process only, and bounded.
+  const starter = '01KBZ0000000000000000STRT1';
+  const approver = '01KBZ0000000000000000APPR1';
+  const row = (step: string, over: Partial<JobLedgerRow> = {}): JobLedgerRow => ({
+    step, result: null, completed: 1, attempts: 1, last_error: null, recorded_at: 'a', total: 1, ...over,
+  });
+  const payloads = (written: { params: unknown[] }[]) =>
+    written.map((st) => JSON.parse(st.params.at(-1) as string) as { step: string; kind: string; outcome?: string; count?: number });
+
+  it('carries out only the acts a process ledger records, and nothing for a run that is not one', () => {
+    const ledger = [
+      row(':approval:sign', { result: JSON.stringify({ by: approver, approved: true, at: 'a' }), total: 3 }),
+      row(':approval:other', { result: '{"_substratRedacted":{}}', total: 3 }),
+      row('send', { completed: 0, last_error: ':abandoned', total: 3 }),
+      // A deferral before the call left this placeholder: the step never ran, so it is no act.
+      row('later', { completed: 0, attempts: 0, last_error: null, total: 3 }),
+    ];
+    const written = jobRunLedgerOutbox(run({ started_by: starter, trace_id: 'a'.repeat(32) }), ledger, stamp);
+    expect(payloads(written)).toMatchObject([
+      { step: ':approval:sign', kind: 'approval' },
+      { step: 'send', kind: 'step', outcome: 'abandoned' },
+    ]);
+    expect(written.every((st) => st.sql.includes('trace_id') && st.params.includes('a'.repeat(32)))).toBe(true);
+    expect(jobRunLedgerOutbox(run({}), ledger, stamp)).toEqual([]);
+    expect(jobRunLedgerOutbox(run({ started_by: starter, status: 'running', ended_at: null }), ledger, stamp)).toEqual([]);
+  });
+
+  it('writes at most JOB_STEP_RECORDS_MAX records for one end, and counts the rest in one that names nobody', () => {
+    const ledger = Array.from({ length: JOB_STEP_RECORDS_MAX + 5 }, (_, i) => row(`s${String(i).padStart(3, '0')}`, { total: 100 }));
+    const written = jobRunLedgerOutbox(run({ started_by: starter }), ledger, stamp);
+    expect(written).toHaveLength(JOB_STEP_RECORDS_MAX + 1);
+    expect(payloads(written).at(-1)).toMatchObject({ kind: 'omitted', step: JOB_STEP_RECORDS_OMITTED, count: 100 - JOB_STEP_RECORDS_MAX });
+    expect(written.at(-1)!.params).toContain('none');
+  });
+});
