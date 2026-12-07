@@ -65,6 +65,7 @@ import {
   STORE_DRIVERS,
   scopeStorePublicKeysFrom,
   storeActorKeysFrom,
+  STORE_CALL_PERSON_ON,
   type ReservedStoreOperation,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
@@ -1565,6 +1566,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PROCESS_RESUME?: string;
   /**
+   * K-67 (#3567): `on` makes a store call from a route of every pushed generated entry the signed-in
+   * person's rather than the app's (`SUBSTRAT_STORE_CALL_PERSON`, bound at upload). Unset ⇒ every
+   * such call is the app's, as before. Takes effect for a script at its next upload or serve. Turn it
+   * on only once the router can verify a person for every scope it reaches: a scope with no recorded
+   * sign-in (`SCOPE_SIGN_IN_RECORD`) refuses a person's call rather than making it as the app.
+   */
+  VERTICAL_STORE_CALL_PERSON?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1820,6 +1829,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // Process v1: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
+    // K-67: off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_STORE_CALL_PERSON?.trim() === STORE_CALL_PERSON_ON ? { storeCallPerson: STORE_CALL_PERSON_ON } : {}),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }

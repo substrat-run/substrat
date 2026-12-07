@@ -24,6 +24,8 @@ import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 let subject: AuthSubject | null = null;
 /** The instance's sign-in: none, unless a case signs people in at an issuer (K-67's `onBehalf: 'session'`). */
 let identity: { mode: 'oidc'; issuer: string; clientId: string; clientSecret: string } | null = null;
+/** Whether each sign-in wiring kept the session's refresh token (`refreshStore`), in order. */
+const keptRefresh: boolean[] = [];
 
 vi.mock('@substrat-run/vertical-auth', async () => {
   const provider = await vi.importActual<typeof import('@substrat-run/vertical-auth/oidc-rp-provider')>(
@@ -33,11 +35,14 @@ vi.mock('@substrat-run/vertical-auth', async () => {
     AuthConfigError: class extends Error {},
     IdentityDO: class {},
     authorizationServersOf: () => [],
-    instanceAuthFor: async () => ({
-      identity,
-      settings: {},
-      provider: () => ({ resolve: async () => subject, handle: async () => new Response('login') }),
-    }),
+    instanceAuthFor: async (options: { refreshStore?: unknown }) => {
+      keptRefresh.push(options.refreshStore !== undefined);
+      return {
+        identity,
+        settings: {},
+        provider: () => ({ resolve: async () => subject, handle: async () => new Response('login') }),
+      };
+    },
     mintOwnerClaimLink: vi.fn(),
     placesReporter: () => ({}),
     reportScopeMembers: vi.fn(),
@@ -114,6 +119,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     identity = null;
+    keptRefresh.length = 0;
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -126,7 +132,16 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
    * answers a problem. The mint, the binding and the operation are the route's own, as route code
    * writes them; the request names none of them.
    */
-  const request = async (call: { operation: string; mintFor?: string; token?: string; session?: { refreshTokens: boolean } }) => {
+  const request = async (call: {
+    operation: string;
+    mintFor?: string;
+    token?: string;
+    session?: { refreshTokens: boolean };
+    /** The door's `storeCalls` (K-67), read off the env as a generated entry reads its switch. */
+    storeCalls?: 'person' | 'app';
+    /** The route's own `onBehalf: 'app'`. */
+    asApp?: true;
+  }) => {
     const door = workerDoor<Env>({
       directory: () =>
         ({
@@ -136,6 +151,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
           deleteSessionRefresh: async () => {},
         }) as never,
       ...(call.session?.refreshTokens ? { refreshTokens: true as const } : {}),
+      ...(call.storeCalls ? { storeCalls: (env: Env & { SWITCH?: string }) => (env.SWITCH === 'on' ? 'person' : 'app') } : {}),
       nodeFor: () => node,
       // The real host's two doors. Arriving seats a person's self shapes, which only the Durable
       // Object host does locally (`grantSelfShapesLocal`); nothing here declares one, so it seats none.
@@ -158,7 +174,13 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
           binding: 'GRAPH',
           operation: call.operation,
           input: { at: 'node-1' },
-          ...(call.token ? { onBehalf: { token: call.token } } : call.session ? { onBehalf: 'session' as const } : {}),
+          ...(call.token
+            ? { onBehalf: { token: call.token } }
+            : call.session
+              ? { onBehalf: 'session' as const }
+              : call.asApp
+                ? { onBehalf: 'app' as const }
+                : {}),
         })) as object,
       ),
     );
@@ -169,7 +191,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       'x-substrat-vertical': 'acme/docs',
       'x-substrat-surface': 'app',
     };
-    const res = await app.request('/api/graph', { method: 'POST', headers }, ENV);
+    const res = await app.request('/api/graph', { method: 'POST', headers }, { ...ENV, ...(call.storeCalls === 'person' ? { SWITCH: 'on' } : {}) });
     const body = await res.text();
     // Neither the proof nor the mint's input is answered or printed, whatever the outcome.
     const secrets = minted.map((m) => (m as StoreProof).proof);
@@ -242,6 +264,30 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       for (const leak of [idToken, 'rt-1', 'rt-2']) {
         expect(res.body).not.toContain(leak);
         expect(printed.join('\n')).not.toContain(leak);
+      }
+    });
+
+    it.each<[string, Parameters<typeof request>[0], { issuer: boolean; person: boolean }]>([
+      ['the door asks for the person and the route names nobody', { operation: 'read', storeCalls: 'person' }, { issuer: true, person: true }],
+      ['the route asks for the app over the door', { operation: 'read', storeCalls: 'person', asApp: true }, { issuer: true, person: false }],
+      ['an instance that signs nobody in at an issuer', { operation: 'read', storeCalls: 'person' }, { issuer: false, person: false }],
+      ['the door asks for the app', { operation: 'read', storeCalls: 'app' }, { issuer: true, person: false }],
+    ])("the door's storeCalls decides a call naming no onBehalf (K-67): %s", async (_name, call, { issuer, person }) => {
+      if (!issuer) identity = null;
+      const store = vi.spyOn(host, 'getScopeStore');
+      const res = await request(call);
+      // Sign-in keeps the session's refresh token exactly while the door's answer is the person.
+      expect(keptRefresh.every((k) => k === (call.storeCalls === 'person'))).toBe(true);
+      if (person) {
+        // Not declared `refreshTokens`: the person's default keeps what the call needs on its own.
+        expect(grants).toEqual(['refresh_token']);
+        expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH', { onBehalf: { token: idToken } }]]);
+        expect(res.status).toBe(403); // no router here to verify a person
+      } else {
+        expect(grants).toEqual([]);
+        expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH']]);
+        expect(res.status).toBe(200);
+        expect(reached).toHaveLength(1);
       }
     });
 

@@ -6,6 +6,8 @@ import {
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASSES_BINDING,
   PLATFORM_WORKER_FIRST_PREFIXES,
+  STORE_CALL_PERSON_BINDING,
+  STORE_CALL_PERSON_ON,
 } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
@@ -166,6 +168,13 @@ export interface WfpUploaderOptions {
    * upload and serve.
    */
   processResume?: typeof PROCESS_RESUME_ON;
+  /**
+   * K-67 (#3567): `on` binds `SUBSTRAT_STORE_CALL_PERSON` on every pushed script, so a generated
+   * entry's store call from a route of its own is the signed-in person's rather than the app's.
+   * Undefined binds nothing: every such call is the app's. Plain text, so it follows the
+   * environment's setting at each upload and serve.
+   */
+  storeCallPerson?: typeof STORE_CALL_PERSON_ON;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -400,6 +409,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
       ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
+      ...(opts.storeCallPerson === STORE_CALL_PERSON_ON ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

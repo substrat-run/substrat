@@ -34,6 +34,7 @@ async function metadataOf(
     purgeDue?: 'event';
     passRecords?: 'on';
     processResume?: 'on';
+    storeCallPerson?: 'on';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -58,6 +59,7 @@ async function metadataOf(
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
+    ...(extra.storeCallPerson !== undefined ? { storeCallPerson: extra.storeCallPerson } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -223,6 +225,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
   it.each([
     ['the pass-record switch (D-85)', { passRecords: 'on' as const }, 'SUBSTRAT_PASS_RECORDS'],
     ['the process resume switch (process v1)', { processResume: 'on' as const }, 'SUBSTRAT_PROCESS_RESUME'],
+    ['the store-call person switch (K-67)', { storeCallPerson: 'on' as const }, 'SUBSTRAT_STORE_CALL_PERSON'],
   ])('binds %s only when the platform turns it on', async (_name, extra, binding) => {
     const plain = (await metadataOf({}, extra))['bindings'] as { type: string; name: string }[];
     expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: binding, text: 'on' }]);
