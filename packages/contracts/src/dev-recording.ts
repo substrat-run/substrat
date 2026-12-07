@@ -14,6 +14,7 @@
  * before committing it.
  */
 import { z } from 'zod';
+import { canonicalJson } from './idempotency.js';
 
 /** The variable `substrat dev --connectors <mode>` hands a dev process its connector network mode in. */
 export const DEV_CONNECTORS_ENV = 'SUBSTRAT_DEV_CONNECTORS';
@@ -124,10 +125,48 @@ function scrubBody(body: RecordedBody, secrets: readonly string[]): RecordedBody
 /**
  * A JSON value scrubbed as a recording's JSON body is: a field whose name says it carries a credential
  * redacted, every e-mail address and every string in `secrets` replaced. The peer recordings of D-83
- * (`peer-recording.ts`) scrub an operation's input and result with it, and a live input before matching.
+ * (`peer-recording.ts`) scrub an operation's result with it; an input, which is matched, takes
+ * {@link digestScrubJsonValue} instead.
  */
 export function scrubJsonValue(value: unknown, options: ScrubOptions = {}): unknown {
   return scrubJson(value, [...(options.secrets ?? [])].sort((a, b) => b.length - a.length));
+}
+
+/** What stands in for a value {@link digestScrubJsonValue} removed: the SHA-256 of the original, as canonical JSON. */
+const DIGESTED = /^<redacted:[0-9a-f]{64}>$/;
+
+async function digestOf(value: unknown): Promise<string> {
+  const bytes = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(value))));
+  return `<redacted:${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}>`;
+}
+
+async function digestScrubJson(value: unknown, secrets: readonly string[]): Promise<unknown> {
+  if (typeof value === 'string') return DIGESTED.test(value) || scrubText(value, secrets) === value ? value : digestOf(value);
+  if (Array.isArray(value)) return Promise.all(value.map((v) => digestScrubJson(v, secrets)));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      await Promise.all(
+        Object.entries(value as Record<string, unknown>).map(async ([k, v]): Promise<[string, unknown]> => [
+          k,
+          !SENSITIVE_NAME.test(k) || v === null ? await digestScrubJson(v, secrets) : typeof v === 'string' && DIGESTED.test(v) ? v : await digestOf(v),
+        ]),
+      ),
+    );
+  }
+  return value;
+}
+
+/**
+ * A JSON value scrubbed for MATCHING rather than for reading: what {@link scrubJsonValue} would redact
+ * (a field whose name says it carries a credential, a string holding an e-mail address or one of
+ * `secrets`) is replaced by `<redacted:` + the SHA-256 of the original + `>`, not by one constant. Two
+ * inputs that differed still differ once scrubbed, so a recording keyed by them answers each with its
+ * own result, and an input the recording never saw finds nothing. A value already in that form is kept,
+ * so scrubbing twice changes nothing. A digest hides a high-entropy value, not a guessable one: an
+ * e-mail address can be found again by hashing a list of candidates.
+ */
+export function digestScrubJsonValue(value: unknown, options: ScrubOptions = {}): Promise<unknown> {
+  return digestScrubJson(value, [...(options.secrets ?? [])].sort((a, b) => b.length - a.length));
 }
 
 /** A copy of `recording` fit to leave the data directory, marked `scrubbed`. See the module note for its limits. */

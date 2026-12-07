@@ -402,7 +402,9 @@ recorded calls instead (one-model §7.10): a person gives the environment a scru
 target app's answers (`substrat environment record <name> <app> <file>`, kept in `app_environments.
 peer_recordings` and audited without its content), the directory hands it to a router that asks
 (`environmentPeerRecordingIn`, only beside `not-installed` for a named environment's caller), and the
-router answers a call whose operation and scrubbed input match an entry exactly, dispatching nothing.
+router answers a call whose operation and input match an entry exactly, dispatching nothing (an
+input's redacted values are kept as digests of the originals, so two inputs that differed never share
+an answer).
 Anything else, a call made for a person included, is refused as before. A person may instead pair an
 environment with an environment of **another** name of the target app (`substrat environment pair
 <name> <app> <env>`, kept per target app in `app_environments.peer_pairs`, audited): the same kernel rule
