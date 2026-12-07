@@ -497,7 +497,7 @@ async function publicRead(
       'refused',
       hostname,
       policy.slug,
-      `'${hostname}' is not in this vertical's declared outbound surface, and this is not a public ` +
+      `'${hostname}' is not in this app's declared outbound surface, and this is not a public ` +
         `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
     );
   }

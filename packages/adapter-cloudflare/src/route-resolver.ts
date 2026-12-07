@@ -684,10 +684,14 @@ function peerCallRead(
  */
 export function createRelaySubscribersReader(
   controlPlane: DurableObjectNamespace,
+  opts?: { environments?: boolean },
 ): (tenantId: string, callerScopeId: string, callerVertical: string, type: string) => Promise<RelaySubscribersRow> {
   return async (tenantId, callerScopeId, callerVertical, type) => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as RelaySubscribersReader;
-    return cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
+    // D-83 (#3530): a named environment's caller is answered only for a router switched to relay between environments.
+    return opts?.environments === true
+      ? cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type, { environments: true })
+      : cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
   };
 }
 
