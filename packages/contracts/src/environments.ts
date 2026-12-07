@@ -23,7 +23,9 @@ import { promotionAcknowledgement } from './registry.js';
  * acknowledged in that environment, and the acknowledgement is recorded with that environment's
  * serve. One given in another environment, or production's on a promote, never counts for it.
  *
- * Not here yet (D-83 step 5): edges between two apps' environments.
+ * An edge between two apps is bound per environment (D-83, #3530 step 5): a named environment's peer
+ * call reaches the same environment of the app it calls. One whose target app has no environment of
+ * its name is answered from a recording the environment was given (`peer-recording.ts`), or refused.
  */
 
 /** The production environment's identifier. It is never stored: production is what runs. */
@@ -127,6 +129,12 @@ export const appEnvironment = z.object({
   effects: environmentEffects.optional(),
   /** D-83 with K-65: the scripts a listed app's named environment left for a newer major, oldest first. Absent on production. */
   earlierMajors: z.array(environmentEarlierMajor).optional(),
+  /**
+   * D-83 (#3530): the apps a named environment's calls are answered from a recording for, while that app
+   * has no environment of its name (`setEnvironmentPeerRecording`), by name. Absent on production, which
+   * is never answered from one.
+   */
+  peerRecordings: z.array(z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
 

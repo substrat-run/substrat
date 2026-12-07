@@ -196,6 +196,19 @@ off for every app:
   reaches its pair, as described above.
 - **A connection the environment stores itself**, such as a Scrive account, takes effect at
   once. Until this is on, run `substrat scope provision` on the environment's scope after storing it.
+- **Calls answered from a recording.** When the other app has no environment of the same name, you
+  can give your environment a recording of that app's answers instead:
+
+  ```sh
+  substrat environment record test ledger ./ledger-calls.json   # scrubbed before it is sent
+  substrat environment record test ledger --remove
+  ```
+
+  The file is `{ "version": 1, "scrubbed": false, "calls": [{ "operation", "input", "result" }] }`.
+  A call is answered with the `result` of the entry whose operation and input match it exactly.
+  A call the recording does not hold is refused, and nothing is ever sent to the other app's
+  production. The scrub removes credential fields and e-mail addresses only, so read the file
+  before you send it. Until this is on, such a call is refused as described above.
 
 ### Copying less than all of prod
 

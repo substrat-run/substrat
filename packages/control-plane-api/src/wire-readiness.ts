@@ -8,10 +8,14 @@
  * - **version 2**: what blocks the signers sending `substrat-wire/2` (K-66, #3373): a script whose
  *   entry verifies version 1 only refuses a version 2 envelope as malformed.
  *
- * It is **advisory**: it informs the person who flips a setting or drops a key, and nothing in the
- * tooling enforces it yet (follow-on 7). It is **read-only** by construction: it reads the registry,
- * the capability records and the fleet walk's admin rows, and calls nothing else. It never reads a
- * script, never walks, and writes nothing; the record reads it makes leave their own access-log rows.
+ * The `signed-only` gate is **enforced** (follow-on 7, `wire-down-channel.ts`): an upload and the fleet
+ * walk give `signed-only` only while the control plane's `WIRE_DOWN_CHANNEL` asks for it, the flip's gate
+ * holds, and the script's own bundle can serve it, so this report shows a person what that gate will
+ * say, script by script, with the cutover counts it judged. The other gates stay **advisory**: nothing
+ * in the tooling enforces a key drop or the credential's withdrawal yet. It is **read-only** by
+ * construction: it reads the registry, the capability records, the fleet walk's admin rows and the
+ * counts it is handed, and calls nothing else. It never reads a script, never walks, and writes
+ * nothing; the record reads it makes leave their own access-log rows.
  *
  * **Unknown is never read as fact.** A script with no record, a record the walk holds (`walkHold`),
  * and a record the walk could not verify (`withheld: 'unverified'`) are listed as unknown, and every
@@ -25,6 +29,7 @@
 import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
+import { wireCutoverHolds, wireCutoverTally, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -37,7 +42,7 @@ export const WIRE_CONFIRM_ROWS_MAX = 200;
 
 /** What every report says first. */
 export const WIRE_READINESS_ADVISORY =
-  'advisory: this report informs the person who flips the down-channel, drops a key or withdraws the shared credential; no tooling enforces it yet (follow-on 7)';
+  'the signed-only gate is enforced: an upload and the fleet walk give signed-only only while WIRE_DOWN_CHANNEL asks for it, the gate holds and the script can serve it (follow-on 7); a key drop and the withdrawal of the shared credential are advisory: no tooling enforces them yet';
 
 /** What every report says second: when its answer holds. */
 export const WIRE_READINESS_AS_OF =
@@ -49,9 +54,10 @@ export type WireGate = 'signed-only' | 'key-drop' | 'credential-withdrawal' | 'v
 export interface WireBlocker {
   /**
    * `standing`: by design, until a later step answers it. `settings`: the control plane's own wire
-   * settings. `confirmation`: the last confirming walk. `script`: one script, named.
+   * settings. `confirmation`: the last confirming walk. `counters`: the cutover counts (RFC §8).
+   * `script`: one script, named.
    */
-  readonly kind: 'standing' | 'settings' | 'confirmation' | 'script';
+  readonly kind: 'standing' | 'settings' | 'confirmation' | 'counters' | 'script';
   readonly deploymentRef?: string;
   readonly vertical?: string;
   readonly reason: string;
@@ -99,6 +105,13 @@ export interface WireReadinessReport {
   /** Where the next page starts, `null` at the end of the fleet. A gate is clear only when every page, from the start, shows it clear. */
   readonly next: string | null;
   readonly confirmation: WireConfirmation;
+  /**
+   * The flip (follow-on 7): what `WIRE_DOWN_CHANNEL` asks for, whether an applied walk admitted it,
+   * and what an upload or a walk would give now (`held` names why not `signed-only`, when it was asked).
+   */
+  readonly downChannel?: { readonly asked: WireDownChannelReading['asked']; readonly admitted: boolean; readonly give: 'dual' | 'signed-only'; readonly held: readonly string[] };
+  /** The cutover counts this page judged (RFC §8), or why they could not be read. */
+  readonly counts?: WireDownChannelReading['counts'];
   /** The key drop asked about, echoed: its issuer and `since`. */
   readonly keyDrop?: { readonly issuer: WireKeyDrop['issuer']; readonly since: string };
   readonly scripts: readonly WireReadinessScript[];
@@ -120,11 +133,10 @@ export interface WireReadinessReport {
 
 /** The fixed sentences, in one place, so every copy reads the same. */
 export const WIRE_READINESS_REASONS = {
-  counters:
-    'the cutover counters (no legacy acceptance, no dual-mismatch, no fault, no refusal outside client noise) are not read by this report yet, nor is a version whose default export has no fetch, which only the counters show',
-  nonceStore:
-    'replay protection (the nonce store) is not present on a vertical-host or adapter before this version, and no record says which versions carry it, so a version without it, which cannot accept a signed call that changes state in signed-only, is shown only by the counters',
-  notSignedOnly: 'no environment is signed-only: every upload and every walk gives dual',
+  noNonceStore:
+    'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
+  notSignedOnly: 'the down-channel is not signed-only: WIRE_DOWN_CHANNEL does not ask for it, or no applied fleet walk has given it',
+  stillDual: 'the down-channel is signed-only, and it is still dual, so the legacy credential still admits a call down to it: walk the fleet, or push it again if its bundle cannot serve signed-only',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
   upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
   rolloutNotFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
@@ -223,7 +235,15 @@ const unknownReason = (record: DeploymentWireAuth | undefined): string | null =>
 
 /** One page of the report. Reads only; never throws for one script, only for a directory read that fails. */
 export async function wireReadinessReport(
-  deps: { readonly admin: HostAdmin; readonly actor: PlatformActorId; readonly settings: WireUploadSettings | undefined },
+  deps: {
+    readonly admin: HostAdmin;
+    readonly actor: PlatformActorId;
+    readonly settings: WireUploadSettings | undefined;
+    /** The flip's reading for this page (`wireDownChannelFor`); absent, a script is judged as given `dual`. */
+    readonly downChannel?: WireDownChannelReading;
+    /** The cutover counts (`readWireCounts`); absent, the counts read as unread, and hold the flip. */
+    readonly counts?: WireCounts | { readonly unread: string };
+  },
   input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
@@ -237,12 +257,16 @@ export async function wireReadinessReport(
   const upCallBlockers: WireBlocker[] = [];
   const signedOnly: WireBlocker[] = [
     ...WIRE_UNSIGNED_ROUTES.map((r) => ({ kind: 'standing' as const, reason: `${r.method} ${r.path}: ${r.reason}` })),
-    { kind: 'standing', reason: R.counters },
-    // RFC wire-signing §4: in signed-only a version with no nonce store answers every signed call
-    // that changes state with the fault, and the counters see only versions that had such a call in
-    // the window. Standing until a record can say which versions carry the store.
-    { kind: 'standing', reason: R.nonceStore },
   ];
+  // RFC §8: the cutover criterion, judged as the flip's gate judges it, until a walk admitted the flip.
+  const counts = deps.counts ?? { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
+  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts)) signedOnly.push({ kind: 'counters', reason });
+  /**
+   * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
+   * a walk flipped it, each script still `dual`, by name.
+   */
+  const flipped = deps.downChannel?.asked === 'signed-only' && deps.downChannel.admitted;
+  const notSignedOnly: WireBlocker[] = flipped ? [] : [{ kind: 'settings', reason: R.notSignedOnly }];
   const drop: WireBlocker[] | undefined = input.keyDrop ? [] : undefined;
   /** What blocks version 2: only what the records say about each entry, and whether they are current. */
   const version2: WireBlocker[] = [];
@@ -250,9 +274,12 @@ export async function wireReadinessReport(
   if (settingsBlocker) {
     signedOnly.push(settingsBlocker);
     drop?.push(settingsBlocker);
-  } else if ('refused' in rollout || rollout.kind !== 'fleet') {
+  } else {
     // Only while the settings are usable: a refusal hides the rollout state, and is the fix to make first.
-    signedOnly.push({ kind: 'settings', reason: R.rolloutNotFleet });
+    if ('refused' in rollout || rollout.kind !== 'fleet') signedOnly.push({ kind: 'settings', reason: R.rolloutNotFleet });
+    // RFC §6: a standby key listed beside the key in use, before any environment goes signed-only.
+    if (kids && kids.router.length < 2) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.noRouterStandby });
+    if (kids && kids.platform.length < 2) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.noPlatformStandby });
   }
   if (confirmation.status === 'unknown') {
     const blocker: WireBlocker = { kind: 'confirmation', reason: `${R.confirmationUnknown}: ${confirmation.reason}` };
@@ -311,7 +338,24 @@ export async function wireReadinessReport(
     // RFC §3.6, Q5: the streamed upload is signed with a stream marker, which only an entry that knows
     // it verifies. Per script, from its record: the standing blocker the unsigned route used to be.
     if (record.envelope !== null && record.streamMarker === undefined) signedOnly.push(named(R.noStreamMarker));
-    const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry: { envelope: record.envelope, entrySkipped: record.entrySkipped } });
+    // Follow-on 7: what the flip gives a script on its own bundle (`wireSignedOnlyHolds`), named here.
+    if (record.envelope !== null && record.nonceStore === undefined) signedOnly.push(named(R.noNonceStore));
+    // What an upload or a walk gives it now, judged on what its record says its bundle carries.
+    const given = await wireUploadGiven(
+      settings,
+      {
+        vertical: script.vertical,
+        deploymentRef: script.deploymentRef,
+        entry: {
+          envelope: record.envelope,
+          entrySkipped: record.entrySkipped,
+          ...(record.streamMarker !== undefined ? { streamMarker: record.streamMarker } : {}),
+          ...(record.nonceStore !== undefined ? { nonceStore: record.nonceStore } : {}),
+        },
+      },
+      deps.downChannel?.verdict,
+    );
+    if (flipped && verifies && record.state !== 'signed-only') notSignedOnly.push(named(R.stillDual));
     if (verifies) {
       if (!carriesAlready(record, given.record)) signedOnly.push(named(R.stale));
       if (record.routerKids.length < 2) signedOnly.push(named(R.noRouterStandby));
@@ -334,21 +378,22 @@ export async function wireReadinessReport(
   const scripts: WireReadinessScript[] = [];
   const next = await wireInventoryPass(wireInventory(admin, actor, input.cursor), input.limit, judge, scripts);
   // Everything that blocks signed-only but its standing blockers blocks the withdrawal too: a script
-  // that does not carry and verify signed calls still needs the shared credential. Signed-only's
-  // standing blockers are covered by the withdrawal's own first one (no environment is signed-only).
-  // Then every script that can still make an up-call with the credential, or might: these are the
-  // versions that hold step 7 back by name, a script with no record among them as unknown.
-  const withdrawal: WireBlocker[] = [
-    { kind: 'standing', reason: R.notSignedOnly },
-    ...signedOnly.filter((b) => b.kind !== 'standing'),
-    ...upCallBlockers,
-  ];
+  // that does not carry and verify signed calls still needs the shared credential. Then every script
+  // that is not signed-only yet, whose legacy credential still admits a call down to it; and every
+  // script that can still make an up-call with the credential, or might: these are the versions that
+  // hold step 7 back by name, a script with no record among them as unknown.
+  const withdrawal: WireBlocker[] = [...signedOnly.filter((b) => b.kind !== 'standing'), ...notSignedOnly, ...upCallBlockers];
+  const reading = deps.downChannel;
   return {
     advisory: WIRE_READINESS_ADVISORY,
     asOf: WIRE_READINESS_AS_OF,
     from: input.from,
     next,
     confirmation,
+    ...(reading
+      ? { downChannel: { asked: reading.asked, admitted: reading.admitted, give: reading.verdict.give, held: reading.verdict.give === 'dual' ? reading.verdict.held : [] } }
+      : {}),
+    counts: 'unread' in counts ? counts : { since: counts.since, until: counts.until, tally: wireCutoverTally(counts.rows), sampled: counts.sampled, complete: counts.complete },
     ...(keyDrop ? { keyDrop: { issuer: keyDrop.issuer, since: keyDrop.since } } : {}),
     scripts,
     blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2 },

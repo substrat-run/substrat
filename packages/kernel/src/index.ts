@@ -346,6 +346,7 @@ export {
   directAccessRefusal,
   HOME_SCOPE_TYPE,
   operationNotInScopeType,
+  ownerRoleOfScopeType,
   PARENT_SCOPE_META_KEY,
   parentlessScopeRefusal,
   provisionedParent,
@@ -1161,6 +1162,7 @@ export {
 export {
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
+  APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
   checkpointSideIn,
@@ -1175,6 +1177,7 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
@@ -1184,6 +1187,8 @@ export {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
+  setEnvironmentPeerRecordingIn,
+  scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
   environmentServeChangeAudit,
   type CheckpointSide,
@@ -1818,6 +1823,7 @@ export {
 // K-70 (tenants × time data leaves the objects): the directory's outbox to the lake. Values only
 // where another package imports them: the adapters, the control-plane API and its worker.
 export {
+  DIRECTORY_LAKE_DATASETS,
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_DDL,
   DIRECTORY_LAKE_WINDOW_DAYS,

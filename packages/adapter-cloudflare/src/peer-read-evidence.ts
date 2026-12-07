@@ -142,7 +142,7 @@ export interface PeerReadEvidence {
 const isString = (v: unknown): v is string => typeof v === 'string';
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isDecision = (v: unknown): v is PeerCallDecision =>
-  isObject(v) && (v['outcome'] === 'dispatch' || v['outcome'] === 'refused');
+  isObject(v) && (v['outcome'] === 'dispatch' || v['outcome'] === 'refused' || v['outcome'] === 'recorded');
 
 /**
  * The directory's answer for a key, as segments compare it: the decision without `depth`. Depth is
@@ -171,7 +171,7 @@ function comparisonOf(line: Record<string, unknown>): PeerReadModelComparison | 
 function onReadOf(line: Record<string, unknown>): PeerReadModelOnRead | undefined {
   const { key, source, outcome, reason, at } = line;
   if (!isObject(key) || !['tenantId', 'callerScopeId', 'callerVertical', 'vertical'].every((f) => isString(key[f]))) return undefined;
-  if (!SOURCES.includes(source as RouteReadSource) || (outcome !== 'dispatch' && outcome !== 'refused')) return undefined;
+  if (!SOURCES.includes(source as RouteReadSource) || !['dispatch', 'refused', 'recorded'].includes(outcome as string)) return undefined;
   if (source === 'directory' ? !REASONS.includes(reason as PeerDirectoryReason) : reason !== undefined) return undefined;
   if (!isString(at) || Number.isNaN(Date.parse(at))) return undefined;
   return line as unknown as PeerReadModelOnRead;

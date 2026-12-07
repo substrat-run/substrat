@@ -11,9 +11,11 @@
  *
  * The lists are judged before they are given, by the function the platform's entry loads them with
  * (`wireUploadSettings`), so a deployment is never given lists its verifier would refuse: the upload
- * gives nothing instead, and says why. No code here can give a state other than `dual`: moving a
- * deployment to `signed-only` is the flip, a later and separate step. Beside the lists, and only while
- * the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to refuse version 1 (K-66).
+ * gives nothing instead, and says why. The state given is `dual`, unless the caller hands in the flip's
+ * verdict (follow-on 7, `wire-down-channel.ts`): then a deployment whose own bundle can serve
+ * `signed-only` (`wireSignedOnlyHolds`) is given it, and any other is given `dual`, with why. Beside the
+ * lists, and only while the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to
+ * refuse version 1 (K-66).
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
@@ -28,8 +30,10 @@ import {
   WIRE_ENVELOPE_VERSION,
   WIRE_STREAM_MARKER_TAG,
   WIRE_UPLOAD_STATE,
+  type WireGivenState,
 } from '@substrat-run/contracts/wire-signing';
-import { platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
+import { WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
+import { PLATFORM_ENTRY_MODULE, platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
 /** The control plane's own settings for what its uploads give, as its env holds them. */
@@ -46,6 +50,43 @@ export interface WireUploadSettings {
    * gives nothing more. A person's step, once every signer has sent only version 2 for a week.
    */
   readonly envelopeMin?: string;
+  /**
+   * `WIRE_DOWN_CHANNEL` (RFC wire-signing §5, follow-on 7): unset, empty or `dual` keeps every
+   * deployment `dual`; `signed-only` asks for the flip, which the uploader and the fleet walk give only
+   * while its gate holds (`wireDownChannelFor`). Anything else is refused, and reads as `dual`.
+   */
+  readonly downChannel?: string;
+}
+
+/**
+ * What the flip's gate decided for one upload or one walk pass (`wireDownChannelFor`): give
+ * `signed-only` to a script that can serve it, or `dual` to every script, with why when the setting
+ * asked for more. `held` is empty when it did not.
+ */
+export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readonly give: 'dual'; readonly held: readonly string[] };
+
+/** Why a script is given `dual` though the flip's gate holds: what its own bundle cannot serve. Fixed sentences. */
+export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
+  envelope: 'it was uploaded without the platform entry, so it verifies nothing: push it again',
+  streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
+  nonceStore:
+    'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
+} as const;
+
+/**
+ * What keeps one script's bundle from serving `signed-only`, from what its record states (or its
+ * upload read): the platform's entry, one that verifies the stream marker, and the scope's nonce store.
+ * Empty when it can. The lists, the same for every script, are the gate's. An entry that verifies
+ * version 1 only serves `signed-only` while the signers send version 1, and the version 2 preflight
+ * holds them there while any live script records it (K-66), so it is not held here.
+ */
+export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'streamMarker' | 'nonceStore'>): string[] {
+  const H = WIRE_SIGNED_ONLY_SCRIPT_HOLDS;
+  const held: string[] = [];
+  if (entry.envelope === null) held.push(H.envelope);
+  if (entry.streamMarker !== 1) held.push(H.streamMarker);
+  if (entry.nonceStore !== 1) held.push(H.nonceStore);
+  return held;
 }
 
 /** Which deployments an upload gives lists to. */
@@ -84,6 +125,8 @@ export interface WireUpload {
   readonly record: WireAuthRecord;
   /** Why the setting or the lists were refused, when they were. Never a key. */
   readonly refusal: string | null;
+  /** Why this script was given `dual` though the flip's gate gave `signed-only`: its bundle's holds. */
+  readonly signedOnlyHeld?: readonly string[];
 }
 
 /**
@@ -98,18 +141,44 @@ export async function wireUploadFor(
     readonly deploymentRef: string;
     readonly bundle: Pick<VerticalBundle, 'entry' | 'modules'> & Partial<Pick<VerticalBundle, 'supplySweeper' | 'supplyBroker'>>;
   },
+  downChannel?: WireDownChannelVerdict,
 ): Promise<WireUpload> {
   // The up-calls are read from the modules as uploaded: the platform's sweeper and broker, which
   // the uploader adds, make one of them (`withPlatformEntry` is what the uploader runs, and is pure).
   const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules) };
-  return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry });
+  return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry }, downChannel);
 }
 
-/** Whether a bundle carries the platform's entry, which holds the verifier, as a record states it. */
-export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped' | 'streamMarker'> {
+/**
+ * Whether a bundle carries the platform's entry, which holds the verifier, as a record states it, and
+ * whether its own scope host keeps the nonces a signed call spends (`wireNonceStoreOf`).
+ */
+export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped' | 'streamMarker' | 'nonceStore'> {
   const skipped = platformEntrySkipReason(bundle) ?? null;
+  if (skipped !== null) return { envelope: null, entrySkipped: skipped };
   // The entry an upload gives verifies the stream marker (RFC §3.6, Q5) as well as both versions.
-  return skipped === null ? { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1 } : { envelope: null, entrySkipped: skipped };
+  return { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1, ...(wireNonceStoreOf(bundle.modules) ? { nonceStore: 1 as const } : {}) };
+}
+
+/** The text a scope host that keeps nonces carries: the claim the entry calls, and the table it spends them in. */
+const NONCE_STORE_MARKS = ['claimWireNonceLocal', WIRE_NONCE_TABLE_NAMES[0]] as const;
+
+/**
+ * Whether the vertical's own modules carry the scope's nonce store (RFC wire-signing §4): its scope host
+ * has the claim the platform's entry asks for (`claimWireNonceLocal`) and builds the table it spends a
+ * nonce in. The platform's entry module is never read: it names the claim itself, and would vouch for a
+ * host it only asks. Text only, as `wireUpCallsOf` reads up-calls: the method and the table keep their
+ * names through a bundler, since one is a property the entry looks up and the other is SQL text.
+ */
+export function wireNonceStoreOf(modules: readonly VerticalBundle['modules'][number][]): boolean {
+  const decoder = new TextDecoder();
+  const seen = new Set<string>();
+  for (const m of modules) {
+    if (m.name === PLATFORM_ENTRY_MODULE || !isScriptModule(m)) continue;
+    const text = decoder.decode(m.content);
+    for (const mark of NONCE_STORE_MARKS) if (text.includes(mark)) seen.add(mark);
+  }
+  return seen.size === NONCE_STORE_MARKS.length;
 }
 
 const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
@@ -161,22 +230,26 @@ export function wireEntryStreamMarkerOf(content: Uint8Array): 1 | undefined {
  * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
  * off, whether it verifies the stream marker, and the up-calls it can make when they were read.
  */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'perDeployment'>;
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'nonceStore' | 'perDeployment'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
  * script's upload): what the settings give the script now, and the record of it. The fleet walk's
- * reading of the same rule, so a walked script and an uploaded one are given the same.
+ * reading of the same rule, so a walked script and an uploaded one are given the same. Without the
+ * flip's verdict, or with one that gives `dual`, the state is `dual`; with one that gives
+ * `signed-only`, a script whose bundle can serve it is given it (`wireSignedOnlyHolds`).
  */
 export async function wireUploadGiven(
   settings: WireUploadSettings | undefined,
   upload: { readonly vertical: string; readonly deploymentRef: string; readonly entry: WireEntry },
+  downChannel?: WireDownChannelVerdict,
 ): Promise<WireUpload> {
   const { vertical, deploymentRef } = upload;
   const entry: WireEntry = {
     envelope: upload.entry.envelope,
     entrySkipped: upload.entry.entrySkipped,
     ...(upload.entry.streamMarker !== undefined ? { streamMarker: upload.entry.streamMarker } : {}),
+    ...(upload.entry.nonceStore !== undefined ? { nonceStore: upload.entry.nonceStore } : {}),
     ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
   };
   // Q10: per-deployment values ride only beside lists given. A script that would be given none keeps
@@ -194,12 +267,16 @@ export async function wireUploadGiven(
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
   const envelopeMin = wireEnvelopeMinOf(settings?.envelopeMin);
+  // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve.
+  const signedOnlyHeld = downChannel?.give === 'signed-only' ? wireSignedOnlyHolds(entry) : [];
+  const state: WireGivenState = downChannel?.give === 'signed-only' && signedOnlyHeld.length === 0 ? 'signed-only' : WIRE_UPLOAD_STATE;
   try {
     const given = await wireUploadSettings({
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
       envelopeMin,
+      state,
     });
     return {
       vertical,
@@ -208,7 +285,7 @@ export async function wireUploadGiven(
       record: {
         ...entry,
         ...perDeployment,
-        state: WIRE_UPLOAD_STATE,
+        state,
         audience: deploymentRef,
         routerKids: given.routerKids,
         platformKids: given.platformKids,
@@ -217,6 +294,7 @@ export async function wireUploadGiven(
         ...(envelopeMin === 2 ? { envelopeMin } : {}),
       },
       refusal: null,
+      ...(signedOnlyHeld.length > 0 ? { signedOnlyHeld } : {}),
     };
   } catch (error) {
     return nothing('lists-refused', await refusedList(settings, error));
