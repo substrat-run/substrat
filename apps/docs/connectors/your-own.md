@@ -103,7 +103,7 @@ holding it: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, 
 `injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. It is only a
 declaration for now: injecting a credential into a request is not switched on in any environment, and
 a field without `injectAs` is never injected. A push refuses `injectAs` on a field that is not secret,
-and an injected value goes only where the field's `sentTo` admits.
+or on one sent nowhere, and an injected value goes only where the field's `sentTo` admits.
 
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before

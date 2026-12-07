@@ -101,6 +101,9 @@ export function credentialBindingProblems(provider: string, fields: readonly Bou
       problems.push(`connector ${provider} field ${f.key}: a secret field names no host it may be sent to (sentTo)`);
       continue;
     }
+    if (f.injectAs && f.sentTo.hosts.length === 0) {
+      problems.push(`connector ${provider} field ${f.key}: injectAs on a field sent nowhere (sentTo.hosts is empty), so it could never be injected`);
+    }
     for (const host of f.sentTo.hosts) {
       if (!outboundCoversHost(host, outbound)) {
         problems.push(`connector ${provider} field ${f.key} → ${host}: a credential host this version's outbound does not declare`);

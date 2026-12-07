@@ -179,6 +179,7 @@ describe('vertical-defined connectors', () => {
       ['a wildcard only exact hosts cover', [password({ hosts: ['*.docbox.example'] })], ['api.docbox.example'], /→ \*\.docbox\.example: a credential host/],
       ['sentTo on a field that is not secret', [{ ...user, sentTo: { hosts: ['api.docbox.example'] } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: sentTo is for a secret field/],
       ['injectAs on a field that is not secret', [{ ...user, injectAs: { as: 'bearer' } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: injectAs is for a secret field/],
+      ['injectAs on a secret field sent nowhere', [{ ...password({ hosts: [] }), injectAs: { as: 'bearer' } }], [], /field password: injectAs on a field sent nowhere/],
     ])('refuses %s', (_, fields, outbound, message) => {
       expect(judge(fields, outbound)).toEqual([expect.stringMatching(message)]);
     });
@@ -200,6 +201,7 @@ describe('vertical-defined connectors', () => {
       expect(injectionSchemeOf({ secret: true, sentTo: { hosts: ['api.docbox.example'] } })).toBeNull();
       // A version stored before the push check: no host, or not secret, is never injected.
       expect(injectionSchemeOf({ secret: true, injectAs: bearer })).toBeNull();
+      expect(injectionSchemeOf({ secret: true, sentTo: { hosts: [] }, injectAs: bearer })).toBeNull();
       expect(injectionSchemeOf({ secret: false, sentTo: { hosts: ['api.docbox.example'] }, injectAs: bearer })).toBeNull();
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [{ ...password({ hosts: ['a.example'] }), injectAs: { as: 'header', name: 'cookie' } }] }).success).toBe(false);
     });
