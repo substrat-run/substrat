@@ -1,5 +1,21 @@
 # @substrat-run/demo-auth-server
 
+## 0.22.35
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/vertical-host@0.246.0
+
 ## 0.22.34
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # @substrat-run/cli
 
+## 0.80.1
+
+### Patch Changes
+
+- 6c28cd1: The CLI's help and messages, the scaffold's README, help and agent rules, and both npm READMEs say app where they said vertical, and published module where they said engine (D-75). Commands, flags and package names are unchanged.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [f23ca92]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+
 ## 0.80.0
 
 ### Minor Changes
