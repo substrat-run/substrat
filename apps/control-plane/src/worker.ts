@@ -53,6 +53,8 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type CredentialResolution,
+  type CredentialResolver,
   CONNECT_PROVIDER_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
@@ -248,6 +250,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  resolveInjectedCredential,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -1102,6 +1105,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * each is armed. Unset, the default, or `pass`: the pass sweeps them as before.
    */
   CONNECTOR_SWEEP_OWNER?: string;
+  /**
+   * Track D (#3476): `on` lets `CredentialResolverCalls` open a connection's credential for the
+   * egress worker to inject. Unset, the default in every environment, it refuses every call, and no
+   * environment binds the egress worker's `CREDENTIALS` to it yet.
+   */
+  CREDENTIAL_RESOLVER?: string;
   /**
    * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
    * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
@@ -2249,6 +2258,9 @@ const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
 const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR');
+// The actor the credential resolver reads the directory and registry as (Track D, #3476): its
+// reads land in the access log under this id, apart from the connector calls it mirrors.
+const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -4193,6 +4205,33 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
     const kicked = await kickPlatformDrain(this.env, { tenantId: t.data, scopeId: s.data }, ['intents', BROKER_KICK]);
     if (kicked === 'lost' || kicked === 'unwired') throw new Error('the issuer mail drain could not take the broker kick');
     return 'driven';
+  }
+}
+
+/**
+ * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
+ * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
+ * connection, of a vertical-defined connector its running version declares, and answers the value
+ * with the field's D-81 binding, or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`,
+ * and bound by no environment yet. The injection scheme is not declared yet, so every field is
+ * refused as declaring none until a connector can say how its credential rides.
+ */
+export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
+  async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
+    if (this.env.CREDENTIAL_RESOLVER !== 'on') {
+      return { ok: false, status: 503, reason: 'credential injection is not available in this environment (#3476)' };
+    }
+    const host = hostFor(this.env);
+    return resolveInjectedCredential(
+      {
+        reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
+        open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        scheme: () => null,
+        now: () => new Date().toISOString(),
+      },
+      caller,
+      ref,
+    );
   }
 }
 

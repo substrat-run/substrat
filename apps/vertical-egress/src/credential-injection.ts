@@ -13,9 +13,10 @@
  * must be bound as `CREDENTIALS`; until one is, a request asking for injection is refused, never
  * sent bare.
  *
- * Pending, and not here: the resolver itself (the control plane, which holds the sealed credential),
- * the connector's declaration of its injection scheme, the gate in front of this worker (Track B),
- * and the write-only door that sets a credential from inside an app.
+ * The resolver is the control plane's `CredentialResolverCalls` entrypoint (control-plane-api's
+ * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; no environment binds it
+ * here yet. Pending, and not here: the connector's declaration of its injection scheme, the gate in
+ * front of this worker (Track B), and the write-only door that sets a credential from inside an app.
  */
 import {
   CREDENTIAL_REF_HEADER,
