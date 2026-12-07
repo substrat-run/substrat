@@ -83,7 +83,7 @@ export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): P
     // The drain already holds an inactive scope's intents and settles a copy's inert (#1713, #2005);
     // said again here, since a reconcile with platform authority is the one place it must not slip.
     if (!rec) return done({ outcome: 'not-an-install', reason: 'the scope has no directory record' });
-    if (!rec.vertical) return done({ outcome: 'not-an-install', reason: 'the scope is bound to no vertical' });
+    if (!rec.vertical) return done({ outcome: 'not-an-install', reason: 'the scope is bound to no app' });
     if (rec.status !== 'active') return done({ outcome: 'not-an-install', reason: `the scope is ${rec.status}` });
     if (!isPrimaryScope(rec)) return done({ outcome: 'not-an-install', reason: 'the scope is a preview or a fork' });
     // Only a scope on the stable serving script can run anything but its bound version.

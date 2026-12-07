@@ -146,7 +146,7 @@ describe('peerInvokeHandler (#1706)', () => {
     });
     expect(await handler()(ctx, intent({ payload: { vertical: 'desk', operation: 'x/y' } }))).toEqual({
       status: 'failed',
-      error: "vertical 'desk' is not installed in this tenant",
+      error: "app 'desk' is not installed in this tenant",
       failure: { origin: 'platform', code: 'not_found', permission: null },
     });
   });

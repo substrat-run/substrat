@@ -222,7 +222,7 @@ interface Timed {
 /** The tenant's live connection of this provider — the row the in-process probe opens — and its credential as strings. */
 async function openFor(host: ScopeHost, connection: Connection, provider: string) {
   const open = await host.admin.openConnection(tenantIdSchema.parse(connection.tenantId), connection.vertical, provider);
-  if (!open) return { ok: false, refused: `no live '${provider}' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'` } as const;
+  if (!open) return { ok: false, refused: `no live '${provider}' connection for tenant ${connection.tenantId} / app '${connection.vertical}'` } as const;
   const secret: Record<string, string> = {};
   for (const [key, value] of Object.entries(open.secret as Record<string, unknown>)) {
     if (typeof value !== 'string') return { ok: false, refused: `the stored credential holds a non-string value under '${key}'` } as const;
