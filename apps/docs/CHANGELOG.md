@@ -1,5 +1,11 @@
 # @substrat-run/docs
 
+## 0.1.45
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+
 ## 0.1.44
 
 ### Patch Changes

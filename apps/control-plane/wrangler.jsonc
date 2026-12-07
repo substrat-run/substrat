@@ -91,6 +91,13 @@
 		// would answer questions about prod traffic with no error to notice. Unset ⇒ the
 		// tenant-metrics route 501s.
 		"ROUTER_ANALYTICS_DATASET": "substrat_router",
+		// #3628, target architecture §11: the delivery broker's Analytics Engine dataset. One name
+		// for two halves: the uploader binds it on every pushed app's script (at its next upload),
+		// and a trace read takes the broker's points from it. Its OWN dataset, never another
+		// writer's, and each environment its own (`pnpm lint:broker-dataset` holds both). Analytics
+		// Engine creates it at the first point written. Removing the var turns it off: the reader
+		// stops at once, and scripts keep writing until their next upload (observability.md).
+		"BROKER_ANALYTICS_DATASET": "substrat_broker",
 		// #3472: bind the dedicated delivery-events stream only to the pilot app.
 		"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@sha256:256d729837e2e1bf",
 		"BROKER_DELIVERY_LAKE_APPS": "t-5ra4yxscep/triangle",
@@ -439,6 +446,8 @@
 				// The TEST router’s own dataset — see the prod entry for why this is stated and
 				// never defaulted.
 				"ROUTER_ANALYTICS_DATASET": "substrat_router_test", // differs
+				// #3628: TEST's own broker dataset — see the prod entry. Test points stay out of prod's.
+				"BROKER_ANALYTICS_DATASET": "substrat_broker_test", // differs
 				"SCOPE_WORK_DATASET": "substrat_scope_work_test", // differs: test counts stay out of prod's
 				// #1691: TEST's own connector-call dataset — see the prod entry.
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
