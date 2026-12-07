@@ -110,7 +110,7 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
-import { budgetLimitsOf, secondsToUtcMidnight, utcDay, type BudgetDay } from './public-read-budget.js';
+import { budgetLimitsOf, reservationOf, secondsToUtcMidnight, utcDay, type BudgetDay } from './public-read-budget.js';
 
 /** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
 export { PublicReadBudget } from './public-read-budget.js';
@@ -473,8 +473,8 @@ function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPo
  * platform's time limit. One `public-read` datapoint per read carries its bytes, written when the
  * body ends, is cut off (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
  *
- * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), and its
- * bytes are added to it when the datapoint is written.
+ * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), reserving
+ * its maximum, and the part it did not carry is given back when the datapoint is written.
  *
  * Not here yet: the five-hop count over a redirect chain, which waits on a contract naming the hops
  * of one chain (D-86, as ratified).
@@ -501,9 +501,9 @@ async function publicRead(
         `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
     );
   }
-  const budget = await admitBudget(hostname, policy, env);
+  const budget = await admitBudget(hostname, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
   if (budget instanceof Response) return budget;
-  const max = Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING);
+  const max = budget.reserved;
   const headers = new Headers(request.headers);
   for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
   const upstream = await fetch(request.url, {
@@ -572,8 +572,10 @@ async function publicRead(
   return new Response(capped, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 
-/** An admitted read's hold on its budget: add its bytes when they are known. */
+/** An admitted read's hold on its budget: the bytes it reserved, and the settling once it is done. */
 interface BudgetHold {
+  /** The most the read may carry: its maximum, within the day's budget. */
+  readonly reserved: number;
   record(bytes: number, ctx?: ExecutionContext): void;
 }
 
@@ -582,7 +584,7 @@ interface BudgetHold {
  * Fails closed: no budget bound, no app named, or the budget unreachable refuses the read, because a
  * public read is the one request this worker sends to a host nobody declared.
  */
-async function admitBudget(hostname: string, policy: OutboundPolicy, env: Env): Promise<BudgetHold | Response> {
+async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: number, env: Env): Promise<BudgetHold | Response> {
   const unavailable = (detail: string): Response => {
     meter(env, hostname, 'budget');
     logRefusal(env, 'budget', hostname, policy.slug);
@@ -594,13 +596,19 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, env: Env): 
   const now = new Date();
   const day = utcDay(now);
   const limits = budgetLimitsOf(env);
+  const reserved = reservationOf(maxBytes, limits);
   const stub = ns.get(ns.idFromName(`${policy.tenant}/${policy.slug}`));
   let verdict: { ok: boolean; used: BudgetDay };
   try {
-    const res = await stub.fetch('https://public-read-budget/admit', { method: 'POST', body: JSON.stringify({ day, limits }) });
-    verdict = (await res.json()) as { ok: boolean; used: BudgetDay };
+    const res = await stub.fetch('https://public-read-budget/admit', { method: 'POST', body: JSON.stringify({ day, limits, reserve: reserved }) });
+    if (!res.ok) throw new Error(`the budget answered ${res.status}`);
+    const answer = (await res.json()) as Partial<{ ok: unknown; used: Partial<BudgetDay> }>;
+    if (typeof answer.ok !== 'boolean' || typeof answer.used?.requests !== 'number' || typeof answer.used.bytes !== 'number') {
+      throw new Error('the budget answered no verdict');
+    }
+    verdict = answer as { ok: boolean; used: BudgetDay };
   } catch {
-    return unavailable('the budget public reads are counted against could not be reached, so none is sent; try again (D-86)');
+    return unavailable('the budget public reads are counted against could not be reached or gave no verdict, so none is sent; try again (D-86)');
   }
   if (!verdict.ok) {
     const reset = secondsToUtcMidnight(now);
@@ -610,7 +618,8 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, env: Env): 
       byCode(
         'rate_limited',
         `the public reads of '${policy.slug}' for this tenant have used today's budget: ${verdict.used.requests} of ` +
-          `${limits.requests} reads, ${verdict.used.bytes} of ${limits.bytes} bytes. It opens again at 00:00 UTC, in ` +
+          `${limits.requests} reads, ${verdict.used.bytes} of ${limits.bytes} bytes (a read still running counts at its ` +
+          `${reserved}-byte maximum until it ends). It opens again at 00:00 UTC, in ` +
           `${reset} seconds. A host the version declares in package.json substrat.outbound is not counted against it (D-86).`,
       ),
       { [EGRESS_HEADER]: 'refused', 'retry-after': String(reset) },
@@ -618,12 +627,13 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, env: Env): 
     );
   }
   return {
+    reserved,
     record(bytes, ctx) {
       const sent = stub
-        .fetch('https://public-read-budget/record', { method: 'POST', body: JSON.stringify({ day, bytes }) })
+        .fetch('https://public-read-budget/record', { method: 'POST', body: JSON.stringify({ day, bytes, reserved }) })
         .then((r) => r.body?.cancel())
         .catch(() => {
-          // A lost count under-counts one read's bytes; it never fails the read that already went out.
+          // A lost settle leaves the read counted at its maximum; it never fails the read that already went out.
         });
       ctx?.waitUntil(sent);
     },

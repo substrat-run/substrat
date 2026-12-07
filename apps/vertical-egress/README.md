@@ -43,7 +43,9 @@ Two decisions per subrequest, by **destination hostname**:
   Each (tenant, app) has a daily budget, one `PublicReadBudget` Durable Object per pair holding
   today's reads and bytes (`PUBLIC_READ_DAILY_REQUESTS`, `PUBLIC_READ_DAILY_BYTES`, else the
   platform's defaults): past it a public read is refused with a 429 and `retry-after` to UTC
-  midnight, metered as `budget`. With no budget bound, every public read is refused.
+  midnight, metered as `budget`. A read reserves its maximum when it is admitted and gives back
+  what it did not carry when it ends, so reads running at once cannot pass the bytes together.
+  With no budget bound, every public read is refused.
   Not yet: the five-hop count over a redirect chain.
 
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
