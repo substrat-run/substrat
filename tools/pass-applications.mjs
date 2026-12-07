@@ -258,11 +258,12 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  * @param {Array<{ slug: string, servingRef?: string | null, servingVersionId?: string | null, earlierMajors?: Array<{ ref?: string | null, versionId?: string | null }> }>} input.verticals
  * @param {Array<{ id: string, verticalSlug?: string, deploymentRef: string | null, createdAt: string }>} input.versions
  * @param {Array<{ verticalSlug: string, channel: string, versionId?: string | null, servingVersionId?: string | null }>} [input.channels]
+ * @param {string} [input.channelsGap] why the channels could not be read; set, nothing is retired
  * @param {Array<{ id: string, status: string, servingRef?: string | null, verticalVersionId?: string | null }>} input.scopes
  * @param {string | number | Date} input.now
  * @param {number} [input.minAgeMs]
  */
-export function retiredPassApplications({ classified, namespace, verticals, versions, channels = [], scopes, now, minAgeMs = RETIRED_MIN_AGE_MS }) {
+export function retiredPassApplications({ classified, namespace, verticals, versions, channels = [], channelsGap, scopes, now, minAgeMs = RETIRED_MIN_AGE_MS }) {
   const at = new Date(now).getTime();
   const served = new Set();
   /** Each version the studio's Run may reuse, and why (`versionBuiltFrom`). */
@@ -340,6 +341,10 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
   for (const a of classified.active) {
     if (!classified.complete) {
       kept.push({ ...a, reason: 'the inventory is incomplete, so not every script that may bind it was read' });
+      continue;
+    }
+    if (channelsGap !== undefined) {
+      kept.push({ ...a, reason: `the verticals' channels were not read (${channelsGap}), so the versions the studio's Run may reuse are not known` });
       continue;
     }
     const reason = a.boundBy.length === 0 ? 'no script binds it' : a.boundBy.map(keeps).find((r) => r !== null);

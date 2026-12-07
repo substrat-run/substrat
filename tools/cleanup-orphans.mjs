@@ -188,15 +188,15 @@ const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID ?? '8cbb7553a78d4d4bc4159906
 const namespace = opt('--namespace') ?? 'substrat-verticals';
 let orphanScripts = [];
 let wfpNote = '';
-/** Every vertical, every recorded version and every channel, read once for phases 3 and 4. */
+/** Each vertical's rows under `/verticals/:slug/<what>`, stamped with the vertical's slug. */
+const perVertical = (verticals, what) =>
+  Promise.all(verticals.map((v) => cpAll(`/verticals/${encodeURIComponent(v.slug)}/${what}`).then((rows) => rows.map((r) => ({ verticalSlug: v.slug, ...r })))));
+/** Every vertical and every recorded version, read once for phases 3 and 4. */
 let recorded;
 const recordedVersions = async () => {
   if (!recorded) {
     const verticals = await cpAll('/verticals');
-    const read = (what) =>
-      Promise.all(verticals.map((v) => cpAll(`/verticals/${encodeURIComponent(v.slug)}/${what}`).then((rows) => rows.map((r) => ({ verticalSlug: v.slug, ...r })))));
-    const [versionLists, channelLists] = await Promise.all([read('versions'), read('channels')]);
-    recorded = { verticals, versions: versionLists.flat(), channels: channelLists.flat() };
+    recorded = { verticals, versions: (await perVertical(verticals, 'versions')).flat() };
   }
   return recorded;
 };
@@ -237,8 +237,16 @@ if (!flag('--pass-applications') && REAP_PASSES === null) {
   passApplications = classifyPassApplications(
     await readPassApplicationInventory({ fetch, account: cfAccount, token: cfToken }),
   );
-  const { verticals, versions, channels } = await recordedVersions();
-  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels, scopes, now });
+  const { verticals, versions } = await recordedVersions();
+  // Only the retired judgement reads channels. A failed read retires nothing (`channelsGap`).
+  let channels = [];
+  let channelsGap;
+  try {
+    channels = (await perVertical(verticals, 'channels')).flat();
+  } catch (err) {
+    channelsGap = err.message;
+  }
+  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels, channelsGap, scopes, now });
 }
 /** What --apply deletes in phase 4: nothing, unless the setting names a level. */
 const passReap = !passApplications || REAP_PASSES === null

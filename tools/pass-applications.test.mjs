@@ -295,6 +295,10 @@ test("an application is retired only when every script binding it is an old vers
   const partial = retiredPassApplications({ ...input, classified: { ...input.classified, complete: false } });
   assert.deepEqual(partial.retired, []);
   assert.match(partial.kept.find((k) => k.name === 'old').reason, /inventory is incomplete/);
+  // So does a failed channel read: the versions the studio's Run may reuse are not known.
+  const unread = retiredPassApplications({ ...input, channels: [], channelsGap: 'answered 503' });
+  assert.deepEqual(unread.retired, []);
+  assert.match(unread.kept.find((k) => k.name === 'old').reason, /channels were not read \(answered 503\)/);
 });
 
 test('the delete deletes exactly what it is handed, counts one already gone, and reports a refusal', async () => {
