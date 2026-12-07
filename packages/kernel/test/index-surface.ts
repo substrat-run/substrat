@@ -162,6 +162,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_CLAIMS_DDL',
   // K-68 (directory split), step 3a: the crossing ledger, built by both adapters' directories.
   'DIRECTORY_CROSSINGS_DDL',
+  // D-78: the tables each lake data set reads; a directory object's export leaves them out.
+  'DIRECTORY_LAKE_DATASETS',
   // K-70: the backfill route's data set enum and the control plane's switch.
   'DIRECTORY_LAKE_DATASET_NAMES',
   // K-70: both adapters' directory DDL.
