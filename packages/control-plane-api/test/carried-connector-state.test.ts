@@ -219,6 +219,23 @@ describe('connector state carried in the call (#3377)', () => {
     expect(stored.get(ROW)).toEqual({ landed: null });
   });
 
+  it('lands through a bound operation named past 200 characters, as the binding admitted it', async () => {
+    const long = `shop/${'record_payment_'.repeat(16)}`;
+    expect(long.length).toBeGreaterThan(200);
+    const { state, stored } = connectionState({ [ROW]: { landed: null }, [BINDING]: { operation: long } });
+    const log: string[] = [];
+    const answered = landingAnswer({
+      land: [{ operation: long, input: { status: 'paid' } }],
+      holds: [
+        { key: ROW, expected: { landed: null } },
+        { key: BINDING, expected: { operation: long } },
+      ],
+    });
+    await withCarriedState(state, { keys: [ROW, BINDING] }, async () => answered, { landing: landingDoor(log) });
+    expect(log).toEqual([long]);
+    expect(stored.get(ROW)).toEqual({ landed: 'paid' });
+  });
+
   it('checks the rows held again once the scope is open, just before each landing', async () => {
     const { state, stored } = connectionState(landedRows());
     const log: string[] = [];
