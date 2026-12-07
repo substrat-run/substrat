@@ -318,7 +318,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { connectionTenantIn, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -2198,6 +2198,11 @@ export class ControlPlaneDO extends DurableObject {
       if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
+      } else if (this.directoryCutover?.readsWants()) {
+        // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
+        const current = await ctx.storage.getAlarm();
+        const at = Date.now() + CUTOVER_RETRY_MS;
         if (current === null || current > at) await ctx.storage.setAlarm(at);
       }
     });

@@ -1574,6 +1574,15 @@ export class DirectoryCutover {
     return true;
   }
 
+  /**
+   * With the registry deciding, the pass this directory owes when it starts: a want the registry holds
+   * wakes nothing local (`wanted` reads local flags only), such as one asked while the setting was off.
+   * A pass that finds none arms nothing after it.
+   */
+  readsWants(): boolean {
+    return this.authority === 'registry';
+  }
+
   /** Work the alarm has: a tenant draining, one on with the switch off, owed writes, an unrecorded flip. */
   wanted(): boolean {
     return (
@@ -1620,11 +1629,18 @@ export class DirectoryCutover {
         console.error(`directory cutover: reading the registry's pending wants failed; the alarm tries again`, err);
         await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       }
+      // Every want on the page is known before any is awaited: a tenant's older want still under way (a
+      // staff call waiting on its object) then finds the newer one where it would write the flag.
+      if (this.walk().epoch === at.epoch) for (const want of wants) this.noteWant(want);
       for (const want of wants) {
         try {
           await this.adopt(want, at.epoch);
         } catch (err) {
-          if (!isRefusal(err)) console.error(`directory cutover: adopting ${want.tenantId}'s want ${want.seq} failed; the alarm tries again`, err);
+          // A refusal is recorded and final. Anything else left the want pending: the alarm comes back for it.
+          if (!isRefusal(err)) {
+            console.error(`directory cutover: adopting ${want.tenantId}'s want ${want.seq} failed; the alarm tries again`, err);
+            await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+          }
         }
       }
     }
@@ -1706,7 +1722,9 @@ export function directoryCutoverFor(
     console.error('directory cutover: DIRECTORY_REGISTRY / TENANT_DIRECTORY are not bound; no tenant is flipped or drained');
     return null;
   }
-  const cutover = new DirectoryCutover({ ...options, sender, switchedOn: on, authority });
+  // With the switch off the directory only drains tenants back, and the registry decides nothing: a want
+  // asked of it stays pending, unread, to be adopted once the switch is on again, rather than refused here.
+  const cutover = new DirectoryCutover({ ...options, sender, switchedOn: on, authority: on ? authority : 'directory' });
   options.transaction(() => cutover.install());
   if (options.mirror) options.mirror.firstOf = (owner) => cutover.firstOf(owner);
   return cutover;

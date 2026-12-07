@@ -1,7 +1,7 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
-import { DirectoryCutover, rewindRegistryFenced, type CutoverSender, type CutoverWant, type RewindableRegistry } from '../src/directory-cutover.js';
+import { DirectoryCutover, directoryCutoverFor, rewindRegistryFenced, type CutoverSender, type CutoverWant, type RewindableRegistry } from '../src/directory-cutover.js';
 import { DIRECTORY_OBJECT_REWIND_REFUSED } from '../src/directory-object-rewind.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { seed } from './directory-split-fixture.js';
@@ -70,14 +70,14 @@ async function rewindRegistryTo(directory: Directory, want: { tenantId: string; 
  */
 const withSender = <T>(
   directory: Directory,
-  reshape: (base: CutoverSender) => Partial<CutoverSender>,
+  reshape: (base: CutoverSender, state: DurableObjectState) => Partial<CutoverSender>,
   fn: (cutover: DirectoryCutover, state: DurableObjectState) => Promise<T>,
   options: { wantPage?: number } = {},
 ): Promise<T> =>
   runInDurableObject(directory, async (instance, state) => {
     const own = (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover;
     const base = durableCutoverSender(env)!;
-    return fn(new DirectoryCutover({ ...own.options, ...options, sender: { ...base, ...reshape(base) } }), state);
+    return fn(new DirectoryCutover({ ...own.options, ...options, sender: { ...base, ...reshape(base, state) } }), state);
   });
 
 describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
@@ -157,7 +157,10 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
         await inObject;
         // The off is asked, and queued behind the on, while the on waits on its object.
         const off = cutover.cutOver(t, 'off', 'staff:b');
-        for (let i = 0; i < 100 && (await wantOf(t))?.seq !== 2; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+        // Held until the directory itself knows want 2 (the registry holding it is not enough); never released before.
+        const known = () => (cutover as unknown as { newestWant: Map<string, { seq: number }> }).newestWant.get(t)?.seq;
+        for (let i = 0; i < 400 && known() !== 2; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+        if (known() !== 2) throw new Error('the directory never learned of the newer want');
         release();
         return Promise.all([on, off]);
       },
@@ -166,6 +169,67 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect([on.state, off.state]).toEqual(['off', 'off']);
     expect(await flagsOf(directory, t)).toEqual([]);
     expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', by: 'staff:b', outcome: 'adopted' });
+  });
+
+  it("knows every want on a page before adopting any: an older on still waiting on its object writes nothing when the newer off comes later on the page", async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    const x = ulid();
+    let entered!: () => void;
+    const inObject = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let settling!: () => void;
+    const xSettling = new Promise<void>((resolve) => (settling = resolve));
+    let releaseX!: () => void;
+    const xHeld = new Promise<void>((resolve) => (releaseX = resolve));
+    const on = await withSender(
+      directory,
+      (base) => ({
+        parked: async (owner) => (owner === tenantOwnerOf(t) ? (entered(), await held) : undefined, base.parked(owner)),
+        // The page holds another tenant's want first, then this tenant's newer off.
+        pendingWants: async (limit, after) => {
+          const page = await base.pendingWants(limit, after);
+          return { ...page, wants: page.wants.filter((w) => w.tenantId === x || w.tenantId === t) };
+        },
+        settleWant: async (tenantId, seq, at, refusal) => {
+          if (tenantId === x) (settling(), await xHeld);
+          return base.settleWant(tenantId, seq, at, refusal);
+        },
+      }),
+      async (cutover) => {
+        const on = cutover.cutOver(t, 'on', 'staff:a');
+        await inObject;
+        // The registry commits the tenant's newer off, its reply lost: only the page tells the directory of it.
+        await registry().wantTenantCutover({ tenantId: x, to: 'off', at: AT, by: 'staff:x' });
+        await registry().wantTenantCutover({ tenantId: t, to: 'off', at: new Date().toISOString(), by: 'staff:b' });
+        const pass = cutover.retry();
+        // The pass is held on the other tenant's want, ahead of the off on its page, when the on resumes.
+        await xSettling;
+        release();
+        const row = await on;
+        releaseX();
+        await pass;
+        return row;
+      },
+    );
+    expect(on.state).toBe('off');
+    expect(await flagsOf(directory, t)).toEqual([]);
+    expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', by: 'staff:b', outcome: 'adopted' });
+  });
+
+  it('reads no want while the cut-over switch is off, though a tenant still on keeps the cut-over installed to drain it', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    await directory.cutOverTenantDirectory(t, 'on', 'staff:test');
+    const reads = await runInDurableObject(directory, (instance) => {
+      const own = (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover;
+      const switchedOffEnv = { DIRECTORY_CUTOVER: 'off', DIRECTORY_CUTOVER_AUTHORITY: 'registry' };
+      const { sql, transaction, verify, recordAdmin, applyCarried, armRetry } = own.options;
+      const off = directoryCutoverFor(switchedOffEnv, own.options.sender, { sql, transaction, mirror: null, verify, recordAdmin, applyCarried, armRetry });
+      return { switchedOff: off?.readsWants(), status: off?.status().authority, deciding: own.readsWants() };
+    });
+    expect(reads).toEqual({ switchedOff: false, status: 'directory', deciding: true });
   });
 
   it('keeps the verdict of a want the staff call settled while the alarm held a copy of it queued', async () => {
@@ -248,15 +312,25 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     const directory = decidingDirectory();
     const t = await compared(directory);
     await runInDurableObject(directory, (_i, s) => s.storage.deleteAlarm());
+    let armedWhenAsked: number | null = null;
     await expect(() =>
-      withSender(directory, (base) => ({ want: async (input) => (await base.want(input), Promise.reject(new Error('the reply was lost'))) }), (cutover) =>
-        cutover.cutOver(t, 'on', 'staff:test'),
+      withSender(
+        directory,
+        (base, state) => ({
+          want: async (input) => {
+            // Armed before the registry is asked: a directory that stops after the commit still has its pass.
+            armedWhenAsked = await state.storage.getAlarm();
+            await base.want(input);
+            return Promise.reject(new Error('the reply was lost'));
+          },
+        }),
+        (cutover) => cutover.cutOver(t, 'on', 'staff:test'),
       ),
     ).rejects.toThrow(/the reply was lost/);
-    // Committed in the registry, adopted by nothing yet; the alarm is armed for it.
+    expect(armedWhenAsked).not.toBeNull();
+    // Committed in the registry, adopted by nothing yet; the alarm the directory armed adopts it.
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'pending' });
-    expect(await runInDurableObject(directory, (_i, s) => s.storage.getAlarm())).not.toBeNull();
-    await directory.settleDirectoryCutover();
+    expect(await runDurableObjectAlarm(directory)).toBe(true);
     expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
     expect(await wantOf(t)).toMatchObject({ seq: 1, outcome: 'adopted' });
   });
