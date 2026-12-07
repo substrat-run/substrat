@@ -548,7 +548,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
   for (const era of ['routes-predate', 'host-predates'] as const) {
     it(`${era} consumer: import-state and import-events answer 501, naming the redeploy`, async () => {
       const old = deployment(env.BOARD_SCOPE, boardImportMod, BOARD_OWNER, era);
-      const said = era === 'routes-predate' ? /predates cross-vertical events/ : /cannot import events.*redeploy it/;
+      const said = era === 'routes-predate' ? /predates cross-app events/ : /cannot import events.*redeploy it/;
       const batch = {
         source: { vertical: CRM_VERTICAL, scopeId: p },
         after: null,
@@ -572,7 +572,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
     // is true, because the route never ran. Never a move reported as made.
     it(`${era} consumer: import-cursor answers 501, and the watermark holds`, async () => {
       const old = deployment(env.BOARD_SCOPE, boardImportMod, BOARD_OWNER, era);
-      const said = era === 'routes-predate' ? /predates cross-vertical events/ : /cannot move an import watermark.*redeploy it/;
+      const said = era === 'routes-predate' ? /predates cross-app events/ : /cannot move an import watermark.*redeploy it/;
       const before = (await board.client.importState({ tenantId: t, scopeId: c })).cursors;
       const e = (await old.client
         .importCursorMove({
