@@ -91,6 +91,13 @@
 		// would answer questions about prod traffic with no error to notice. Unset ⇒ the
 		// tenant-metrics route 501s.
 		"ROUTER_ANALYTICS_DATASET": "substrat_router",
+		// #3628, target architecture §11: the delivery broker's Analytics Engine dataset. One name
+		// for two halves: the uploader binds it on every pushed app's script (at its next upload),
+		// and a trace read takes the broker's points from it. Its OWN dataset, never another
+		// writer's, and each environment its own (`pnpm lint:broker-dataset` holds both). Analytics
+		// Engine creates it at the first point written. Removing the var turns it off: the reader
+		// stops at once, and scripts keep writing until their next upload (observability.md).
+		"BROKER_ANALYTICS_DATASET": "substrat_broker",
 		// #3472: bind the dedicated delivery-events stream only to the pilot app.
 		"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@sha256:256d729837e2e1bf",
 		"BROKER_DELIVERY_LAKE_APPS": "t-5ra4yxscep/triangle",
@@ -191,7 +198,10 @@
 			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
 			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
 			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
-			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" }
+			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
+			// K-69 (rfc/tenant-scale.md §7.5): one per vertical, where a promote's warm-up steps from its
+			// alarm. Bound and idle unless PROVISION_RECONCILE_WARMUP is `on`: nothing starts one otherwise.
+			{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" }
 		]
 	},
 	"migrations": [
@@ -247,6 +257,11 @@
 			// K-69's safety net (#3540): the tenant due index. Removing it later needs a `deleted_classes` migration.
 			"tag": "v11",
 			"new_sqlite_classes": ["TenantDueIndexDO"]
+		},
+		{
+			// K-69: the promote warm-up's object. Removing it later needs a `deleted_classes` migration.
+			"tag": "v12",
+			"new_sqlite_classes": ["ReconcileWarmupDO"]
 		}
 	],
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
@@ -439,6 +454,8 @@
 				// The TEST router’s own dataset — see the prod entry for why this is stated and
 				// never defaulted.
 				"ROUTER_ANALYTICS_DATASET": "substrat_router_test", // differs
+				// #3628: TEST's own broker dataset — see the prod entry. Test points stay out of prod's.
+				"BROKER_ANALYTICS_DATASET": "substrat_broker_test", // differs
 				"SCOPE_WORK_DATASET": "substrat_scope_work_test", // differs: test counts stay out of prod's
 				// #1691: TEST's own connector-call dataset — see the prod entry.
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
@@ -462,7 +479,8 @@
 					{ "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
 					{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
 					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
-					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" }
+					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
+					{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" }
 				]
 			},
 			"migrations": [
@@ -476,7 +494,8 @@
 				{ "tag": "v8", "new_sqlite_classes": ["DirectoryRegistryDO", "TenantDirectoryDO"] },
 				{ "tag": "v9", "new_sqlite_classes": ["ConnectionSweepDO"] },
 				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] },
-				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] }
+				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] },
+				{ "tag": "v12", "new_sqlite_classes": ["ReconcileWarmupDO"] }
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test

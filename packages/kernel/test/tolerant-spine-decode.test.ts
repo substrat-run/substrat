@@ -62,7 +62,7 @@ const OUTBOX_DDL = `
     actor TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
     pii_class TEXT NOT NULL, subject_id TEXT, payload TEXT, authorization TEXT,
     impersonation TEXT, delegation TEXT, operation TEXT, version TEXT, caused_by TEXT, invocation_id TEXT,
-    drained_at TEXT
+    trace_id TEXT, drained_at TEXT
   );
   CREATE TABLE _substrat_deliveries (
     event_id TEXT NOT NULL, consumer_module TEXT NOT NULL, delivered_at TEXT NOT NULL,
@@ -478,7 +478,8 @@ describe('the executed decode — strict, naming every column (#1636)', () => {
   // envelope as stored, into a value merely typed as a DrainedEvent — so a corrupt one
   // reached the lake. The whole event is parsed by the published schema now.
   it('drains a healthy row exactly as the adapters’ lift did', () => {
-    const [row] = rawRows([eventRow(1, { caused_by: ULID(2), version: 'v-1', invocation_id: 'call-1' })]);
+    const trace = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const [row] = rawRows([eventRow(1, { caused_by: ULID(2), version: 'v-1', invocation_id: 'call-1', trace_id: trace })]);
     const r = row as RawOutboxRow;
     expect(drainedEventOf(r)).toStrictEqual({
       ...strictEventOf(r),
@@ -486,6 +487,8 @@ describe('the executed decode — strict, naming every column (#1636)', () => {
       version: r.version ?? null,
       causedBy: r.caused_by ?? null,
       invocationId: r.invocation_id ?? null,
+      // §11: lifted beside the invocation, as stored.
+      traceId: trace,
     });
   });
 
