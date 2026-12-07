@@ -63,6 +63,7 @@ import {
   type ConnectionReach,
   STORE_DRIVERS,
   scopeStorePublicKeysFrom,
+  storeActorKeysFrom,
   type ReservedStoreOperation,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
@@ -1606,6 +1607,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
   STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
   /**
+   * K-67: the store actor keys, base64url, comma-separated, newest first: the router's key, and every
+   * older one a session may still be bound under. A subject erasure that names the person's sign-ins
+   * finds their actor under each and asks every store to erase it. A secret, never a binding a
+   * vertical sees. Unset (the default): an erasure naming a sign-in is refused before anything is
+   * erased, and every other erasure is unchanged.
+   */
+  STORE_ACTOR_KEYS?: string;
+  /**
    * The control plane's `sign` flag (RFC wire-signing §5, step 2): `on` puts a `call` envelope
    * beside the legacy header on every call this worker makes to a deployment
    * (`verticalClientAt`). Anything else is off, and every call goes out as before.
@@ -1814,6 +1823,11 @@ function ensureScopeStoresFor(env: Env) {
   if (!options) return undefined;
   return async (input: { vertical: string; stores: readonly ScopeStoreNeed[]; to?: string; loadRelease: ScopeStoreEnsurerOptions['loadRelease']; approvals: StoreDriverApprovals }) =>
     createScopeStoreEnsurer({ ...(await options()), loadRelease: input.loadRelease, approvals: input.approvals })(input);
+}
+
+/** K-67: the store actor keys, newest first, read when an erasure asks; none when unset. Throws on a list it cannot use. */
+function storeActorKeysFor(env: Env): () => Promise<readonly string[] | undefined> {
+  return async () => (env.STORE_ACTOR_KEYS?.trim() ? storeActorKeysFrom(env.STORE_ACTOR_KEYS) : undefined);
 }
 
 /** What every store script upload is built with, the key lists read when an upload runs. */
@@ -6647,6 +6661,7 @@ export default {
           return readGithubChanges(cfg, { owner, repo, installationId });
         },
         // RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment's verifier.
+        storeActorKeys: storeActorKeysFor(env),
         wireUpload: {
           rollout: env.WIRE_KEYS_ROLLOUT,
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
