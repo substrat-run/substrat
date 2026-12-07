@@ -21,6 +21,8 @@ import {
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
+  callConnectionFor,
+  connectorCallConnection,
   credentialBindingAdmits,
   injectionSchemeOf,
   pushedConnectorProblems,
@@ -204,6 +206,19 @@ describe('vertical-defined connectors', () => {
       expect(injectionSchemeOf({ secret: true, sentTo: { hosts: [] }, injectAs: bearer })).toBeNull();
       expect(injectionSchemeOf({ secret: false, sentTo: { hosts: ['api.docbox.example'] }, injectAs: bearer })).toBeNull();
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [{ ...password({ hosts: ['a.example'] }), injectAs: { as: 'header', name: 'cookie' } }] }).success).toBe(false);
+    });
+
+    it('a connector that holds no credential injects every secret field, and its scoped calls carry no secret', () => {
+      const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
+      expect(verticalConnectorDeclaration.parse({ ...DECL, credential: 'injected', fields: [user, injected] }).credential).toBe('injected');
+      const refused = verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', fields: [user, password({ hosts: ['api.docbox.example'] })] });
+      expect(refused.success).toBe(false);
+      expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
+      const opened = connectorCallConnection.parse({ id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } });
+      for (const role of ['bind', 'sweep', 'dispatch'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toEqual({ ...opened, secret: {} });
+      // A connection-level call serves no scope, so nothing could be injected for it: it keeps the credential.
+      for (const role of ['probe', 'sweep-connection'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toBe(opened);
+      expect(callConnectionFor({}, 'bind', opened)).toBe(opened);
     });
 
     it.each([
