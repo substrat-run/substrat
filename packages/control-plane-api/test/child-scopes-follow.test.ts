@@ -1,0 +1,269 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import {
+  migrationDigestOf,
+  platformActorId,
+  principalId,
+  scopeId,
+  tenantId,
+  type AppEnvironmentView,
+  type DeclaredMigration,
+  type ScopeDumpTable,
+  type ScopeId,
+} from '@substrat-run/contracts';
+import { heldManifest } from './held-manifest.js';
+import {
+  createWfpUploader,
+  DEV_ACTOR_HEADER,
+  majorServingRefFor,
+  provisionChildScope,
+  stableDeploymentRefFor,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+
+/**
+ * K-64: a child scope follows its parent onto another script (`childScopesFollow`). It is born on its
+ * parent's script, moves after its parent between majors and onto an environment's own script, and
+ * never moves between majors alone. Each serving script is a fake deployment holding its own store
+ * per scope, so what is asserted is where each scope's rows are, and which script the directory
+ * routes it to.
+ */
+
+/** A host that declares its scope types: `home` holds `record` children. */
+const TYPED = { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] };
+
+const rows = (...ids: string[]): ScopeDumpTable[] => [
+  { name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) },
+];
+
+/** Fake deployments, one store per script and scope. */
+function deployments() {
+  const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
+  const storeOf = (ref: string) => {
+    if (!stores.has(ref)) stores.set(ref, new Map());
+    return stores.get(ref)!;
+  };
+  const deployment = (ref: string): VerticalClient =>
+    ({
+      exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      databaseSize: async () => 1024,
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+        storeOf(ref).set(sid, tables);
+        return { tables: tables.length };
+      },
+      snapshotScope: async (input: { sourceScopeId: string; newScopeId: string }) => {
+        storeOf(ref).set(input.newScopeId, storeOf(ref).get(input.sourceScopeId) ?? []);
+        return { tables: 1 };
+      },
+      configureInstance: async () => undefined,
+      provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string }) => input,
+      loadMarker: async () => 'unfenced',
+      wipeCarriedCopy: async () => 'unfenced',
+      keptCopy: async () => null,
+      deleteScope: async () => undefined,
+    }) as unknown as VerticalClient;
+  return { storeOf, deployment };
+}
+
+describe('a child scope follows its parent between majors (K-64)', () => {
+  const staff = platformActorId.parse(ulid());
+  const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const slug = 'clinic';
+  const stem = stableDeploymentRefFor(slug);
+  const m2 = majorServingRefFor(slug, 2);
+  const MIGRATION: DeclaredMigration = { moduleId: 'clinic', version: '0001-init', sql: 'CREATE TABLE books (id TEXT PRIMARY KEY)' };
+  const { storeOf, deployment } = deployments();
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  let v100: string;
+  let v200: string;
+
+  const publish = async (version: string): Promise<string> => {
+    const id = ulid();
+    const doClasses = ['ScopeDO'];
+    await host.admin.publishVersion(staff, {
+      id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
+      migrationDigest: await migrationDigestOf({ doClasses, migrations: [MIGRATION] }),
+      deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses, migrations: [MIGRATION] }),
+    });
+    await host.admin.admitVersion(staff, id).catch(() => undefined);
+    return id;
+  };
+  const scope = async (s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))!;
+  const forksOf = async (s: ScopeId) => (await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.forkedFrom === s);
+  const adoptMajor = (s: ScopeId) =>
+    app.request(`/tenants/${t}/scopes/${s}/adopt-major`, { method: 'POST', headers: asStaff, body: JSON.stringify({ major: 2 }) });
+  /** A child of `parent`, provisioned as the provision-child drain does, with the switch on. */
+  const child = async (parent: ScopeId, data: ScopeDumpTable[]): Promise<ScopeId> => {
+    const id = scopeId.parse(ulid());
+    const born = await provisionChildScope(
+      { host, actor: staff, resolveVerticalForScope: async (s) => deployment(s.servingRef!), childFollowsParent: true },
+      { tenantId: t, parentScopeId: parent, scopeId: id, slug: `r-${id.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record' },
+    );
+    expect(born).toMatchObject({ ok: true });
+    storeOf((await scope(id)).servingRef!).set(id, data);
+    return id;
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-child-follows-'));
+    host = new SqliteScopeHost({ dir, permissions: TYPED });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      provisionRetryDelaysMs: [1],
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      childScopesFollow: 'on',
+    });
+    const publisher = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.admin.createTenant(staff, { id: publisher, slug: 'publisher', name: 'Publisher' });
+    await host.admin.registerVertical(staff, { slug, name: 'Clinic', source: 'cli', ownerTenant: publisher, listed: true });
+    v100 = await publish('1.0.0');
+    v200 = await publish('2.0.0');
+    await host.admin.setVerticalServing(staff, slug, { ref: stem, versionId: v100, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("is born on its parent's earlier major, moves after it, and never moves alone", async () => {
+    const parent = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: slug });
+    await host.admin.activateScope(staff, t, parent);
+    expect(await scope(parent)).toMatchObject({ servingRef: stem, verticalVersionId: v100 });
+    storeOf(stem).set(parent, rows('p'));
+    // Major 2 serves new installs from its own script; the parent stays on major 1.
+    const before = await host.admin.verticalServing(staff, slug);
+    await host.admin.setVerticalServing(
+      staff, slug, { ref: m2, versionId: v200, doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      { ref: before!.ref, versionId: before!.versionId, doClasses: before!.doClasses, migrationTag: before!.migrationTag },
+      { supersede: supersedeMajor(1, new Date().toISOString(), '2099-01-01T00:00:00.000Z') },
+    );
+
+    // Born beside its parent, not on the script that serves new installs.
+    const record = await child(parent, rows('r'));
+    expect(await scope(record)).toMatchObject({ status: 'active', parentScopeId: parent, servingRef: stem, verticalVersionId: v100 });
+
+    // A child is never moved alone.
+    const alone = await adoptMajor(record);
+    expect(alone.status, await alone.clone().text()).toBe(409);
+    expect(await scope(record)).toMatchObject({ servingRef: stem });
+
+    // A child that is not active refuses its parent's move, before anything moves; an archived one stays behind.
+    const resting = await child(parent, rows('x'));
+    await host.admin.suspendScope(staff, t, resting);
+    expect((await adoptMajor(parent)).status).toBe(409);
+    expect(await scope(parent)).toMatchObject({ servingRef: stem, verticalVersionId: v100 });
+    expect(await forksOf(parent)).toEqual([]);
+    await host.admin.archiveScope(staff, t, resting);
+
+    // The parent moves, then its child, each data-first with a rollback point on major 1.
+    const moved = await adoptMajor(parent);
+    expect(moved.status, await moved.clone().text()).toBe(200);
+    expect(await moved.json()).toMatchObject({ moved: parent, major: 2, servingRef: m2, children: [{ scopeId: record, tables: 1 }] });
+    for (const [s, data] of [[parent, rows('p')], [record, rows('r')]] as const) {
+      expect(await scope(s)).toMatchObject({ servingRef: m2, verticalVersionId: v200 });
+      expect(storeOf(m2).get(s)).toEqual(data);
+      expect(await forksOf(s)).toHaveLength(1);
+    }
+    expect(await scope(resting)).toMatchObject({ status: 'archived', servingRef: stem });
+  });
+});
+
+describe("a child scope follows an environment's preview onto the environment's script (K-64)", () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const BUILDER_HEADER = 'x-test-builder';
+  const builder = platformActorId.parse(ulid());
+  const { storeOf, deployment } = deployments();
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+
+  const push = async (version: string): Promise<{ id: string; verticalSlug: string }> => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest({
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    })));
+    fd.set('tenant', 'acme');
+    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await app.request('/verticals/desk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return (await res.json()) as { id: string; verticalSlug: string };
+  };
+  const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-child-follows-env-'));
+    host = new SqliteScopeHost({ dir, permissions: TYPED });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: (req: Request) =>
+        req.headers.get(BUILDER_HEADER) === t ? { actor: builder, tenantId: t, tenantSlug: 'acme' } : null,
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
+      ],
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
+      platformBaseDomains: ['global.substrat.run'],
+      childScopesFollow: 'on',
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("moves the preview's child onto the environment's script after the preview, on its first serve", async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const v1 = await push('1.0.0');
+    const slug = v1.verticalSlug;
+    const v2 = await push('1.1.0');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const v1Script = await archiveOf(slug, v1.id);
+
+    const stage: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'staging') });
+    await host.admin.activateScope(staff, t, stage);
+    await host.admin.bindScopeVersion(staff, t, stage, v1.id);
+    storeOf(v1Script).set(stage, rows('a'));
+    // A child of the preview, beside it on v1's script.
+    const record = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: record, vertical: slug, scopeType: 'record', parentScopeId: stage });
+    await host.admin.activateScope(staff, t, record);
+    await host.admin.setScopeServingRef(staff, t, record, null);
+    await host.admin.bindScopeVersion(staff, t, record, v1.id);
+    storeOf(v1Script).set(record, rows('r'));
+
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    const served = await app.request(`${base}/environments/staging/serve`, {
+      method: 'POST', headers: { [BUILDER_HEADER]: t, 'content-type': 'application/json' }, body: JSON.stringify({ versionId: v2.id }),
+    });
+    expect(served.status, await served.clone().text()).toBe(200);
+    const env = ((await (await app.request(`${base}/environments`, { headers })).json()) as AppEnvironmentView[]).find((e) => e.name === 'staging')!;
+    const ref = env.serving!.ref;
+    for (const [s, data] of [[stage, rows('a')], [record, rows('r')]] as const) {
+      expect(await host.admin.getScopeRecord(staff, t, s)).toMatchObject({ servingRef: ref, verticalVersionId: v2.id });
+      expect(storeOf(ref).get(s)).toEqual(data);
+    }
+  });
+});
