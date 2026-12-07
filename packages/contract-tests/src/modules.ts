@@ -40,6 +40,7 @@ import { checkTallyMod, undeclaredTallyMod } from './check-tally-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
 import { jobStartMod } from './job-start-module.js';
+import { processMod } from './process-module.js';
 import { containerPassMod } from './container-pass-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
@@ -3065,6 +3066,8 @@ export const addressMod: ModuleRegistration = {
     }) as OperationHandler<never, unknown>,
     'address/consumer-saw': ((ctx) =>
       ctx.sql.query<{ seen: string | null }>('SELECT seen FROM address_seen').map((r) => r.seen)) as OperationHandler<never, unknown>,
+    // K-63: the platform's profile copy of a person, as module code reads it (`personProfileContractSuite`).
+    'address/profile': ((ctx, input: { principal: PrincipalId }) => ctx.personProfile(input.principal)) as OperationHandler<never, unknown>,
   }),
   consumers: {
     'address.acted': ((ctx) => {
@@ -3233,6 +3236,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // D-85: the module that declares jobs and starts them with `ctx.jobs.start`. Inert for every other
   // suite — nothing else invokes a `js/*` operation or starts its jobs.
   jobStartMod,
+  // Track C process v0: two process jobs and the document they hold. Inert for every other suite —
+  // nothing else invokes a `proc/*` operation, starts its jobs or grants its entitlement.
+  processMod,
   // D-85 (#3752): a job placed in a container, for `containerPassContractSuite`. Inert for every other
   // suite — nothing else invokes a `cp/*` operation, starts its job or grants its entitlement.
   containerPassMod,

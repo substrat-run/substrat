@@ -183,8 +183,8 @@ describe.each([
   let serial = 0;
   const newObject = () => `tenant/docs/${vendored ? 'vendored' : 'runtime'}-${Date.now()}-${serial++}/GRAPH`;
 
-  async function signedCall(name: string, operation: string, aud: 'caller' | 'platform' = 'caller', actor?: ScopeStoreActor) {
-    const body = JSON.stringify({ operation, objectName: name });
+  async function signedCall(name: string, operation: string, aud: 'caller' | 'platform' = 'caller', actor?: ScopeStoreActor, input?: unknown) {
+    const body = JSON.stringify({ operation, objectName: name, ...(input === undefined ? {} : { input }) });
     const issued = await issueScopeStoreEnvelope({
       privateKey: aud === 'platform' ? platform.privateKey : caller.privateKey, aud, script: SCRIPT, name, op: operation, body,
       ...(actor === undefined ? {} : { v: 2 as const, actor }),
@@ -245,6 +245,31 @@ describe.each([
       result(await ask(name, 'actor')),
       result(await deliver(smuggled)),
     ]).toEqual(['app', person, null, null]);
+  });
+
+  it('lets a driver tie a session to the actor on first use, and refuse another actor or none on it (K-67)', { timeout: TIMEOUT_MS }, async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
+    const name = newObject();
+    const session = async (id: string, actor?: ScopeStoreActor): Promise<unknown> => {
+      const answer = await deliver(await signedCall(name, 'session', 'caller', actor, { session: id }));
+      const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+      return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+    };
+    expect([
+      await session('k67-person', person),
+      await session('k67-person', person),
+      await session('k67-person', other),
+      await session('k67-person', 'app'),
+      await session('k67-person'),
+      await session('k67-v1'),
+      await session('k67-v1', 'app'),
+      await session('k67-v1', person),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+    // A platform erasure naming the person's actor drops the session bound to it, and no other (K-67).
+    const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
+    expect((result(erased) as { erased: number }).erased).toBe(1);
+    expect([await session('k67-person', other), await session('k67-v1', other)]).toEqual(['bind', '403 session.other_actor']);
   });
 
   // Last in this block: it restarts the runtime the others share.

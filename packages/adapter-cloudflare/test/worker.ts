@@ -24,6 +24,7 @@ import {
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
   contractTestBareOps,
+  contractPersonProfiles,
   trashMod,
   dueMod,
   orderedSenderMod,
@@ -72,8 +73,10 @@ import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
+// K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
 export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
   permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  personProfiles: (_env, at) => contractPersonProfiles(at),
 });
 
 /**
@@ -613,7 +616,7 @@ const relayBrokerOf = (app: string) =>
       net.attach(RELAY_RECEIVER, (e) => relayBrokerStub(env.RELAY_RECEIVER_BROKER, RELAY_RECEIVER).acceptRelayed(e));
       net.attach(RELAY_UNBROKERED, null);
       // Every retry due at once: the suite runs passes back to back, on its own clock.
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 const RelaySenderBrokerBase = relayBrokerOf(RELAY_SENDER);
@@ -670,7 +673,7 @@ const realRelayBrokerOf = (app: string) =>
       net.attach(RELAY_UNBROKERED, null);
       // The receiving app's host code takes a request and answers it later, as the suite does.
       net.useEnds(app, relayScopeEnds(relayAppHost(env, app).relayScopeDoors(app === RELAY_RECEIVER ? async () => {} : undefined)));
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 /** The broker of `app` in `net`'s tenant. */
@@ -1294,6 +1297,8 @@ export class ScopeStoreCounterDO extends DurableObject {
       return Response.json({ result: next });
     }
     if (operation === 'read') return Response.json({ result: current });
+    // K-67: the actor the host's direct binding handed it, as a store entry hands a verified one.
+    if (operation === 'actor') return Response.json({ result: request.headers.get('x-substrat-store-actor') });
     // Test lever: after it, this object's reserved answers are not JSON.
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS broken (x INTEGER)');
     if (operation === 'break-envelope') {

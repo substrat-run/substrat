@@ -39,6 +39,7 @@
 
 import { SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
 import type { ModuleErasureCounts } from './module-erasure.js';
+import { PROCESS_LEDGER_PREFIX } from './process.js';
 
 /**
  * The one key a redacted intent payload carries, and nothing else in the system does.
@@ -441,7 +442,28 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   }
   // A run reached only through a step is still rewritten: its note and its status are
   // what stop the tombstoned memo being replayed.
+  // Process: the rows the kernel writes into a process's ledger name a person outright, with no
+  // classified envelope for the read above to match — an approval's approver (`by`), a
+  // compensation's starter (`onBehalfOf`). Tombstoned, and the run settled like any other a step
+  // reached: an erased approver's answer must not open their door for the approved step.
+  const reserved = sql(
+    'SELECT run_id, step, result FROM _substrat_job_steps WHERE substr(step, 1, 1) = ? AND instr(result, ?) > 0',
+    [PROCESS_LEDGER_PREFIX, needle],
+  ) as { run_id: string; step: string; result: string }[];
+  for (const s of reserved) {
+    if (!processLedgerNames(s.result, subjectId)) continue;
+    sql(JOB_STEP_REDACTION_SQL, [tombstone, REDACTED_JOB_NOTE, s.run_id, s.step]);
+    runs.add(s.run_id);
+  }
   for (const id of runs) if (!hits.has(id)) hits.set(id, { payload: false, cursor: false });
+
+  // Process v0: a process the person started names them as its starter, and would go on acting as
+  // them. The name goes, and a live one ends `failed` here, which ends its hold with it.
+  const started = sql('SELECT id FROM _substrat_job_runs WHERE started_by = ?', [subjectId]) as { id: string }[];
+  for (const r of started) {
+    sql(PROCESS_STARTER_REDACTION_SQL, [CANCELLED_JOB_NOTE, at, at, r.id]);
+    runs.add(r.id);
+  }
 
   for (const [id, hit] of hits) {
     sql(JOB_RUN_REDACTION_SQL, [
@@ -460,6 +482,21 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   return runs.size;
 }
 
+/**
+ * Process v0: one run the erased person started — the starter and the hold cleared, a running run
+ * failed with the cancellation note. `CASE` reads the status as it was, as below.
+ *
+ * Params: cancelled-note, at (ended_at), at (updated_at), id.
+ */
+const PROCESS_STARTER_REDACTION_SQL = `UPDATE _substrat_job_runs
+     SET started_by = NULL, hold_entity_type = NULL, hold_entity_id = NULL, hold_until = NULL,
+         last_error = CASE WHEN status = 'running' THEN ? ELSE last_error END,
+         next_attempt_at = CASE WHEN status = 'running' THEN NULL ELSE next_attempt_at END,
+         ended_at = CASE WHEN status = 'running' THEN COALESCE(ended_at, ?) ELSE ended_at END,
+         updated_at = ?,
+         status = CASE WHEN status = 'running' THEN 'failed' ELSE status END
+   WHERE id = ?`;
+
 /** Recognise a previous complete payload tombstone without relying on its timestamp. */
 function isRedactedPayloadText(text: string, subjectId: string): boolean {
   try {
@@ -474,6 +511,16 @@ function isRedactedPayloadText(text: string, subjectId: string): boolean {
  *
  * Params: tombstone, note, run_id, step.
  */
+/** Whether a process ledger row (`process.ts`) names `subjectId` as its approver or the starter it acted for. */
+function processLedgerNames(result: string, subjectId: string): boolean {
+  try {
+    const row = JSON.parse(result) as { by?: unknown; onBehalfOf?: unknown };
+    return row.by === subjectId || row.onBehalfOf === subjectId;
+  } catch {
+    return false;
+  }
+}
+
 const JOB_STEP_REDACTION_SQL = `UPDATE _substrat_job_steps
      SET result = ?, last_error = ?
    WHERE run_id = ? AND step = ?`;

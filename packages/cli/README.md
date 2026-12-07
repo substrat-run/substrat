@@ -1,10 +1,10 @@
 # @substrat-run/cli
 
 The `substrat` command — authenticated deploy tooling for
-[Substrat](https://github.com/substrat-run/substrat). It pushes a vertical to the
+[Substrat](https://github.com/substrat-run/substrat). It pushes an app to the
 platform, then manages its versions and release channels.
 
-A vertical is built on the platform and promoted deliberately: `push` submits source for an
+An app is built on the platform and promoted deliberately: `push` submits source for an
 immutable release; `promote` binds a channel (e.g. a scope's production
 pointer) to a version; `publish`/`unpublish` control the marketplace catalog. Nothing
 goes live as a side effect of uploading.
@@ -15,7 +15,7 @@ goes live as a side effect of uploading.
 # one-off
 pnpm dlx @substrat-run/cli push ./my-vertical
 
-# or add it to a vertical's devDependencies
+# or add it to an app's devDependencies
 pnpm add -D @substrat-run/cli
 ```
 
@@ -33,9 +33,9 @@ substrat login                 # authenticate against the control plane
 substrat dev [dir]             # run the project's dev script with local request traces
 substrat whoami                # show the current identity + reachable tenants
 substrat push <dir>            # submit source for a platform-built release
-substrat versions <slug>       # list a vertical's uploaded versions
+substrat versions <slug>       # list an app's uploaded versions
 substrat promote <slug> <ver>  # point a channel at a version (the deliberate go-live)
-substrat publish <slug>        # list the vertical in the marketplace catalog
+substrat publish <slug>        # list the app in the marketplace catalog
 substrat unpublish <slug>      # remove it from the catalog
 substrat help                  # full usage
 ```

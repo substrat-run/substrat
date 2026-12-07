@@ -28,8 +28,20 @@
  * - connect links (`_substrat_connect_links`, `directory-tenant-connect-links.ts`): `insertConnectLink`,
  *   `revokeConnectLink`, `consumeConnectLink` and `restoreConnectLink` run the kernel's statements first
  *   in the object, with each move's admin row, and `readConnectLink` and `listConnectLinks` read them
- *   there. Every one is keyed by the tenant. The rest of a connection (its record, sealed credential,
- *   sealing keys, connector state and grants) is still the directory's.
+ *   there. Every one is keyed by the tenant;
+ * - a connection's record, sealed credential, sealing keys and connector state (`_substrat_connections`,
+ *   `_substrat_connection_secrets`, `_substrat_connection_keys`, `_substrat_connector_state`,
+ *   `directory-tenant-connections.ts`): every unit that writes them (`insertConnection`,
+ *   `updateConnectionSecret`, `revokeConnection`, `insertConnectionKey`, `recordConnectionUse`, and the
+ *   three connector-state writes) runs first in the object, and every read of one tenant's (`readConnection`,
+ *   `readConnectionKeys`, `listConnections` naming a tenant, `readLiveConnection`, the connector-state
+ *   reads) is answered there. They are addressed by connection id: the directory routes an id to its
+ *   tenant from its own copy (a connection's tenant never changes), or, for one the object created whose
+ *   fallback has not landed, from the route it recorded before asking (`directory_mirror_cutover_connections`).
+ *   The fleet's `listConnections` (the sweep) still reads the directory's copy, the fallback. A connection's
+ *   grants (`_substrat_connection_grants`) are not moved: the table has no primary key, so its rows are
+ *   keyed by rowid, which two stores cannot both assign. They stay the directory's, and a revocation's
+ *   cascade to them rides the object's write (`CarriedWrite`).
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -107,7 +119,8 @@ import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuple
  * The tables a cut-over tenant's object writes first and serves, family by family, in the order they
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
- * identity links, then its connect links. A flip on freezes the list as it stands into the
+ * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
+ * connector state. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -119,6 +132,10 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_entitlements',
   '_substrat_identities',
   '_substrat_connect_links',
+  '_substrat_connections',
+  '_substrat_connection_secrets',
+  '_substrat_connection_keys',
+  '_substrat_connector_state',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
@@ -156,12 +173,17 @@ export interface CutoverAdminEntry {
 /**
  * A write the directory still owns that rides a first write to it, applied by the drain in the same
  * transaction as the write's rows: a tenant-level connection grant's record (`_substrat_connection_grants`,
- * a connection's table, not cut over) beside the tuple the object wrote first.
+ * a connection's table, not cut over) beside the tuple the object wrote first, or a revoked connection's
+ * grant records tombstoned beside the revocation the object made first.
  */
-export type CarriedWrite = {
-  kind: 'connectionGrant';
-  row: { connectionId: string; tenantId: string; vertical: string; permission: string; scopeId: null; expiresAt: string | null; grantedBy: string; grantedAt: string };
-};
+export type CarriedWrite =
+  | {
+      kind: 'connectionGrant';
+      row: { connectionId: string; tenantId: string; vertical: string; permission: string; scopeId: null; expiresAt: string | null; grantedBy: string; grantedAt: string };
+    }
+  // The seventh family: a connection the object revoked first; its grant records, the directory's,
+  // tombstone at the revoke time (#592's cascade) with the revocation's fallback.
+  | { kind: 'connectionRevoked'; connectionId: string; at: string };
 
 /** One write the object made first, owed to the directory until it confirms. */
 export interface OwedWrite {
@@ -535,6 +557,40 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
 
 const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
+const ROUTES = 'directory_mirror_cutover_connections';
+
+/**
+ * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
+ * this call recorded the route: one already there was recorded by an earlier attempt, which the object
+ * may have committed with its reply lost, so it stays until the fallback lands.
+ */
+export function routeConnectionIn(sql: SqlStorage, id: string, tenantId: string, at: string): boolean {
+  return sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_connections (connection_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at).rowsWritten > 0;
+}
+
+/** A creation the object refused, whose route this call recorded: the id names nothing, and routes nowhere. */
+export function unrouteConnectionIn(sql: SqlStorage, id: string): void {
+  sql.exec(`DELETE FROM ${ROUTES} WHERE connection_id = ?`, id);
+}
+
+/**
+ * The tenant connection `id` belongs to: the directory's copy (a connection's tenant never changes),
+ * else the route a first creation recorded, else null. Only while the cut-over is installed.
+ */
+export function connectionTenantIn(sql: SqlStorage, id: string): string | null {
+  const row = sql
+    .exec(`SELECT tenant_id FROM _substrat_connections WHERE id = ? UNION ALL SELECT tenant_id FROM ${ROUTES} WHERE connection_id = ? LIMIT 1`, id, id)
+    .toArray()[0] as { tenant_id: string } | undefined;
+  return row?.tenant_id ?? null;
+}
+
+/**
+ * The tables whose rows name no tenant, and the expression that finds it: a connection's credential,
+ * keys and state are its tenant's through the connection (as the dual-write routes them).
+ */
+const VIA_CONNECTION: ReadonlySet<string> = new Set(['_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state']);
+const tenantOfRow = (table: string, ref: string): string =>
+  VIA_CONNECTION.has(table) ? `(SELECT c.tenant_id FROM _substrat_connections c WHERE c.id = ${ref}."connection_id")` : `${ref}."tenant_id"`;
 
 const DIRECTORY_DDL = [
   `CREATE TABLE IF NOT EXISTS ${FLAGS} (
@@ -550,6 +606,10 @@ const DIRECTORY_DDL = [
    )`,
   // A row only inside the fallback apply's transaction: the triggers let that one writer through.
   `CREATE TABLE IF NOT EXISTS ${APPLYING} (id INTEGER PRIMARY KEY CHECK (id = 1))`,
+  // The seventh family: a connection a cut-over tenant's object is asked to create, routed to that
+  // tenant before the object writes it, so a call naming its id finds the object while the fallback is
+  // still owed. Pruned once the directory's copy holds the connection.
+  `CREATE TABLE IF NOT EXISTS directory_mirror_cutover_connections (connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
@@ -558,7 +618,7 @@ const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_
 export function cutoverTriggerSql(table: string): { name: string; sql: string }[] {
   // Only a tenant whose flip froze this table in (`tables`; NULL is the first family alone).
   const live = (ref: string) =>
-    `${ref}."tenant_id" IN (SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0)`;
+    `${tenantOfRow(table, ref)} IN (SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0)`;
   const body = `BEGIN SELECT RAISE(ABORT, 'directory cut-over (K-68 step 3e): this tenant''s ${table} is written in its own directory object first; flip it off first'); END`;
   const outside = `NOT EXISTS (SELECT 1 FROM ${APPLYING})`;
   const t = quoteIdent(table);
@@ -916,6 +976,8 @@ export class DirectoryCutover {
             for (const change of w.changes) {
               if (!tables.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table of ${tenantId}`);
               writeMirrorChange(this.sql, change);
+              // A connection's route is no longer needed once the directory's copy holds its record.
+              if (change.table === '_substrat_connections' && change.row !== null) unrouteConnectionIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
             }
             for (const carried of w.carried ?? []) this.options.applyCarried(carried);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
@@ -938,7 +1000,14 @@ export class DirectoryCutover {
     const version = this.options.transaction(() => takeMirrorVersion(this.sql));
     this.running.set(tenantId, (this.running.get(tenantId) ?? 0) + 1);
     try {
-      const out = await first(owner, version);
+      let out: T;
+      try {
+        out = await first(owner, version);
+      } catch (err) {
+        // The object may have committed before its reply was lost: arm the alarm, which drains what it owes.
+        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        throw err;
+      }
       try {
         await this.drain(tenantId);
       } catch (err) {

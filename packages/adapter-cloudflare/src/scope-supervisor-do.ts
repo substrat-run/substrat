@@ -38,9 +38,22 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { environmentName, PLATFORM_SCOPE_FACET_KEY, relayAnswer, supervisorSignedRelayOn, type RelayAnswer } from '@substrat-run/contracts';
-import type { WireNonceCache } from '@substrat-run/contracts/wire-signing';
-import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type WireNonceClaim } from '@substrat-run/kernel';
+import {
+  DEV_NODE_SCOPE_ID,
+  DEV_NODE_TENANT_ID,
+  environmentName,
+  LOCAL_SERVE_MARKER,
+  PLATFORM_SCOPE_FACET_KEY,
+  PRODUCTION_ENVIRONMENT,
+  relayAnswer,
+  substratError,
+  supervisorSignedRelayOn,
+  toWireFailure,
+  type RelayAnswer,
+  type SignedRelayProof,
+} from '@substrat-run/contracts';
+import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
+import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceClaim } from '@substrat-run/kernel';
 import {
   isUpgradeRequest,
   readSubscription,
@@ -70,7 +83,8 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
-import { admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
+import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
+import { isSystemDoorMoved } from './system-door.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -112,11 +126,22 @@ export interface ScopeSupervisorEnv {
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
   /**
+   * #3466: the mark of a local run of `substrat serve` with a supervised broker (contracts'
+   * `LOCAL_SERVE_MARKER_VAR`), read only by `localServeStandalone`. No upload sets it.
+   */
+  SUBSTRAT_LOCAL_SERVE?: string;
+  /**
    * #3466: `on` takes a relayed message at this supervisor (`relaySigned`), verified here against the
    * router's keys and this deployment's audience, the two wire settings an upload gives the script
    * (`SUBSTRAT_WIRE_ROUTER_KEYS`, `SUBSTRAT_WIRE_AUDIENCE`). Anything else, and every relay is refused.
    */
   SUBSTRAT_SUPERVISOR_SIGNED_RELAY?: string;
+  /**
+   * #3466: `on` admits a peer call into the facet only once this supervisor has verified the router's
+   * envelope of it, with the same two wire settings (`admitSignedPeer`). Anything else, and a peer
+   * call is forwarded as it was before the switch existed.
+   */
+  SUBSTRAT_SUPERVISOR_SIGNED_PEER?: string;
   SUBSTRAT_WIRE_ROUTER_KEYS?: string;
   SUBSTRAT_WIRE_AUDIENCE?: string;
 }
@@ -196,6 +221,53 @@ const FACET_ENTRY_MODULE = 'substrat-scope-facet.js';
 /** The marker table's keys. */
 const KEY_SERVED_SINCE = 'served_since';
 const KEY_TENANT = 'tenant';
+/**
+ * The environment whose broker this scope hands off to, as the control plane last answered the
+ * supervisor's own kick (#3466): a named environment, or `prod` (`PRODUCTION_ENVIRONMENT`, which no
+ * environment may be named) once a kick has confirmed production. No row is no confirmation, never
+ * production's. Never written from a facet's word.
+ */
+const KEY_BROKER_ENVIRONMENT = 'broker_environment';
+/**
+ * Evidence that no broker holds this scope's messages from before its environment was confirmed
+ * (#3466): written once, with the marker's first row, by a supervisor that refuses every handoff
+ * until a kick confirms. A marker an earlier supervisor wrote has none, since that one handed off
+ * unchecked. Cleared for good, never written again, when the supervisor forwards a call that brings
+ * in other data (`BROKER_GUARD_CLEARED_BY`), since that data's earlier deliveries are not this
+ * guard's to vouch for.
+ */
+const KEY_BROKER_GUARD = 'broker_guard';
+
+/**
+ * The forwarded scope methods that bring in other data or older state, and so clear
+ * `KEY_BROKER_GUARD`: a snapshot load (every RPC alias of it), a paged stage and its commit, a
+ * carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
+ * A method a deployment adds through `options.forward` clears it too, whatever its name: the
+ * platform cannot read what app code an added method runs, and it may wrap a data load. Exported
+ * for the suite, which holds every forwarded scope method of this shape to being listed here or
+ * among the reads.
+ */
+export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
+  'importDump',
+  'importDumpChecked',
+  'importDumpJudged',
+  'importDumpProjected',
+  'stageDumpPage',
+  'stageDumpChanges',
+  'commitStagedDumpJudged',
+  'commitStagedDumpChecked',
+  'discardStagedDump',
+  'wipeCarried',
+  'markCopy',
+  'clearCopyMark',
+  'releaseKeptCopy',
+  'discardKeptCopy',
+  'rewindToBookmark',
+]);
+
+/** An environment as a broker's name takes it: production is named by none, however it is spelled. */
+const namedEnvironment = (environment: string | undefined): string | undefined =>
+  environment === undefined || environment === PRODUCTION_ENVIRONMENT ? undefined : environmentName.parse(environment);
 
 /**
  * Where the platform names the tenant in a call it forwards: `invoke(operation, input, principal,
@@ -204,7 +276,21 @@ const KEY_TENANT = 'tenant';
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
+
+/**
+ * Where a forwarded `invoke` names what a peer call's check reads (`ScopeDO.invoke`'s positions):
+ * the operation and input the facet runs, the tenant and scope, the call's options (its idempotency
+ * key), the calling app (`verticalCaller`), and the door's proof (`signedPeer`), which the facet is
+ * never handed.
+ */
+/** A digest of a signed proof (its envelope and signature), the one thing `#moved` keeps of it. */
+async function proofDigest(envelope: string, signature: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${envelope}\n${signature}`)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const INVOKE_ARG = { operation: 0, input: 1, tenantId: 3, scopeId: 4, invokeOptions: 9, verticalCaller: 12, signedPeer: 16 } as const;
 const KEY_WANT_AT = 'want_at';
 
 /** An event id as the outbox mints it (a ULID): what a resume header may name. */
@@ -270,6 +356,18 @@ interface PlatformPins {
   readonly scopeId: string | null;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
+  /**
+   * The environment confirmed for this scope's broker (undefined inside for production's), or null
+   * while nothing trusted has confirmed one. `standalone` marks production's taken without a record,
+   * by a standalone script (below), which a later upload's config can take away.
+   */
+  brokerEnvironment(): { readonly environment: string | undefined; readonly standalone?: true } | null;
+  /** Whether `KEY_BROKER_GUARD` still stands: no broker can hold this scope's messages from before. */
+  brokerGuarded(): boolean;
+  /** Remove `KEY_BROKER_GUARD` for good: a broker is about to hold this scope's messages. */
+  clearBrokerGuard(): void;
+  /** Record what a kick's answer named, undefined for production's (`KEY_BROKER_ENVIRONMENT`). */
+  recordBrokerEnvironment(environment: string | undefined): void;
 }
 
 /**
@@ -302,7 +400,16 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     const { CONTROL_PLANE_URL: controlPlaneUrl, PLATFORM_SECRET: secret } = this.#pins.env;
     if (!controlPlaneUrl || !secret) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
     const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    return kickControlPlane({ controlPlaneUrl, secret }, body, signal);
+    const answer = await kickControlPlane({ controlPlaneUrl, secret }, body, signal);
+    // The environment pin (#3466): the scope's broker environment comes from the control plane's own
+    // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
+    // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
+    // naming none, confirms nothing and keeps the last one, as the scope's last handoff outlives its
+    // mode (`handoffEnvironment`).
+    if (answer?.broker === 'shadow' || answer?.broker === 'live') {
+      this.#pins.recordBrokerEnvironment(namedEnvironment(answer.brokerEnvironment));
+    }
+    return answer;
   }
 
   async broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown> {
@@ -327,7 +434,30 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
       for (const m of messages) this.#pinned('a broker call', m?.tenantId, m?.scopeId);
       if (start !== undefined) this.#pinned('a broker call', start.tenantId, start.scopeId);
     }
-    const named = environment === undefined ? undefined : environmentName.parse(environment);
+    // The environment pin (#3466): only the broker of the environment a trusted kick confirmed for
+    // this scope. Until one has, every broker call is refused, production's included: a named
+    // environment's scope that has not heard from the control plane yet must not reach production's
+    // broker. A facet naming any other environment is refused here, before any broker is reached.
+    const pinned = this.#pins.brokerEnvironment();
+    if (pinned === null) {
+      // A person's erasure is answered, empty, reaching no broker, only for a scope this guard has
+      // covered since its first call (`KEY_BROKER_GUARD`): every handoff refused since, so no broker in
+      // any environment holds its messages. An upgraded scope, or one that took in other data, may have
+      // messages in a broker this supervisor cannot name, so its erasure is refused like any other
+      // call, and the control plane stops it before the key. The guard is read only here, with no
+      // pin recorded and past the rollback fence: a recorded pin, and the fence, always win.
+      if (method === 'eraseSubject' && this.#pins.brokerGuarded()) return { messages: 0 } satisfies BrokerErasure;
+      throw new Error('scope supervisor: a broker call refused for now: no trusted kick has confirmed this scope\'s environment yet');
+    }
+    const named = namedEnvironment(environment);
+    if (named !== pinned.environment) {
+      throw new Error('scope supervisor: a broker call refused: it names another environment than the one the control plane gave this scope');
+    }
+    // A standalone script reaches production's broker with no pin recorded. Should a later upload
+    // give it a managed configuration, nothing would be recorded and the guard would still stand, so
+    // its erasure would answer empty while that broker holds its messages: the guard goes first,
+    // synchronously, before the broker is reached, so a call that then fails has removed it too.
+    if (pinned.standalone === true) this.#pins.clearBrokerGuard();
     const stub = ns.get(ns.idFromName(brokerName(tenant, this.#pins.app, named))) as unknown as Record<
       ScopeBrokerMethod,
       (...a: unknown[]) => Promise<unknown>
@@ -348,6 +478,25 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
+/**
+ * #3466: whether a supervisor that holds the platform credential is still a standalone script's,
+ * because it is a local run of `substrat serve`. Serve binds the credential for its local internal
+ * routes, so the credential alone says nothing, and a credential with no other evidence is a managed
+ * configuration, incomplete, which waits for a trusted kick. The evidence is all of: handing off on
+ * every commit, no control plane configured, serve's marker naming the dev node exactly, and this
+ * scope pinned to the dev node's tenant and named for its scope. The marker is in the platform's
+ * namespace, which no upload carries, and serve sets it only for a project that opts its broker in.
+ */
+export function localServeStandalone(env: ScopeSupervisorEnv, pinnedTenant: string | null, scopeName: string | null | undefined): boolean {
+  return (
+    env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
+    !env.CONTROL_PLANE_URL &&
+    env.SUBSTRAT_LOCAL_SERVE === LOCAL_SERVE_MARKER &&
+    pinnedTenant === DEV_NODE_TENANT_ID &&
+    scopeName === DEV_NODE_SCOPE_ID
+  );
+}
+
 export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitches {
   return {
     broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
@@ -397,11 +546,26 @@ export function defineScopeSupervisorDO(
   // off a prototype, where a private helper is a function too (#3466). No app code is read to decide
   // what is forwarded.
   refusePlatformForwards(options.forward ?? []);
-  const forwarded = new Set<string>([...SCOPE_RPC_METHODS, ...(options.forward ?? [])]);
+  const scopeOwn: ReadonlySet<string> = new Set<string>(SCOPE_RPC_METHODS);
+  const forwarded = new Set<string>([...scopeOwn, ...(options.forward ?? [])]);
+  /**
+   * Whether a call clears `KEY_BROKER_GUARD`: a listed load, or a method a deployment added through
+   * `options.forward` (one naming the scope class's own member is refused above).
+   */
+  const clearsBrokerGuard = (method: string): boolean =>
+    BROKER_GUARD_CLEARED_BY.has(method) || (method !== 'liveAdmit' && !scopeOwn.has(method));
 
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
     #inflight = 0;
+    /**
+     * #3466: signed peer calls the facet answered as moved (`systemDoorMoved`: the scope restarted
+     * after the door's gate read it, and nothing ran), by a digest of their proof, until the proof
+     * expires (epoch ms). Their nonce stays spent, so the door's re-gated send of the same proof is
+     * still refused, but as `unavailable` (make the call again) rather than as a replay. Nothing is
+     * admitted on it. In memory: a reset forgets it, and the re-sent call is refused as a replay.
+     */
+    readonly #moved = new Map<string, number>();
     /**
      * Every call inside the facet right now, whoever made it: forwarded calls, the alarm, catch-up
      * passes and plain fetches. Separate from `#inflight`, which only the calls that pre-arm count,
@@ -433,11 +597,14 @@ export function defineScopeSupervisorDO(
       this.#fenced = null;
       // The rollback fence's marker, before any call can reach the facet (`assertNotSupervised`).
       storage.sql.exec(`CREATE TABLE IF NOT EXISTS _substrat_supervisor (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      const first = storage.sql.exec(`SELECT 1 FROM _substrat_supervisor WHERE key = ?`, KEY_SERVED_SINCE).toArray().length === 0;
       storage.sql.exec(
         `INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, ?)`,
         KEY_SERVED_SINCE,
         new Date().toISOString(),
       );
+      // #3466: only with the marker's first row, so a marker an earlier supervisor wrote stays without it.
+      if (first) storage.sql.exec(`INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, '1')`, KEY_BROKER_GUARD);
     }
 
     // -- the supervisor's own table ---------------------------------------------------------
@@ -499,6 +666,25 @@ export function defineScopeSupervisorDO(
           scopeId: this.ctx.id.name ?? null,
           app: this.#app(),
           env: this.env,
+          brokerEnvironment: () => {
+            const recorded = this.#read(KEY_BROKER_ENVIRONMENT);
+            if (recorded !== null) return { environment: recorded === PRODUCTION_ENVIRONMENT ? undefined : recorded };
+            // No kick has confirmed one. Only a standalone script is production's without one: it hands
+            // off on every commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no control plane to ask,
+            // neither its origin nor the platform credential, all in the supervisor's own env, which an
+            // upload sets and the facet cannot. Any part of a managed config, even an incomplete one,
+            // waits for a trusted kick, except the credential a local serve binds beside its own
+            // marker (`localServeStandalone`).
+            const env = this.env;
+            const standalone =
+              env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
+              !env.CONTROL_PLANE_URL &&
+              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#read(KEY_TENANT), this.ctx.id.name));
+            return standalone ? { environment: undefined, standalone: true } : null;
+          },
+          brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,
+          clearBrokerGuard: () => this.#write(KEY_BROKER_GUARD, null),
+          recordBrokerEnvironment: (environment) => this.#write(KEY_BROKER_ENVIRONMENT, environment ?? PRODUCTION_ENVIRONMENT),
         }),
       };
     }
@@ -623,11 +809,22 @@ export function defineScopeSupervisorDO(
     async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      // #3466: synchronously, before the first await, so a call that fails part-way, or one that
+      // runs beside another, has cleared it too. Nothing writes it again after this.
+      if (clearsBrokerGuard(method)) this.#write(KEY_BROKER_GUARD, null);
+      let admitted: { readonly digest: string; readonly expiresAt: number } | undefined;
+      if (method === 'invoke') {
+        const checked = await this.#signedPeer(args);
+        if ('refused' in checked) return checked.refused;
+        args = checked.args;
+        admitted = checked.admitted;
+      }
       this.#inflight += 1;
       let reply: SupervisedReply | undefined;
       try {
         await this.#preArm();
         reply = await this.#inside((facet) => facet.supervisedCall(method, args, this.#platformCall()));
+        if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         return reply.value;
       } finally {
         this.#inflight -= 1;
@@ -667,6 +864,102 @@ export function defineScopeSupervisorDO(
         }
         await this.#catchUp();
       }
+    }
+
+    // -- a peer call, signed ----------------------------------------------------------------
+
+    /**
+     * #3466 (broker RFC §6.2): with `SUBSTRAT_SUPERVISOR_SIGNED_PEER` on, a forwarded `invoke` that
+     * names a calling app reaches the facet only once this supervisor has verified, itself, the
+     * router's envelope the peer door handed on (`admitSignedPeer`): its pinned tenant, its app, its
+     * own scope, the signed caller, and the call the script made equal to the signed one. The facet
+     * then runs the signed body's operation and input, and never sees the proof. Any other call, and
+     * every call with the switch off, passes as before.
+     *
+     * The envelope names no environment, and a supervisor knows none of its own, so a named
+     * environment's peer call to its pair (D-83) is judged by the same pins as production's: it is
+     * admitted only at the scope the router signed it for, with the router's key alone. A call the
+     * control plane signs (the queued leg) is refused for now, below.
+     *
+     * A proof is admitted once. When the facet answers its call as moved, nothing ran and the door
+     * gates again with the same proof, which this refuses as `unavailable` rather than as a replay
+     * (`#moved`), so the caller makes a new call instead of reading tampering.
+     *
+     * A refusal comes back as the invoke's failure envelope, so its code survives the hop: a call
+     * signed for another instance, or not as the script made it, is `forbidden`; one with no
+     * signature, a version 1 one or one the platform signed rather than the router (the control
+     * plane's own peer call), and a scope whose tenant no platform call has pinned, are `unavailable`
+     * for now: a rollout out of order, which nothing about the call could correct.
+     */
+    async #signedPeer(
+      args: unknown[],
+    ): Promise<{ readonly args: unknown[]; readonly admitted?: { readonly digest: string; readonly expiresAt: number } } | { readonly refused: unknown }> {
+      if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PEER) || args[INVOKE_ARG.verticalCaller] == null) {
+        return { args };
+      }
+      const failure = (code: 'forbidden' | 'unavailable', message: string) => ({
+        refused: { result: null, platformRequests: 0, failure: toWireFailure(substratError(code, message)) },
+      });
+      const tenantId = this.#read(KEY_TENANT);
+      const scopeId = this.ctx.id.name;
+      if (tenantId === null || !scopeId) {
+        return failure('unavailable', 'scope supervisor: a peer call refused for now: no tenant is pinned for this scope yet');
+      }
+      const options = args[INVOKE_ARG.invokeOptions];
+      const now = () => Math.floor(Date.now() / 1000);
+      const proof = args[INVOKE_ARG.signedPeer] as Partial<SignedRelayProof> | null | undefined;
+      const digest = typeof proof?.envelope === 'string' && typeof proof.signature === 'string' ? await proofDigest(proof.envelope, proof.signature) : null;
+      const verdict = await admitSignedPeer({
+        proof: args[INVOKE_ARG.signedPeer],
+        keys: await supervisorRouterKeys(this.env.SUBSTRAT_WIRE_ROUTER_KEYS),
+        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
+        // No environment: the envelope names none, and this supervisor knows none of its own (above).
+        serves: { tenantId, app: this.#app(), scopeId, environment: null },
+        nonces: this.#nonces(),
+        nowSeconds: now(),
+        clockSeconds: now,
+        asked: {
+          tenantId: args[INVOKE_ARG.tenantId],
+          scopeId: args[INVOKE_ARG.scopeId],
+          caller: args[INVOKE_ARG.verticalCaller],
+          operation: args[INVOKE_ARG.operation],
+          idempotencyKey: options !== null && typeof options === 'object' ? (options as { idempotencyKey?: unknown }).idempotencyKey : undefined,
+        },
+      });
+      if (!verdict.ok) {
+        if (verdict.reason === 'unverified' && verdict.wire === 'replay' && digest !== null && this.#movedOnce(digest)) {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted after its door read it, and nothing ran; make the call again');
+        }
+        if (verdict.reason === 'missing' || verdict.reason === 'version') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        }
+        if (verdict.reason === 'issuer') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: one the platform signed is not verified at the supervisor yet');
+        }
+        console.warn(JSON.stringify({ supervisor: 'signed-peer-refused', reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
+        return failure('forbidden', 'scope supervisor: a peer call refused: it was not signed for this scope');
+      }
+      const next = args.slice(0, INVOKE_ARG.signedPeer);
+      next[INVOKE_ARG.operation] = verdict.call.operation;
+      next[INVOKE_ARG.input] = verdict.call.input;
+      const expiresAt = proof?.envelope ? (decodeWireEnvelope(proof.envelope)?.claims.exp ?? 0) * 1000 : 0;
+      return digest === null ? { args: next } : { args: next, admitted: { digest, expiresAt } };
+    }
+
+    /** A signed peer call the facet answered as moved: remembered until its proof expires (`#moved`). */
+    #movedPeer(digest: string, expiresAt: number): void {
+      const now = Date.now();
+      for (const [key, until] of this.#moved) if (until <= now) this.#moved.delete(key);
+      // Bounded: a moved answer is rare, and the oldest is the one least likely to come back.
+      if (this.#moved.size >= 64) this.#moved.delete(this.#moved.keys().next().value!);
+      if (expiresAt > now) this.#moved.set(digest, expiresAt);
+    }
+
+    /** Whether this proof's call was answered as moved and has not expired: taken once, synchronously. */
+    #movedOnce(digest: string): boolean {
+      const until = this.#moved.get(digest);
+      this.#moved.delete(digest);
+      return until !== undefined && until > Date.now();
     }
 
     // -- a relayed message, signed -----------------------------------------------------------
@@ -717,6 +1010,10 @@ export function defineScopeSupervisorDO(
       }
       const ns = this.env.SUBSTRAT_DELIVERY_BROKER;
       if (!ns) return { outcome: 'no-broker' };
+      // An accepted relay is held by this scope's broker and names its people, so an unconfirmed
+      // erasure must no longer answer empty (`KEY_BROKER_GUARD`): removed for good, before the broker
+      // is reached, so a relay that then fails has removed it too.
+      this.#write(KEY_BROKER_GUARD, null);
       const broker = ns.get(ns.idFromName(brokerName(tenantId, this.#app()))) as unknown as {
         acceptRelayed(envelope: unknown): Promise<unknown>;
       };

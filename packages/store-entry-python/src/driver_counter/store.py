@@ -17,6 +17,20 @@ def _json(value):
     return Response(json.dumps({"result": value}), headers={"content-type": "application/json"})
 
 
+def session_actor_verdict(bound, actor):
+    """K-67's session rule, the twin of contracts' storeSessionActorVerdict, held to the same cases.
+
+    "bind": the session is bound to no actor and the call names one. "admit": the call's actor is the
+    bound one, or neither is set. "refuse": the session is bound and the call names another actor or
+    none, which is what a version 1 call carries. An empty string counts as none on both sides.
+    """
+    owner = bound or None
+    caller = actor or None
+    if owner is None:
+        return "admit" if caller is None else "bind"
+    return "admit" if caller == owner else "refuse"
+
+
 class CounterStore(DurableObject):
     def __init__(self, ctx, env):
         super().__init__(ctx, env)
@@ -29,6 +43,7 @@ class CounterStore(DurableObject):
     def _ensure_table(self):
         self.sql.exec("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL, alarms INTEGER NOT NULL)")
         self.sql.exec("INSERT OR IGNORE INTO counter (id, n, alarms) VALUES (1, 0, 0)")
+        self.sql.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, actor TEXT NOT NULL)")
 
     async def fetch(self, request):
         seen = CONSTRUCTED[self.ctx.id.toString()]
@@ -48,8 +63,14 @@ class CounterStore(DurableObject):
             self.sql.exec("UPDATE counter SET n = n + 1 WHERE id = 1")
             return _json(self._row().n)
         if operation == "substrat.erase":
-            # For a test: what the driver's alarm has done, which a caller cannot ask of a fenced object.
-            return _json({"erased": 0, "alarms": self._row().alarms, "n": self._row().n})
+            # K-67: a session bound to one of the erased person's actors goes, and is counted. Beside it, for
+            # a test, what the driver's alarm has done, which a caller cannot ask of a fenced object.
+            actors = [str(actor) for actor in ((payload.get("input") or {}).get("actors") or [])]
+            erased = 0
+            for actor in actors:
+                erased += len(list(self.sql.exec("SELECT id FROM sessions WHERE actor = ?", actor).toArray()))
+                self.sql.exec("DELETE FROM sessions WHERE actor = ?", actor)
+            return _json({"erased": erased, "alarms": self._row().alarms, "n": self._row().n})
         if operation == "substrat.wipe":
             # As the graph driver does: everything goes, the entry's tombstone with it. Then its table again.
             await self.ctx.storage.deleteAll()
@@ -61,6 +82,22 @@ class CounterStore(DurableObject):
             # The actor header the entry handed it, or None: a version 1 call carries none (K-67).
             actor = request.headers.get("x-substrat-store-actor")
             return _json(str(actor) if actor else None)
+        if operation == "session":
+            # Open or resume the session the input names, tied to the actor on first use (K-67).
+            session = str((payload.get("input") or {}).get("session", ""))
+            header = request.headers.get("x-substrat-store-actor")
+            actor = str(header) if header else None
+            rows = list(self.sql.exec("SELECT actor FROM sessions WHERE id = ?", session).toArray())
+            verdict = session_actor_verdict(rows[0].actor if len(rows) > 0 else None, actor)
+            if verdict == "refuse":
+                return Response(
+                    json.dumps({"error": {"code": "session.other_actor", "status": 403}}),
+                    status=403,
+                    headers={"content-type": "application/json"},
+                )
+            if verdict == "bind":
+                self.sql.exec("INSERT INTO sessions (id, actor) VALUES (?, ?)", session, actor)
+            return _json(verdict)
         if operation == "inspect":
             # The size and digest of the body, for one too big to answer with: the exact bytes the entry verified.
             import hashlib

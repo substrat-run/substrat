@@ -16,15 +16,16 @@
 | `assistant/release-run` | `assistant:run` | Give the lease back when a run comes to rest (host only) |
 | `assistant/append-events` | `assistant:run` | Append the assistant's events to a thread, fenced by the lease (host only) |
 | `assistant/claim-execution` | `assistant:run` | Claim the one execution of an approved tool call (host only) |
+| `assistant/claim-approved` | `assistant:run` | Claim an approved tool call with what its request stored (host only); the approved call's process makes this call |
 
-Engines declare no HTTP paths. A composing vertical binds operations with
+Modules declare no HTTP paths. A composing app binds operations with
 `defineEngineRoutes`. Registered handlers check the permissions above.
 
 ## In-scope functions
 
 `createThread`, `listThreads`, `getThread`, `readEvents`, `sendMessage`,
 `authorizeFileUpload`, `resolveApproval`, `closeThread`, `acquireRun`, `releaseRun`,
-`appendEvents` and `claimExecution` are exported for composition inside the caller's transaction.
+`appendEvents`, `claimExecution` and `claimApproved` are exported for composition inside the caller's transaction.
 
 The caller checks permissions before invoking them. In particular, `getThread` and
 `readEvents` do not decide visibility: check `assistant:use` at the boundary and

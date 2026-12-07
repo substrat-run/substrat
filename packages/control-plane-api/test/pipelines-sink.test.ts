@@ -49,8 +49,9 @@ describe('createPipelinesEventSink', () => {
     const row = requests[0]![0]!;
 
     // The stream declares snake_case columns; the envelope is camelCase. A key the
-    // schema does not declare is a rejected row, not an ignored field.
-    expect(Object.keys(row).sort()).toEqual(declared.fields.map((f) => f.name).sort());
+    // schema does not declare is a rejected row, not an ignored field. Off by default, `trace_id`
+    // is left out: the shape of every stream provisioned before it (§11, `EventRowShape`).
+    expect(Object.keys(row).sort()).toEqual(declared.fields.map((f) => f.name).filter((n) => n !== 'trace_id').sort());
     // `entity` is ONE ref on the envelope and TWO columns in the outbox; the schema
     // follows the outbox, so the flattening happens here or not at all.
     expect(row.entity_type).toBe('thing');
@@ -100,6 +101,15 @@ describe('createPipelinesEventSink', () => {
     const { requests, stream } = fakeStream();
     await createPipelinesEventSink(stream).ship(scope, [event({ invocationId: '01J0000000000000000000000D' })]);
     expect(requests[0]![0]!.invocation_id).toBe('01J0000000000000000000000D');
+  });
+
+  it('carries traceId through into a stream provisioned with it, every declared column and no other (§11)', async () => {
+    // Non-null for the reason the invocation test above gives; and null, not omitted, for a
+    // drained event from an app that predates the field.
+    const { requests, stream } = fakeStream();
+    await createPipelinesEventSink(stream, { traceId: true }).ship(scope, [event({ traceId: '4bf92f3577b34da6a3ce929d0e0e4736' }), event()]);
+    expect(requests[0]!.map((r) => r.trace_id)).toEqual(['4bf92f3577b34da6a3ce929d0e0e4736', null]);
+    expect(Object.keys(requests[0]![0]!).sort()).toEqual(declared.fields.map((f) => f.name).sort());
   });
 
   it('splits on BYTES, not on a row count, so one fat payload cannot overflow a request', async () => {

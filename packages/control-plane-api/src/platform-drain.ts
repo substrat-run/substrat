@@ -15,7 +15,7 @@ import {
   type ProvisionScopeInput,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { isTerminalDispatchFailure } from './provider-error.js';
+import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error.js';
 import {
   principalId as principalIdSchema,
   scopeId as scopeIdSchema,
@@ -40,7 +40,9 @@ import {
   isUndecodablePlatformRequest,
   platformRequestId,
   createTenantInput,
+  errorCode,
   errorCodeOf,
+  type ErrorCode,
   type OpsFailureEntry,
   type z,
   type PlatformActorId,
@@ -1187,6 +1189,42 @@ export const ENVIRONMENT_PEER_UNPAIRED = (target: string): string =>
   "environment of the app it calls, never by production's install (add one with `substrat environment add`)";
 
 /**
+ * A queued peer call the platform will not deliver, or the target refused (one-model §5.11's
+ * `refused`). The taxonomy code is journaled in the attribution column, so the caller's
+ * `peerInvokeAnswerOf` hands a screen a code to branch on rather than a sentence to read.
+ */
+function peerRefused(code: ErrorCode | null, error: string): PlatformRequestOutcome {
+  return { status: 'failed', error, failure: { origin: 'platform', code, permission: null } };
+}
+
+/** A code another party answered with, kept only when it is one of the taxonomy's. */
+function taxonomyCodeOf(code: unknown): ErrorCode | null {
+  const parsed = errorCode.safeParse(code);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Did the target's door refuse the call itself? A final 4xx (`isTerminalDispatchFailure`), less
+ * the answers about the platform's own credential at the door, which a later pass may present
+ * correctly and the caller's call had no part in: a 401, and a 403 that names no taxonomy code.
+ * The `/internal/*` gate answers a missing or stale platform credential with exactly that bare 403
+ * (`mountPlatformSurface` in vertical-host), while the refusals the door decides about the call
+ * (peer admission, a signed caller refused) carry `forbidden` or `permission_denied`.
+ */
+function isDoorRefusal(e: unknown): boolean {
+  if (!isTerminalDispatchFailure(e)) return false;
+  const status = providerErrorStatus(e);
+  if (status === 401) return false;
+  return status !== 403 || taxonomyCodeOf((e as { problemCode?: unknown }).problemCode) !== null;
+}
+
+/** The door's refusal, attributed as `attributeFailure` does, with the code its problem document declared. */
+function doorRefusalAttribution(e: unknown): PlatformRequestFailure {
+  const failure = attributeFailure(e);
+  return { ...failure, code: failure.code ?? taxonomyCodeOf((e as { problemCode?: unknown }).problemCode) };
+}
+
+/**
  * The ASYNCHRONOUS leg of a peer call (#1706): module code asked the platform to invoke an
  * operation on another vertical of the same tenant, and this delivers it.
  *
@@ -1204,7 +1242,13 @@ export const ENVIRONMENT_PEER_UNPAIRED = (target: string): string =>
  *    carries null and is unenforced, exactly as a pre-#303 `outbound` is.
  * 2. **The target resolves** to one primary, active instance in the CALLER's tenant, by the
  *    kernel's one rule. Never another tenant's, never a preview, never a guess.
- * 3. **The target's deployment answers.** Its door then decides what the peer may do.
+ * 3. **The target's deployment answers.** Its door then decides what the peer may do. A door
+ *    that refuses the call settles it `failed` at once (`isDoorRefusal`); an answer about the
+ *    platform's own credential at the door stays transient.
+ *
+ * Every refusal journals a taxonomy code beside its sentence (`peerRefused`), so the caller reads
+ * its call as one of three answers (`peerInvokeAnswerOf`, one-model §5.11): accepted while it is
+ * queued, done with the target's result, or refused with a code.
  *
  * At-least-once, with the intent id as the idempotency key: a redelivery after a crash reaches
  * the same recorded response rather than running the operation twice.
@@ -1214,7 +1258,7 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
     const payload = peerInvokePayload.parse(request.payload);
     const admin = deps.host.admin;
     if (payload.vertical === ctx.vertical) {
-      return { status: 'failed', error: `'${ctx.vertical}' cannot peer-call itself` };
+      return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
     }
     // Revalidate on every delivery, including direct kicks and intents queued before suspension.
     let caller: Scope | undefined;
@@ -1233,7 +1277,7 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
     const environmentCall = caller !== undefined && !isPrimaryScope(caller) ? deps.placeEnvironmentCall : undefined;
     if (!caller || caller.tenantId !== ctx.tenantId || caller.vertical !== ctx.vertical ||
         caller.status !== 'active' || (!isPrimaryScope(caller) && !environmentCall) || tenant?.status !== 'active') {
-      return { status: 'failed', error: 'peer caller must be a primary, active scope in an active tenant' };
+      return peerRefused('precondition_failed', 'peer caller must be a primary, active scope in an active tenant');
     }
     let declared: readonly string[] | null = null;
     // 1. The caller's own declaration, from the version bound to the scope at drain time.
@@ -1257,15 +1301,14 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
         };
       }
       if (!version) {
-        return {
-          status: 'failed',
-          error:
-            `version ${ctx.versionId} is not in the directory, so what '${ctx.vertical}' declares ` +
+        return peerRefused(
+          'precondition_failed',
+          `version ${ctx.versionId} is not in the directory, so what '${ctx.vertical}' declares ` +
             `cannot be established — the call is refused rather than allowed unchecked`,
-        };
+        );
       }
       if (!callsDeclares(version.calls ?? null, payload.vertical)) {
-        return { status: 'failed', error: undeclaredCallMessage(ctx.vertical, payload.vertical) };
+        return peerRefused('permission_denied', undeclaredCallMessage(ctx.vertical, payload.vertical));
       }
       declared = version.calls ?? null;
     }
@@ -1273,25 +1316,24 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
     // A queued call resolves at execution, under the binding currently in force.
     const resolution = await admin.resolvePeerInstance(ctx.tenantId, ctx.scopeId, payload.vertical);
     if (resolution.outcome === 'bound-unavailable') {
-      return { status: 'failed', error: `the bound instance of '${payload.vertical}' is unavailable; rebind or clear this app's peer binding` };
+      return peerRefused('precondition_failed', `the bound instance of '${payload.vertical}' is unavailable; rebind or clear this app's peer binding`);
     }
     if (resolution.outcome === 'not-installed') {
-      return {
-        status: 'failed',
-        error: environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `vertical '${payload.vertical}' is not installed in this tenant`,
-      };
+      return peerRefused(
+        'not_found',
+        environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `vertical '${payload.vertical}' is not installed in this tenant`,
+      );
     }
     if (resolution.outcome === 'ambiguous') {
-      return {
-        status: 'failed',
-        error:
-          `this tenant runs ${resolution.count} instances of '${payload.vertical}' — a call cannot ` +
+      return peerRefused(
+        'conflict',
+        `this tenant runs ${resolution.count} instances of '${payload.vertical}' — a call cannot ` +
           'pick one; bind the instance first',
-      };
+      );
     }
     // A pinned caller resolves its own bare slug to itself (#2252): the same refusal as above.
     if (resolution.instance.scopeId === ctx.scopeId) {
-      return { status: 'failed', error: `'${ctx.vertical}' cannot peer-call itself` };
+      return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
     }
     // 3, for a named environment (#3530 step 5): the router places the call, resolving the pair again
     // by the same rule and dispatching it non-primary on its environment's own script. The intent id
@@ -1318,7 +1360,7 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
         // deployment's, possibly another builder's code (#2556), so only the code and status are journaled.
         const sentence = `the call to '${payload.vertical}' (operation '${payload.operation}') was answered ${outcome.status} ${outcome.code}`;
         if (outcome.status >= 500 || outcome.code === 'unavailable') return { status: 'pending', error: sentence };
-        return { status: 'failed', error: sentence };
+        return peerRefused(taxonomyCodeOf(outcome.code), sentence);
       }
       return {
         status: 'done',
@@ -1334,7 +1376,7 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);
     const client = target ? await deps.resolveVerticalForScope(target) : undefined;
     if (!client) {
-      return { status: 'failed', error: `no deployment serves '${payload.vertical}' in this tenant` };
+      return peerRefused('not_found', `no deployment serves '${payload.vertical}' in this tenant`);
     }
     let result: unknown;
     try {
@@ -1351,8 +1393,16 @@ export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler 
       });
     } catch (e) {
       // #2556: the target's answer is its deployment's text, possibly another builder's code, so
-      // the caller's journal says only which call did not complete. Transient, as it always was.
-      return withheldThrow(e, `the call to '${payload.vertical}' (operation '${payload.operation}') did not complete at its deployment`);
+      // the caller's journal says only which call did not complete.
+      const call = `the call to '${payload.vertical}' (operation '${payload.operation}')`;
+      // The door refused the call itself (one-model §5.11's `refused`): the same call is refused the
+      // same way on every pass, so it settles now, as the environment leg's refusal does, rather
+      // than reading as accepted for a hundred passes. A 401, or a 403 naming no code, answers the
+      // platform's own credential at the door, not the caller's call, so it stays transient.
+      if (isDoorRefusal(e)) {
+        return { status: 'failed', error: e instanceof Error ? e.message : String(e), failure: doorRefusalAttribution(e), withheld: `${call} was refused at its deployment` };
+      }
+      return withheldThrow(e, `${call} did not complete at its deployment`);
     }
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {

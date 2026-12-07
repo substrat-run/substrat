@@ -105,7 +105,7 @@ export function CreateInstance({ api, open, onCancel, onDone, onFailed }: Create
     <Dialog
       open={open}
       title="New instance"
-      description="Creates a tenant, provisions the vertical, and puts it on a hostname."
+      description="Creates a tenant, provisions the app, and puts it on a hostname."
       confirmLabel={busy ? 'Working…' : 'Create instance'}
       onConfirm={() => void run()}
       onCancel={() => {
@@ -115,7 +115,7 @@ export function CreateInstance({ api, open, onCancel, onDone, onFailed }: Create
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <Input
-          label="Vertical"
+          label="App"
           mono
           placeholder="fsm"
           hint="Must have a deployment bound on the control plane, or this reports 501."

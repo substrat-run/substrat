@@ -243,6 +243,45 @@ describe('the counter behind the store entry (#2289)', () => {
     expect((await call({ op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
   });
 
+  it('lets a driver tie a session to the actor on first use, and refuse another actor or none on it (K-67)', async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
+    const session = async (id: string, c: Call): Promise<unknown> => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), ...c });
+      const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+      return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+    };
+    expect([
+      await session('k67-person', { v: 2, actor: person }),
+      await session('k67-person', { v: 2, actor: person }),
+      await session('k67-person', { v: 2, actor: other }),
+      await session('k67-person', { v: 2, actor: 'app' }),
+      await session('k67-person', {}),
+      await session('k67-v1', {}),
+      await session('k67-v1', { v: 2, actor: 'app' }),
+      await session('k67-v1', { v: 2, actor: person }),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+  });
+
+  it("erases the sessions bound to the actors a platform erasure names, and those alone (K-67)", async () => {
+    const person = `person:3q2-7wAAAAA:${'7a'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'8b'.repeat(32)}` as const;
+    const session = async (id: string, actor: ScopeStoreActor) => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), v: 2, actor });
+      return answer.status === 200 ? (JSON.parse(answer.text) as { result: unknown }).result : answer.status;
+    };
+    expect([await session('k67-erased', person), await session('k67-kept', other)]).toEqual(['bind', 'bind']);
+    const erase = await call({
+      op: 'substrat.erase',
+      aud: 'platform',
+      key: platformKey,
+      body: JSON.stringify({ operation: 'substrat.erase', input: { subjectId: 'subject-1', actors: [person] }, objectName: NAME }),
+    });
+    expect(erase).toEqual({ status: 200, text: JSON.stringify({ result: { erased: 1 } }) });
+    // The erased session is gone, so another actor binds it afresh; the other person's session stands.
+    expect([await session('k67-erased', other), await session('k67-kept', person)]).toEqual(['bind', 403]);
+  });
+
   it('refuses each forged, stale, edited or misaddressed call before the driver runs', async () => {
     const before = (await counter()).result;
     const now = Math.floor(Date.now() / 1000);

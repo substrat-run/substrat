@@ -747,6 +747,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.post(`/verticals/${seg(slug)}/versions/${id}/admit`);
   rejectVersion = (slug: string, id: string, note: string): Promise<VerticalVersion> =>
     this.post(`/verticals/${seg(slug)}/versions/${id}/reject`, { note });
+  /** #3374 (c): a version's retirement date, at least 90 days out, never moved earlier. */
+  setVersionRetirement = (slug: string, id: string, retiresAt: string): Promise<VerticalVersion> =>
+    this.post(`/verticals/${seg(slug)}/versions/${seg(id)}/retirement`, { retiresAt });
   listChannels = (slug: string, page: PageQuery = {}): Promise<Page<VerticalChannel>> =>
     this.call(`/verticals/${seg(slug)}/channels${query({ ...page })}`);
   // Publish/unpublish to the PUBLIC marketplace (marketplace-publish.md §5) — the staff

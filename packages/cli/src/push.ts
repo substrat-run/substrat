@@ -318,7 +318,7 @@ export function flattenDeclaredMigrations(
       digestMigrations: migrations,
       unresolvedIndexes,
       omitted:
-        "a module declares searchables, lists or entityStates, and the vertical's @substrat-run/kernel has no " +
+        "a module declares searchables, lists or entityStates, and the app's @substrat-run/kernel has no " +
         'moduleMigrations to derive their migrations with (upgrade the kernel)',
     };
   }
@@ -519,7 +519,7 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
   // is no package.json to read.
   if (!existsSync(pkgPath)) {
     throw new Error(
-      `no package.json under ${resolve(dir)} — run this from the vertical's directory, or name it (\`substrat push <dir>\`).`,
+      `no package.json under ${resolve(dir)} — run this from the app's directory, or name it (\`substrat push <dir>\`).`,
     );
   }
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
@@ -1133,7 +1133,7 @@ export function readAssetsNeed(
   if (!raw) return undefined;
   if (raw.binding) {
     throw new Error(
-      `wrangler.jsonc declares assets.binding "${String(raw.binding)}" — a hosted vertical serves its ` +
+      `wrangler.jsonc declares assets.binding "${String(raw.binding)}" — a hosted app serves its ` +
         `static files from the edge and cannot bind them for programmatic reads (self-serve-deploy.md §4.1). ` +
         `Drop the binding; \`directory\` alone is what serves the files.`,
     );
@@ -1311,11 +1311,11 @@ export function assertUiIsServed(
   if (servesInlinedAssets(join(dir, 'src'))) return;
   throw new Error(
     [
-      'this vertical has a UI (app/index.html) that nothing in the push would serve.',
+      'this app has a UI (app/index.html) that nothing in the push would serve.',
       '',
       '  A front end ships as NATIVE assets: `substrat push` runs the declared build,',
       '  hashes the output and uploads it to the runtime\'s asset store. Undeclared, the',
-      '  directory is never built, never uploaded, and the deployed vertical answers the',
+      '  directory is never built, never uploaded, and the deployed app answers the',
       '  API on /api/* and 404s on / — a deploy that looks entirely successful.',
       '',
       '    "substrat": {',
@@ -1335,7 +1335,7 @@ export function assertUiIsServed(
       '',
       '  If the app is deliberately not part of this deploy — a mock, a fixture, or built',
       '  elsewhere — push with --allow-unserved-ui to say so.',
-      ...(needs ? [] : ['', '  (This vertical authors wrangler.jsonc; the assets block goes there instead.)']),
+      ...(needs ? [] : ['', '  (This app authors wrangler.jsonc; the assets block goes there instead.)']),
     ].join('\n'),
   );
 }
@@ -1423,7 +1423,7 @@ export function assertLayerRules(
   }
   if (packages.every((p) => p.lint) && declaredEngines(root, config).length > 0) {
     log(
-      'note: engines are declared but none resolved under node_modules/@substrat-run — ' +
+      'note: published modules are declared but none resolved under node_modules/@substrat-run — ' +
         'R5 (tables private) checked nothing this push',
     );
   }
@@ -1436,7 +1436,7 @@ export function assertLayerRules(
   if (unlogged.length > 0) {
     log(
       [
-        `warning: this vertical's dashboard logs will be empty (${unlogged.length} app file(s)):`,
+        `warning: this app's dashboard logs will be empty (${unlogged.length} app file(s)):`,
         formatViolations(unlogged),
         "  Mount it as the first registration: app.use('*', invocationLog<Env>({ routerSecret: (env) => env.ROUTER_SECRET }));",
       ].join('\n'),
@@ -1448,13 +1448,13 @@ export function assertLayerRules(
   }
   throw new Error(
     [
-      `${violations.length} layer-rule violation(s) — this vertical cannot be pushed.`,
+      `${violations.length} layer-rule violation(s) — this app cannot be pushed.`,
       '',
       formatViolations(violations),
       '',
       '  These are the rules the platform enforces mechanically: data access is ctx.sql,',
       '  capabilities come from ctx, another module\'s tables are private, time is ctx.now(),',
-      '  and an engine error is caught only inside ctx.atomic. Run',
+      '  and an error from a published module is caught only inside ctx.atomic. Run',
       '  `npx substrat-boundary-lint --verbose` for what was checked, or push with',
       '  --skip-lint to deploy ungated code deliberately.',
     ].join('\n'),
@@ -1515,7 +1515,7 @@ export function assertSchedulesAreSwept(
     const main = typeof cfg.main === 'string' ? cfg.main : undefined;
     log(
       `note: the worker entry ${main ? `"${main}" ` : ''}was not found — whether a sweeper runs this ` +
-        "vertical's declared schedules was NOT checked",
+        "app's declared schedules was NOT checked",
     );
     return;
   }
@@ -1533,7 +1533,7 @@ export function assertSchedulesAreSwept(
   if (!why) return;
   if (allow) {
     log(
-      `warning: --allow-unswept-schedules — this vertical ${why}
+      `warning: --allow-unswept-schedules — this app ${why}
 ` +
         '  Pushing anyway, as asked: on a hosted deploy these schedules will not fire unless a sweeper you wired some other way runs them.',
     );
@@ -1541,11 +1541,11 @@ export function assertSchedulesAreSwept(
   }
   throw new Error(
     [
-      `this vertical ${why}`,
+      `this app ${why}`,
       '',
-      '  A vertical that exports no `defineScopeSweeperDO` class is given one at upload (#1902):',
+      '  An app that exports no `defineScopeSweeperDO` class is given one at upload (#1902):',
       '  its `mountPlatformSurface` hands that sweeper its host and keeps its roster, so there is',
-      '  nothing to wire. A vertical that exports its own keeps it, bound in package.json:',
+      '  nothing to wire. An app that exports its own keeps it, bound in package.json:',
       '',
       '    "runtimeNeeds": { "stores": [ …, { "binding": "SWEEPER", "class": "SweeperDO" } ] }',
       '',
@@ -1576,7 +1576,7 @@ export async function assertPlaneSuppliesSweeper(
   await res.body?.cancel();
   if (planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_SWEEPER)) return;
   const why =
-    `this vertical declares schedules and exports no sweeper, leaving it to the platform — but the ` +
+    `this app declares schedules and exports no sweeper, leaving it to the platform — but the ` +
     `control plane at ${opts.controlPlaneUrl} does not say it supplies one (no '${PLATFORM_FEATURE_SCOPE_SWEEPER}' ` +
     `in its ${PLATFORM_FEATURES_HEADER} header), so it predates #1902 and the schedules would never fire.`;
   if (allow) {
@@ -1598,6 +1598,24 @@ export function declaresSupervisedScopes(dir: string): boolean {
   if (!existsSync(pkgPath)) return false;
   const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat;
   return s?.entry?.scopes === 'supervised';
+}
+
+/**
+ * #3466: refuse an entry that serves its broker through the supervisor (`substrat.entry.broker`), on
+ * every push path and before anything is built or uploaded. It is a local run's opt-in: no plane
+ * uploads the broker's facet or binds its supervisor yet. Read here rather than through entry.ts,
+ * which imports this module.
+ */
+export function assertNoSupervisedBroker(dir: string): void {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { broker?: unknown } } }).substrat;
+  if (s?.entry?.broker === undefined) return;
+  throw new Error(
+    'substrat push refused: substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, ' +
+      "and no platform uploads the broker's facet yet (scope-facets.md §8).\n" +
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+  );
 }
 
 /**
@@ -1843,7 +1861,7 @@ export function resolveWranglerConfig(
       [
         'nothing to build: no `substrat.runtimeNeeds` in package.json and no wrangler.jsonc.',
         '',
-        '  A pushable vertical declares what it needs at runtime — the CLI derives the',
+        '  A pushable app declares what it needs at runtime — the CLI derives the',
         '  deploy config from it (you never author wrangler config):',
         '',
         '    "substrat": {',
@@ -1937,7 +1955,7 @@ export function assertAttachmentBindingFree(
   );
   if (taken) {
     throw new Error(
-      `this vertical declares attachment targets, so the platform binds each tenant's attachment bucket as ` +
+      `this app declares attachment targets, so the platform binds each tenant's attachment bucket as ` +
         `${ATTACHMENT_BLOB_BINDING}__<tenant> — and its own binding '${taken.name}' takes that name. Rename the binding.`,
     );
   }
@@ -2096,7 +2114,9 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   }
   // K-63: the platform builds the release, so the people declaration is judged here, before upload.
   checkedPeopleDeclaration(opts.people, opts.calls);
-  // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader.
+  // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
+  // says it uploads the facet with its loader.
+  assertNoSupervisedBroker(opts.dir);
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
@@ -2113,6 +2133,8 @@ export async function buildRelease(
   opts: PushOptions,
 ): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
   const concept = readPublishedConcept(opts.dir);
+  // #3466: a supervised broker is a local run's only, refused before anything is built.
+  assertNoSupervisedBroker(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
   // after a wrangler build whose output was never going to be admissible. Skipped only for
@@ -2670,7 +2692,7 @@ export function formatDeclaredModel(
   if (!model) {
     return (
       'note: no model.json — this version will record no entity model.\n' +
-      "  Emit one from the vertical's entity registry and check it in; the dashboard's\n" +
+      "  Emit one from the app's entity registry and check it in; the dashboard's\n" +
       '  Data → Model tab and `substrat model view .` both read that file.'
     );
   }

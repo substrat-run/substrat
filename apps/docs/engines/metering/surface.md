@@ -17,14 +17,14 @@ below.
 | `metering/period-lines` | `metering:read` | a closed period's frozen lines — a **page**, walked by `meterKey` |
 
 The four reads answer `Page<T>`, not a bare array (#959). The **in-scope** functions beside
-them stay unpaged: a vertical composing one inside its own transaction is folding it —
+them stay unpaged: an app composing one inside its own transaction is folding it —
 pricing a period's lines, summing a window — not rendering a table. A caller that needs the
 whole ledger walks the cursor.
 
 ## In-scope functions
 
-The composable surface. A vertical calls these **inside its own operation and its own
-permission check**, in one transaction — this is how you extend the engine without
+The composable surface. An app calls these **inside its own operation and its own
+permission check**, in one transaction — this is how you extend the module without
 forking it.
 
 ```ts
@@ -67,7 +67,7 @@ Notes worth knowing:
 - **`usageTotal` returning `null`** means the meter has nothing to say for the window: a
   counter with no entries, or a gauge never sampled at all. A gauge with no *in-window*
   samples returns its carried-forward level with `entryCount: 0`.
-- **`subject` is optional and opaque** — an `EntityRef` the engine stores and never
+- **`subject` is optional and opaque** — an `EntityRef` the module stores and never
   dereferences, for attribution and filtering ([composing](./composing) covers when to
   use it versus a side table).
 
@@ -75,7 +75,7 @@ Notes worth knowing:
 
 `metering:read` · `metering:record` · `metering:configure` · `metering:close`
 
-- **`metering:record`** is the ingest key — what a vertical's turn-completion or
+- **`metering:record`** is the ingest key — what an app's turn-completion or
   sampling operation holds. It does not grant closing.
 - **`metering:close`** freezes billing evidence and advances the horizon — hold it to
   the same standard as invoicing's export permission, because a close is what turns

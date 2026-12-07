@@ -1,5 +1,101 @@
 # @substrat-run/control-plane-api
 
+## 0.247.0
+
+### Minor Changes
+
+- 46f1028: A vertical-defined connector can hold no credential on its scoped calls (Track D): `injectedConnector` in `@substrat-run/vertical-host/connectors` declares `credential: 'injected'`, and `bind`, `sweep` and `dispatch` get a context without `secret`. The declaration refuses one whose secret field lacks `injectAs`, and the platform sends those calls no secret (`callConnectionFor`). The probe and a whole-connection sweep keep the credential, since they serve no scope. Connectors defined as before are unchanged.
+- 7ada012: A vertical-defined connector's secret field may declare `injectAs` (a bearer token, or the value alone in one named header): how the platform would inject it into an app's request that names it by reference (Track D). `injectionSchemeOf` reads it; a push refuses `injectAs` on a field that is not secret. The credential resolver now answers the scheme a field declares and refuses a field that declares none.
+- a656ccd: `resolveInjectedCredential`: the resolver credential injection in the egress worker asks (Track D). It opens only the caller's own connection of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and injection scheme, or a refusal that names no value. Nothing calls it unless the control plane's resolver switch is on. A credential value with a leading or trailing space, which a header would trim, is refused rather than sent changed.
+- 3804b30: D-81: a serve can refuse a version whose vertical-defined connector holds a secret field naming no host, pushed before a push refused one. With `unboundCredentialServe: 'refuse'` (the control plane's `UNBOUND_CREDENTIAL_SERVE=refuse`), a promote refuses it before anything moves, its in-place upload refuses it again, and so does an environment's serve, each a `conflict` with reason `credential_unbound` naming every connector and field. Off by default: such a version is served as before. New exports `unboundCredentialRefusal` and `CREDENTIAL_UNBOUND_REASON`.
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/kernel@0.247.0
+
+## 0.246.0
+
+### Minor Changes
+
+- 902ac00: An outside connector's release can be uploaded, approved by a person and revoked on its exact bytes (#2614, outside-connectors.md §2). Contracts carry the release manifest and upload shape (`outsideConnectorManifest`, `outsideConnectorReleaseUpload`) and three admin actions; hosts write each step as one admin-log row (`HostAdmin.recordOutsideConnectorRelease`). The control plane names a release by the digest it takes of the bytes it received (`bundleDigestOf`, as a listed version is admitted, #3612), keeps the bytes content-addressed and hashes them again on every read, and reads a release's live approval back from the admin log on every ask, refusing when the log cannot be read. The routes answer 501 unless the control plane is given a store for the bytes (`outsideConnectorReleases`). Nothing runs a release yet.
+- 01b36d3: Every event records the W3C trace id of the call that emitted it: a `trace_id` column on the outbox, stamped by both scope hosts from `InvokeOptions.traceId` or the request now running, lifted onto the drained event as `traceId`. The events lake writes it once its stream is recreated with the new schema and the control plane's `LAKE_EVENTS_TRACE_ID` is on (off by default). The control plane names the delivery broker's Analytics Engine dataset in each environment.
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+
+## 0.245.0
+
+### Minor Changes
+
+- 1b03c43: `environment rm --delete-data` now also deletes the script the environment served from, once its preview is reaped, and only past one guard: an environment script's own name, no scope or copy still on it, and nothing stranded. A script the guard keeps is named with the reason (`scriptKept`).
+- e3a6b75: A listed app's named environment serves a newer major from a fresh script of its own, as production does: its data moves there once and the script it left keeps a rollback snapshot, and is deleted at a later serve once that snapshot has expired. A private app's environment still serves every version on its one script.
+- 3cfd5e1: The receiving app's broker applies the delivery policy each relayed import declares: a relayed event goes into its store under a subscription per import (attempts, backoff, order per key and dead letter), an undeclared one under the platform's policy, and the uploader writes each version's imports as `SUBSTRAT_BROKER_IMPORTS`. A relayed event carries its ordering key.
+- 53795e9: A queued peer call (`peer-invoke`) reads as one of three answers, `commandAnswer`, through `peerInvokeAnswerOf`: accepted with its request id while queued, done with the target's result, or refused with a taxonomy code. The drain journals a code for every peer refusal, and a refusal at the target's door settles at once instead of being retried.
+- b5b3fdf: A version's capability record can hold the SHA-256 digests of per-deployment values for its legacy checks (`perDeployment`, Q10, #3374 decision (c)), minted with `mintDeploymentCredential` and digested with `deploymentCredentialDigest` from `@substrat-run/contracts/wire-auth`. The control plane accepts such a value on its up-call routes only for a scope the holding script serves. The fleet walk carries the digests and refuses to withdraw the lists of a script that holds them, and the readiness report stops naming that script's up-calls. A capability-record read takes `deploymentRef`, and `perDeployment: true` for only the records holding values. A person delivers the values with the staff re-wrap, `POST /verticals/:slug/rewrap`: a dry run by default, and applying it needs `versionRewrap: 'on'`. It serves a never-rebuilt version again in place with values minted for its serving script (`VerticalBundle.ownLegacyValues`, which the WfP uploader puts under its `legacyCredentialNames`). The readiness report's standing per-deployment blocker is gone, since each script is now named by its own up-calls.
+- edebe33: A version can carry a retirement date (`VerticalVersion.retiresAt`) for a version that holds back the retirement of the platform's shared credentials (#3374 decision (c), K-58 step 7). Staff set it with `HostAdmin.setVersionRetirement`, or `POST /verticals/:slug/versions/:id/retirement` while the control plane's `versionRetirement` is `on` (off by default). It must be at least 90 days out, it is never moved earlier, and each change is audited. The date is shown on the owner's version list and in the release notice of every install that runs the version (`retirement`). Nothing happens at the date.
+- bfd7658: RFC wire-signing Q5: the streamed attachment upload is signed with a stream marker (`substrat-wire-stream/1:<length>:<sha256 of the metadata header>`) that the platform entry verifies without reading the body, and the control plane checks the stored sha256 against the one it hashed while sending, removing a mismatched attachment through the new `POST /internal/connector-attachment-discard` and recording an ops failure. `WIRE_UNSIGNED_ROUTES` is now empty, and the readiness report blocks `signed-only` on every script whose entry cannot verify a marker (`streamMarker` on the capability record).
+- 3b08edb: K-66: the control plane signs envelope version 2 (the actor `platform`) behind its own `WIRE_SIGN_VERSION`, refusing a call it cannot sign that way; and a deployment can refuse version 1 (`SUBSTRAT_WIRE_ENVELOPE_MIN`, refused as `version`), given by uploads and the fleet walk only while the control plane's `WIRE_ENVELOPE_MIN` is `2`, and recorded as `envelopeMin` on the capability record so the walk and the readiness report see it change. Both are off by default.
+
+### Patch Changes
+
+- b1b81e4: A store driver's first rollout, and one after a deploy changed its registration, now waits for a person's attestation (`store-driver rebuild --deploy-finished`) on every control plane: the `deployAttestation` option and the hosted `STORE_ROLLOUT_ATTESTATION` setting are gone, and the status read always reports the gate `enforced`. A rollback is still never held.
+- 679a1a1: A vertical-defined connector's failed answer carries its HTTP status and who refused; behind `VERTICAL_CONNECTOR_FAILURE_FACTS` (off by default) the control plane settles a routed event by that status, and never takes the vertical's word that the platform refused.
+- ee54a04: The router's client geo headers (`x-substrat-geo-country`, `-region`, `-continent`) are listed in `WIRE_UNSIGNED_HEADERS` as carrying no authority, so the platform entry hands each one on, in the form the router writes it, when a signed envelope alone admits a route: a vertical keeps its geo in `signed-only`. Contracts gains the `./routed-geo` subpath, which imports nothing, for bundles that must stay small.
+- Updated dependencies [713e5a1]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/contracts@0.238.0
+
+## 0.244.0
+
+### Patch Changes
+
+- a6f0dff: A push that asks for an answer at once (`substrat push --async-build`) with submitted source over 8 MiB of base64 (`ACCEPTED_SOURCE_BYTES_MAX`) is built while its client waits, as the deploy route already does when it cannot accept, instead of failing with a 502 when the builder could not keep the snapshot. The staff route `POST /verticals/:slug/builds` refuses such a snapshot with a 413.
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/kernel@0.244.0
+
+## 0.243.0
+
+### Minor Changes
+
+- 895ab40: `GET /store-drivers/:driver` reports where the first-rollout attestation gate stands for the driver's next rollout (`deployAttestation`), judged by the same function the gate uses, whether or not it is enforced; `substrat store-driver status` prints it as one line.
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+- Updated dependencies [895ab40]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/control-plane-client@0.14.0
+
 ## 0.242.0
 
 ### Minor Changes

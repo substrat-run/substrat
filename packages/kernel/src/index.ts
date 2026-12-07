@@ -140,6 +140,7 @@ export {
   writeStoreDump,
   writeStoreDumpPages,
   proofCheckedStoreInvoke,
+  storeOnBehalfUnverifiable,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
   type ReservedStoreCall,
@@ -345,6 +346,7 @@ export {
   directAccessRefusal,
   HOME_SCOPE_TYPE,
   operationNotInScopeType,
+  ownerRoleOfScopeType,
   PARENT_SCOPE_META_KEY,
   parentlessScopeRefusal,
   provisionedParent,
@@ -860,6 +862,7 @@ export {
   BROKER_TELEMETRY_BINDING,
   BrokerTelemetry,
   brokerDataPoint,
+  callTraceIdOf,
   handoffOutcome,
   reportHandoff,
   traceIdOf,
@@ -930,6 +933,8 @@ export type {
   BrokerDeliveryEventStep,
 } from './broker-delivery-events.js';
 export { BROKER_WAIT_MAX_MS, BrokerRelay, exportOneVia, RELAY_SUBSCRIPTION } from './broker-relay.js';
+// K-74's receiver's half: a relayed event's import subscription in the receiving broker's store.
+export { IMPORT_SUBSCRIPTION, importSubscription, importSubscriptionsOf, relayedMessageId } from './broker-relay.js';
 // K-74: the relay's screen of a failure's text, reused by the pure host's per-app relay edges.
 export { screenRelayError } from './broker-relay-erasure.js';
 // #3492: the relay's three seams over a host's own export, pushed-import and system doors.
@@ -940,6 +945,7 @@ export type {
   ExportOutcome,
   RelayExports,
   RelayHop,
+  RelayImport,
   RelayLocal,
   RelayPass,
   RelayReply,
@@ -1154,7 +1160,10 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
+  APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
+  APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
   checkpointSideIn,
@@ -1169,6 +1178,8 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerPairIn,
+  environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
@@ -1178,7 +1189,11 @@ export {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
+  setEnvironmentPeerPairIn,
+  setEnvironmentPeerRecordingIn,
+  scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
+  environmentServeChangeAudit,
   type CheckpointSide,
   type DefineEnvironmentInput,
 } from './app-environments.js';
@@ -1251,6 +1266,8 @@ export {
   type DependentScope,
   type ErasePersonAt,
 } from './dependent-erasure.js';
+// K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
+export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
 export type { ScopeWalkPage } from './timeline.js';
 export type { TimelineReader } from './timeline.js';
@@ -1328,7 +1345,51 @@ export type {
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
 export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
-export type { DeclaredJob, JobDeclaration, JobDeclarations, JobRunScope, JobStartInput, JobStarted, JobVerbs } from './job-start.js';
+export type {
+  DeclaredJob,
+  JobApproveInput,
+  JobDeclaration,
+  JobDeclarations,
+  JobResolveInput,
+  JobRunScope,
+  JobStartInput,
+  JobStarted,
+  JobVerbs,
+} from './job-start.js';
+export {
+  ENTITY_HELD,
+  PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED_NOTE,
+  PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_HOLD_EXPIRED_NOTE,
+  PROCESS_HOLD_MAX_MS,
+  PROCESS_NEEDS_ACTION_NOTE,
+  PROCESS_NOT_COMPENSATED_NOTE,
+  PROCESS_NO_STARTER_NOTE,
+  PROCESS_STARTER_REFUSED_NOTE,
+  PROCESS_STEP_ABANDONED_NOTE,
+  PROCESS_UNFINISHED_NOTE,
+  PROCESS_WAIT_RECHECK_MS,
+  admittedIn,
+  assertProcessApproval,
+  holdTermsOf,
+  holdingRunOf,
+  processPassHolds,
+  processStepRefusal,
+  refuseHeldEntity,
+  watchHeldTarget,
+} from './process.js';
+export type {
+  HeldTargetWatch,
+  HoldTerms,
+  ProcessAnswerTally,
+  ProcessApproval,
+  ProcessDeclaration,
+  ProcessHold,
+  ProcessPass,
+  ProcessPassHooks,
+  ProcessStepOptions,
+} from './process.js';
 // D-85 (#3752): a declared job's pass, detached from the drive and run in a container. Only what
 // the adapters and the contract suites reach is a value here; the placement vocabulary is contracts'.
 export type { DetachedPassTicket, DetachedStepBegun } from './job-run.js';
@@ -1365,6 +1426,7 @@ export {
   UNREADABLE_SCOPE_ROWS_NAMED,
   startPlatformSweeper,
   StorageReadUnsupported,
+  takeScopeStorageReading,
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
@@ -1424,6 +1486,8 @@ export type {
   StartPlatformSweeperOptions,
   StorageGaugeSweepOptions,
   StorageGaugeSweepReport,
+  StorageGaugeOwner,
+  ScopeStorageReadOutcome,
   RequestRollupSweepOptions,
   RequestRollupSweepReport,
   CostRollupSweepOptions,
@@ -1531,6 +1595,8 @@ export {
   type NoticeVersionFacts,
   type ScriptMajor,
 } from './adopt-major.js';
+// #3374 decision (c): a version's retirement date, one rule both adapters judge it by.
+export { versionRetirementJudgement } from './version-retirement.js';
 export {
   PROVISIONED_VERSIONS_SQL,
   installsReconciledOf,
@@ -1762,6 +1828,7 @@ export {
 // K-70 (tenants × time data leaves the objects): the directory's outbox to the lake. Values only
 // where another package imports them: the adapters, the control-plane API and its worker.
 export {
+  DIRECTORY_LAKE_DATASETS,
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_DDL,
   DIRECTORY_LAKE_WINDOW_DAYS,

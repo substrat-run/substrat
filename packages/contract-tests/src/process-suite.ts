@@ -1,0 +1,489 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import {
+  dataSubjectId,
+  errorCodeOf,
+  platformActorId,
+  principalId,
+  scopeId,
+  tenantId,
+  type PermissionKey,
+  type PrincipalId,
+  type ScopeId,
+} from '@substrat-run/contracts';
+import {
+  CANCELLED_JOB_NOTE,
+  ENTITY_HELD,
+  PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED_NOTE,
+  PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_HOLD_EXPIRED_NOTE,
+  PROCESS_NEEDS_ACTION_NOTE,
+  PROCESS_NOT_COMPENSATED_NOTE,
+  PROCESS_STARTER_REFUSED_NOTE,
+  PROCESS_STEP_ABANDONED_NOTE,
+  ulid,
+  type JobPassContext,
+  type JobStarted,
+  type ScopeHost,
+} from '@substrat-run/kernel';
+import type { ScopeHostFixture } from './scope-host-suite.js';
+import { PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
+
+/**
+ * Track C process v0 (`packages/kernel/src/process.ts`), against both adapters: a process job's run
+ * records who started it, holds the entity its operation addresses, and runs each step as that
+ * person, re-checked before the step. A step may wait for another person's approval and run as
+ * them; a process that fails for good undoes its steps as the app; a step that is not safe to repeat
+ * waits for the starter when its outcome is unknown.
+ * The hold covers the entities its declaration `holds`, admits what the lifecycle admits while it
+ * waits, and sees a write that announces nothing.
+ *
+ * A scope per test: `runDueJobs` drives a whole scope.
+ */
+export function processContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<ScopeHostFixture>,
+  options?: { simulateOldApprovalRpc(scope: ScopeId): void },
+): void {
+  describe(`process v0 (Track C): ${adapterName}`, () => {
+    let fixture: ScopeHostFixture;
+    let host: ScopeHost;
+    const t = tenantId.parse(ulid());
+    const staff = platformActorId.parse(ulid());
+    /** Holds the start key through the `approver` role, and may write documents and sign. */
+    const starter: PrincipalId = principalId.parse(ulid());
+    /** May write documents, and start nothing. */
+    const other: PrincipalId = principalId.parse(ulid());
+    /** May start a process, and write nothing. */
+    const outsider: PrincipalId = principalId.parse(ulid());
+    /** May write documents and sign off a process, and start nothing. */
+    const signer: PrincipalId = principalId.parse(ulid());
+    /** `proc-once`'s step not safe to repeat: whether it fails without saying if it took effect, and how often it ran. */
+    let flaky = false;
+    let sends = 0;
+    const losePublishResult = new Set<ScopeId>();
+    const catchHaltAfterDraft = new Set<ScopeId>();
+
+    const newScope = async (): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      const node = { tenantId: t, scopeId: s };
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'process-vertical' });
+      await host.admin.activateScope(staff, t, s);
+      for (const who of [starter, other, signer]) {
+        await host.admin.grant(staff, { principalId: who, permission: PROCESS_WRITE_KEY as PermissionKey, node, grantedBy: who });
+      }
+      // The starter may sign too, so refusing them their own sign-off is the rule, not a missing key.
+      await host.admin.grant(staff, { principalId: starter, permission: PROCESS_SIGN_KEY as PermissionKey, node, grantedBy: starter });
+      await host.admin.assignRole(staff, { principalId: signer, roleKey: 'signer', node });
+      await host.admin.grant(staff, { principalId: outsider, permission: PROCESS_START_KEY as PermissionKey, node, grantedBy: outsider });
+      await host.admin.assignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await call(s, starter, 'proc/add-doc', { docId: 'd1', title: 'A' });
+      return s;
+    };
+    const call = async (s: ScopeId, as: PrincipalId, op: string, input: Record<string, unknown>) =>
+      (await host.getScope(as, t, s)).invoke(op, input);
+    const start = (s: ScopeId, input: { job?: string; instance?: string; title?: string; noteId?: string }, as: PrincipalId = starter) =>
+      call(s, as, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', ...input }) as Promise<JobStarted>;
+    const refusal = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (err) {
+        return { code: errorCodeOf(err), reason: (err as { extensions?: { reason?: string } }).extensions?.reason };
+      }
+      throw new Error('not refused');
+    };
+    const title = async (s: ScopeId) => ((await call(s, other, 'proc/read-doc', { docId: 'd1' })) as { title: string }).title;
+    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', docId: 'd1', approved });
+    const resolve = (s: ScopeId, as: PrincipalId, outcome: 'retry' | 'abandon') =>
+      call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
+    const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
+    const lastRun = async (s: ScopeId) => (await host.jobRuns(t, s))[0];
+
+    beforeAll(async () => {
+      fixture = await makeFixture();
+      host = fixture.host;
+      host.registerModule(processMod);
+      const rename = async (pass: Parameters<Parameters<ScopeHost['registerJob']>[2]>[0]) => {
+        const { docId, title: next } = pass.payload as { docId: string; title: string };
+        await pass.step('rename', async () => (await pass.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        return { done: true };
+      };
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-rename', rename);
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-brief', rename);
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-pair', rename);
+      /**
+       * Rename the document to a draft as the starter, undone by restoring it as the app; then `finish`.
+       * The door is opened, and read through, BEFORE the first step, deliberately: a pass refused
+       * before its handler throws at that read, and must still undo the draft it never reaches.
+       */
+      const drafted = (finish: (pass: JobPassContext, docId: string, title: string) => Promise<unknown>) => async (pass: JobPassContext) => {
+        const { docId, title: next } = pass.payload as { docId: string; title: string };
+        const door = await pass.scope();
+        await door.invoke('proc/read-doc', { docId });
+        await pass.step(
+          'draft',
+          async () => {
+            const draft = await door.invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (draft)` });
+            if (catchHaltAfterDraft.has(door.scopeId)) {
+              try {
+                await pass.approval('sign');
+              } catch {
+                // Job code may catch the halt. Its cached starter door must still stop new calls.
+                try { await door.invoke('proc/rename-doc', { docId, title: 'wrote after halt' }); } catch { /* expected */ }
+              }
+            }
+            return draft;
+          },
+          undefined,
+          { compensate: (draft) => ({ operation: 'proc/restore-doc', input: { docId, title: draft.previous ?? '' } }) },
+        );
+        await finish(pass, docId, next);
+        return { done: true };
+      };
+      const signedOff = drafted(async (pass, docId, next) => {
+        const signed = await pass.approval('sign');
+        await pass.step('publish', async () => {
+          const door = await signed.scope();
+          const result = await door.invoke('proc/rename-doc', { docId, title: next }, { idempotencyKey: `${pass.run.id}:publish` });
+          if (losePublishResult.delete(door.scopeId)) throw new Error('test: publish committed, step result lost');
+          return result;
+        });
+      });
+      host.registerJob(PROCESS_MODULE_ID as never, 'proc-lapsing', signedOff);
+      host.registerJob(
+        PROCESS_MODULE_ID as never,
+        'proc-twice',
+        drafted(async (pass, docId, next) => {
+          await pass.step(
+            'tag',
+            async () => (await pass.scope()).invoke<{ previous: string | null }>('proc/rename-doc', { docId, title: `${next} (tagged)` }),
+            undefined,
+            { compensate: (tag) => ({ operation: 'proc/restore-doc', input: { docId, title: tag.previous ?? '' } }) },
+          );
+          const signed = await pass.approval('sign');
+          await pass.step('publish', async () => (await signed.scope()).invoke('proc/rename-doc', { docId, title: next }));
+        }),
+        { baseDelayMs: 0 },
+      );
+      host.registerJob(
+        PROCESS_MODULE_ID as never,
+        'proc-signed',
+        signedOff,
+        // A failed compensation is due again at once, so a test need not wait out a backoff.
+        { baseDelayMs: 0 },
+      );
+      host.registerJob(
+        PROCESS_MODULE_ID as never,
+        'proc-once',
+        drafted(async (pass, docId, next) => {
+          await pass.step(
+            'send',
+            async () => {
+              sends += 1;
+              if (flaky) throw new Error('connection reset');
+              return (await pass.scope()).invoke('proc/rename-doc', { docId, title: next });
+            },
+            undefined,
+            { repeatSafe: false },
+          );
+        }),
+      );
+      await host.admin.createTenant(staff, { id: t, slug: 'process', name: 'Process' });
+      await host.admin.grantEntitlement(staff, t, 'process');
+      await host.admin.defineRole(staff, t, { key: 'approver', permissions: [PROCESS_START_KEY as PermissionKey], source: 'vertical' });
+      await host.admin.defineRole(staff, t, { key: 'signer', permissions: [PROCESS_SIGN_KEY as PermissionKey], source: 'vertical' });
+    });
+
+    afterAll(async () => {
+      await fixture.cleanup();
+    });
+
+    it('runs its step as the starter while the hold refuses every other writer, and releases it when done', async () => {
+      const s = await newScope();
+      const run = await start(s, {});
+      const [started] = await host.jobRuns(t, s);
+      expect(started).toMatchObject({
+        id: run.runId,
+        startedBy: starter,
+        hold: { entity: { entityType: 'pdoc', entityId: 'd1' }, until: expect.any(String) },
+      });
+      // Another writer is refused while the process holds the document — one that announces nothing
+      // too, and a comment this process does not admit; a read is not.
+      const held = { code: 'conflict', reason: ENTITY_HELD };
+      expect(await refusal(() => call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'X' }))).toEqual(held);
+      expect(await refusal(() => call(s, other, 'proc/touch-doc', { docId: 'd1', title: 'X' }))).toEqual(held);
+      expect(await refusal(() => call(s, other, 'proc/comment-doc', { docId: 'd1' }))).toEqual(held);
+      expect(await title(s)).toBe('A');
+
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      // The step's write is the starter's: their door, their check, their name on the event.
+      expect(await title(s)).toBe('B');
+      expect(await call(s, other, 'proc/renamed-by', { docId: 'd1' })).toEqual({ actors: [starter] });
+      // Done: the hold is gone with the run.
+      await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('holds the entities its declaration names beside the addressed one, and admits what the lifecycle admits while it waits', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-pair', noteId: 'n1' });
+      expect((await host.jobRuns(t, s))[0]).toMatchObject({ heldAlso: [{ entityType: 'pnote', entityId: 'n1' }] });
+      // `admits` names `proc/edit-note` (the document's lifecycle), which frees the document only, never the note.
+      expect(await refusal(() => call(s, other, 'proc/edit-note', { noteId: 'n1' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      await call(s, other, 'proc/comment-doc', { docId: 'd1' });
+      // Another process on another document is refused for the note alone.
+      const second = { job: 'proc-pair', instance: 'i2', docId: 'd2', title: 'B', noteId: 'n1' };
+      expect(await refusal(() => call(s, starter, 'proc/start', second))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      await call(s, other, 'proc/edit-note', { noteId: 'n1' });
+    });
+
+    it('takes a hold only for someone who may write the entity, once per entity, and never joins another person’s process', async () => {
+      const s = await newScope();
+      expect(await refusal(() => start(s, {}, outsider))).toMatchObject({ code: 'permission_denied' });
+      await start(s, {});
+      expect(await refusal(() => start(s, { instance: 'i2' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      await host.admin.assignRole(staff, { principalId: other, roleKey: 'approver', node: { tenantId: t, scopeId: s } });
+      expect(await refusal(() => start(s, {}, other))).toEqual({ code: 'conflict', reason: 'process_started_by_another' });
+      expect((await host.jobRuns(t, s)).length).toBe(1);
+    });
+
+    it('is never started by a call that is not the person’s own', async () => {
+      const s = await newScope();
+      // Delegated: the steps would run with the person's whole grants, past the ceiling.
+      const delegated = await host.getScope(starter, t, s, { delegation: { actor: 'client-process', scope: [PROCESS_START_KEY, PROCESS_WRITE_KEY] } });
+      const refused = await refusal(() => delegated.invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }));
+      expect(refused).toEqual({ code: 'forbidden', reason: 'process_start_not_own' });
+      expect(await host.jobRuns(t, s)).toEqual([]);
+    });
+
+    it('fails without a retry when the starter lost the start key, and frees the entity', async () => {
+      const s = await newScope();
+      await start(s, {});
+      await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node: { tenantId: t, scopeId: s } });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      const [run] = await host.jobRuns(t, s);
+      expect(run).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
+      expect(await title(s)).toBe('A');
+      await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('lets a lapsed hold go, and fails the process at its next step rather than act on what others changed', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-brief' });
+      // The declared hold is one millisecond: past it, the entity is anyone's again.
+      await new Promise((r) => setTimeout(r, 5));
+      await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect((await host.jobRuns(t, s))[0]).toMatchObject({ status: 'failed', lastError: PROCESS_HOLD_EXPIRED_NOTE });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('waits for an approval holding the entity, and runs the approved step as the approver, never the starter', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1, failed: 0, retrying: 0 });
+      expect(await title(s)).toBe('B (draft)');
+      expect(await refusal(() => call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'X' }))).toEqual({ code: 'conflict', reason: ENTITY_HELD });
+      expect(await refusal(() => answer(s, starter, true))).toEqual({ code: 'forbidden', reason: 'process_self_approval' });
+      expect(await refusal(() => answer(s, other, true))).toMatchObject({ code: 'permission_denied' });
+
+      await answer(s, signer, true);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await title(s)).toBe('B');
+      expect(await renamedBy(s)).toEqual([starter, signer]);
+    });
+
+    it('re-checks an approval granted only on the document the process holds', async () => {
+      const s = await newScope();
+      await host.admin.grant(staff, {
+        principalId: other,
+        permission: PROCESS_SIGN_KEY as PermissionKey,
+        node: { tenantId: t, scopeId: s },
+        entity: { entityType: 'pdoc', entityId: 'd1' },
+        grantedBy: other,
+      });
+      await start(s, { job: 'proc-signed' });
+      await answer(s, other, true);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await renamedBy(s)).toEqual([starter, other]);
+    });
+
+    it('fails on a denial, and undoes the steps before it as the app', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await answer(s, signer, false);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
+      expect(await title(s)).toBe('A');
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+    });
+
+    it('never runs an approved step after its signer loses the approval key', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+      await answer(s, signer, true);
+      await host.admin.unassignRole(staff, { principalId: signer, roleKey: 'signer', node: { tenantId: t, scopeId: s } });
+
+      // The signer still has the operation's write key. The refusal must come from the approval.
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1, retrying: 0 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_APPROVER_REFUSED_NOTE}: 'sign'` });
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+      expect(await title(s)).toBe('A');
+      await call(s, signer, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('replays a committed approved invoke after revocation without running the operation again', async () => {
+      const s = await newScope();
+      losePublishResult.add(s);
+      await start(s, { job: 'proc-signed' });
+      await answer(s, signer, true);
+      expect(await host.runDueJobs(t, s, { maxPasses: 1 })).toMatchObject({ retrying: 1 });
+      expect(await title(s)).toBe('B');
+      await host.admin.unassignRole(staff, { principalId: signer, roleKey: 'signer', node: { tenantId: t, scopeId: s } });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1, failed: 0 });
+      expect(await renamedBy(s)).toEqual([starter, signer]);
+    });
+
+    if (options) {
+      it('does not send an approved step through the old RPC when the new RPC is unavailable', async () => {
+        const s = await newScope();
+        options.simulateOldApprovalRpc(s);
+        await start(s, { job: 'proc-signed' });
+        expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1 });
+        await answer(s, signer, true);
+        expect(await host.runDueJobs(t, s, { maxPasses: 1 })).toMatchObject({ completed: 0, retrying: 1 });
+        expect(await renamedBy(s)).toEqual([starter]);
+        expect(await title(s)).toBe('B (draft)');
+      });
+    }
+
+    it('stops a cached starter door and compensates a write that committed before a caught halt', async () => {
+      const s = await newScope();
+      catchHaltAfterDraft.add(s);
+      await start(s, { job: 'proc-signed' });
+      await answer(s, signer, false);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1, retrying: 0 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+      expect(await title(s)).toBe('A');
+    });
+
+    it('never runs the approved step as an approver who was erased before it ran', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await answer(s, signer, true);
+      await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(signer));
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: CANCELLED_JOB_NOTE });
+      await host.runDueJobs(t, s);
+      expect(await renamedBy(s)).toEqual([starter]);
+      expect(await title(s)).toBe('B (draft)');
+    });
+
+    it('undoes its steps as the app when the starter lost the start key while it waited', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node: { tenantId: t, scopeId: s } });
+      await answer(s, signer, true);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+      expect(await title(s)).toBe('A');
+    });
+
+    it('finishes undoing a process whose compensation failed, even once what stopped it has cleared', async () => {
+      const s = await newScope();
+      const node = { tenantId: t, scopeId: s };
+      await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await answer(s, signer, true);
+      await call(s, other, 'proc/jam', { on: true });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ retrying: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'running', lastError: expect.stringContaining(PROCESS_COMPENSATION_FAILED_NOTE) });
+      expect(await title(s)).toBe('B (draft)');
+
+      // The refusal clears and so does the jam: the next pass undoes, and never publishes.
+      await host.admin.assignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await call(s, other, 'proc/jam', { on: false });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
+      expect(await title(s)).toBe('A');
+      expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+    });
+
+    it('undoes nothing once its hold has lapsed, so a later change by another writer stands', async () => {
+      const s = await newScope();
+      await start(s, { job: 'proc-lapsing' });
+      await host.runDueJobs(t, s);
+      expect(await title(s)).toBe('B (draft)');
+      // Only the rest of the fixture's declared one-second hold is waited out, measured from the run.
+      const until = Date.parse((await lastRun(s))!.hold!.until);
+      await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 20));
+      await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_NOT_COMPENSATED_NOTE) });
+      expect(await title(s)).toBe('C');
+    });
+
+    it('names apart the steps it undid before its hold lapsed, so nobody undoes them twice', async () => {
+      const s = await newScope();
+      const node = { tenantId: t, scopeId: s };
+      await start(s, { job: 'proc-twice' });
+      await host.runDueJobs(t, s);
+      expect(await title(s)).toBe('B (tagged)');
+      // Undoing the tag succeeds; undoing the draft, back to 'A', is jammed and waits on the backoff.
+      await call(s, other, 'proc/jam', { on: true, title: 'A' });
+      await host.admin.unassignRole(staff, { principalId: starter, roleKey: 'approver', node });
+      await call(s, signer, 'proc/answer', { job: 'proc-twice', instance: 'i1', docId: 'd1', approved: true });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ retrying: 1 });
+      expect(await title(s)).toBe('B (draft)');
+
+      // The hold lapses before the retry: the draft is left, and the tag is named as already undone.
+      const until = Date.parse((await lastRun(s))!.hold!.until);
+      await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 20));
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({
+        status: 'failed',
+        lastError: expect.stringContaining(`${PROCESS_NOT_COMPENSATED_NOTE} (not undone: 'draft'; already undone: 'tag')`),
+      });
+      expect(await title(s)).toBe('B (draft)');
+    });
+
+    it('parks a step not safe to repeat when its outcome is unknown, until the starter says to run it again', async () => {
+      const s = await newScope();
+      flaky = true;
+      sends = 0;
+      await start(s, { job: 'proc-once' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ waiting: 1, failed: 0, retrying: 0 });
+      expect(await lastRun(s)).toMatchObject({ status: 'running', lastError: expect.stringContaining(PROCESS_NEEDS_ACTION_NOTE) });
+      // Parked, not retried: another drive does not run the step again.
+      await host.runDueJobs(t, s);
+      expect(sends).toBe(1);
+      expect(await refusal(() => resolve(s, outsider, 'retry'))).toEqual({ code: 'forbidden', reason: 'process_resolve_not_starter' });
+
+      flaky = false;
+      await resolve(s, starter, 'retry');
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(sends).toBe(2);
+      expect(await title(s)).toBe('B');
+    });
+
+    it('fails when the starter abandons that step, and undoes what came before it', async () => {
+      const s = await newScope();
+      flaky = true;
+      await start(s, { job: 'proc-once' });
+      await host.runDueJobs(t, s);
+      await resolve(s, starter, 'abandon');
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_STEP_ABANDONED_NOTE) });
+      expect(await title(s)).toBe('A');
+    });
+  });
+}

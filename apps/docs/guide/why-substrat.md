@@ -57,7 +57,7 @@ serialization, fail-closed addressing, stamped envelopes — unchanged, forever.
 
 ## The two human checkpoints
 
-Substrat is built for verticals that iterate at AI speed, but two things stay under human
+Substrat is built for apps that iterate at AI speed, but two things stay under human
 review even in a fully agent-driven shop:
 
 1. **Schema migrations** — the blast radius of a bad migration is data, not pixels.

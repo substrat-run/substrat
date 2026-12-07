@@ -1,7 +1,30 @@
-import { dataSubjectId, substratError, type DataSubjectId, type ModuleId } from '@substrat-run/contracts';
+import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId, type SubstratError } from '@substrat-run/contracts';
 import { backoffAt, resolveRetryPolicy, type ExecutorRetryPolicy } from './connector-transport.js';
+import {
+  PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED,
+  PROCESS_APPROVER_REFUSED_NOTE,
+  PROCESS_COMPENSATING_STEP,
+  PROCESS_COMPENSATIONS_STEP,
+  PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_LEDGER_PREFIX,
+  PROCESS_NEEDS_ACTION_NOTE,
+  PROCESS_NOT_COMPENSATED_NOTE,
+  PROCESS_STEP_ABANDONED,
+  PROCESS_STEP_ABANDONED_NOTE,
+  PROCESS_STEP_STARTED,
+  PROCESS_UNFINISHED_NOTE,
+  PROCESS_WAIT_RECHECK_MS,
+  approvalOf,
+  holdTermsOf,
+  processApprovalStep,
+  processCompensatedStep,
+  type ProcessApproval,
+  type ProcessPassHooks,
+  type ProcessStepOptions,
+} from './process.js';
 import { assertRowLimit } from './retention.js';
-import type { ScopeAttachments, ScopeStub } from './scope-host.js';
+import type { InvokeOptions, ScopeAttachments, ScopeStub } from './scope-host.js';
 import { ulid } from './ulid.js';
 
 /**
@@ -205,7 +228,19 @@ export const JOB_RUN_DDL = `
     admission_misses INTEGER,
     -- D-85: the definition version of the declared job this run started under. NULL = a run of a
     -- job no module declares (host code, the kernel's own), or one started before the column.
-    definition_version INTEGER
+    definition_version INTEGER,
+    -- Track C process v0 (process.ts): the principal who started a process run; NULL = not a
+    -- process (a job's pass acts as system:<module>, as before).
+    started_by TEXT,
+    -- process.ts: the entity a process holds and until when. All three NULL = it holds nothing.
+    -- Read only while status = 'running', so a run that ended holds nothing whatever they say.
+    hold_entity_type TEXT,
+    hold_entity_id TEXT,
+    hold_until TEXT,
+    -- process.ts: what a hold covers beyond its first entity, as JSON {also: [EntityRef], admits:
+    -- [operation]}: the declaration's holds and the writes its lifecycle admits while it waits.
+    -- NULL = the first entity only, admitting nothing.
+    hold_terms TEXT
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -426,6 +461,12 @@ export interface JobRun extends JobRunKey {
    * no module declares (host code, the kernel's own) and for one started before the field.
    */
   definitionVersion: number | null;
+  /** Process v0 (`process.ts`): the principal who started a process run, or null for any other run. */
+  startedBy: string | null;
+  /** Process v0: the entity the run holds and until when, or null. Only a `running` run's hold is live. */
+  hold: { entity: { entityType: string; entityId: string }; until: string } | null;
+  /** The entities the run holds beyond `hold`'s (its declaration's `holds`), live while the run is. */
+  heldAlso: readonly { entityType: string; entityId: string }[];
   /**
    * Why this row could not be read whole, or null — which is the ordinary case and
    * what every run written by this driver carries.
@@ -647,7 +688,13 @@ export interface JobPassContext {
    * `value` is round-tripped through its stored JSON before being returned, so what a
    * handler sees is identical whether the step just ran or was replayed from the memo.
    */
-  step<T>(name: string, fn: () => T | Promise<T>, retry?: ExecutorRetryPolicy): Promise<T>;
+  step<T>(name: string, fn: () => T | Promise<T>, retry?: ExecutorRetryPolicy, options?: ProcessStepOptions<T>): Promise<T>;
+  /**
+   * A process only (`process.ts`): the answer to one of the job's declared approvals. Unanswered, the
+   * pass parks until it is; denied, the process fails. Approved, it names the approver and opens
+   * their door, which is where the approved step's writes go.
+   */
+  approval(name: string): Promise<ProcessApproval>;
   /** Add to a counter. Committed with the pass; discarded if the pass fails. */
   count(name: string, by?: number): void;
   /**
@@ -657,6 +704,13 @@ export interface JobPassContext {
    * on first call, then reused for the rest of the pass.
    */
   scope(): Promise<ScopeStub>;
+  /**
+   * Process v0: the scope through the run module's SYSTEM door, for the module's own bookkeeping
+   * about a process (claiming what it will do, recording how it ended), as `system:<module>` on
+   * the starter's behalf. On a run that is not a process it is the same door as `scope()`. Never
+   * exempt from the run's hold, and not where a process's domain writes go: those are `scope()`'s.
+   */
+  systemScope(): Promise<ScopeStub>;
   /**
    * #3443: this run's scope's files, as the run's module — the surface `getSystemAttachments`
    * returns, each verb checked as `system:<moduleId>` (the target's read key for `open`; its
@@ -734,6 +788,12 @@ export interface JobDriveReport {
    * predates the count.
    */
   detached?: number;
+  /**
+   * Process (`process.ts`): passes that parked their run to wait for a person — an approval not yet
+   * given, or a step that needs action. No attempt was counted; the run stays `running` and holds what
+   * it holds. A needs-action note is also in `warnings`. Absent on a report from a drive that predates it.
+   */
+  waiting?: number;
   /** Per-run failures, the same shape `ScheduleRunReport.errors` has: what failed and why. */
   errors: { runId: string; error: string }[];
   /**
@@ -769,6 +829,14 @@ export interface JobRunRow {
   readonly admission_misses?: number | null;
   /** D-85: the declared job's definition version. Optional for the same reason. */
   readonly definition_version?: number | null;
+  /** Process v0: who started a process run. Optional for the same reason. */
+  readonly started_by?: string | null;
+  /** Process v0: the entity a process holds, and until when. Optional for the same reason. */
+  readonly hold_entity_type?: string | null;
+  readonly hold_entity_id?: string | null;
+  readonly hold_until?: string | null;
+  /** What the hold covers beyond its first entity (`process.ts`'s `HoldTerms`). Optional for the same reason. */
+  readonly hold_terms?: string | null;
 }
 
 /**
@@ -1087,6 +1155,12 @@ export function jobRunOf(row: JobRunRow): JobRun {
     leaseOwner: row.lease_owner ?? null,
     admissionMisses: row.admission_misses ?? 0,
     definitionVersion: row.definition_version ?? null,
+    startedBy: row.started_by ?? null,
+    hold:
+      row.hold_entity_type && row.hold_entity_id && row.hold_until
+        ? { entity: { entityType: row.hold_entity_type, entityId: row.hold_entity_id }, until: row.hold_until }
+        : null,
+    heldAlso: holdTermsOf(row.hold_terms).also,
     decodeError,
   };
 }
@@ -1172,6 +1246,72 @@ class JobStepFailure extends Error {
  * tied to its pass, like `PassDeferred`, so a handler that catches it cannot turn it into anything
  * that writes: the pass stops, and the outcome is `superseded`.
  */
+/** Process v0: the starter or the hold refused the next step; the run ends `failed` with the note. */
+class ProcessStepRefused extends Error {}
+
+/** One attempt: a refused process step fails its run on the spot. */
+const PROCESS_REFUSAL_POLICY: Required<ExecutorRetryPolicy> = { ...resolveRetryPolicy(undefined), maxAttempts: 1 };
+
+function stepRefusalFor(
+  of: ((run: JobRunRow) => (() => Promise<string | null>) | undefined) | undefined,
+  run: JobRunRow,
+): { stepRefusal?: () => Promise<string | null> } {
+  const stepRefusal = of?.(run);
+  return stepRefusal ? { stepRefusal } : {};
+}
+
+function processHooksFor(
+  of: ((run: JobRunRow) => ProcessPassHooks | undefined) | undefined,
+  run: JobRunRow,
+): { process?: ProcessPassHooks } {
+  const hooks = of?.(run);
+  return hooks ? { process: hooks } : {};
+}
+
+/**
+ * Process: the pass parks its run — an approval not yet given (`note` null), or a step that needs
+ * action (`note` the needs-action note). Tied to its pass like `PassDeferred`.
+ */
+class ProcessWaiting extends Error {
+  constructor(readonly pass: object, readonly note: string | null) {
+    super(note ?? 'this process waits for an approval');
+  }
+}
+
+/** The error codes after which a step may or may not have taken effect; any other code says it did not. */
+const UNKNOWN_OUTCOME_CODES: ReadonlySet<string | undefined> = new Set(['internal', 'unavailable', undefined]);
+const stepOutcomeUnknown = (err: unknown): boolean => UNKNOWN_OUTCOME_CODES.has(errorCodeOf(err));
+
+const needsActionNote = (step: string, known: string): string => `${PROCESS_NEEDS_ACTION_NOTE}: step '${step}' ${known}`;
+
+/** A process's compensations as the ledger lists them (`PROCESS_COMPENSATIONS_STEP`); none when unreadable. */
+function compensationsOf(raw: string | null): { step: string; operation: string; input: unknown }[] {
+  if (raw === null) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (!Array.isArray(v)) return [];
+    return v.filter(
+      (c): c is { step: string; operation: string; input: unknown } =>
+        typeof c === 'object' && c !== null && typeof (c as { step?: unknown }).step === 'string' &&
+        typeof (c as { operation?: unknown }).operation === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Why a process marked compensating is failing, or null when it is not marked. */
+function compensatingReason(raw: string | null): string | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as { reason?: unknown };
+    if (typeof v.reason === 'string') return v.reason;
+  } catch {
+    // Unreadable: still compensating, for a reason no longer on the record.
+  }
+  return PROCESS_COMPENSATION_FAILED_NOTE;
+}
+
 class LeaseLost extends Error {
   constructor(readonly pass: object) {
     super('this pass no longer holds the run: its lease was taken over or the run was settled');
@@ -1207,10 +1347,11 @@ function settle(
 
 /** What one pass did, as the drive loop reads it. */
 export interface JobPassOutcome {
-  status: 'advanced' | 'completed' | 'retrying' | 'failed' | 'deferred' | 'superseded' | 'detached';
+  status: 'advanced' | 'completed' | 'retrying' | 'failed' | 'deferred' | 'superseded' | 'detached' | 'waiting';
   /**
    * The error left on the record. Present exactly on `retrying` and `failed`, and on `deferred`,
-   * where it is the door's refusal and NOT on the record: a deferred pass records no error.
+   * where it is the door's refusal and NOT on the record: a deferred pass records no error. On
+   * `waiting`, the needs-action note when that is what the run waits for.
    */
   error?: string;
 }
@@ -1250,6 +1391,11 @@ export async function runJobPass(options: {
    */
   openScope: (pass: object) => Promise<ScopeStub>;
   /**
+   * Process v0: opens the run module's system door, for `pass.systemScope()` on a process run.
+   * Absent: `systemScope()` is `scope()`, which for a run that is not a process is that door.
+   */
+  openSystemScope?: (pass: object) => Promise<ScopeStub>;
+  /**
    * #3443: opens the run's module's file surface, for the same pass token `openScope` is handed.
    * Called at most once per pass. Absent: `pass.attachments()` refuses, naming the host's gap.
    */
@@ -1262,6 +1408,18 @@ export async function runJobPass(options: {
    * the mark as it answers yes. Absent: nothing defers.
    */
   deferral?: (err: unknown, pass: object) => boolean;
+  /**
+   * Process v0 (`process.ts`): why the process may not take its next step, or null. Asked before
+   * the handler runs and before every step that has not already committed; an answer fails the run
+   * at once, with no retry, which ends its hold. Absent for a run that is not a process.
+   */
+  stepRefusal?: () => Promise<string | null>;
+  /**
+   * Process (`process.ts`): the run's declared approvals, the approver's door and the compensation
+   * door. Absent for a run that is not a process, which then may use neither `approval` nor a step's
+   * process options.
+   */
+  process?: ProcessPassHooks;
 }): Promise<JobPassOutcome> {
   const { store, run, owner, handler, now, openScope } = options;
   const leaseMs = options.leaseMs ?? JOB_LEASE_MS;
@@ -1279,9 +1437,130 @@ export async function runJobPass(options: {
   const jobPolicy = resolveRetryPolicy(options.retry);
   const usedThisPass = new Set<string>();
   let scope: Promise<ScopeStub> | null = null;
+  let systemScope: Promise<ScopeStub> | null = null;
   let files: Promise<SystemAttachments> | null = null;
   /** D-85: set once `pass.detach()` has handed the pass on; the pass then writes nothing here. */
   let detached: DetachedPassTicket | null = null;
+  const proc = options.process;
+  /**
+   * Process: why this pass stops — a park or a refusal — the first time it is said. Read after the
+   * handler, whatever it did with the throw, so a handler that catches one cannot step past it. A
+   * holder rather than a `let`: it is set inside the pass's closures.
+   */
+  const halt: { by: ProcessWaiting | ProcessStepRefused | null } = { by: null };
+  const stop = <E extends ProcessWaiting | ProcessStepRefused>(e: E): E => {
+    halt.by ??= e;
+    return e;
+  };
+  /**
+   * Once the pass has stopped, a door is an INERT stub whose every call rejects with why: opening one
+   * still succeeds, and nothing acts. What to compensate never depends on how far the handler gets:
+   * it is the ledger's list (`PROCESS_COMPENSATIONS_STEP`).
+   */
+  const inert = <T extends object>(): T =>
+    new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
+  const opened = <T extends object>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.resolve(inert<T>()) : open());
+  // A handler may already hold a door when the pass stops. Re-check at each call through it.
+  const guardedScope = async (opening: Promise<ScopeStub>, approval?: string): Promise<ScopeStub> => {
+    const stub = await opening;
+    if (!proc) return stub;
+    return {
+      tenantId: stub.tenantId,
+      scopeId: stub.scopeId,
+      subjectKind: stub.subjectKind,
+      heldPermissions: stub.heldPermissions?.bind(stub),
+      invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+        if (halt.by) throw halt.by;
+        try {
+          return await stub.invoke<O, I>(operation, input, options);
+        } catch (err) {
+          if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
+            throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
+          }
+          throw err;
+        }
+      },
+    };
+  };
+  const openStarter = () => (scope ??= guardedScope(openScope(passToken)));
+  const approverDoors = new Map<string, Promise<ScopeStub>>();
+  /** Process: the starter and the hold, re-checked before a step acts. */
+  const refuseStep = async (): Promise<void> => {
+    const note = options.stepRefusal ? await options.stepRefusal() : null;
+    if (note !== null) throw stop(new ProcessStepRefused(note));
+  };
+  /** Process: park the run until an answer lands, or its next re-check — never past its hold. */
+  const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
+    const at = now();
+    const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
+    const holdUntil = run.hold_until ?? null;
+    const patched = await settle(store, run, owner, at, {
+      status: 'running',
+      attempts: run.attempts,
+      lastError: waiting.note ?? run.last_error,
+      nextAttemptAt: holdUntil !== null && holdUntil < recheck ? holdUntil : recheck,
+    });
+    if (!patched) return { status: 'superseded' };
+    return waiting.note === null ? { status: 'waiting' } : { status: 'waiting', error: waiting.note };
+  };
+  /**
+   * Process: undo what the completed steps did, last first, as `system:<module>` on the starter's
+   * behalf, before the run is failed. Null when there was nothing to undo, or it is all undone; an
+   * outcome when it could not be, which keeps the run `running` on the backoff so cleanup is retried.
+   */
+  const compensate = async (reason: string): Promise<JobPassOutcome | null> => {
+    if (!proc) return null;
+    try {
+      // What to undo is the ledger's list, written as each step completed — never what this pass's
+      // handler happened to reach.
+      const listed = await store.beginStep(run.id, PROCESS_COMPENSATIONS_STEP, owner, leaseMs);
+      held(listed.held);
+      const compensations = compensationsOf(listed.row?.result ?? null);
+      if (compensations.length === 0) return null;
+      // A lapsed hold: others were free to change the entity since, and a compensation writes from
+      // what the process last saw. Nothing more is undone; the run fails naming, for a person, the
+      // steps left and apart from them those an earlier pass already undid (still under the hold), so
+      // nobody undoes one of those a second time by hand.
+      const holdUntil = run.hold_until ?? null;
+      if (holdUntil !== null && holdUntil <= now()) {
+        const left: string[] = [];
+        const undone: string[] = [];
+        for (const c of compensations) {
+          const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
+          held(done.held);
+          (done.row?.result != null ? undone : left).push(`'${c.step}'`);
+        }
+        const steps = `not undone: ${left.join(', ')}${undone.length > 0 ? `; already undone: ${undone.join(', ')}` : ''}`;
+        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (${steps})`, PROCESS_REFUSAL_POLICY, undefined, now);
+      }
+      // Marked before anything is undone: every later pass then only finishes this, and fails with
+      // `reason`, even when what stopped the process has cleared in between.
+      held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
+      const door = await proc.openCompensation(passToken);
+      for (const c of [...compensations].reverse()) {
+        // One already done is on the record, and is not run again however long the cleanup took.
+        const done = await store.beginStep(run.id, processCompensatedStep(c.step), owner, leaseMs);
+        held(done.held);
+        if (done.row?.result != null) continue;
+        await door.invoke(c.operation, c.input, { idempotencyKey: `${run.id}:compensate:${c.step}` });
+        const record = JSON.stringify({ operation: c.operation, as: `system:${run.module_id}`, onBehalfOf: run.started_by ?? null });
+        held(await store.recordStep(run.id, processCompensatedStep(c.step), record, 1, null, now(), owner, leaseMs));
+      }
+      return null;
+    } catch (err) {
+      if (err instanceof LeaseLost && err.pass === passToken) return { status: 'superseded' };
+      const attempts = run.attempts + 1;
+      const at = now();
+      const error = `${PROCESS_COMPENSATION_FAILED_NOTE}: ${message(err)}`;
+      const patched = await settle(store, run, owner, at, {
+        status: 'running',
+        attempts,
+        lastError: error,
+        nextAttemptAt: backoffAt(attempts, jobPolicy, new Date(at)),
+      });
+      return patched ? { status: 'retrying', error } : { status: 'superseded' };
+    }
+  };
 
   try {
     // DECODING THE ROW IS PART OF THE PASS, not a precondition of it.
@@ -1314,18 +1593,55 @@ export async function runJobPass(options: {
       count: (name, by = 1) => {
         counters[name] = (counters[name] ?? 0) + by;
       },
-      scope: () => (scope ??= openScope(passToken)),
+      scope: () => opened(openStarter),
+      systemScope: () =>
+        opened(() =>
+          options.openSystemScope ? (systemScope ??= guardedScope(options.openSystemScope(passToken))) : openStarter(),
+        ),
       attachments: () =>
-        (files ??= options.openAttachments
+        opened(() => (files ??= options.openAttachments
           ? options.openAttachments(passToken)
           : Promise.reject(
               substratError(
                 'unavailable',
                 'this host gives a job pass no attachment surface: it runs the job driver without openAttachments',
               ),
-            )),
+            ))),
+      approval: async (name) => {
+        if (!proc) {
+          throw substratError('validation_failed', `pass.approval('${name}'): only a process waits for an approval`, { reason: 'job_not_a_process' });
+        }
+        if (!proc.approvals.has(name)) {
+          throw substratError('validation_failed', `pass.approval('${name}'): the job declares no such approval`, {
+            reason: 'process_approval_not_declared',
+          });
+        }
+        const begun = await store.beginStep(run.id, processApprovalStep(name), owner, leaseMs);
+        held(begun.held);
+        const answer = approvalOf(begun.row?.result ?? null);
+        if (!answer) throw stop(new ProcessWaiting(passToken, null));
+        if (!answer.approved) throw stop(new ProcessStepRefused(`${PROCESS_APPROVAL_DENIED_NOTE}: '${name}'`));
+        const { by } = answer;
+        return {
+          by,
+          scope: () =>
+            opened(() => {
+              let door = approverDoors.get(name);
+              if (!door) {
+                door = guardedScope(proc.openAs(by, passToken, name), name);
+                approverDoors.set(name, door);
+              }
+              return door;
+            }),
+        };
+      },
       detach: () => {
         if (detached) throw substratError('conflict', 'this pass was already detached', { reason: JOB_PASS_DETACHED });
+        if (proc) {
+          throw substratError('conflict', 'a process pass is not detached: its approvals, memos and compensations are this ledger\'s', {
+            reason: JOB_PASS_DETACHED,
+          });
+        }
         if (usedThisPass.size > 0) {
           throw substratError('conflict', 'a pass that ran a step here cannot be detached: its steps are this process\'s', {
             reason: JOB_PASS_DETACHED,
@@ -1347,10 +1663,18 @@ export async function runJobPass(options: {
         };
         return detached;
       },
-      step: async <T>(name: string, fn: () => T | Promise<T>, retry?: ExecutorRetryPolicy): Promise<T> => {
+      step: async <T>(name: string, fn: () => T | Promise<T>, retry?: ExecutorRetryPolicy, stepOptions?: ProcessStepOptions<T>): Promise<T> => {
         if (detached) {
           throw substratError('conflict', `step '${name}' after detach: the pass goes on outside this process`, {
             reason: JOB_PASS_DETACHED,
+          });
+        }
+        if (stepOptions !== undefined && !proc) {
+          throw substratError('validation_failed', `step '${name}': compensate and repeatSafe are a process's`, { reason: 'job_not_a_process' });
+        }
+        if (proc && name.startsWith(PROCESS_LEDGER_PREFIX)) {
+          throw substratError('validation_failed', `step '${name}': a process step's name does not start with '${PROCESS_LEDGER_PREFIX}'`, {
+            reason: 'process_step_name_reserved',
           });
         }
         if (usedThisPass.has(name)) {
@@ -1375,6 +1699,14 @@ export async function runJobPass(options: {
         // A NON-NULL result is what means completed: a step that threw left its row
         // with a null result and a raised count, and must run again.
         if (prior && prior.result !== null) return JSON.parse(prior.result) as T;
+        // Process: a stopped pass acts no further; a remembered step still answers from its memo.
+        if (halt.by) throw halt.by;
+        if (proc && prior?.last_error === PROCESS_STEP_STARTED) {
+          throw stop(new ProcessWaiting(passToken, needsActionNote(name, 'was started and it is not known whether it took effect')));
+        }
+        if (proc && prior?.last_error === PROCESS_STEP_ABANDONED) {
+          throw stop(new ProcessStepRefused(`${PROCESS_STEP_ABANDONED_NOTE}: '${name}'`));
+        }
         const attempts = (prior?.attempts ?? 0) + 1;
         // A step whose RECORDED attempts already reached the policy is spent, and
         // calling `fn` again would be one more real request to somebody else's API
@@ -1385,14 +1717,28 @@ export async function runJobPass(options: {
         if (prior && prior.attempts >= policy.maxAttempts) {
           throw new JobStepFailure(name, prior.attempts, policy, prior.last_error ?? 'exhausted');
         }
+        // Process v0: every step that is about to act re-checks the starter and the hold first.
+        await refuseStep();
+        // Process: a step not safe to repeat is marked started first, so a pass that ends without
+        // knowing its outcome leaves the mark for the next one to find, and waits for a person.
+        const once = proc !== undefined && stepOptions?.repeatSafe === false;
+        if (once) held(await store.recordStep(run.id, name, null, attempts, PROCESS_STEP_STARTED, now(), owner, leaseMs));
         let value: T;
         try {
           value = await fn();
         } catch (err) {
+          if (halt.by) throw halt.by;
           // #1834: the door's "not now" is not this step's failure, so it is not one of its attempts.
           const wait = deferral(err);
-          if (wait) throw wait;
+          if (wait) {
+            // The door refused before the call ran, so the step was not started after all.
+            if (once) held(await store.recordStep(run.id, name, null, attempts - 1, prior?.last_error ?? null, now(), owner, leaseMs));
+            throw wait;
+          }
           const cause = message(err);
+          if (once && stepOutcomeUnknown(err)) {
+            throw stop(new ProcessWaiting(passToken, needsActionNote(name, `failed with an error that does not say whether it took effect: ${cause}`)));
+          }
           const at = now();
           held(await store.recordStep(run.id, name, null, attempts, cause, at, owner, leaseMs));
           throw new JobStepFailure(name, attempts, policy, cause);
@@ -1400,8 +1746,20 @@ export async function runJobPass(options: {
         // `undefined` becomes the JSON text 'null', not SQL NULL: a step done purely
         // for its effect must still read as completed on the next pass.
         const stored = JSON.stringify(value) ?? 'null';
+        // Process: the step's compensation joins the ledger's list BEFORE its result is recorded, so
+        // a completed step is never without one; computed from the stored form, as a replay sees it.
+        if (stepOptions?.compensate) {
+          const { operation, input } = stepOptions.compensate(JSON.parse(stored) as T);
+          assertQueueSafe(input, 'compensation input');
+          const listed = await store.beginStep(run.id, PROCESS_COMPENSATIONS_STEP, owner, leaseMs);
+          held(listed.held);
+          const list = [...compensationsOf(listed.row?.result ?? null).filter((c) => c.step !== name), { step: name, operation, input }];
+          held(await store.recordStep(run.id, PROCESS_COMPENSATIONS_STEP, JSON.stringify(list), 1, null, now(), owner, leaseMs));
+        }
         const at = now();
         held(await store.recordStep(run.id, name, stored, attempts, null, at, owner, leaseMs));
+        // A callback that caught a halt may already have committed work. Keep its compensation.
+        if (halt.by) throw halt.by;
         // RETURNED THROUGH THE STORED FORM, not as the raw value. The resume path
         // returns `JSON.parse(row.result)`, so returning `value` here would hand the
         // handler a `Date` on the first pass and the string `"2026-01-01T…"` on the
@@ -1413,7 +1771,23 @@ export async function runJobPass(options: {
       },
     };
 
+    // Process v0: refused before the handler, a process still goes through it — never acting, since
+    // every door is inert and every new step throws the refusal — and then undoes what the ledger lists.
+    if (proc) {
+      // A process already compensating only finishes that, for the reason it was failing.
+      const marked = await store.beginStep(run.id, PROCESS_COMPENSATING_STEP, owner, leaseMs);
+      held(marked.held);
+      const reason = compensatingReason(marked.row?.result ?? null);
+      if (reason !== null) stop(new ProcessStepRefused(reason));
+    }
+    const before = !halt.by && options.stepRefusal ? await options.stepRefusal() : null;
+    if (before !== null) {
+      if (!proc) throw new ProcessStepRefused(before);
+      stop(new ProcessStepRefused(before));
+    }
     const result = (await handler(pass)) ?? {};
+    if (halt.by) throw halt.by;
+    if (proc && result.done !== true) throw stop(new ProcessStepRefused(PROCESS_UNFINISHED_NOTE));
     if (result.detached === true || detached) {
       // D-85: a detach the handler did not report, or a report with no detach, is a handler bug, and
       // it fails the pass rather than leaving the lease to a pass nobody is running.
@@ -1430,6 +1804,10 @@ export async function runJobPass(options: {
   } catch (err) {
     // #2034: this pass lost the run at a step boundary. Nothing to write: any write would be refused.
     if (err instanceof LeaseLost && err.pass === passToken) return { status: 'superseded' };
+    // Process: a park, or a refusal — whatever the handler threw or returned after it was said.
+    const stoppedBy = halt.by;
+    if (stoppedBy instanceof ProcessWaiting) return park(stoppedBy);
+    if (stoppedBy) return (await compensate(stoppedBy.message)) ?? failOutcome(store, run, owner, stoppedBy.message, PROCESS_REFUSAL_POLICY, undefined, now);
     // #1834: the host's system door said wait, so the call did not run. The run keeps what the last
     // commit wrote (its attempts and its last error included); only when it is next due moves.
     if (deferral(err)) {
@@ -1442,8 +1820,16 @@ export async function runJobPass(options: {
       });
       return patched ? { status: 'deferred', error: message(err) } : { status: 'superseded' };
     }
+    // Process v0: a refused step is not a transient failure, and is not retried.
+    if (err instanceof ProcessStepRefused) return failOutcome(store, run, owner, err.message, PROCESS_REFUSAL_POLICY, undefined, now);
     const stepFailure = err instanceof JobStepFailure ? err : null;
-    return failOutcome(store, run, owner, message(err), stepFailure?.policy ?? jobPolicy, stepFailure?.stepAttempts, now);
+    const policy = stepFailure?.policy ?? jobPolicy;
+    // Process: a failure that ends the run undoes what came before it first.
+    if ((stepFailure?.stepAttempts ?? run.attempts + 1) >= policy.maxAttempts) {
+      const undoing = await compensate(message(err));
+      if (undoing) return undoing;
+    }
+    return failOutcome(store, run, owner, message(err), policy, stepFailure?.stepAttempts, now);
   }
 }
 
@@ -1702,10 +2088,19 @@ export async function runDueJobRuns(options: {
   declared?: (run: Pick<JobRunRow, 'module_id' | 'job'>) => boolean;
   now: () => string;
   openScope: (run: JobRunRow, pass: object) => Promise<ScopeStub>;
+  /** Process v0: the run module's system door, for `pass.systemScope()` on a process run. */
+  openSystemScope?: (run: JobRunRow, pass: object) => Promise<ScopeStub>;
   /** #3443: the run's module's file surface, for one pass (`runJobPass`). */
   openAttachments?: (run: JobRunRow, pass: object) => Promise<SystemAttachments>;
   /** #1834: the host's own system-door refusals on one pass, by identity (`runJobPass`). */
   deferral?: (err: unknown, pass: object) => boolean;
+  /**
+   * Process v0: the step re-check for one process run, as the claim left it (`runJobPass`'s
+   * `stepRefusal`); undefined for a run that is not a process.
+   */
+  stepRefusal?: (run: JobRunRow) => (() => Promise<string | null>) | undefined;
+  /** Process: the approvals and doors of one process run, as the claim left it; undefined otherwise. */
+  process?: (run: JobRunRow) => ProcessPassHooks | undefined;
   maxPasses?: number;
   limit?: number;
   /**
@@ -1748,7 +2143,12 @@ export async function runDueJobRuns(options: {
   /** Tally one pass's outcome; a deferral's error is the door's, and never on the record. */
   const count = (runId: string, outcome: JobPassOutcome): void => {
     if (outcome.status === 'detached') report.detached = (report.detached ?? 0) + 1;
-    else report[outcome.status] += 1;
+    else if (outcome.status === 'waiting') {
+      report.waiting = (report.waiting ?? 0) + 1;
+      // A run waiting for a person is not a failure; one that needs action is worth a look.
+      if (outcome.error !== undefined) report.warnings.push({ runId, warning: outcome.error });
+      return;
+    } else report[outcome.status] += 1;
     if (outcome.error !== undefined && outcome.status !== 'deferred') report.errors.push({ runId, error: outcome.error });
   };
   const monotonic = options.monotonic ?? (() => performance.now());
@@ -1854,6 +2254,9 @@ export async function runDueJobRuns(options: {
         retry: registered.retry,
         now: options.now,
         openScope: (pass) => options.openScope(run, pass),
+        ...(options.openSystemScope ? { openSystemScope: (pass: object) => options.openSystemScope!(run, pass) } : {}),
+        ...stepRefusalFor(options.stepRefusal, run),
+        ...processHooksFor(options.process, run),
         ...(openAttachments ? { openAttachments: (pass: object) => openAttachments(run, pass) } : {}),
         deferral: options.deferral,
       });

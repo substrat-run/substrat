@@ -36,11 +36,15 @@ interface DirectoryShape {
   targetScope?: string;
   /** D-83 (#3530 step 5): the named environment the caller is the scope of; absent for an install. */
   environment?: string;
+  /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
+  pair?: string;
+  /** D-83 (#3530): the recording the directory hands a router that asks for one. */
+  recorded?: unknown;
 }
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
 function directory(shape: DirectoryShape = {}) {
-  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string }[] = [];
+  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean }[] = [];
   const outcome = shape.outcome ?? 'resolved';
   const ns = {
     idFromName: () => 'id',
@@ -50,14 +54,16 @@ function directory(shape: DirectoryShape = {}) {
         callerScopeId: string,
         callerVertical: string,
         vertical: string,
+        opts?: { recorded?: boolean },
       ) => {
-        asked.push({ tenantId, callerScopeId, callerVertical, vertical });
+        asked.push({ tenantId, callerScopeId, callerVertical, vertical, ...(opts?.recorded ? { recorded: true } : {}) });
         return {
           caller: {
             state: shape.callerState ?? 'ok',
             status: shape.callerStatus ?? 'active',
             ...(shape.tenantSlug === undefined ? {} : { tenantSlug: shape.tenantSlug }),
             ...(shape.environment === undefined ? {} : { environment: shape.environment }),
+            ...(shape.pair === undefined ? {} : { pair: shape.pair }),
           },
           outcome,
           count: shape.count ?? 0,
@@ -72,6 +78,8 @@ function directory(shape: DirectoryShape = {}) {
                   calls_json: shape.targetCalls === undefined ? null : JSON.stringify(shape.targetCalls),
                 }
               : null,
+          // As the directory does: only to a router that asked.
+          ...(opts?.recorded === true && shape.recorded !== undefined ? { recorded: JSON.stringify(shape.recorded) } : {}),
         };
       },
     }),
@@ -415,6 +423,69 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(message).toContain("has no environment 'qa'");
     expect(message).toContain('nothing but production calls production');
     expect(d.seen()).toHaveLength(0);
+  });
+
+  it('names the environment a person paired the caller with when the target app lacks it (D-83, #3530)', async () => {
+    const d = dispatch();
+    const outcome = await entrypoint({
+      CONTROL_PLANE: directory({ environment: 'qa', pair: 'staging', outcome: 'not-installed' }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(outcome).toMatchObject({ ok: false, status: 404 });
+    const message = (outcome as { message: string }).message;
+    expect(message).toContain("calling from its environment 'qa'");
+    expect(message).toContain("has no environment 'staging'");
+    expect(message).toContain('substrat environment pair');
+    expect(d.seen()).toHaveLength(0);
+  });
+
+  describe('an environment with no pair, answered from its recording (D-83, #3530)', () => {
+    const recording = {
+      version: 1, scrubbed: true,
+      calls: [{ operation: 'customer/list', input: { page: 1 }, result: { listed: 2 } }],
+    };
+    const unpaired = () => directory({ environment: 'qa', outcome: 'not-installed', recorded: recording });
+
+    it('stays refused while the router is not switched on, and the router does not ask for the recording', async () => {
+      const d = dispatch();
+      const cp = unpaired();
+      const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request({ input: { page: 1 } }));
+      expect(outcome).toMatchObject({ ok: false, status: 404 });
+      expect((outcome as { message: string }).message).toContain("has no environment 'qa'");
+      expect(cp.asked()[0]).not.toHaveProperty('recorded');
+      expect(d.seen()).toHaveLength(0);
+    });
+
+    it('switched on, answers a recorded call from the recording and dispatches nothing; refuses one it does not hold, and one made for a person', async () => {
+      const d = dispatch();
+      const cp = unpaired();
+      const peer = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ENVIRONMENT_RECORDED_PEER_CALLS: 'on' });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        expect(await peer.invoke(caller(), request({ input: { page: 1 } }))).toEqual({ ok: true, result: { listed: 2 } });
+        const missing = await peer.invoke(caller(), request({ input: { page: 2 } }));
+        expect(missing).toMatchObject({ ok: false, status: 404, code: 'not_found' });
+        expect((missing as { message: string }).message).toContain('holds no call');
+        const forPerson = await peer.invoke(caller(), request({ input: { page: 1 }, onBehalf: { token: 'tok-secret' } }));
+        expect(forPerson).toMatchObject({ ok: false, status: 403, code: 'forbidden' });
+        // One line per call, naming the outcome; never an input, a result or a token.
+        const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('peer-recorded'));
+        expect(lines.map((l) => JSON.parse(l).answered)).toEqual([true, false, false]);
+        expect(lines.join('')).not.toMatch(/listed|page|tok-secret/);
+      } finally {
+        log.mockRestore();
+      }
+      expect(cp.asked().every((a) => a.recorded === true)).toBe(true);
+      expect(d.seen()).toHaveLength(0);
+    });
+
+    it('switched on, a paired environment and production are dispatched as before', async () => {
+      const d = dispatch();
+      const env = { DISPATCH: d as never, ENVIRONMENT_RECORDED_PEER_CALLS: 'on' };
+      expect(await entrypoint({ ...env, CONTROL_PLANE: directory({ environment: 'staging' }) }).invoke(caller(), request())).toMatchObject({ ok: true });
+      expect(await entrypoint({ ...env, CONTROL_PLANE: directory() }).invoke(caller(), request())).toMatchObject({ ok: true });
+      expect(d.seen()).toHaveLength(2);
+    });
   });
 
   it('refuses a target that is not installed in this tenant', async () => {

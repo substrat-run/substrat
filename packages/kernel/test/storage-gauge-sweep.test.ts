@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { manualClock } from '../src/clock.js';
-import { runPlatformSweep, STORAGE_SAMPLE_BATCH, StorageReadUnsupported, type PlatformSweepOptions } from '../src/platform-sweep.js';
+import {
+  runPlatformSweep,
+  STORAGE_SAMPLE_BATCH,
+  StorageReadUnsupported,
+  takeScopeStorageReading,
+  type PlatformSweepOptions,
+} from '../src/platform-sweep.js';
 import { STORAGE_GAUGE_PRUNE_BATCH, type ScopeStorageAttempt, type ScopeStorageReadingInput } from '../src/storage-gauge.js';
 import type { FetchLike } from '../src/connector-transport.js';
 import type { ScopeHost } from '../src/scope-host.js';
@@ -30,6 +36,8 @@ function gaugeHost(opts: {
   archivedFrom?: Record<string, string>;
   /** When the phase last tried each scope. */
   tried?: Record<string, string>;
+  /** Each scope's tenant, when not `T`. */
+  tenantOf?: Record<string, string>;
   drainDue?: (s: string) => Promise<void>;
   gauge?: boolean;
 }) {
@@ -41,7 +49,7 @@ function gaugeHost(opts: {
       return opts.scopes
         .map((id) => ({
           id,
-          tenantId: T,
+          tenantId: opts.tenantOf?.[id] ?? T,
           status: opts.statusOf?.[id] ?? 'active',
           archivedFromStatus: opts.archivedFrom?.[id] ?? null,
           vertical: 'todo',
@@ -470,5 +478,85 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     const report = await sweep(b.host, { drainPlatformRequestsFn: async () => drained, storageGauge: { read: r.read } });
     expect(report.storage).toBeNull();
     expect(r.asked).toEqual([]);
+  });
+});
+
+describe('runPlatformSweep · storage gauge with an owner (K-69, #3540)', () => {
+  it('hands over exactly the scopes it would read, reads and records none; the owner records the same reading', async () => {
+    const [reached, fresh, unreached] = [sid(), sid(), sid()];
+    const { host, recorded, pruned } = gaugeHost({ scopes: [reached, fresh, unreached], tried: { [fresh]: ago(DAY / 2) } });
+    const r = reader();
+    const handed: ScopeId[][] = [];
+    const report = await sweep(host, {
+      drainRetries: false,
+      drainPlatformRequestsFn: async (_t, s) => (s === unreached ? { ...drained, unreachable: true } : drained),
+      storageGauge: {
+        read: r.read,
+        owner: {
+          handOver: async (scopes) => {
+            handed.push(scopes.map((s) => s.id));
+            return { failedTenants: [] };
+          },
+        },
+      },
+    });
+    expect(handed).toEqual([[reached]]);
+    expect(r.asked).toEqual([]);
+    expect(recorded).toEqual([]);
+    expect(report.storage).toMatchObject({ reached: 2, due: 1, read: 0, recorded: 0, handedOver: 1 });
+    // The prune stays the pass's.
+    expect(pruned).toHaveLength(1);
+
+    // The alarm's reading, as the pass would have taken it.
+    const scope = { id: reached, tenantId: T, status: 'active', vertical: 'todo' } as never;
+    const taken = await takeScopeStorageReading(host.admin, ACTOR, { read: r.read }, scope);
+    expect(taken).toMatchObject({ outcome: 'read', recorded: 1 });
+    expect(recorded.map((x) => [x.scopeId, x.bytes])).toEqual([[reached, 4096]]);
+    // Reaped before its alarm ran: not read, nothing recorded.
+    const reaped = { id: reached, tenantId: T, status: 'reaped', vertical: 'todo' } as never;
+    expect(await takeScopeStorageReading(host.admin, ACTOR, { read: r.read }, reaped)).toBeNull();
+    expect(r.asked).toEqual([reached]);
+  });
+
+  it('a handoff that throws counts nothing and records nothing, so the next pass hands the scope over again', async () => {
+    const s = sid();
+    const { host, recorded } = gaugeHost({ scopes: [s] });
+    const options = (handOver: () => Promise<{ failedTenants: readonly string[] }>) => ({
+      drainRetries: false as const,
+      drainPlatformRequestsFn: async () => drained,
+      storageGauge: { read: reader().read, owner: { handOver } },
+    });
+    const lost = await sweep(host, options(async () => Promise.reject(new Error('tenant object unreachable'))));
+    expect(lost.storage).toMatchObject({ due: 1, handedOver: 0 });
+    expect(lost.errors.filter((e) => e.kind === 'storage')).toEqual([]);
+    expect(recorded).toEqual([]);
+    const again = await sweep(host, options(async () => ({ failedTenants: [] })));
+    expect(again.storage).toMatchObject({ due: 1, handedOver: 1 });
+  });
+
+  it("a tenant whose owner keeps failing cannot hold the batch: its slots go to the next tenant's scopes in the same pass", async () => {
+    const A = tenantId.parse('01J00000000000000000000TA1');
+    const B = tenantId.parse('01J00000000000000000000TB1');
+    // Never tried, so stalest first is by id: A's two scopes fill a batch of two ahead of B's.
+    const [a1, a2, b1] = [sid(), sid(), sid()];
+    const { host, recorded } = gaugeHost({ scopes: [a1, a2, b1], tenantOf: { [a1]: A, [a2]: A, [b1]: B } });
+    const calls: ScopeId[][] = [];
+    const report = await sweep(host, {
+      drainRetries: false,
+      drainPlatformRequestsFn: async () => drained,
+      storageGauge: {
+        read: reader().read,
+        batch: 2,
+        owner: {
+          handOver: async (scopes) => {
+            calls.push(scopes.map((s) => s.id));
+            return { failedTenants: [...new Set(scopes.map((s) => s.tenantId).filter((t) => t === A))] };
+          },
+        },
+      },
+    });
+    expect(calls).toEqual([[a1, a2], [b1]]);
+    expect(report.storage).toMatchObject({ due: 3, handedOver: 1 });
+    expect(recorded).toEqual([]);
   });
 });

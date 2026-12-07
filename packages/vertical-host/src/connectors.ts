@@ -24,6 +24,7 @@ import {
   CONNECTOR_PROBE_PATH,
   PROBLEM_CONTENT_TYPE,
   connectorBindResult,
+  connectorCallFailureOf,
   connectorCallRequest,
   connectorCallResponse,
   connectorConnectionSweepResult,
@@ -97,6 +98,53 @@ export interface ConnectorDefinition {
   sweepConnection?(ctx: ConnectionSweepContext): Promise<ConnectionSweepOutput>;
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
+  /**
+   * `'injected'`: the code holds no credential (Track D, #3476). Set by {@link injectedConnector},
+   * which is how a connector says it; the platform then sends its calls no secret.
+   */
+  credential?: 'injected';
+}
+
+/** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
+export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'secret'>;
+
+/**
+ * A connector whose code needs only injected credentials on its scoped calls (broker RFC §8.5, Track
+ * D, #3476; D-64): `bind`, `sweep` and `dispatch` are handed no `secret`. Each secret field declares
+ * `injectAs`, and the code names it by reference (`x-substrat-credential`) on a request to a host its
+ * `sentTo` admits, for the platform to inject for the call's scope.
+ *
+ * The connection-level hooks keep the credential: `probe` and `sweepConnection` serve no scope, so
+ * the fence has no caller to inject for, and the probe every connector must answer could otherwise
+ * never succeed. So does `probeCandidate`, which is handed what the tenant typed. Each loses it once
+ * the platform can run those calls through the fence itself.
+ */
+export interface InjectedConnectorDefinition extends Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch' | 'credential'> {
+  bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
+  sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
+  dispatch?(ctx: InjectedScopedConnectionContext, event: DomainEvent): Promise<void>;
+}
+
+/** The context with its `secret` taken off, whatever a call carried. */
+function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 'secret'> {
+  const { secret: _held, ...rest } = ctx;
+  return rest;
+}
+
+/**
+ * Define a connector whose code holds no credential on a scoped call: `credential: 'injected'` on its
+ * declaration, so the platform sends its scoped calls none, and `bind`, `sweep` and `dispatch` are
+ * handed a context without `secret`. A push refuses it while a secret field declares no `injectAs`.
+ */
+export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
+  const { bind, sweep, dispatch, ...rest } = def;
+  return {
+    ...rest,
+    credential: 'injected',
+    ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
+    ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
+    ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
+  };
 }
 
 /** `Symbol.for`, so a second copy of this package in one bundle still recognises the value. */
@@ -152,6 +200,8 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(typeof d.sweepConnection === 'function' ? { sweepsConnection: true as const } : {}),
           binds: typeof d.bind === 'function',
           dispatches: typeof d.dispatch === 'function',
+          // Present only when set, so a connector that holds its credential declares what it did before.
+          ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
         })),
       );
     },
@@ -205,7 +255,9 @@ function errorText(e: unknown): string {
 
 /**
  * Serve one platform call into a vertical-defined connector (§6.3). Never throws: every failure
- * is an `ok: false` answer, and only a success carries state writes.
+ * is an `ok: false` answer, and only a success carries state writes. A failure the connector threw
+ * carries its HTTP status and who refused (`connectorCallFailureOf`, #3377); the platform settles a
+ * routed event by the status, and does not take the vertical's word for who refused.
  */
 export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps): Promise<ConnectorCallResponse> {
   const parsed = connectorCallRequest.safeParse(request);
@@ -261,7 +313,8 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     if (answer.success) return answer.data;
     return { ok: false, refused: false, error: errorText(`connector state writes exceed the call's limits: ${answer.error.issues[0]?.message ?? ''}`), uses };
   } catch (e) {
-    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses };
+    // #3377: what the platform reads off a throw (the status, who refused), read by its own rules.
+    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...connectorCallFailureOf(e) };
   }
 }
 

@@ -12,6 +12,7 @@ import {
   admitDelegated,
   admitPerson,
   erasePerson,
+  migratePeople,
   sqlPeopleStore,
   type DelegatedDoor,
   type PeopleDeps,
@@ -165,6 +166,46 @@ describe('admitPerson', () => {
     expect(w.state.bound).toEqual([]);
   });
 
+  // K-63: the name is the platform's copy, renewed with the answer, and never authorisation.
+  it('keeps the master\'s answer to the profile question, and lets the person in when it fails', async () => {
+    let profile: unknown = { profile: { name: 'Björn', email: 'bjorn@example.com' } };
+    const deps: PeopleDeps = {
+      ...w.deps,
+      profile: async () => {
+        if (profile instanceof Error) throw profile;
+        return profile;
+      },
+    };
+    await admitPerson(deps, SCOPE, login('bjorn'));
+    expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn', email: 'bjorn@example.com' });
+
+    profile = new Error('master did not answer for a name');
+    w.later(PEOPLE_TTL_SECONDS);
+    expect(await admitPerson(deps, SCOPE, login('bjorn'))).toEqual({ admitted: true, principal: BJORN });
+    expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn', email: 'bjorn@example.com' });
+
+    // The copy is the master's latest answer: an address it no longer gives is not kept.
+    profile = { profile: { name: 'Björn' } };
+    w.later(PEOPLE_TTL_SECONDS);
+    await admitPerson(deps, SCOPE, login('bjorn'));
+    expect(await w.deps.store.profile(SCOPE, BJORN)).toEqual({ name: 'Björn' });
+
+    profile = { profile: null };
+    w.later(PEOPLE_TTL_SECONDS);
+    await admitPerson(deps, SCOPE, login('bjorn'));
+    expect(await w.deps.store.profile(SCOPE, BJORN)).toBeNull();
+  });
+
+  it('gives a profile table made before the address its column, once', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE person_profile (scope_id TEXT NOT NULL, principal TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope_id, principal))');
+    db.prepare("INSERT INTO person_profile VALUES ('s', 'p', 'Björn')").run();
+    for (const stmt of PEOPLE_DDL) db.exec(stmt);
+    migratePeople(sqlOver(db));
+    migratePeople(sqlOver(db));
+    expect(db.prepare('SELECT name, email FROM person_profile').all()).toEqual([{ name: 'Björn', email: null }]);
+  });
+
   it('seats a person once for two logins', async () => {
     await admitPerson(w.deps, SCOPE, login('bjorn'));
     expect(await admitPerson(w.deps, SCOPE, login('bjorn-work'))).toEqual({ admitted: true, principal: BJORN });
@@ -249,13 +290,13 @@ describe('erasePerson', () => {
     const unbound: string[] = [];
     const deps = { store: w.deps.store, seat: w.deps.seat, unbind: async (p: string) => void unbound.push(p) };
 
-    expect(await erasePerson(deps, SCOPE, BJORN as never)).toEqual({ logins: 2, seats: 1 });
+    expect(await erasePerson(deps, SCOPE, BJORN as never)).toEqual({ logins: 2, seats: 1, profiles: 0 });
     expect(w.state.seats.at(-1)).toEqual({ add: [], remove: ['writer'] });
     expect(unbound).toEqual([BJORN]);
     expect(w.rows()).toEqual({ logins: [], seats: [] });
 
     // A retry after it landed: nothing left to take back, and nothing removed.
-    expect(await erasePerson(deps, SCOPE, BJORN as never)).toEqual({ logins: 0, seats: 0 });
+    expect(await erasePerson(deps, SCOPE, BJORN as never)).toEqual({ logins: 0, seats: 0, profiles: 0 });
     expect(w.state.seats).toHaveLength(2);
   });
 
@@ -289,7 +330,7 @@ describe('an erased person is not written back', () => {
     };
     const admission = admitPerson(deps, SCOPE, login('bjorn'));
     await new Promise((r) => setTimeout(r, 0));
-    expect(await erasePerson(eraseDeps(unbound), SCOPE, BJORN as never)).toEqual({ logins: 0, seats: 0 });
+    expect(await erasePerson(eraseDeps(unbound), SCOPE, BJORN as never)).toEqual({ logins: 0, seats: 0, profiles: 0 });
     release();
 
     expect(await admission).toEqual({ admitted: false, reason: 'unknown' });
@@ -311,7 +352,7 @@ describe('an erased person is not written back', () => {
     w.later(PEOPLE_TTL_SECONDS);
     expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
 
-    expect(await erasePerson(eraseDeps(), SCOPE, BJORN as never)).toEqual({ logins: 1, seats: 1 });
+    expect(await erasePerson(eraseDeps(), SCOPE, BJORN as never)).toEqual({ logins: 1, seats: 1, profiles: 0 });
     expect(w.rows()).toEqual({ logins: [], seats: [] });
   });
 });

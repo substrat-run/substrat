@@ -1,5 +1,60 @@
 # @substrat-run/elements
 
+## 0.11.3
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+  - @substrat-run/contracts@0.240.0
+
+## 0.11.2
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [f23ca92]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/contracts@0.238.0
+
+## 0.11.0
+
+### Minor Changes
+
+- 3b5351c: `<sub-entity-table>`: a "Load more" that succeeds after a failed one clears its problem; rows are numbered across pages, and while more rows wait `aria-rowcount` is the server's total + 1 when it gave one and no tree level is open, otherwise -1; `sub-cursor-move` and `select-follows-cursor`; Tab lands on the row the cursor last stood on, or on the first selected row if the cursor has not been in the table. Shift+Down on the last row extends the selection over the row it loads, and a later page's count replaces the first read's. `EntityTableModel.more()` resolves whether it appended a batch. `controls` adds `wa-details`, `wa-tree` and `wa-tree-item`.
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
+## 0.10.21
+
+### Patch Changes
+
+- Updated dependencies [e15f2ae]
+  - @substrat-run/contracts@0.236.0
+
 ## 0.10.20
 
 ### Patch Changes

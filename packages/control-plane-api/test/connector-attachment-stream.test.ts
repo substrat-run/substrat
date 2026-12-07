@@ -21,7 +21,8 @@ import {
   tenantId as tenantIdOf,
 } from '@substrat-run/contracts';
 import { isSizedByteStream, ulid, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
-import { VerticalClient, ControlPlaneError } from '../src/index.js';
+import { VerticalClient, ControlPlaneError, StreamedUploadMismatch } from '../src/index.js';
+import type { VerticalClientOptions } from '../src/vertical-client.js';
 
 /**
  * The streamed connector upload END TO END (#2498): the real `VerticalClient` against the real
@@ -98,7 +99,11 @@ interface Landed {
   contentType: string;
 }
 
-function world(flow: Flow = { produced: 0, consumed: 0, maxLead: 0 }, overrides: Partial<VerticalScopeHost> = {}) {
+function world(
+  flow: Flow = { produced: 0, consumed: 0, maxLead: 0 },
+  overrides: Partial<VerticalScopeHost> = {},
+  options: { client?: Partial<VerticalClientOptions>; stored?: (sha256: string) => string } = {},
+) {
   const landed: Landed[] = [];
   const host = {
     connectorAttachmentUploadLocal: async (...args: unknown[]) => {
@@ -121,16 +126,17 @@ function world(flow: Flow = { produced: 0, consumed: 0, maxLead: 0 }, overrides:
         size = upload.body.byteLength;
         hash.update(upload.body);
       }
+      const sha256 = hash.digest('hex');
       landed.push({
         streamed: isSizedByteStream(upload.body),
         declared: isSizedByteStream(upload.body) ? upload.body.length : upload.body.byteLength,
         size,
-        sha256: hash.digest('hex'),
+        sha256,
         maxLead: flow.maxLead,
         filename: upload.filename,
         contentType: upload.contentType,
       });
-      return { id: 'att1', filename: upload.filename, size };
+      return { id: 'att1', filename: upload.filename, size, sha256: options.stored ? options.stored(sha256) : sha256 };
     },
     ...overrides,
   } as unknown as VerticalScopeHost;
@@ -144,6 +150,7 @@ function world(flow: Flow = { produced: 0, consumed: 0, maxLead: 0 }, overrides:
   const client = new VerticalClient({
     fetch: ((input: RequestInfo, init?: RequestInit) => app.request(input, init, ENV)) as typeof fetch,
     platformSecret: SECRET,
+    ...options.client,
   });
   return { client, landed };
 }
@@ -599,5 +606,44 @@ describe('mountPlatformSurface — the bounds on a connector upload (#2516)', ()
       await client.connectorUploadAttachment(upload(new Uint8Array(CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES))).catch(() => undefined);
       expect(sent).toHaveLength(1);
     });
+  });
+});
+
+describe('the streamed upload’s guard: the bytes sent, held to the record stored (RFC wire-signing §3.6, Q5)', () => {
+  /** Node's running sha256, which a workerd control plane gets from `crypto.DigestStream`. */
+  const nodeSha256 = () => {
+    const hash = createHash('sha256');
+    return { update: (chunk: Uint8Array) => void hash.update(chunk), hex: async () => hash.digest('hex') };
+  };
+  const guarded = (overrides: Partial<VerticalScopeHost> = {}, stored?: (sha256: string) => string) => {
+    const lines: string[] = [];
+    const w = world(undefined, overrides, { client: { attachmentStream: { sha256: nodeSha256 }, log: (l) => lines.push(l) }, ...(stored ? { stored } : {}) });
+    return { ...w, lines };
+  };
+
+  it('a record whose sha256 is the bytes sent comes back, and nothing is discarded', async () => {
+    const removed: unknown[] = [];
+    const w = guarded({ connectorAttachmentRemoveLocal: async (...args: unknown[]) => (removed.push(args), null) });
+    const record = await w.client.connectorUploadAttachment(upload({ stream: producer(2).stream, length: 2 * CHUNK }));
+    expect(record).toMatchObject({ id: 'att1', sha256: expectedSha256(2) });
+    expect(removed).toEqual([]);
+    expect(w.lines).toEqual([]);
+  });
+
+  it('another sha256 is taken back out as the connection, counted a mismatch and thrown; a deployment that cannot discard keeps it, and says so', async () => {
+    const removed: unknown[][] = [];
+    const w = guarded({ connectorAttachmentRemoveLocal: async (...args: unknown[]) => (removed.push(args), { id: 'att1' }) }, () => '0'.repeat(64));
+    const error = await w.client.connectorUploadAttachment(upload({ stream: producer(1).stream, length: CHUNK })).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(StreamedUploadMismatch);
+    expect(error).toMatchObject({ status: 502, code: 'internal', attachmentId: 'att1', discarded: true });
+    expect((error as Error).message).toContain(expectedSha256(1));
+    expect(removed).toEqual([[conn, t, s, 'att1']]);
+    expect(w.lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', outcome: 'mismatch', reason: 'stream-sha256', discarded: true }]);
+
+    const old = guarded({}, () => '0'.repeat(64));
+    const kept = await old.client.connectorUploadAttachment(upload({ stream: producer(1).stream, length: CHUNK })).catch((e: unknown) => e);
+    expect(kept).toMatchObject({ attachmentId: 'att1', discarded: false });
+    expect((kept as Error).message).toMatch(/still stored: re-push the deployment, then remove attachment att1/);
+    expect(JSON.parse(old.lines[0]!)).toMatchObject({ outcome: 'mismatch', discarded: false });
   });
 });

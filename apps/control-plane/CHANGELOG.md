@@ -1,5 +1,118 @@
 # @substrat-run/control-plane
 
+## 0.19.50
+
+### Patch Changes
+
+- 3804b30: D-81: a serve can refuse a version whose vertical-defined connector holds a secret field naming no host, pushed before a push refused one. With `unboundCredentialServe: 'refuse'` (the control plane's `UNBOUND_CREDENTIAL_SERVE=refuse`), a promote refuses it before anything moves, its in-place upload refuses it again, and so does an environment's serve, each a `conflict` with reason `credential_unbound` naming every connector and field. Off by default: such a version is served as before. New exports `unboundCredentialRefusal` and `CREDENTIAL_UNBOUND_REASON`.
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+- Updated dependencies [fe741d0]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/vertical-host@0.247.0
+  - @substrat-run/kernel@0.247.0
+  - @substrat-run/adapter-cloudflare@0.247.0
+
+## 0.19.49
+
+### Patch Changes
+
+- 9c141a5: The rest of the lifecycle heal and the storage gauge can run from a tenant's own alarm (K-69, #3540). With a lifecycle retry owner, a hold its deployment has not acknowledged is handed to the owner, due now, like every other delivery the heal finds, so the heal delivers nothing itself. The storage-gauge phase takes an `owner`: it selects the scopes due as before and hands them over instead of reading them, and `takeScopeStorageReading` reads and records one scope exactly as the phase does. The tenant due-work object gains a `gauge` kind. Both stay off until the control plane's switches are set.
+- 01b36d3: Every event records the W3C trace id of the call that emitted it: a `trace_id` column on the outbox, stamped by both scope hosts from `InvokeOptions.traceId` or the request now running, lifted onto the drained event as `traceId`. The events lake writes it once its stream is recreated with the new schema and the control plane's `LAKE_EVENTS_TRACE_ID` is on (off by default). The control plane names the delivery broker's Analytics Engine dataset in each environment.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+  - @substrat-run/vertical-host@0.246.0
+
+## 0.19.48
+
+### Patch Changes
+
+- 713e5a1: kernel: `runPlatformSweep` takes `servedElsewhere`, verticals whose scopes no phase of the pass reaches (#1343 phase 2).
+  adapter-sqlite: a comment on builtin re-registration no longer names the dashboard's retired catalog bootstrap.
+  contract-tests: the same comment, in the registry suite.
+  control-plane: the scheduled pass steps over a dashboard scope, whose object no script it reaches serves.
+  dashboard: the catalog writes nothing to a directory; `CATALOG` is merged into the registry rows at read.
+- 1b03c43: `environment rm --delete-data` now also deletes the script the environment served from, once its preview is reaped, and only past one guard: an environment script's own name, no scope or copy still on it, and nothing stranded. A script the guard keeps is named with the reason (`scriptKept`).
+- e3a6b75: A listed app's named environment serves a newer major from a fresh script of its own, as production does: its data moves there once and the script it left keeps a rollback snapshot, and is deleted at a later serve once that snapshot has expired. A private app's environment still serves every version on its one script.
+- 3cfd5e1: The receiving app's broker applies the delivery policy each relayed import declares: a relayed event goes into its store under a subscription per import (attempts, backoff, order per key and dead letter), an undeclared one under the platform's policy, and the uploader writes each version's imports as `SUBSTRAT_BROKER_IMPORTS`. A relayed event carries its ordering key.
+- 53795e9: A queued peer call (`peer-invoke`) reads as one of three answers, `commandAnswer`, through `peerInvokeAnswerOf`: accepted with its request id while queued, done with the target's result, or refused with a taxonomy code. The drain journals a code for every peer refusal, and a refusal at the target's door settles at once instead of being retried.
+- b5b3fdf: A version's capability record can hold the SHA-256 digests of per-deployment values for its legacy checks (`perDeployment`, Q10, #3374 decision (c)), minted with `mintDeploymentCredential` and digested with `deploymentCredentialDigest` from `@substrat-run/contracts/wire-auth`. The control plane accepts such a value on its up-call routes only for a scope the holding script serves. The fleet walk carries the digests and refuses to withdraw the lists of a script that holds them, and the readiness report stops naming that script's up-calls. A capability-record read takes `deploymentRef`, and `perDeployment: true` for only the records holding values. A person delivers the values with the staff re-wrap, `POST /verticals/:slug/rewrap`: a dry run by default, and applying it needs `versionRewrap: 'on'`. It serves a never-rebuilt version again in place with values minted for its serving script (`VerticalBundle.ownLegacyValues`, which the WfP uploader puts under its `legacyCredentialNames`). The readiness report's standing per-deployment blocker is gone, since each script is now named by its own up-calls.
+- b1b81e4: A store driver's first rollout, and one after a deploy changed its registration, now waits for a person's attestation (`store-driver rebuild --deploy-finished`) on every control plane: the `deployAttestation` option and the hosted `STORE_ROLLOUT_ATTESTATION` setting are gone, and the status read always reports the gate `enforced`. A rollback is still never held.
+- edebe33: A version can carry a retirement date (`VerticalVersion.retiresAt`) for a version that holds back the retirement of the platform's shared credentials (#3374 decision (c), K-58 step 7). Staff set it with `HostAdmin.setVersionRetirement`, or `POST /verticals/:slug/versions/:id/retirement` while the control plane's `versionRetirement` is `on` (off by default). It must be at least 90 days out, it is never moved earlier, and each change is audited. The date is shown on the owner's version list and in the release notice of every install that runs the version (`retirement`). Nothing happens at the date.
+- bfd7658: RFC wire-signing Q5: the streamed attachment upload is signed with a stream marker (`substrat-wire-stream/1:<length>:<sha256 of the metadata header>`) that the platform entry verifies without reading the body, and the control plane checks the stored sha256 against the one it hashed while sending, removing a mismatched attachment through the new `POST /internal/connector-attachment-discard` and recording an ops failure. `WIRE_UNSIGNED_ROUTES` is now empty, and the readiness report blocks `signed-only` on every script whose entry cannot verify a marker (`streamMarker` on the capability record).
+- 3b08edb: K-66: the control plane signs envelope version 2 (the actor `platform`) behind its own `WIRE_SIGN_VERSION`, refusing a call it cannot sign that way; and a deployment can refuse version 1 (`SUBSTRAT_WIRE_ENVELOPE_MIN`, refused as `version`), given by uploads and the fleet walk only while the control plane's `WIRE_ENVELOPE_MIN` is `2`, and recorded as `envelopeMin` on the capability record so the walk and the readiness report see it change. Both are off by default.
+- Updated dependencies [f7f9233]
+- Updated dependencies [713e5a1]
+- Updated dependencies [1b03c43]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [43d3b44]
+- Updated dependencies [b1b81e4]
+- Updated dependencies [ff595ca]
+- Updated dependencies [edebe33]
+- Updated dependencies [679a1a1]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/adapter-cloudflare@0.245.0
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/control-plane-api@0.245.0
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/vertical-host@0.245.0
+  - @substrat-run/connector-scrive@0.21.0
+
+## 0.19.47
+
+### Patch Changes
+
+- a6f0dff: A push that asks for an answer at once (`substrat push --async-build`) with submitted source over 8 MiB of base64 (`ACCEPTED_SOURCE_BYTES_MAX`) is built while its client waits, as the deploy route already does when it cannot accept, instead of failing with a 502 when the builder could not keep the snapshot. The staff route `POST /verticals/:slug/builds` refuses such a snapshot with a 413.
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- 83cae6e: Production and TEST upload every vertical with `SUBSTRAT_PURGE_DUE=event` (`VERTICAL_PURGE_DUE`, #3540): a scope with a sweeper runs its purges, its `due: 'event'` schedules and, where it has such a schedule, its job runs from its own alarm, with the sweeper's pass as the net. The schedules and job runs move to the alarm only after the sweeper's first pass over the scope, which for a new scope can be up to one sweeper interval away. It reaches each script at its next upload or serve.
+- 9e97cf9: With a lifecycle retry owner, a live scope's lifecycle delivery that never ran is the tenant alarm's: the heal hands it over instead of delivering it. A hold not acknowledged yet is still delivered by the heal.
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+  - @substrat-run/vertical-host@0.244.0
+  - @substrat-run/kernel@0.244.0
+
+## 0.19.46
+
+### Patch Changes
+
+- Updated dependencies [a32f2d7]
+- Updated dependencies [e15f2ae]
+- Updated dependencies [b9b96c4]
+- Updated dependencies [895ab40]
+  - @substrat-run/kernel@0.243.0
+  - @substrat-run/contracts@0.236.0
+  - @substrat-run/vertical-host@0.243.0
+  - @substrat-run/adapter-cloudflare@0.243.0
+  - @substrat-run/control-plane-api@0.243.0
+
 ## 0.19.45
 
 ### Patch Changes

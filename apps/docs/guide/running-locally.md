@@ -2,14 +2,14 @@
 
 [Getting started](/guide/getting-started) builds one host in one script. This page is the
 other end: the platform side — the shared control plane and the admin console — running on
-your machine with `pnpm dev`, and a demo vertical beside it, all on nothing but local
+your machine with `pnpm dev`, and a demo app beside it, all on nothing but local
 SQLite. No cloud account, no Docker, no second datastore.
 
 ::: tip This is a monorepo command
 `pnpm dev` at the root of the [substrat monorepo](https://github.com/substrat-run/substrat)
 runs the standalone control-plane dev server (`pnpm --filter @substrat-run/control-plane-api dev`)
 with a seeded fleet, and the console (`apps/console`) pointed at it. It is the reference for
-what a local platform looks like, not a published tool. A vertical runs separately, from its
+what a local platform looks like, not a published tool. An app runs separately, from its
 own directory.
 :::
 
@@ -61,7 +61,7 @@ swaps it for the UNSAFE dev-actor header stub — which is only ever acceptable 
 ### The databases
 
 The control plane keeps its directory in `SUBSTRAT_DIR`, or a fresh temporary directory when
-that is unset — so by default every boot starts from the seed. A demo vertical keeps its own
+that is unset — so by default every boot starts from the seed. A demo app keeps its own
 under `demos/<name>/.data`. Both are plain SQLite files (WAL mode — the `-wal` / `-shm`
 siblings are SQLite's, not yours to touch):
 
@@ -70,7 +70,7 @@ siblings are SQLite's, not yours to touch):
 | `_directory.sqlite` | The directory: tenant registry, scope records + lifecycle status, roles, entitlements, tenant-level permission tuples, and the admin audit log |
 | `<tenantId>__<scopeId>.sqlite` | One per scope — that scope's own tables, permission tuples, and event outbox. Isolated: a scope is its own database and consistency domain |
 
-There is no credentials database in a vertical. Every demo is OIDC-only: accounts live at the
+There is no credentials database in an app. Every demo is OIDC-only: accounts live at the
 issuer, and the directory holds only the *link* from each issuer subject to a principal — the
 seed writes it from `src/personas.ts`, the same array the dev issuer's picker lists. Locally
 that issuer is [`@substrat-run/dev-issuer`](/reference/dev-issuer) on `:8879`, started by the
@@ -125,12 +125,12 @@ reading the API's log independently. Todo's, less its test-UI entry:
 
 Three entries, and no `env` block — there is no dev header to switch on. The first entry
 is the **local login**: [`@substrat-run/dev-issuer`](/reference/dev-issuer), a real OpenID
-Connect provider whose only shortcut is that `/authorize` lists the vertical's personas
+Connect provider whose only shortcut is that `/authorize` lists the app's personas
 (`src/personas.ts`) instead of asking for a password. Picking a name there *is* the
 production round-trip — the API is an ordinary relying party against whatever
 `OIDC_ISSUER` names, so the login you exercise in dev is the one a deployment runs, and
 moving to a real issuer changes configuration, not code. A script that needs to act as
-someone mints a token at the issuer, never in the vertical — a JSON body naming the
+someone mints a token at the issuer, never in the app — a JSON body naming the
 subject, and the returned `access_token` is the bearer:
 
 ```sh
@@ -159,7 +159,7 @@ still be mandatory on your machine, where no such delivery exists.
 - **Open the session in `demos/<name>`, not the monorepo root.** Preview servers use the
   selected folder as the working directory and do not scan subfolders, so a session opened
   at the root finds no configuration.
-- **`autoPort: false` everywhere, deliberately.** Every demo vertical is OIDC-only and
+- **`autoPort: false` everywhere, deliberately.** Every demo app is OIDC-only and
   redirects to a fixed callback, so a silently reassigned port would break the *login*, not
   the boot — a much worse failure to debug. The cost is
   that a genuine clash is fatal: two demos declaring the same port cannot run at the same
@@ -175,8 +175,8 @@ still be mandatory on your machine, where no such delivery exists.
   and run code, so nothing redirects to it; open the printed URL.
   The one worth navigating to by default is **`/api/docs`**, which
   [`demos/meridian`](https://github.com/substrat-run/substrat/blob/main/demos/meridian/src/docs.ts)
-  and `demos/manyfold` serve: Scalar's API reference over that vertical's own
-  `/openapi.json`, from that vertical's own origin. No CDN — the renderer is a pinned
+  and `demos/manyfold` serve: Scalar's API reference over that app's own
+  `/openapi.json`, from that app's own origin. No CDN — the renderer is a pinned
   bundle served as a local asset — and no proxy, so a try-it request is same-origin, the
   browser attaches the session cookie you logged in with, and every call executes as the
   principal you actually are. A 403 there is the permission system working.
@@ -184,7 +184,7 @@ still be mandatory on your machine, where no such delivery exists.
   shell environment, and `env` in `~/.claude/settings.json` reaches *sessions* but not dev
   servers. Put values in **`.dev.vars`** in the project directory instead: it is gitignored,
   `wrangler dev` already reads it, and the `server` script loads it with
-  `--env-file-if-exists`, so one file serves every way of starting the vertical. A shell
+  `--env-file-if-exists`, so one file serves every way of starting the app. A shell
   variable still wins over it — but only in a terminal, which is exactly the gap that makes
   the file the reliable answer for Desktop.
 - **A fresh worktree is a fresh checkout — it has no gitignored files.** Desktop gives every
@@ -206,19 +206,19 @@ still be mandatory on your machine, where no such delivery exists.
 
 ## Two audiences
 
-The console and a vertical's app are not two views of the same app — they are two
+The console and an app's screens are not two views of the same app — they are two
 **audiences**:
 
 - The **console** is the platform operator. It reaches every tenant, and its actions
   (suspend a tenant, grant an entitlement) are cross-tenant. This is the surface [the
   platform layer](/concepts/platform) describes.
-- A **vertical's app** is one tenant's user, confined to their scope by the identity they
+- An **app's screens** serve one tenant's user, confined to their scope by the identity they
   logged in with. In `demos/todo`, Ada and Björn share a tenant; Cleo sees a different one
   entirely.
 
 Locally the two do not share a directory: `pnpm dev`'s control plane holds its seeded fleet,
 and each demo seeds its own tenants into its own host. Setting `VITE_PORTAL_BASE` on the
-console to a vertical's dev URL turns a scope's **Portal ↗** link on — the local stand-in for
+console to an app's dev URL turns a scope's **Portal ↗** link on — the local stand-in for
 the production hostname router that maps a domain to `(tenant, scope, vertical)`.
 
 ## Adding tenants and scopes
@@ -237,18 +237,18 @@ way to change the local world:
 
 ## Adding another application
 
-A "new application" is a new **vertical**. Seven of the eight demo verticals
+A "new application" is a new **app**. Seven of the eight demo apps
 (`demos/{handlebar,manyfold,meridian,shop,ticket0,todo,tock}`) ship no node dev server: their
 `dev` script runs their generated worker entry in workerd with
 [`substrat serve`](/reference/cli#serve), the same entry they deploy, holding one scope and the
 sample world `src/world.ts` names. `demos/notes` has no worker entry: it is a plugin of Todo,
 asks Todo about every caller, and so runs as one node process serving both (`src/server.ts`).
-(A ninth directory, `demos/auth-server`, is a shared OIDC provider, not a business vertical.)
+(A ninth directory, `demos/auth-server`, is a shared OIDC provider, not a business app.)
 Run one with `pnpm --filter @substrat-run/demo-<name> dev`. To scaffold one, follow
-[Getting started](/guide/getting-started) with the engines you need, and
-[Deploying a vertical](/guide/deploying) when it's ready to ship.
+[Getting started](/guide/getting-started) with the published modules you need, and
+[Deploying an app](/guide/deploying) when it's ready to ship.
 
-What is **not** wired locally is a demo vertical registering into the control plane `pnpm dev`
+What is **not** wired locally is a demo app registering into the control plane `pnpm dev`
 runs: each demo keeps its directory in its own host, for convenience, so the console's fleet
 view is the seeded one rather than the demos you have running.
 
@@ -263,14 +263,14 @@ no outbound policy and no dispatch on a laptop.
 
 A demo holding its own directory is a local convenience, not the topology. In production the
 control plane is its **own deployment** and
-each vertical is a **separate deployment**, all reaching one durable directory — the same
+each app is a **separate deployment**, all reaching one durable directory — the same
 surfaces you see here, split across processes and hosts. The SQLite adapter you run locally
 and the Cloudflare adapter you deploy on are the same kernel above
 [the scope-host contract](/concepts/scope-host); only the composition root changes.
 
-Getting a vertical from this laptop to that production topology is its own step — the
+Getting an app from this laptop to that production topology is its own step — the
 `substrat` CLI pushes a bundle, and an admission in the console lets a scope serve it. See
-[Deploying a vertical](/guide/deploying).
+[Deploying an app](/guide/deploying).
 
 ## Next steps
 

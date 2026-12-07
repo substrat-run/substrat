@@ -667,6 +667,10 @@ The writes still recording their row as a separate step, after the mutation, are
   and `recordWireWalk` (`walkWireAuth`) write only the row; the state the row describes was
   written by the caller's earlier calls (a rebuild's claim and advance, a walk's
   `recordWireAuth` for each script).
+  `recordOutsideConnectorRelease` (`uploadOutsideConnectorRelease`,
+  `approveOutsideConnectorRelease`, `revokeOutsideConnectorRelease`, #2614) writes only the row,
+  and the row is the whole record: the bytes it names are in an object store, and a release's live
+  approval is read back from the newest approval or revoke row naming its digest.
 - **Mutations outside the directory**, which no directory transaction reaches: the scope-node
   `assignRole`, `grant`, `grantToOrg` and `grantToSystem` (the tuple lives in the scope's
   store), `mintCapability`, and anything that lands in D1 or R2. These stay two writes.
@@ -1244,10 +1248,12 @@ cache, a promote, a moved binding, a suspended caller and a suspended tenant. A 
 host's admin calls, and called both ways through the router's own peer handler with the caller its
 dispatch set. `compare` keeps no empty read in memory, so it cannot show the 60 s an isolate under
 `on` holds a refusal after access is restored; that delay is a late answer, never a late revoke. In production the
-lines exist only while the router runs `compare`, and they are collected read-only:
+lines exist only while the router runs `compare`, and they are collected read-only, with an **unfiltered** tail. The
+lines are logged inside the router's `PeerCalls` RPC events, which `wrangler tail --search` does not match, so a
+`--search peer-read-model` tail captures nothing. The judge picks the lines out of everything else the tail holds:
 
 ```sh
-wrangler tail substrat-router --format json --search peer-read-model > peer.ndjson   # Ctrl-C to end the window
+wrangler tail substrat-router --format json > peer.ndjson   # unfiltered; Ctrl-C to end the window
 node apps/router/scripts/peer-read-evidence.mjs < peer.ndjson   # exit 0: parity
 ```
 

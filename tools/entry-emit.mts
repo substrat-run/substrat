@@ -69,15 +69,20 @@ interface EntryDeclaration {
   door?: string;
   host?: string;
   services?: string;
-  people?: { resolve?: string };
+  people?: { resolve?: string; profile?: string };
   refreshTokens?: boolean;
-  /** Open sign-up (#3378): the role a newcomer is given, and the operation making their record. */
-  signUp?: { role?: string; record?: string };
+  /**
+   * Open sign-up (#3378): the role a newcomer is given, the operation making their record, and the
+   * declared setting each install opens or closes it with.
+   */
+  signUp?: { role?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
    */
   scopes?: 'supervised';
+  /** `"supervised"`: the broker through the supervisor too (#3466), only beside `scopes`; a local run's only. */
+  broker?: 'supervised';
 }
 
 interface Pkg {
@@ -281,7 +286,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
   const calls = s.calls ?? [];
-  let people: { master: string; resolve: string; ttlSeconds?: number } | undefined;
+  let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       cannot(`${rel}: substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
@@ -297,8 +302,18 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (typeof provision.rolesFromMaster !== 'function') {
       cannot(`${rel}: substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
     }
+    // K-63: the master's profile operation, when the platform is to keep each person's name.
+    const profile = decl.people.profile;
+    if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
+      cannot(`${rel}: substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
+    }
     const ttlSeconds = s.people!.ttlSeconds;
-    people = { master, resolve: decl.people.resolve, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) };
+    people = {
+      master,
+      resolve: decl.people.resolve,
+      ...(profile !== undefined ? { profile } : {}),
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    };
   } else if (s.people !== undefined) {
     cannot(
       `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +
@@ -314,9 +329,9 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; record?: string } | undefined;
+  let signUp: { role: string; record?: string; setting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, record } = decl.signUp ?? {};
+    const { role, record, setting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) cannot(`${rel}: substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) cannot(`${rel}: substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) cannot(`${rel}: substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -330,16 +345,30 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       const keys = Object.keys(op.input?.shape ?? {});
       if (keys.length > 0) cannot(`${rel}: '${record}' takes { ${keys.join(', ')} }; the door runs a sign-up's record operation with no input`);
     }
-    signUp = { role, ...(record !== undefined ? { record } : {}) };
+    // The setting each install opens or closes it with: a key its envSpec declares, and no secret.
+    if (setting !== undefined) {
+      const declared = Array.isArray(provision.envSpec)
+        ? (provision.envSpec as Array<{ key?: unknown; secret?: unknown }>).find((spec) => spec?.key === setting)
+        : undefined;
+      if (!declared) cannot(`${rel}: substrat.entry.signUp.setting names '${setting}', which no envSpec in ${s.permissions} declares`);
+      if (declared.secret === true) cannot(`${rel}: substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`);
+    }
+    signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
   // app's slug, so a supervised entry needs the slug the push deploys under.
-  let supervisor: { app: string } | undefined;
+  let supervisor: { app: string; broker?: boolean } | undefined;
   if (decl.scopes !== undefined) {
     if (decl.scopes !== 'supervised') cannot(`${rel}: substrat.entry.scopes is "supervised" or absent`);
     if (typeof s.slug !== 'string' || !s.slug) cannot(`${rel}: substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
     supervisor = { app: s.slug };
+  }
+  // As the CLI reads it (`supervisedBrokerDeclarationRefusal`): only beside supervised scopes.
+  if (decl.broker !== undefined) {
+    if (decl.broker !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised" or absent`);
+    if (!supervisor) cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is not`);
+    supervisor = { ...supervisor, broker: true };
   }
 
   let content: string;

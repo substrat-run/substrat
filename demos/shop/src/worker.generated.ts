@@ -40,7 +40,7 @@ import {
   RouterAssertionError,
 } from '@substrat-run/vertical-host';
 import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/vertical-host/worker-door';
-import { MODULES, ROLES, SERVICE_ROLES, permissions } from './provision.js';
+import { MODULES, ROLES, SERVICE_ROLES, envSpec, permissions } from './provision.js';
 import { shopOperations } from './operations.js';
 import { WORLD } from './world.js';
 import { mountRoutes } from './entry-routes.js';
@@ -136,12 +136,13 @@ const door = workerDoor<Env>({
   directory: (env, node) => env.AUTH.get(env.AUTH.idFromName(node.tenantId)),
   nodeFor,
   hostFor,
-  envSpec: [],
+  envSpec: envSpec,
   world: WORLD,
   services: { roles: SERVICE_ROLES, record: 'shop:services' },
   // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in
   // holding this role, and given the declared shapes on the record this operation makes for them.
-  signUp: { role: 'shopper', record: (scope) => scope.invoke('shop/sign-up') },
+  // Each install opens or closes it with its SIGN_UP setting: `open` (or no value) or `closed`.
+  signUp: { role: 'shopper', record: (scope) => scope.invoke('shop/sign-up'), setting: 'SIGN_UP' },
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */

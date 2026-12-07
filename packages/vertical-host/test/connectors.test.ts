@@ -5,6 +5,7 @@ import { ConnectorRefusal, type ConnectorResponse, type FetchLike } from '@subst
 import {
   declareConnectorEvents,
   defineConnectors,
+  injectedConnector,
   runConnectorCall,
   type ConnectorCallDeps,
   type ConnectorDefinition,
@@ -126,10 +127,21 @@ describe('runConnectorCall', () => {
     const thrower = (e: Error) => def({ sweep: async (ctx) => { await ctx.state.put('cursor', 9); throw e; } });
     const refused = await harness(thrower(new ConnectorRefusal('gone'))).run(sweepReq());
     const failed = await harness(thrower(new Error('x'.repeat(900)))).run(sweepReq());
-    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [] });
+    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown' });
     expect(failed).toMatchObject({ ok: false, refused: false });
     expect(failed).not.toHaveProperty('state');
     expect((failed as { error: string }).error).toHaveLength(600);
+  });
+
+  // #3377: what the platform reads off a throw rides in the answer, so a routed event can settle by
+  // its status (the platform takes the vertical's word for nothing more).
+  it.each([
+    ["a provider's status", Object.assign(new Error('box answered 409'), { status: 409 }), { status: 409, origin: 'provider' }],
+    ['a typed refusal, with its code', Object.assign(new Error('permission denied: documents:land'), { name: 'PermissionDenied', status: 403 }), { status: 403, origin: 'platform', code: 'permission_denied' }],
+    ['a throw with no status', new Error('socket closed'), { origin: 'unknown' }],
+  ])('answers a failure carrying %s', async (_, thrown, facts) => {
+    const answer = await harness(def({ sweep: async () => { throw thrown; } })).run(sweepReq());
+    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts });
   });
 
   it('returns the final value of every touched key on success, a delete as null', async () => {
@@ -273,7 +285,7 @@ describe('runConnectorCall', () => {
   ])('refuses %s (#3377): a vertical-defined connector declares none', async (_what, call, words) => {
     const { run, calls } = harness(def());
     const answer = await run({ ...call, provider: P, connection, state: [] });
-    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [] });
+    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [], origin: 'unknown' });
     expect(calls).toEqual([]);
   });
 
@@ -284,6 +296,41 @@ describe('runConnectorCall', () => {
     const bare = harness(def());
     expect(await bare.run(bindReq({}))).toMatchObject({ ok: true, result: { options: {} } });
     expect(await bare.run(bindReq({ folder: '/in' }))).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/takes no binding options/) });
+  });
+});
+
+describe('injectedConnector (Track D, #3476)', () => {
+  const injectedFields = [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] }, injectAs: { as: 'bearer' as const } }];
+
+  it('declares credential: injected, hands a scoped hook no secret whatever the call carried, and keeps it for the probe', async () => {
+    const seen: Record<string, string[]> = {};
+    const c = injectedConnector({
+      label: 'docbox',
+      description: 'A document box.',
+      fields: injectedFields,
+      probeCandidate: async () => PROBED,
+      probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
+      sweep: async (ctx) => {
+        seen.sweep = Object.keys(ctx);
+        await ctx.land({ file: 'a.pdf' });
+        return { landed: 1 };
+      },
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, fields: injectedFields });
+    const { run, calls } = harness(c);
+    // A connection-level call serves no scope, so nothing can be injected for it: the probe holds the credential.
+    expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
+    // A platform that still sends the credential on a scoped call: the hook is not handed it.
+    expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
+    expect(seen.probe).toContain('secret');
+    expect(seen.sweep).toBeDefined();
+    expect(seen.sweep).not.toContain('secret');
+    expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
+  });
+
+  it('refuses to declare a secret field that is not injected', () => {
+    const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
+    expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);
   });
 });
 

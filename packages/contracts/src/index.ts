@@ -60,6 +60,19 @@ export {
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
 export * from './scope-store-transport.js';
+export {
+  STORE_ACTOR_KEY_MIN_BYTES,
+  STORE_ACTOR_KEYS_MAX,
+  STORE_SESSION_OTHER_ACTOR_CODE,
+  STORE_SESSION_OTHER_ACTOR_STATUS,
+  StoreActorKeyError,
+  storeActorKeyId,
+  storeActorKeysFrom,
+  storePersonActor,
+  storePersonActors,
+  storeSessionActorVerdict,
+  type StoreSessionVerdict,
+} from './store-actor.js';
 export * from './scope-store-proof.js';
 export * from './routing.js';
 export * from './invocation-record.js';
@@ -82,7 +95,9 @@ export * from './vertical-connector.js';
 export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
+export * from './egress-deny.js';
 export * from './connector-call-target.js';
+export * from './outside-connector-release.js';
 export * from './connection-health.js';
 export * from './control-plane.js';
 export * from './lake.js';
@@ -113,6 +128,7 @@ export * from './manifest.js';
 export * from './openapi.js';
 export * from './deploy.js';
 export * from './dev-recording.js';
+export * from './peer-recording.js';
 export * from './reserved-keys.js';
 export * from './delegation-surface.js';
 export * from './scope-types.js';

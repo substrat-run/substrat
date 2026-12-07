@@ -519,6 +519,9 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       }
     }
     const list = (values: readonly string[]) => values.map(code).join(', ') || '—';
+    // #3962: the role a scope's owner is seated in, per type. The column appears once a type names
+    // one, so an artifact with none reads as it did; `—` is the app's one owner role.
+    const owners = scopeTypes.some((t) => t.ownerRole !== null);
     out.push(
       `## ${section}. Scope types — what a scope of each type runs`,
       ``,
@@ -526,11 +529,12 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `tables, operations and keys), and only its type's roles exist on it. A key or role moving`,
       `between types lands here, in the reviewed diff.`,
       ``,
-      `| Type | Modules | Roles | Stores | Children | Reached |`,
-      `| --- | --- | --- | --- | --- | --- |`,
+      `| Type | Modules | Roles | Stores | Children | Reached |${owners ? ' Owner role |' : ''}`,
+      `| --- | --- | --- | --- | --- | --- |${owners ? ' --- |' : ''}`,
       ...scopeTypes.map(
         (t) =>
-          `| ${code(t.name)} | ${list(t.modules)} | ${list(t.roles)} | ${list(t.stores ?? [])} | ${list(t.children)} | ${t.accepts.map((a) => (a === 'direct' ? 'directly' : 'through its parent')).join(', ')} |`,
+          `| ${code(t.name)} | ${list(t.modules)} | ${list(t.roles)} | ${list(t.stores ?? [])} | ${list(t.children)} | ${t.accepts.map((a) => (a === 'direct' ? 'directly' : 'through its parent')).join(', ')} |` +
+          (owners ? ` ${t.ownerRole === null ? '—' : code(t.ownerRole)} |` : ''),
       ),
       ``,
       `### ${section}a. Keys by scope type`,

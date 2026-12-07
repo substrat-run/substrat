@@ -117,8 +117,9 @@ writes anything.
   serves fresh scopes only. Pointing it at an existing scope would open an empty facet beside the
   scope's real rows, and the scope would look empty.
 - **Rollback fence.** On first use the supervisor writes a marker table, `_substrat_supervisor`
-  (`served_since`, and the tenant once known). The scope class as an object (`defineScopeDO`) refuses
-  to construct on storage that holds the marker (`ScopeSupervisedFenced`), before its own DDL. A
+  (`served_since`, the tenant once known, and the broker environment once confirmed, §7). The scope
+  class as an object (`defineScopeDO`) refuses to construct on storage that holds the marker
+  (`ScopeSupervisedFenced`), before its own DDL. A
   rollback that pointed the old class at a supervised scope would otherwise find no scope rows in
   the supervisor's storage, provision an empty scope over them, and hide the facet's data.
 
@@ -127,8 +128,12 @@ only, so the two never trip each other.
 
 ## 6. Moving and rolling back: the order, not yet run
 
-Neither has been run. No environment serves a scope through the supervisor, and no scope's data
+Neither has been run in an environment. No environment serves a scope through the supervisor, and no scope's data
 has been moved. This is the order the fences allow, written down so the first run follows it.
+Steps 4 to 6 have since run once, in workerd and in no environment
+([spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)): the copy, the check and the
+rollback work, step 5's read-only old object does not exist, and a rollback lands in the scope's own
+object. The spike proposes a corrected order.
 
 **Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
 generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
@@ -213,8 +218,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   - the K-69 kick, which the supervisor sends with the control plane's origin and the platform
     secret from its own env, so the secret never enters the facet;
   - a call on the delivery broker (`marks`, `handOff` or `eraseSubject`, nothing else), which
-    reaches only the broker of the (tenant, app) the supervisor serves, so the commit's handoff and
-    a subject's erasure work in a supervised scope;
+    reaches only the broker of the (tenant, app, environment) the supervisor serves, so the commit's
+    handoff and a subject's erasure work in a supervised scope;
   - the scope sweeper's run of this scope's due work, which is how purges due by event run. In a
     facet the due alarm always asks the sweeper, since the vertical's own host registry lives in the
     script's isolate and not the facet's.
@@ -222,7 +227,52 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
   named for, and refused when it names another, or when no tenant is pinned yet. Until the
   platform's first `invoke` pins it, a facet's handoff, kick and sweep are refused like any failure
-  of theirs: the handoff keeps its retry, and the pass covers the rest. The scope class reads every
+  of theirs: the handoff keeps its retry, and the pass covers the rest.
+
+  The broker's environment is pinned the same way, and never taken from the facet. When the control
+  plane answers the supervisor's own kick with a mode that hands off (`shadow` or `live`), the
+  supervisor records the environment that answer confirms in its marker table (`broker_environment`:
+  a named environment, or `prod` when the answer names none), and a broker call naming any other
+  environment is refused before any broker is reached. With nothing recorded nothing is confirmed,
+  and every broker call is refused for now, production's included: a named environment's scope that
+  has not yet heard from the control plane must not reach production's broker. Its handoff keeps its
+  retry until a kick confirms. The one exception is a standalone script: one that hands off on every
+  commit (`SUBSTRAT_DELIVERY_HANDOFF=always`) and has no managed configuration, neither a
+  control-plane origin nor the platform credential, all read from the supervisor's own env, which an
+  upload sets and the facet cannot. Production's broker answers it from the start. Any part of a
+  managed configuration, even an incomplete one, waits for a trusted kick.
+
+  A person's erasure before any confirmation is answered only for a scope that is fresh under this
+  guard. The supervisor writes `broker_guard` with its marker's first row, so it covers a scope
+  that has refused every handoff since its first call, and no broker in any environment can hold
+  its messages. Its erasure is answered, empty, reaching no broker, since a refusal would fail the
+  erasure before it reaches the key. A scope first served by an earlier supervisor has no
+  `broker_guard`. So does a scope that took in other data or older state through a call the
+  supervisor forwards, which clears it for good (`BROKER_GUARD_CLEARED_BY`: a snapshot load under
+  every RPC alias it arrives by, a paged stage or its commit, a carry's wipe, a copy's mark set or
+  cleared, a kept copy kept or let go, and a point-in-time rewind; the load's private helpers are not
+  forwarded at all, since the surface is the written list). A method a deployment adds to what is
+  forwarded clears it too, whatever its name: it runs app code the platform does not read, and that
+  code may wrap a data load. The guard is removed synchronously, before the forwarded call's first
+  await, so a call that fails part-way has removed it as well, and nothing writes it again: a reset
+  of the object finds the marker's first row already there. Such a scope may have messages in a
+  broker the supervisor cannot name, so its erasure is refused until a kick confirms the environment,
+  and the control plane stops the erasure before the key. Whether such a scope should have any other
+  erasure path is an owner decision still open (#3466); until it is made, the refusal is the answer.
+  The guard is read only while nothing is recorded and past the rollback fence: a recorded
+  environment, and the fence, always win over it. Once confirmed, an erasure goes to the confirmed
+  environment's broker, the supervisor's record and never the facet's word.
+
+  An answer turning the mode off, with or without an environment, confirms nothing: the control
+  plane answers `off` for a tenant with no record too, so it never records, recovers or clears a
+  pin. A recorded environment is kept after it, as the scope's own last handoff outlives its mode.
+  The record survives a reset of the object. A facet told its environment any other way (the scope's public
+  `applyDeliveryMode`, which no platform caller uses today; only the wake applies a mode) hands off
+  to a broker the supervisor refuses until the next kick agrees, and its handoff keeps its retry.
+  Whether a later answer may move the environment at all, and whether a refused call is logged, are
+  open (#3466).
+
+  The scope class reads every
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
@@ -257,7 +307,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   browser client resumes only once the live route maps something it can send (a query parameter)
   onto the header, and `@substrat-run/elements` sends it on reconnect.
 - **Envelope checks in the supervisor.** The supervisor forwards calls as the scope object takes
-  them. One path is checked at the supervisor, `switched` and off by default (#3466): a message
+  them. Two paths are checked at the supervisor, each `switched` and off by default (#3466). One is a message
   another app's broker relays here through the router (K-74). With `SUBSTRAT_SUPERVISOR_SIGNED_RELAY`
   set to `on`, the relay door does not believe what the platform entry verified, since the script's
   isolate still runs the app's code: it hands the router's two wire headers and the exact body
@@ -277,8 +327,44 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   1 one, says the router does not sign version 2 for this deployment yet, so it is refused for now
   (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
-  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them. Every other
-  path, the control plane's calls included, is still forwarded unchecked.
+  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them.
+
+  The other is a peer call: one app's call to an operation of another's in the same tenant, which
+  the router signs for the target scope with the caller it took from its dispatch
+  (`/internal/vertical-invoke`). With `SUBSTRAT_SUPERVISOR_SIGNED_PEER` set to `on`, the peer door
+  hands the same proof on beside the call (`verticalInvokeLocal`'s `signedPeer`, a trailing argument
+  of the scope's `invoke` that the scope itself never reads). Before the call reaches the facet, the
+  supervisor verifies it with the same keys, audience and nonce store (`admitSignedPeer`). It admits
+  only a version 2 envelope the router signed, naming exactly its pinned tenant, its app and its own
+  scope, with the body's caller the signed one, and the call the script made (tenant,
+  scope, caller, operation, idempotency key) the signed call. The caller may arrive in the spelling
+  this app's `peers` declare (`peerCallerAt`). The facet then runs the signed body's operation and
+  input, whatever input the script passed, and is never handed the proof. A refusal is the invoke's
+  failure envelope, so its code crosses the hop. A call signed for another instance, or made other
+  than signed, is `forbidden`. One with no signature or only a version 1 one, one the platform
+  signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
+  `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
+  scope served as an object, which ignores the proof. Every other path, the control plane's calls
+  included, is still forwarded unchecked.
+
+  What this covers is production's synchronous peer call. Peer calls run in a matching named
+  environment too (D-83: a named environment's scope reaches the same environment's scope of the
+  target app, `environmentPeerResolutionIn`), and the control plane places the queued leg of one
+  through the router's peer transport. Neither is in this check's scope, and the switch changes
+  them as follows, which the suite pins. Off, the default, a named environment's call runs at its
+  pair as before. On, its envelope names no environment and the supervisor knows none of its own, so
+  it is judged by the same pins as production's: admitted only at the scope the router signed it
+  for, never at production's install, and on the router's key alone; the control plane's queued
+  leg, signed by the platform, is refused for now as `unavailable`. The switch widens no signer's
+  trust. A proof is admitted once, whatever happens to its call. When the facet answers a signed
+  call as moved (the scope restarted after the door's gate read it, and nothing ran), the door gates
+  again and sends the identical proof. Its nonce stays spent and nothing is admitted on it, but the
+  supervisor, which keeps a digest of that proof in memory until the proof expires (at most 64),
+  refuses the first such send as `unavailable` ("make the call again") rather than as a replay. Any
+  other send of it, and every send after a reset, is refused as a replay. The supervisor cannot re-run
+  the door's gate itself: the gate's hold half is the host's read of the deployment's hold store, not
+  the scope's. The switch stays off in every environment
+  until the app pair, the signers' coverage and the owner's choices are verified.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not
@@ -306,8 +392,10 @@ is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.co
 - **The pins** come from the object's name, never from the facet. An object with no name, or named for
   another app than the script's, refuses every call. A call naming another tenant than the name's
   (`handOff`, `marks`, `eraseSubject`, and a relayed envelope's `acceptRelayed`) is refused before it reaches the facet. The isolate id is
-  `<release>:broker:<name>`, so the name is compiled into the facet's entry as its one constant
-  (`SUBSTRAT_BROKER_NAME`): no two objects of one isolate differ in it.
+  `<release>:broker:<name>`, so the name is compiled into the facet's entry as a constant
+  (`SUBSTRAT_BROKER_NAME`): no two objects of one isolate differ in it. When the script binds anything
+  the broker is observed by (below), what it binds is the other constant (`SUBSTRAT_BROKER_CARRIED`),
+  and the id ends with it, `<release>:broker:<name>:<carried>`, so it cannot differ in that either.
 - **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope's intent
   or event state, a scope's witness, the control plane's drain and lake ship. The `SCOPE` namespace, the
   control plane's origin and the platform secret stay in the supervisor. A scope is reachable only once a
@@ -333,13 +421,53 @@ module of the app, so nothing of the vertical is rendered into it. A script hand
 supervisor as the `SUBSTRAT_BROKER_FACET` var, and `brokerFacetCodeFrom` in the adapter reads it as the
 supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
 (`vitest.broker-facet.config.ts`) loads its broker from that module, bundled from Todo's packages: a
-handoff, delivered by the alarm, and what the broker holds kept across a facet reload. Nothing calls
-the bundler in a push or a local run.
+handoff, delivered by the alarm, and what the broker holds kept across a facet reload.
 
-Not carried, so off in a supervised broker: the telemetry dataset, the two lake streams (the counts' and
-the delivery events') and the relay (#3469). Each is a binding the broker reads from its env, and a
-facet's env holds none, so the broker opens without them, as one in a script that binds none does
-today: its counts and delivery events are kept in the facet, bounded, and shipped nowhere. Carrying
-them is the supervisor writing on the facet's behalf, and waits on a decision, as scope work does
-(§7). Also not built: an upload or `substrat serve` carrying the packaged facet, the uploader
-supplying the supervisor, and the switch that would do either.
+**A local run serves it**, behind its own opt-in, off by default: `substrat.entry.broker:
+"supervised"`, accepted only beside `substrat.entry.scopes: "supervised"` and refused before any workerd
+starts when given alone, since the broker's supervisor reaches the app's scopes through their supervisor and loads
+through the same loader. The generated entry then also exports the broker's supervisor
+(`DeliveryBrokerDO`), and `substrat serve` binds it as `SUBSTRAT_DELIVERY_BROKER` with a local
+migration, its facet the packaged broker as the `SUBSTRAT_BROKER_FACET` var. `brokerFacetCodeFrom`
+also reads the text a script published from a Text module (`BROKER_FACET_KEY`), as a scope's facet is
+read in a deployed script; the var wins (`test/workerd-broker/` holds both). With no opt-in, or scopes alone, nothing changes: the entry
+is byte for byte what it was, and no broker is bound locally. Every push path refuses the broker
+opt-in (the upload, `--check` and the platform build), since no plane uploads it. Without a control
+plane a local scope hands nothing off unless `SUBSTRAT_DELIVERY_HANDOFF` is `always`. A local run binds
+the platform credential for its internal routes, which alone would make its scope supervisor an
+incomplete managed configuration that waits for a trusted kick. So serve also sets its local-serve marker
+(`SUBSTRAT_LOCAL_SERVE`, naming the dev node), and only with the broker opt-in. The supervisor reads it
+as a standalone script's evidence only with every commit handed off, no control plane configured, and
+the dev node's own tenant pinned and scope named (`localServeStandalone`); an environment a trusted kick
+recorded still wins. The marker is in the platform's `SUBSTRAT_` namespace, which no pushed bundle may
+declare and no env spec may name, and serve refuses a project that sets it. Todo's
+`test/workerd-supervised-broker/` runs both opt-ins with `serve`'s bindings, the whole packaged broker
+in its var: a write's events are handed off through the scope's supervisor and delivered by the
+supervised broker to each receiver they are owed. A local run has no control plane for the broker's
+receivers to ask either. The live receiver reads an intent's state before it asks for a drain, so a mail
+intent is delivered once serve's own mail drain has settled it (on the kick a response carries, or the
+minute's sweep); until then its ask fails and it retries under the broker's policy, as any failed delivery
+does. Any other intent stays pending, as it does in a local run without the broker, and the lake
+receiver's ask fails and is retried the same way. The suite gives the broker's supervisor alone a
+control-plane address it answers, to show the lake receiver's ask; the scope's supervisor runs on serve's
+vars. Whether production takes one opt-in or the two
+together is an owner's rollout decision.
+
+What a broker is observed by is carried through the same handle (#3474, #3472): the telemetry dataset
+and the two lake streams, the counts' and the delivery events'. Each is a binding a broker as an object
+reads from its env. The supervisor names the ones its script binds to the facet, and the facet's
+broker opens with a sink for each that hands what it would have written to the handle
+(`definePlatformDeliveryBrokerFacet`): its points are held through a call and handed on at its end, in
+one batch, and a ship resolves once the supervisor's stream has the rows, so a count or a delivery event
+is marked shipped only then, as one sent straight to a stream is. The supervisor writes nothing the
+broker it serves would not: every point and delivery event must name its tenant, app and environment,
+and each count row must be the one its pins build for that count (key and row both), or the whole batch
+is refused. A refused batch of counts or delivery events stays in the facet for the next ship; a refused
+or failed telemetry batch is dropped, as a failed `writeDataPoint` is, since the facet has let go of its
+points when it hands them on. A binding the script lacks is off, as in a script that binds none, and the
+facet records no delivery events for it. Held in local workerd
+(`packages/adapter-cloudflare/broker-facets/`).
+
+Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds none, so the broker
+opens without one, as a script that binds none does today. Also not built: an upload carrying the packaged facet, the uploader supplying the supervisor,
+and the switch that would do either.

@@ -8,7 +8,7 @@ first, because every later mechanism is shaped by it.
 A **tenant** is the business that pays you. A **scope** is one isolation domain inside
 that business.
 
-<TenancyTree />
+<TenancyTree words="edition" />
 
 What a scope *means* is your vocabulary, not the kernel's. It is a `kind` string the
 kernel never branches on: a housing association for a property manager, a branch for a
@@ -37,7 +37,7 @@ SQLite-backed Durable Object. There is no shared cluster and no shared table wit
 `tenant_id` column in it. A query issued inside a scope is issued against storage that
 contains that scope's rows and nothing else.
 
-<ScopeTopology />
+<ScopeTopology words="edition" />
 
 Follow the consequences:
 

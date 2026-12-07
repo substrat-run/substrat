@@ -15,12 +15,13 @@
  * The same door takes a call the other app makes AS a person (#3161): `delegated` reads the token
  * the local broker carried, and admits the person it names exactly as their own sign-in would be.
  */
-import type { PersonErasure, PersonResolveInput, PlatformActorId, PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
+import type { PersonErasure, PersonProfileInput, PersonResolveInput, PlatformActorId, PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 import { verifiedEmailOf } from '@substrat-run/vertical-auth/oidc-rp-provider';
 import {
   PEOPLE_DDL,
   admitDelegated,
+  migratePeople,
   admitPerson,
   erasePerson,
   sqlPeopleStore,
@@ -81,6 +82,12 @@ export interface DevPeopleOptions {
   node: { tenantId: TenantId; scopeId: ScopeId };
   /** The other app's resolve operation: `(login) => peer.invoke('todo', 'todo/resolve-person', login)`. */
   resolve: (login: PersonResolveInput) => Promise<unknown>;
+  /**
+   * The other app's profile operation (K-63): `(person) => peer.invoke('todo', 'todo/person-profile', person)`.
+   * Named, each person let in has their name kept beside their login copy, as the hosted door keeps
+   * the platform's profile copy, and `erase` removes it. Absent, no name is kept.
+   */
+  profile?: (person: PersonProfileInput) => Promise<unknown>;
   /** The other app's role keys mapped onto this vertical's own. */
   roles: (masterRoles: readonly string[]) => readonly string[];
   /** How long an answer is kept. Defaults to the door's own 300 s, and is clamped to it (K-63). */
@@ -106,8 +113,8 @@ export interface DevPeople {
     { caller: DevCaller; scope: string[]; actor: string } | { refused: DelegatedRefusal }
   >;
   /**
-   * The other app erased this person (K-63): their roles here, their logins' links and their login
-   * and seat rows go. What the hosted door's `/internal/people/erase` does, for the dev server's
+   * The other app erased this person (K-63): their roles here, their logins' links, their login and
+   * seat rows and the copy of their name go. What the hosted door's `/internal/people/erase` does, for the dev server's
    * one scope; the local platform calls it. Answers what was removed. Safe to repeat.
    */
   erase(principal: PrincipalId): Promise<PersonErasure>;
@@ -115,17 +122,27 @@ export interface DevPeople {
 
 export function devPeople(opts: DevPeopleOptions): DevPeople {
   for (const stmt of PEOPLE_DDL) opts.db.exec(stmt);
-  const store = sqlPeopleStore({
-    exec(query, ...params) {
+  const peopleSql = {
+    exec(query: string, ...params: unknown[]) {
       const stmt = opts.db.prepare(query);
       if (stmt.reader) return stmt.all(...params) as Record<string, unknown>[];
       stmt.run(...params);
       return [];
     },
-  });
+  };
+  // A people file kept from before the address (K-63) gets its column.
+  migratePeople(peopleSql);
+  const store = sqlPeopleStore(peopleSql);
   const { tenantId, scopeId } = opts.node;
   const deps: PeopleDeps = {
     resolve: opts.resolve,
+    ...(opts.profile === undefined
+      ? {}
+      : {
+          profile: opts.profile,
+          onProfileUnavailable: (error: unknown) =>
+            console.warn(`dev-issuer: the app that owns the people did not answer for a name: ${error instanceof Error ? error.message : String(error)}`),
+        }),
     store,
     roles: opts.roles,
     bind: (sub, principal) =>

@@ -296,3 +296,7 @@ stateDiagram-v2
   their own customer record, on which the door gives the `customer` shape only if nobody holds it
   there yet. No key, role or shape changed; `PERMISSIONS.md` gains the operation's row. `dev|nykund`
   is back in the cast.
+- 2026-12-07: Each install opens or closes its sign-up for itself (#3378), with a declared setting,
+  `SIGN_UP` (`open`, the default, or `closed`), named by `substrat.entry.signUp.setting`. Open by
+  default, so every shop admits newcomers as before until its owner closes it. No key, role or
+  shape changed.

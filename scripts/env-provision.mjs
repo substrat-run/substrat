@@ -27,7 +27,12 @@
  *      a token whose policies drifted is updated in place; a value is rolled only when the env
  *      file does not hold one that still verifies — Cloudflare never returns a token value, so
  *      the file is the only copy, and a value it lacks cannot be recovered any other way. When no
- *      token has the name but the file holds one that verifies (made by hand), it is kept as is.
+ *      token has the name but the file holds one that verifies (made by hand), it is kept as is:
+ *      the value is verified as an account-owned and as a user-owned token, since Cloudflare
+ *      verifies each only under its owner's endpoint. Prod's deploy token is never CREATED
+ *      without `--mint-deploy-token`: it is broad (Workers, R2, D1, KV, Pages, Containers and
+ *      Pipelines write; DNS, certificates and routes on every zone), and a run whose file holds no
+ *      working one stops — before the features check — saying so; a dry run says it too.
  *      Prod's deploy token is never rolled without `--roll-prod-deploy-token`: the shared
  *      CLOUDFLARE_API_TOKEN Actions secret may hold its current value, and a roll would leave
  *      release.yml and docs.yml without Cloudflare until a person replaced that secret.
@@ -69,11 +74,25 @@
  * and the Artifacts namespace, which the builder's first repository creates.
  *
  * Flags: --env test|prod (required) · --check-features · --dry-run · --deploy · --skip-build · --skip-github ·
- *        --rotate KEY[,KEY] · --confirm-prod (required with --env prod) · --roll-prod-deploy-token
+ *        --rotate KEY[,KEY] · --confirm-prod (required with --env prod) · --roll-prod-deploy-token ·
+ *        --mint-deploy-token · --only-token NAME · --only-lake-read · --file PATH
+ *
+ * One narrow mode, for one token and nothing else from this script:
+ *
+ *   node scripts/env-provision.mjs --env prod --confirm-prod --only-token lake-sql --dry-run
+ *   node scripts/env-provision.mjs --env prod --confirm-prod --only-token lake-sql
+ *
+ * mints that one token into the env file and stops. NAME is deploy | control-plane | lake-catalog |
+ * lake-sql (the last two prod only); `--only-lake-read` is `--only-token lake-sql`, the lake's
+ * read-only R2_LAKE_SQL_TOKEN, which is all a reader of the lake needs. No features probe (it mints
+ * and deletes a token of its own), no other token, no other key, no push. A token that already
+ * exists is reported and left alone, never updated or rolled; a working value the file holds is
+ * adopted; prod's deploy token still needs `--mint-deploy-token`. `control-plane` reads
+ * CF_SAAS_ZONE_ID from the file. `--file PATH` (only with `--only-token`) names another env file.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseJsonc } from '../tools/jsonc.mjs';
 import { GENERATABLE, MANIFEST, generateValue, parseEnvText } from './secrets.mjs';
@@ -92,6 +111,16 @@ const has = (n) => argv.includes(`--${n}`);
 const ENV = flag('env');
 const DRY = has('dry-run');
 const ROTATE = new Set((flag('rotate') ?? '').split(',').filter(Boolean));
+/**
+ * `--only-token <name>`: the narrow mode the header describes, one token and nothing else. Not
+ * `--only <name>`: scripts/secrets.mjs, imported above, reads `--only <worker>` from this
+ * process's argv as it loads and refuses a name that is not a worker. `--only-lake-read` is the
+ * older spelling of `--only-token lake-sql`.
+ */
+const ONLY_NAMES = ['deploy', 'control-plane', 'lake-catalog', 'lake-sql'];
+const onlyTokenArg = flag('only-token');
+const ONLY = has('only-lake-read') ? 'lake-sql' : has('only-token') ? onlyTokenArg : undefined;
+const ONLY_FLAG = has('only-lake-read') ? '--only-lake-read' : `--only-token ${onlyTokenArg}`;
 
 const summary = { changed: [], manual: [] };
 const ok = (m) => console.log(`  ✓ ${m}`);
@@ -113,6 +142,18 @@ if (ENV === 'prod' && !has('confirm-prod')) {
   fail('--env prod rolls production credentials it cannot find in the file; pass --confirm-prod to mean it');
 }
 for (const k of ROTATE) if (!GENERATABLE.includes(k)) fail(`--rotate ${k}: not generatable (${GENERATABLE.join(', ')})`);
+if (has('only-token') && has('only-lake-read')) fail('--only-lake-read is --only-token lake-sql: pass one of them');
+if (has('only-token') && !ONLY_NAMES.includes(onlyTokenArg)) fail(`--only-token needs one of: ${ONLY_NAMES.join(', ')}`);
+if (ONLY) {
+  if (ONLY.startsWith('lake-') && ENV !== 'prod') fail(`${ONLY_FLAG}: only prod binds a lake (apps/control-plane/wrangler.deploy.json)`);
+  const extra = ['check-features', 'deploy', 'skip-build', 'skip-github', 'rotate', 'roll-prod-deploy-token'].filter(has);
+  if (extra.length) fail(`${ONLY_FLAG} mints one token and runs nothing else: drop --${extra.join(', --')}`);
+}
+if (has('mint-deploy-token') && ONLY && ONLY !== 'deploy') {
+  fail(`--mint-deploy-token is for the deploy token: drop it, or pass --only-token deploy`);
+}
+if (has('file') && !flag('file')) fail('--file needs a path');
+if (has('file') && !ONLY) fail(`--file is for --only-token: a full run reads and pushes secrets/platform.${ENV}.env`);
 
 // ── declarations ─────────────────────────────────────────────────────────────
 
@@ -164,6 +205,10 @@ const TOKENS = [
       ENV === 'prod'
         ? { flag: 'roll-prod-deploy-token', secret: 'CLOUDFLARE_API_TOKEN', readers: 'release.yml and docs.yml' }
         : null,
+    // Creating it in prod makes a second broad credential beside whichever one deploys prod today
+    // (the env file's, the shared Actions secret's), so it is never a side effect of a full run:
+    // the file's working value is adopted, and a mint is asked for by name.
+    mint: ENV === 'prod' ? { flag: 'mint-deploy-token' } : null,
   },
   {
     key: 'CF_API_TOKEN',
@@ -327,8 +372,8 @@ const FEATURES = {
 const GITHUB_DEPLOY_SECRET = ENV === 'test' ? 'CLOUDFLARE_API_TOKEN_TEST' : null;
 
 // ── env file ─────────────────────────────────────────────────────────────────
-const FILE = join(ROOT, `secrets/platform.${ENV}.env`);
-const FILE_REL = `secrets/platform.${ENV}.env`;
+const FILE_REL = flag('file') ?? `secrets/platform.${ENV}.env`;
+const FILE = flag('file') ? resolvePath(FILE_REL) : join(ROOT, FILE_REL);
 
 function readValues() {
   return existsSync(FILE) ? parseEnvText(readFileSync(FILE, 'utf8')) : {};
@@ -531,8 +576,73 @@ async function untilVerifies(base, value, id) {
   return false;
 }
 
-async function ensureToken(ctx, spec) {
+/** What a token declared by `spec` may do, in words: the dry run and a refusal print it. */
+function reachOf(spec) {
+  return [
+    spec.account.length && `account: ${spec.account.join(', ')}`,
+    spec.zone.length && `${spec.zones === 'all' ? 'every zone' : 'the SaaS zone'}: ${spec.zone.join(', ')}`,
+    spec.bucket?.length && `bucket ${spec.bucketName} alone: ${spec.bucket.join(', ')}`,
+  ]
+    .filter(Boolean)
+    .join('; ');
+}
+
+/**
+ * What a token value authenticates as. Cloudflare verifies a token only under the endpoint of the
+ * one who owns it, so the value is tried under both: a token made by hand is usually user-owned
+ * while the bootstrap token is account-owned, and asking the bootstrap's endpoint alone read a
+ * working deploy token as no token at all, so a full run minted a second one beside it.
+ * `{ id, owner }` for an active token; `{ unusable }` (why) when neither endpoint accepts it as
+ * active. A run that cannot tell (a 5xx, the network) stops: guessing "unusable" would mint.
+ */
+async function verifyHeld(ctx, spec, value) {
+  const accountBase = `/accounts/${ctx.account}/tokens`;
+  const bases = [ctx.base, ...[accountBase, '/user/tokens'].filter((b) => b !== ctx.base)];
+  const seen = [];
+  for (const b of bases) {
+    const owner = b.startsWith('/user') ? 'user' : 'account';
+    try {
+      const r = (await cf(value, 'GET', `${b}/verify`)).result;
+      if (r?.status === 'active') return { id: r.id, owner };
+      seen.push(`${r?.status ?? 'no status'} as a${owner === 'user' ? '' : 'n'} ${owner} token`);
+    } catch (e) {
+      if (!(e instanceof CfError) || e.status === 429 || e.status >= 500) {
+        fail(`could not tell whether ${spec.key} in ${FILE_REL} works (${e.message}) — nothing was minted; re-run`);
+      }
+      seen.push(`refused as a${owner === 'user' ? '' : 'n'} ${owner} token (${e.status})`);
+    }
+  }
+  return { unusable: seen.join(', ') };
+}
+
+/**
+ * No token named `spec.name` exists. Either the env file holds a working one, which is adopted, or
+ * minting is refused when `spec.mint` gates it and its flag is absent, or a mint may go ahead.
+ * Reads only: the preflight in main() asks it before anything is created, ensureToken() again.
+ */
+async function adoptOrGate(ctx, spec) {
+  const held = values[spec.key];
+  const heldAs = held ? await verifyHeld(ctx, spec, held) : null;
+  if (heldAs?.id) return { adopted: heldAs };
+  if (!spec.mint || has(spec.mint.flag)) return {};
+  return {
+    refusal:
+      `no token is named ${spec.name}, and ${FILE_REL} ` +
+      `${held ? `holds a ${spec.key} that does not verify (${heldAs.unusable})` : `holds no ${spec.key}`}. ` +
+      `Minting one creates a new broad token (${reachOf(spec)}). If a working ${spec.key} exists, put its value ` +
+      `in ${FILE_REL} and re-run: it is verified and kept, never replaced. To mint a new one on purpose, ` +
+      `re-run with --${spec.mint.flag}`,
+  };
+}
+
+/**
+ * Converge one named token on `spec`. With `existing: 'report'` (the narrow mode) a token that
+ * already exists is only reported: never updated, never rolled. A roll invalidates the value at
+ * once, and a worker may hold it.
+ */
+async function ensureToken(ctx, spec, { existing = 'manage' } = {}) {
   const { bootstrap, base, account, groups, tokens } = ctx;
+  const report = existing === 'report';
   const resolve = (name, scope) => {
     const g = findPermissionGroup(groups, name, scope);
     if (g) return { id: g.id };
@@ -575,38 +685,56 @@ async function ensureToken(ctx, spec) {
   let token = found[0];
   let fresh;
   const held = values[spec.key];
-  /** The token `held` authenticates as, when it is an active one under this endpoint. */
-  const heldId = async () => {
-    if (!held) return null;
-    try {
-      const r = (await cf(held, 'GET', `${base}/verify`)).result;
-      return r.status === 'active' ? r.id : null;
-    } catch {
-      return null;
-    }
-  };
+  /** The token `held` authenticates as, when it is an active one under either endpoint. */
+  const heldId = async () => (held ? ((await verifyHeld(ctx, spec, held)).id ?? null) : null);
   if (!token) {
     // A working token the file already holds under another name (one made by hand before this
     // script existed) is the env's live credential: minting a second would replace it in the
     // file, and push would hand the running workers a token with a different policy set.
-    const adopted = await heldId();
+    const { adopted, refusal } = await adoptOrGate(ctx, spec);
     if (adopted) {
-      const name = tokens.find((t) => t.id === adopted)?.name ?? adopted;
-      warn(`${spec.key} in ${FILE_REL} is token '${name}', not ${spec.name} — kept as it is; rename it to ${spec.name} to have its policies managed here`);
+      const listed = adopted.owner === (base.startsWith('/user') ? 'user' : 'account');
+      const name = (listed && tokens.find((t) => t.id === adopted.id)?.name) || adopted.id;
+      ok(`${spec.key} in ${FILE_REL} verifies (${adopted.owner}-owned token '${name}') — kept as it is, nothing minted`);
+      note(
+        listed
+          ? `it is not named ${spec.name}: rename it to ${spec.name} to have its policies managed here`
+          : `the bootstrap token manages ${base.startsWith('/user') ? 'user' : 'account'}-owned tokens, so this one's policies are not managed here`,
+      );
       return held;
     }
-    act(`create token ${spec.name}  (${spec.why})`);
+    if (refusal) {
+      if (DRY) {
+        warn(`a real run stops here: ${refusal}`);
+        return null;
+      }
+      fail(`${spec.name} not minted: ${refusal}`);
+    }
+    act(`create token ${spec.name}  (${spec.why})${spec.mint ? ` — --${spec.mint.flag} given; it carries ${reachOf(spec)}` : ''}`);
     if (DRY) return null;
     const r = (await cf(bootstrap, 'POST', base, { name: spec.name, policies })).result;
     token = r;
     fresh = r.value;
   } else {
     if (canonicalPolicies(token.policies ?? []) !== canonicalPolicies(policies) || token.status !== 'active') {
-      act(`update token ${spec.name}: its policies or status differ from the declaration`);
-      if (!DRY) await cf(bootstrap, 'PUT', `${base}/${token.id}`, { name: spec.name, policies, status: 'active' });
+      if (report) warn(`token ${spec.name}: its policies or status differ from the declaration — left as it is (a full run updates it)`);
+      else {
+        act(`update token ${spec.name}: its policies or status differ from the declaration`);
+        if (!DRY) await cf(bootstrap, 'PUT', `${base}/${token.id}`, { name: spec.name, policies, status: 'active' });
+      }
     } else ok(`token ${spec.name} — policies match`);
-    if ((await heldId()) === token.id) ok(`${spec.key} in ${FILE_REL} is ${spec.name}'s value`);
-    else {
+    if ((await heldId()) === token.id) ok(`${spec.key} in ${FILE_REL} is ${spec.name}'s value${report ? ' — left as it is' : ''}`);
+    else if (report) {
+      const why =
+        `${spec.name} exists, but ${FILE_REL} ${held ? 'holds a value that is not this token' : 'holds no value for it'}. ` +
+        `It is not rolled here: a roll invalidates the current value, which a worker may hold. Put that value in ` +
+        `${FILE_REL} as ${spec.key}, or roll it with a full run`;
+      if (DRY) {
+        warn(`a real run stops here: ${why}`);
+        return null;
+      }
+      fail(why);
+    } else {
       act(`roll ${spec.name}'s value — ${FILE_REL} ${held ? 'holds a value that is not this token' : 'holds no value for it'}`);
       const shared = spec.shared;
       if (shared && !has(shared.flag)) {
@@ -725,6 +853,38 @@ async function withLakeAdminToken(ctx, fn) {
   }
 }
 
+/**
+ * `--only-token <name>`: one standing token and nothing else — `lake-sql` (R2_LAKE_SQL_TOKEN, what a
+ * reader queries R2 SQL with: `pnpm lake:smoke`, the K-74 seal census's queries; `--only-lake-read`),
+ * or any other the full run converges. Every line before the token is a read. A token that already
+ * exists is reported and left alone; the deploy token in prod is still minted only with
+ * --mint-deploy-token, and a working value the file holds is adopted instead.
+ */
+async function onlyToken(ctx) {
+  section(`One token (${ONLY_FLAG}) → ${FILE_REL}`);
+  if (!existsSync(FILE)) fail(`${FILE_REL} does not exist: this mode writes into an env file and creates none`);
+  let spec = [...TOKENS, ...LAKE_TOKENS].find((t) => t.name === `substrat-${ENV}-${ONLY}`);
+  if (spec.bucket) {
+    const buckets = [...new Set(lakesBound().map((l) => l.lake.bucket))];
+    if (buckets.length !== 1) fail(`the lakes span ${buckets.length} buckets (${buckets.join(', ')}); LAKE_TOKENS is scoped to one`);
+    spec = { ...spec, bucketName: buckets[0] };
+    note(`${spec.name} → ${spec.key}: ${spec.bucket.join(', ')} — on bucket ${buckets[0]} (jurisdiction default) alone`);
+  } else {
+    if (spec.zones === 'saas') {
+      // A full run reads it off the zone list with the deploy token; this mode holds no deploy token.
+      ctx.saasZoneId = values.CF_SAAS_ZONE_ID || fail(`CF_SAAS_ZONE_ID is blank in ${FILE_REL}: ${spec.name}'s zone policy needs it (a full run writes it)`);
+    }
+    note(`${spec.name} → ${spec.key}: ${reachOf(spec)}`);
+  }
+  await ensureToken(ctx, spec, { existing: 'report' });
+  note(`nothing else is created, changed or pushed: no other token, no other key, no worker secret`);
+  console.log(
+    summary.changed.length
+      ? `\n${DRY ? 'would change' : 'changed'} ${summary.changed.length} thing(s) — the → lines above.`
+      : '\nnothing to change.',
+  );
+}
+
 async function checkFeatures(ctx, res) {
   section('Cloudflare features this env needs');
   const needs = new Set(['workers-paid', ...res.needs]);
@@ -804,7 +964,7 @@ async function checkFeatures(ctx, res) {
 }
 
 async function main() {
-  console.log(`env provision · env=${ENV}${DRY ? ' · DRY RUN (no changes)' : ''}`);
+  console.log(`env provision · env=${ENV}${ONLY ? ` · only the ${ONLY} token` : ''}${DRY ? ' · DRY RUN (no changes)' : ''}`);
   const bootstrap = bootstrapToken();
 
   const prodValues = existsSync(join(ROOT, 'secrets/platform.prod.env'))
@@ -822,9 +982,20 @@ async function main() {
   const groups = (await cf(bootstrap, 'GET', `${base}/permission_groups`)).result ?? [];
   const tokens = await cfAll(bootstrap, base);
   const ctx = { bootstrap, base, account, groups, tokens };
+  // Before the features check, which mints and deletes a probe token of its own.
+  if (ONLY) return onlyToken(ctx);
   // The check mints (and deletes) a short-lived read-only token, so a dry run, which changes
-  // nothing, leaves it out unless asked for by name.
+  // nothing, leaves it out unless asked for by name. Alone, it stops before step 1 and mints no
+  // deploy token, so the gate below has nothing to refuse.
   if (has('check-features')) return checkFeatures(ctx, res);
+  // A gated mint (prod's deploy token without --mint-deploy-token) is refused here, before the
+  // features check mints its probe token: a run that will stop at step 1 changes nothing first.
+  // A dry run reaches step 1 and says the same there.
+  for (const spec of TOKENS) {
+    if (DRY || !spec.mint || tokens.some((t) => t.name === spec.name)) continue;
+    const { refusal } = await adoptOrGate(ctx, spec);
+    if (refusal) fail(`${spec.name} not minted, and nothing else was done: ${refusal}`);
+  }
   if (DRY) {
     section('Cloudflare features this env needs');
     note('not checked in a dry run — `--check-features` checks them (it mints a 15-minute read-only token)');

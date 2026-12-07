@@ -25,11 +25,11 @@ clones the monorepo, so prefer the URL unless you have a reason not to.
 ## What you get
 
 **`/substrat`** — the guided build flow. It works out which of three situations you are in
-and routes accordingly: an existing Substrat vertical (read its rules and playbook), an
-empty directory (scaffold one first, then the same), or an existing project that is not a
-vertical (say so, rather than improvise — Substrat is not a library you add to an app).
+and routes accordingly: an existing Substrat app (read its rules and playbook), an
+empty directory (scaffold one first, then the same), or an existing project that is not an
+app (say so, rather than improvise — Substrat is not a library you add to an app).
 
-**A `SessionStart` hook** — silent in any project that is not a Substrat vertical, so it
+**A `SessionStart` hook** — silent in any project that is not a Substrat app, so it
 costs you nothing elsewhere. In one that is, it tells the agent where the rules live and
 which docs slice describes the kernel actually installed. Substrat is pre-1.0 and its
 interfaces change without notice, so an agent working from pages it cached two minors ago is

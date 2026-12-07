@@ -17,8 +17,12 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // D-83 with K-65: the scripts a listed app's environment left for a newer major, a column both adapters carry.
+  'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
   'APP_ENVIRONMENT_EFFECTS_COLUMNS',
+  'APP_ENVIRONMENT_PEER_PAIRS_COLUMNS',
+  'APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
   'ASYNC_LINES_PER_PASS',
@@ -160,6 +164,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_CLAIMS_DDL',
   // K-68 (directory split), step 3a: the crossing ledger, built by both adapters' directories.
   'DIRECTORY_CROSSINGS_DDL',
+  // D-78: the tables each lake data set reads; a directory object's export leaves them out.
+  'DIRECTORY_LAKE_DATASETS',
   // K-70: the backfill route's data set enum and the control plane's switch.
   'DIRECTORY_LAKE_DATASET_NAMES',
   // K-70: both adapters' directory DDL.
@@ -177,6 +183,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-65 (#3539 part 2): a listed app's release into an earlier major, refused.
   'EARLIER_MAJOR_RELEASE_REASON',
   'EMITTED_REPORT_CAP',
+  // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
+  'ENTITY_HELD',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
@@ -197,6 +205,8 @@ export const INDEX_VALUE_EXPORTS = [
   'IMPORT_CURSOR_ADVANCE_SQL',
   'IMPORT_CURSOR_OF_SQL',
   'IMPORT_RECORD_SQL',
+  // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
+  'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
@@ -286,6 +296,18 @@ export const INDEX_VALUE_EXPORTS = [
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
+  'PROCESS_APPROVAL_DENIED_NOTE',
+  'PROCESS_APPROVER_REFUSED_NOTE',
+  'PROCESS_COMPENSATION_FAILED_NOTE',
+  'PROCESS_HOLD_EXPIRED_NOTE',
+  'PROCESS_HOLD_MAX_MS',
+  'PROCESS_NEEDS_ACTION_NOTE',
+  'PROCESS_NOT_COMPENSATED_NOTE',
+  'PROCESS_NO_STARTER_NOTE',
+  'PROCESS_STARTER_REFUSED_NOTE',
+  'PROCESS_STEP_ABANDONED_NOTE',
+  'PROCESS_UNFINISHED_NOTE',
+  'PROCESS_WAIT_RECHECK_MS',
   'PROVISIONED_VERSIONS_SQL',
   'PROVISION_RECONCILE_BATCH',
   // #3540: a scope's purge alarm never re-arms sooner than this after a run without progress; the Durable Object reads it.
@@ -441,6 +463,7 @@ export const INDEX_VALUE_EXPORTS = [
   'admissionBackoffMs',
   'admissionMissOutcome',
   'admitPeer',
+  'admittedIn',
   'advanceDirectoryLakeBackfill',
   // K-74: how far a broker's answer moves a scope's handoff marks; both adapters' scopes.
   'advanceMarks',
@@ -474,6 +497,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertNoSecret',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
+  // Track C: both adapters re-check a process's approval in the scope's invoke.
+  'assertProcessApproval',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
   'assertRebindReviewCurrent',
@@ -532,6 +557,8 @@ export const INDEX_VALUE_EXPORTS = [
   'bytesStream',
   'callReservedStoreOperation',
   'callScopeStore',
+  // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.
+  'callTraceIdOf',
   'canonicalInstant',
   // #3161: a delegated call's ceiling, which both adapters thread into every decision a call makes.
   'capCoverage',
@@ -694,9 +721,12 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentOfScopeIn',
   // D-83 (#3530 step 5): an edge per environment. Which instance answers a peer call from a scope that
   // is no install; both adapters' resolvePeerInstance and the hosted peerCallTarget apply it.
+  'environmentPeerPairIn',
+  'environmentPeerRecordingIn',
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  'environmentServeChangeAudit',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
@@ -757,6 +787,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
   'holdStoreDriverIn',
+  'holdTermsOf',
+  'holdingRunOf',
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
   // #3625 (K-64): the home scope of (tenant, app, environment), one rule both adapters' directories run.
@@ -770,6 +802,9 @@ export const INDEX_VALUE_EXPORTS = [
   'impersonationRowValues',
   'impersonationStampOf',
   'importCursorSourceOf',
+  // K-74's receiver's half: a declared import's subscription, and the set an adapter registers.
+  'importSubscription',
+  'importSubscriptionsOf',
   'inUnitMovesToAudit',
   'inUnitRoleRefusal',
   'indexVersionScopeStores',
@@ -965,6 +1000,8 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
+  'ownerRoleOfScopeType',
   // #2995: a type other than home is provisioned under a parent (the owner's word on #3604).
   'parentlessScopeRefusal',
   // K-70: the control plane's capture switch.
@@ -999,6 +1036,8 @@ export const INDEX_VALUE_EXPORTS = [
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
+  'processPassHolds',
+  'processStepRefusal',
   'projectDirectoryLakeRow',
   'projectLakeColumn',
   'promoteRaceRefusal',
@@ -1054,6 +1093,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycle',
   'readLifecycleFlow',
   'readOperationSeries',
+  // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.
+  'readPersonProfile',
   // #3540: the purge lap a scope's alarm reads to tell a run that made progress from one that did not.
   'readPurgeLap',
   'readRequestMeterDayRows',
@@ -1121,6 +1162,7 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseCondemnedInDump',
   'refuseDelivery',
   'refuseEntitlement',
+  'refuseHeldEntity',
   'refuseTrashedTarget',
   'refuseUnlicensedOrphanSweep',
   'registerMembershipExecutor',
@@ -1133,6 +1175,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
+  // K-74's receiver's half: the id a relayed event is kept under in the receiving store.
+  'relayedMessageId',
   'releaseArtifactsOf',
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
@@ -1239,6 +1283,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
   'screenRelayError',
   'scriptMajorOf',
+  // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
+  'scrubbedPeerRecordingOf',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
   'sealingKeysForReach',
@@ -1269,6 +1315,8 @@ export const INDEX_VALUE_EXPORTS = [
   'setDirectoryLakeCapture',
   // #3530 step 6: an environment given connections of its own, recorded by both adapters' directories.
   'setEnvironmentEffectsIn',
+  'setEnvironmentPeerPairIn',
+  'setEnvironmentPeerRecordingIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
   'setFindingStatus',
@@ -1301,6 +1349,8 @@ export const INDEX_VALUE_EXPORTS = [
   'storeDriverRolloutWalkedIn',
   'storeDriverStateIn',
   'storeDumpPages',
+  // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
+  'storeOnBehalfUnverifiable',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'subjectErasureClaimParams',
@@ -1331,6 +1381,8 @@ export const INDEX_VALUE_EXPORTS = [
   'systemScheduleState',
   'systemSwitchedOff',
   'systemSwitchedOffMessage',
+  // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
+  'takeScopeStorageReading',
   'telemetryRetentionStatements',
   'tenantCoverage',
   'tenantHeldOf',
@@ -1358,6 +1410,8 @@ export const INDEX_VALUE_EXPORTS = [
   'verifiedStream',
   'versionMigrationsExtractedOf',
   'versionMigrationsOf',
+  // #3374 decision (c): a version's retirement date, judged once for both adapters.
+  'versionRetirementJudgement',
   'versionsAwaitDigest',
   'versionsAwaitSplit',
   'verticalOwnerNow',
@@ -1366,6 +1420,7 @@ export const INDEX_VALUE_EXPORTS = [
   'vouchedWithin',
   'walkEventCause',
   'walkEventEffects',
+  'watchHeldTarget',
   'watchUpdatedStamps',
   'webCryptoSecretBox',
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.

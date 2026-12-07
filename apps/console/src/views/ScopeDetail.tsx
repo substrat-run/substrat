@@ -335,7 +335,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
           <div style={{ margin: '12px 0 0', display: 'flex', alignItems: 'baseline', gap: 8 }}>
             <Badge status="danger">Store never minted</Badge>
             <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)', lineHeight: '18px' }}>
-              This vertical declares{' '}
+              This app declares{' '}
               {health.missingStores.map((s, i) => (
                 <span key={s.binding}>
                   {i > 0 ? ', ' : ''}
@@ -344,7 +344,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
               ))}{' '}
               as a per-tenant store, and this tenant has none. Per-tenant stores are minted in the
               tenant-creation lifecycle, so a tenant that <strong>predates the declaration</strong> never
-              gets one and the vertical throws at first use (#825). Re-provision the scope to mint and
+              gets one and the app throws at first use (#825). Re-provision the scope to mint and
               bind them: <code>substrat scope provision {scope.id}</code>.
             </p>
           </div>
@@ -436,7 +436,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
           />
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)', lineHeight: '18px' }}>
             The scope's own tables live in that Durable Object, not in D1 — the databases
-            above are the tenant-wide stores this scope's vertical declared (#301/#473), shared
+            above are the tenant-wide stores this scope's app declared (#301/#473), shared
             by every scope of this tenant running it. Neither is browsable from the dashboard:
             the scope's rows are reachable only through the admin-query surface (§5.4).
           </p>
@@ -534,7 +534,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
             </div>
           )}
           <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-            {scope.vertical ? `Vertical ${scope.vertical}` : 'No vertical bound'}
+            {scope.vertical ? `App ${scope.vertical}` : 'No app bound'}
             {scope.archivedAt ? ` · archived ${scope.archivedAt.slice(0, 10)}` : ''}
           </span>
           <Input

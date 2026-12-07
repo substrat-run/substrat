@@ -14,12 +14,20 @@
  * #3492 runs it once more over real scopes on both adapters: each app's broker is handed its host's
  * own ends (`relayScopeEnds`), which the network's seams record and fault in front of, and the
  * scope cases hold the pushed import door to the pull path it stands beside.
+ *
+ * K-74's receiver's half: the receiving app declares a policy for its import (`RELAY_IMPORT_DELIVERY`,
+ * handed to its broker through `seamsFor`), and its own broker applies it: the attempts it declares
+ * and one lane per ordering key, with its dead letter in the receiving broker. A fixture shortens the
+ * platform's waits under it with the broker's `importPolicy`, as it does the relay's.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { relayEnvelope, scopeId, tenantId, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import {
+  importSubscription,
+  relayedMessageId,
   ulid,
   type BrokerMessage,
+  type DeadLetter,
   type BrokerRelayOptions,
   type ExportOutcome,
   type HandOffAnswer,
@@ -43,6 +51,12 @@ export const RELAY_UNBROKERED = 'relay-unbrokered';
 /** The type the receiver and the unbrokered app subscribe to. */
 export const RELAY_EVENT = 'relay.happened';
 
+/**
+ * K-74: the receiver policy the receiving app declares for its import of `RELAY_EVENT`: two attempts,
+ * in order per key. Its backoff is left to the platform's, which a fixture shortens.
+ */
+export const RELAY_IMPORT_DELIVERY = { attempts: 2, ordered: true } as const;
+
 export interface RelayTestNetwork {
   readonly tenantId: string;
   /** Each app's one primary instance, as the router resolves it. */
@@ -56,8 +70,11 @@ export interface RelayTestNetwork {
    * front of them; without, the seams are the network's own fakes.
    */
   useEnds(app: string, ends: RelayEnds): void;
-  /** The seams an app's broker relays through. The adapter adds `retryMs` and the transaction. */
-  seamsFor(app: string): Omit<BrokerRelayOptions, 'transaction' | 'retryMs'> & { now: () => number };
+  /**
+   * The seams an app's broker relays through, and the imports it declares (the receiver's, with
+   * `RELAY_IMPORT_DELIVERY`). The adapter adds `retryMs`, its store and the transaction.
+   */
+  seamsFor(app: string): Omit<BrokerRelayOptions, 'transaction' | 'retryMs' | 'store'> & { now: () => number };
   faults: {
     /** The next `n` forwards reach the receiver and lose its answer, so the sender retries. */
     loseForwardAck: number;
@@ -116,6 +133,7 @@ export function createRelayTestNetwork(): RelayTestNetwork {
     },
     seamsFor: (app) => ({
       now: () => net.now,
+      imports: app === RELAY_RECEIVER ? [{ from: RELAY_SENDER, type: RELAY_EVENT, delivery: { ...RELAY_IMPORT_DELIVERY } }] : [],
       log: (line) => void net.logged.push({ app, ...line }),
       router: {
         // The caller is the broker this router was attached to: neither method takes it.
@@ -212,6 +230,8 @@ export interface RelayBrokerHandle {
   reply(rep: RelayReply): Promise<void>;
   waitOf(requestId: string): Promise<WaitRecord | null>;
   relayHops(messageId: string): Promise<RelayHop[]>;
+  /** The broker's dead letters (K-74: a relayed event's, in the receiving broker). */
+  deadLetters(): Promise<DeadLetter[]>;
   /** One delivery pass and one relay pass, with every retry due at once. */
   pass(): Promise<void>;
 }
@@ -460,6 +480,36 @@ export function brokerRelayContractSuite(
       await passes(sender, 2);
       expect(await sender.waitOf(req.id)).toMatchObject({ state: 'expired', reason: 'no-broker' });
       expect(net.resumed.map((r) => r.result)).toEqual([{ outcome: 'expired', reason: 'no-broker' }]);
+    });
+
+    it('gives up in the receiving broker at the attempts its import declares, under that import’s own subscription', async () => {
+      const m = await emitted();
+      // The receiving scope's door fails both declared attempts: the hop itself landed.
+      net.faults.failLocal = 2;
+      await sender.handOff([m]);
+      await passes(sender, 2);
+      await passes(receiver, 3);
+      expect((await sender.relayHops(m.id)).find((h) => h.app === RELAY_RECEIVER)?.state).toBe('accepted');
+      expect(deliveredOf(m.id)).toHaveLength(0);
+      expect(
+        (await receiver.deadLetters()).filter((d) => d.messageId === relayedMessageId(RELAY_SENDER, m.id)).map((d) => [d.receiver, d.attempts]),
+      ).toEqual([[importSubscription(RELAY_SENDER, RELAY_EVENT), RELAY_IMPORT_DELIVERY.attempts]]);
+    });
+
+    it('keeps one lane per ordering key at the receiving import: a failed head holds the next of its key back', async () => {
+      const key = `order-${ulid()}`;
+      const [first, second] = [{ ...(await emitted()), key }, { ...(await emitted()), key }].sort((a, b) => (a.id < b.id ? -1 : 1));
+      await sender.handOff([first!, second!]);
+      await passes(sender, 2);
+      // The head fails once: the second waits behind it, though it is due, rather than overtaking it.
+      net.faults.failLocal = 1;
+      await receiver.pass();
+      expect(deliveredOf(second!.id)).toHaveLength(0);
+      await passes(receiver, 2);
+      expect(net.delivered.filter((d) => d.envelope.message.id === first!.id || d.envelope.message.id === second!.id).map((d) => d.envelope.message.id)).toEqual([
+        first!.id,
+        second!.id,
+      ]);
     });
 
     if (!options.scopes) return;

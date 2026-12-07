@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-todo",
-  "version": "1.0.55",
+  "version": "1.0.60",
   "private": true,
   "description": "The smallest vertical that is still a real one — a shared todo app, built forward from its model",
   "license": "Apache-2.0",
@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json && tsc -p tsconfig.workerd-test.json --noEmit",
-    "test": "vitest run && vitest run -c vitest.supervised.config.ts && vitest run -c vitest.broker-facet.config.ts",
+    "test": "vitest run && vitest run -c vitest.supervised.config.ts && vitest run -c vitest.broker-facet.config.ts && vitest run -c vitest.supervised-broker.config.ts",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5299}",
     "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\"",
     "emit:migrations": "tsx tools/emit-migrations.mts",
@@ -72,6 +72,7 @@
     },
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",
+      "build": "pnpm --dir app build",
       "stores": [
         {
           "binding": "SCOPE",
@@ -85,7 +86,16 @@
           "binding": "AUTH",
           "class": "IdentityDO"
         }
-      ]
+      ],
+      "assets": {
+        "directory": "app/dist",
+        "notFoundHandling": "single-page-application",
+        "runWorkerFirst": [
+          "/api/*",
+          "/internal/*",
+          "/plugins/*"
+        ]
+      }
     },
     "devServers": [
       {

@@ -49,6 +49,7 @@ import {
   scheduleMod,
   jobRunContractSuite,
   jobStartContractSuite,
+  processContractSuite,
   systemSwitchContractSuite,
   heldVersion,
 } from '@substrat-run/contract-tests';
@@ -4179,3 +4180,32 @@ jobStartContractSuite('adapter-cloudflare', async () => {
   });
   return { host, cleanup: async () => host.close() };
 });
+
+// Track C process v0: a process job's run records its starter, holds the entity its operation
+// addresses, and runs each step as the starter, re-checked by the scope before the step.
+const scopesWithoutApprovalRpc = new Set<string>();
+processContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: {
+      idFromName: (name: string) => env.SCOPE.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = env.SCOPE.get(id);
+        if (!scopesWithoutApprovalRpc.has(id.toString())) return stub;
+        return new Proxy(stub, {
+          get(target, prop) {
+            if (prop === 'invokeApprovedProcess') {
+              return async () => { throw new Error('The RPC receiver does not implement "invokeApprovedProcess"'); };
+            }
+            const value = Reflect.get(target, prop);
+            return typeof value === 'function'
+              ? (...args: unknown[]) => (target[prop as keyof typeof target] as (...args: unknown[]) => unknown)(...args)
+              : value;
+          },
+        });
+      },
+    } as typeof env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+}, { simulateOldApprovalRpc: (scope) => { scopesWithoutApprovalRpc.add(env.SCOPE.idFromName(scope).toString()); } });

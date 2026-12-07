@@ -1,7 +1,7 @@
 # Fortnox (accounting)
 
 Reads a company's bookkeeping out of **Fortnox** as a SIE4 export, sums it per account, cost
-centre and month, and lands the result into a scope through the consuming vertical's own
+centre and month, and lands the result into a scope through the consuming app's own
 operation.
 
 ::: tip Verified against a live company — and it found two bugs
@@ -28,9 +28,9 @@ The credential model is now proven rather than argued: `grant_type=client_creden
 
 ## What it consumes
 
-**Nothing, and that is the design.** Every other connector so far answers an event: a vertical
-does something, the engine emits, the connector effects it outside. This one runs the other way.
-Nobody inside a scope initiates it — a vertical does not *ask* for last month's bookkeeping the
+**Nothing, and that is the design.** Every other connector so far answers an event: an app
+does something, the published module emits, the connector effects it outside. This one runs the other way.
+Nobody inside a scope initiates it — an app does not *ask* for last month's bookkeeping the
 way it asks for a signature. The books change at Fortnox, and the platform finds out by looking.
 
 So there is no `registerConnector` call and no dispatch handler. The platform's
@@ -58,7 +58,7 @@ instead of in a background timer nobody is watching.
 
 ### How a binding comes into existence
 
-**Declare it, and the platform makes it.** The consuming vertical names the landing in its module
+**Declare it, and the platform makes it.** The consuming app names the landing in its module
 manifest:
 
 ```ts
@@ -79,7 +79,7 @@ connections: [
 
 `options.firstPass` says how far back an invoice binding's first pass reads: a number of days, or
 `'all'` for every invoice the company has. Left out it is 90 days. Changing it re-binds the
-landing, and a re-bound landing starts its first pass again, which is also how a vertical reads
+landing, and a re-bound landing starts its first pass again, which is also how an app reads
 further back after the fact. The landing upserts, so the invoices it already holds only cost a
 resend.
 
@@ -125,7 +125,7 @@ sweep seats an invoice binding but polls nothing for it, and reports it as **uns
 ```
 
 The summary form lands monthly sums, which is what a chart wants, and it leaves out what the file
-holds beyond them: the opening and closing balances, and every voucher. A vertical that needs those
+holds beyond them: the opening and closing balances, and every voucher. An app that needs those
 already reads SIE, because that is how its users bring in the books by hand, so the file goes through
 the same door. There is no window and no paging: the file is the year, and the landing takes it or
 refuses it whole.
@@ -246,11 +246,11 @@ the attachment on the entity is the record.
 
 Each client company is its own connection, told apart by its `externalAccountRef`. On the connector
 pass after a company's connection appears — through the dashboard's Connect, a connect link the
-vertical mailed, or the vertical's own relay — the platform grants that connection the declared permission
-on every primary, active install of the vertical in the tenant and binds it, through
+app mailed, or the app's own relay — the platform grants that connection the declared permission
+on every primary, active install of the app in the tenant and binds it, through
 `bindFortnoxScope` and its grant check. A bureau with ten companies gets ten bindings into the same
 install, and each one is swept with its own company's credential: the binding records the company,
-so the sweep opens that connection and no other. The landing is part of the vertical's permission
+so the sweep opens that connection and no other. The landing is part of the app's permission
 registry, so `PERMISSIONS.md` shows it and a change to it is acknowledged at promote. See
 [connection landings](/concepts/permissions#a-provider-s-connections-connection-landings).
 
@@ -294,7 +294,7 @@ scope this way, naming the scope.
 
 #### Writing back
 
-A vertical that decides on invoices, a board approving them for example, declares two more
+An app that decides on invoices, a board approving them for example, declares two more
 operations on the landing:
 
 ```ts
@@ -356,7 +356,7 @@ fifteen minutes and nothing else. The operation answers for the company it is gi
   `{ key, status: 'done' | 'failed', error }`. A refusal in Fortnox's own words (a `4xx`, a locked
   period for example) is `failed` at once, because the next pass would get the same answer and a
   person has to act. Anything else, an outage for example, is tried on the next passes, and is
-  `failed` after eight. Answering the same key again after a `failed` is how a vertical retries.
+  `failed` after eight. Answering the same key again after a `failed` is how an app retries.
 - **A write that fails** also fails the scope's row by the invoice's number. It never stops the
   invoices landing, and a landing that fails never stops the writes. The row names the step a
   decision stopped at (the booking, the approval, the booking after approval, the release, the
@@ -371,7 +371,7 @@ Both company settings were measured against a Fortnox sandbox on 2026-11-11. See
 ### Bind a hosted connection by hand
 
 The declaration is the normal path. A staff or service operator can still bind a company's
-connection directly, for a vertical that declares nothing:
+connection directly, for an app that declares nothing:
 
 ```sh
 substrat connection bind <connection-id> --tenant <tenant-id> --scope <scope-id> \
@@ -380,8 +380,8 @@ substrat connection bindings <connection-id> --tenant <tenant-id>
 ```
 
 The connection must already hold `ledger:record` on that scope, from a declaration or the
-vertical's own relay. This command grants nothing. It verifies the live scope projection, refuses
-preview/fork and mismatched-vertical targets, and records the binding change in the admin log.
+app's own relay. This command grants nothing. It verifies the live scope projection, refuses
+preview/fork and mismatched-app targets, and records the binding change in the admin log.
 The read reports `permissionHeld` alongside each stored binding. See the
 [hosted Planima binding door](/connectors/planima#bind-a-hosted-connection-by-hand) for the HTTP
 paths and deployment prerequisite. Planima-specific options are rejected for Fortnox.
@@ -442,8 +442,8 @@ typed:
   and making them a dashboard member first would be the wrong door. Seven days by default,
   single-use, and revocable from the same card right up until it is spent.
 
-**From the vertical itself.** A bookkeeping bureau whose staff work in its own vertical does
-not need the dashboard for either door: the vertical starts the round for the person in front
+**From the app itself.** A bookkeeping bureau whose staff work in its own app does
+not need the dashboard for either door: the app starts the round for the person in front
 of it by writing a request and redirecting to [`connectRequestUrl`](/reference/vertical-host#connectrequesturl-controlplaneurl-ids), or mints
 the copy-able link itself with
 [`mintConnectLink`](/reference/vertical-host#mintconnectlink-request-listconnectlinks-request-revokeconnectlink-request)
@@ -531,7 +531,7 @@ a consent that answers `403` to every read outside it. That is not a refused cre
 connector does not report it as one:
 
 - **The consent callback** compares what the mint granted with what it asked for. The connection
-  is stored, the closing page names what is missing, and a round that came from a vertical returns
+  is stored, the closing page names what is missing, and a round that came from an app returns
   `missing=<scopes>` beside `connected=1`.
 - **The probe** (Test connection) mints first. A shortfall is `ok: true`, `refused: false` and a
   `consent` field with `granted` and `missing`. A consent without `companyinformation` cannot name
@@ -654,13 +654,13 @@ The connector hands you a `FortnoxLedgerPage` — neutral accounting fact — an
 
 What a business *means* by those numbers (which account is `lokal_grundhyra`, which sign
 normalizes it, which group it rolls into) is **vocabulary**, and vocabulary is
-[the vertical’s layer](/verticals/). A connector that mapped account numbers to row keys
-would be a vertical wearing a connector's clothes, and the second customer with a different chart
+[the app’s layer](/verticals/). A connector that mapped account numbers to row keys
+would be an app wearing a connector's clothes, and the second customer with a different chart
 of accounts would have to fork it.
 
 This is also why the connector declares **no standing grants**. Every other connector names its
 return-path permissions so the dashboard's door can be checked against them; this one's permission
-belongs to the consuming vertical and is unknown at build time. The check moves from build time to
+belongs to the consuming app and is unknown at build time. The check moves from build time to
 bind time rather than disappearing — see `bindFortnoxScope` above.
 
 ## What's missing
@@ -690,7 +690,7 @@ bind time rather than disappearing — see `bindFortnoxScope` above.
    then judge a red.
    :::
 
-2. **A consumer.** No vertical in this repo binds it yet, so the landing operation exists only in
+2. **A consumer.** No app in this repo binds it yet, so the landing operation exists only in
    the test suite. The seam is proven; the first real mapping is not written.
 
 3. **A deployment that schedules the sweep.** The connector provides the driver and cannot hold a

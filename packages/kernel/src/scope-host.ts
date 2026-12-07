@@ -117,7 +117,9 @@ import type {
   AppEnvironment,
   EnvironmentServing,
   EnvironmentServeAcknowledgement,
+  EnvironmentServeChange,
   EnvironmentEffects,
+  PeerRecording,
   ConnectionReach,
   PeerInstanceResolution,
   CreateOrgInput,
@@ -223,6 +225,7 @@ import type {
   NotedTransition,
   VerticalTraceSampling,
   StoreProof,
+  OutsideConnectorReleaseAudit,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -240,7 +243,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -378,6 +381,21 @@ export interface OperationContext {
    * person proving this address.
    */
   readonly verifiedEmail: string | null;
+  /**
+   * The platform's profile copy of a person in this scope (K-63): the name the app that owns the
+   * people gave for them, and the address when it gave one. Null when none is kept for them here.
+   *
+   * For an app that takes its people from another (a dependent): its door asks that app about each
+   * person it lets in and keeps the answer in the tenant's identity directory, which a scope does
+   * not reach with `ctx.sql`. This is the read of that copy. There is no write: the copy is the
+   * platform's, so an erasure at the master removes it, and a name or address module code copied
+   * into its own tables is one no erasure reaches. Read it when it is shown, never store it.
+   *
+   * Scope-bound: it reads the copy kept for this scope and no other. It checks no permission of its
+   * own; the operation's check is what guards what it answers. Null on a host given no reader (an
+   * app that owns its people keeps their names itself).
+   */
+  personProfile(principal: PrincipalId): Promise<PersonProfile | null>;
   /** Seal positions for one filtered list under this scope, caller and operation. */
   pageContinuation(list: string, query: unknown): {
     /** Read-only and copy walks cannot persist a hidden budget-stop position. */
@@ -1058,6 +1076,18 @@ export interface InvokeOptions {
    * a caller inventing one can group its own events and nothing else.
    */
   readonly invocationId?: string;
+  /**
+   * The W3C trace id this call runs under (`traceparent`'s 32 lowercase hex), stamped onto
+   * every event the call emits beside `invocationId` (target architecture §11), so the lake
+   * holds the key a trace is followed by.
+   *
+   * Carried here because the ambient trace (`currentTraceparent`) lives in the request's async
+   * context, which a Durable Object call does not cross: a host that runs the scope elsewhere
+   * fills it from that context before it hands the call on. Absent, a host reads the ambient
+   * trace itself, and a call with neither records none. A value that is not a trace id is
+   * recorded as none, never refused: like `invocationId` it is advisory, never a permission.
+   */
+  readonly traceId?: string;
   /**
    * Called after the operation COMMITS, with the events it emitted itself (#1746).
    *
@@ -2563,6 +2593,15 @@ export interface HostAdmin {
   /** Reject a pending version, with the reason. Rejected is terminal: publish a new one. */
   rejectVersion(actor: PlatformActorId, versionId: string, note: string): Promise<void>;
   /**
+   * #3374 decision (c): set the date a version stops being served (`VerticalVersion.retiresAt`),
+   * for a version that holds the withdrawal of the shared credentials (K-58 step 7) back. Judged by
+   * `versionRetirementJudgement` in the unit that writes: at least `VERSION_RETIREMENT_MIN_DAYS` out,
+   * never earlier than a date already set; the same date again records nothing. `verticalSlug`
+   * confines it: a version of another vertical is `not_found`. Staff-only, audited
+   * (`setVersionRetirement`). Nothing is done at the date.
+   */
+  setVersionRetirement(actor: PlatformActorId, verticalSlug: string, versionId: string, retiresAt: string): Promise<void>;
+  /**
    * Publish/unpublish a vertical to the PUBLIC marketplace (marketplace-publish.md §5) — the
    * staff admission of a publish request. Flips the registry `listed` flag; `availableCatalog`
    * then offers it to every tenant (a private vertical shows only to its owner). Staff-only,
@@ -2956,6 +2995,15 @@ export interface HostAdmin {
    * its record, in one directory transaction.
    */
   recordWireWalk?(actor: PlatformActorId, entry: WireWalkAudit): Promise<void>;
+  /**
+   * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
+   * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
+   * (`approveOutsideConnectorRelease`) or that approval's revoke (`revokeOutsideConnectorRelease`).
+   * The row is the record: the control plane reads a release's live approval back from the newest of
+   * these rows naming it (`control-plane-api`'s `outside-connectors.ts`), so it writes only the row.
+   * Absent ⇒ the control plane keeps no outside connector releases.
+   */
+  recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
   /**
    * Point a scope's ROUTING at the serving script its data now lives in. Per-scope
    * truth, deliberately not derived from the vertical: rerouting a scope whose DOs
@@ -3362,6 +3410,12 @@ export interface HostAdmin {
     claim?: string,
     /** #3638: the checkpoints this serve acknowledges, in this environment alone. */
     acknowledge?: EnvironmentServeAcknowledgement,
+    /**
+     * D-83 with K-65: `supersede` moves a listed app's environment onto a fresh script for a newer
+     * major, keeping the script it leaves as an earlier major; `forget` drops earlier majors whose
+     * scripts were deleted. Both recorded in the audit row.
+     */
+    change?: EnvironmentServeChange,
   ): Promise<void>;
   /**
    * Take an environment's serve lease for `leaseMs` (#3530 step 4), so its serves run one at a time:
@@ -3391,6 +3445,33 @@ export interface HostAdmin {
     input: { tenantId: TenantId; vertical: string; name: string },
     effects: EnvironmentEffects,
   ): Promise<{ changed: boolean; before: EnvironmentEffects }>;
+  /**
+   * Give a named environment a scrubbed recording to answer its peer calls to `target` from while that
+   * app has no environment of its name, or take it away with `null` (D-83, #3530, kernel
+   * `setEnvironmentPeerRecordingIn`): a choice a person makes per environment. `prod` and a name that is
+   * no environment are `not_found`; a recording that is not scrubbed is `validation_failed`. Audited
+   * when it changed, naming the target and never the recording; `changed: false` writes nothing.
+   * Answering from it is the router's, and only while its switch is on (`ENVIRONMENT_RECORDED_PEER_CALLS`).
+   */
+  setEnvironmentPeerRecording(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    recording: PeerRecording | null,
+  ): Promise<{ changed: boolean; had: boolean }>;
+  /**
+   * Pair a named environment's peer calls to `target` with `target`'s environment `pair`, whatever its
+   * name, or pair them by name again with `null` (D-83, #3530, kernel `setEnvironmentPeerPairIn`): a
+   * choice a person makes per environment. `prod` and a name that is no environment are `not_found`;
+   * `prod` as the pair is `validation_failed`, since nothing but production calls production. Audited when
+   * it changed; `changed: false` writes nothing. Every peer resolution applies it at once.
+   */
+  setEnvironmentPeerPair(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    pair: string | null,
+  ): Promise<{ changed: boolean; before: string | null }>;
   /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given

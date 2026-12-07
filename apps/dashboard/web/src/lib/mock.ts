@@ -37,7 +37,7 @@ export const MOCK_CATALOG: CatalogEntry[] = [
   {
     slug: 'acme/helpdesk', name: 'Helpdesk', owned: true, listed: false, source: 'cli', installable: true,
     envSpec: [
-      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the app runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
       { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
     ],
   },
@@ -64,8 +64,8 @@ export const MOCK_MEMBERS: Member[] = [
   { id: 'm3', principal: null, email: 'priya@acme.com', role_key: 'member', status: 'invited', invitation_id: 'inv-priya', invited_by: 'dana@acme.com', invited_at: '2026-07-20T10:00:00Z', joined_at: null },
 ];
 
-/** The fields a sample leaves out: a private, owned vertical, unpinned, with versions that carry no schema change or origin. */
-const ver = (v: Omit<DeploymentVersion, 'schemaChange' | 'origin'> & Partial<DeploymentVersion>): DeploymentVersion => ({ schemaChange: false, origin: null, ...v });
+/** The fields a sample leaves out: a private, owned vertical, unpinned, with versions that carry no schema change, origin or retirement date. */
+const ver = (v: Omit<DeploymentVersion, 'schemaChange' | 'origin' | 'retiresAt'> & Partial<DeploymentVersion>): DeploymentVersion => ({ schemaChange: false, origin: null, retiresAt: null, ...v });
 const dep = (d: Omit<AppDeployments, 'listed' | 'owned' | 'boundVersionId' | 'nextCursor' | 'versions'> & Partial<AppDeployments> & { versions: DeploymentVersion[] }): AppDeployments => ({ listed: false, owned: true, boundVersionId: null, nextCursor: null, ...d });
 
 export const MOCK_DEPLOYMENTS: AppDeployments[] = [

@@ -488,6 +488,13 @@ import {
   scheduleDueAt,
   type DueSchedule,
   createJobVerbs,
+  PROCESS_NO_STARTER_NOTE,
+  processStepRefusal,
+  assertProcessApproval,
+  refuseHeldEntity,
+  watchHeldTarget,
+  type ProcessAnswerTally,
+  type ProcessPass,
   declaredJobsOf,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -558,6 +565,7 @@ import {
   type ConsumerDelivery,
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
+import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
@@ -584,7 +592,7 @@ import type {
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
 import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
-import { handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
 import {
@@ -978,6 +986,11 @@ const KERNEL_DDL = `
     -- runtime's request id is stamped by the log platform at ingestion, so no vertical
     -- code can read it. NULL = the transport minted none, or the row predates the column.
     invocation_id TEXT,
+    -- Target architecture §11: the W3C trace id of the call this event was emitted during,
+    -- the key a trace is followed by across the router, calls between apps and the broker,
+    -- and into the lake past Workers Logs' retention. NULL = the call carried no trace, or
+    -- the row predates the column.
+    trace_id TEXT,
     drained_at TEXT
   );
   -- #1232: the freshness evaluator's read - MAX(occurred_at) per type, every pass,
@@ -1914,7 +1927,13 @@ interface SystemDoorPass {
   readonly [SYSTEM_DOOR_PASSED]: true;
 }
 
-export function defineScopeDO(
+/**
+ * K-63: the read behind `ctx.personProfile` on this adapter, handed the scope object's env, since
+ * workerd constructs the object and only its env reaches the store the profile copy is kept in.
+ */
+export type ScopePersonProfiles<E = ScopeDoEnv> = (env: E, at: PersonProfileAt) => Promise<unknown>;
+
+export function defineScopeDO<E = ScopeDoEnv>(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
   /**
@@ -1925,11 +1944,25 @@ export function defineScopeDO(
    * #3466: `rpc: 'listed'` serves the scope behind a prototype holding only its listed RPC surface
    * and the runtime's hooks (`listedScopeObject`), so none of the class's internal helpers is RPC.
    * Opt-in: absent, the class is returned as before.
+   *
+   * K-63: `personProfiles` is where `ctx.personProfile` reads the platform's profile copy of a
+   * person, handed the object's env: for an app that takes its people from another, the tenant's
+   * identity directory in the same script, which the generated entry names. Absent, every read
+   * answers null.
    */
-  options: { permissions?: DeclaredPermissions; rpc?: 'listed' } = {},
+  options: { permissions?: DeclaredPermissions; rpc?: 'listed'; personProfiles?: ScopePersonProfiles<E> } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
-  const Scope = scopeClass(modules, bareOps, options, 'object');
+  const read = options.personProfiles;
+  const Scope = scopeClass(
+    modules,
+    bareOps,
+    {
+      ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
+      ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
+    },
+    'object',
+  );
   return options.rpc === 'listed' ? listedScopeObject(Scope) : Scope;
 }
 
@@ -1963,7 +1996,8 @@ type ScopeRuntime = 'object' | 'facet';
 function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
-  options: { permissions?: DeclaredPermissions },
+  // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
+  options: { permissions?: DeclaredPermissions; personProfiles?: ScopePersonProfiles },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   // At definition, not at construction: a worker whose module list drifted fails at its first
@@ -3757,6 +3791,24 @@ function scopeClass(
       return this.revokeTuple(subject, relation, object, at);
     }
 
+    /** The coordinator uses this name so an older deployment refuses before running the operation. */
+    async invokeApprovedProcess(
+      operation: string,
+      input: unknown,
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      approvalPass: ProcessPass & { approval: string },
+      requiredEntitlement?: string,
+      invokeOptions?: InvokeOptions,
+    ) {
+      if (typeof approvalPass?.approval !== 'string') throw substratError('forbidden', 'approved process invoke requires a named approval');
+      return this.invoke(
+        operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
+        invokeOptions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, approvalPass,
+      );
+    }
+
     async invoke(
       operation: string,
       input: unknown,
@@ -3851,6 +3903,19 @@ function scopeClass(
        * so the reply carries `delegation.honoured` and the coordinator refuses a success without it.
        */
       delegation?: ScopeDelegation,
+      /**
+       * #3466: the peer door's proof of a router-signed peer call (`SignedRelayProof`), passed on
+       * only while `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on. A scope's supervisor verifies it before
+       * the call reaches its facet (`admitSignedPeer`) and never hands it on; the scope itself never
+       * reads it.
+       */
+      _signedPeer?: unknown,
+      /**
+       * Process v0 (`process.ts`): the pass this invoke is a step of, set only by the host's door for
+       * a process run. It exempts the call from its run's hold, and only while the run's live lease
+       * is the one it names (`processPassHolds`), so a stale or invented one exempts nothing.
+       */
+      processPass?: ProcessPass,
     ): Promise<{
       result: unknown;
       platformRequests: number;
@@ -3911,6 +3976,7 @@ function scopeClass(
             undefined,
             verifiedEmail,
             delegation,
+            processPass,
           );
         } catch (err) {
           if (err instanceof SystemDoorMovedError) return { result: undefined, platformRequests: 0, ...SYSTEM_DOOR_MOVED };
@@ -3937,6 +4003,7 @@ function scopeClass(
             logTally,
             verifiedEmail,
             delegation,
+            processPass,
           ),
         );
       } catch (err) {
@@ -3982,6 +4049,8 @@ function scopeClass(
       verifiedEmail?: string | null,
       /** #3161: see `invoke` above. */
       delegation?: ScopeDelegation,
+      /** Process v0: see `invoke` above. */
+      processPass?: ProcessPass,
     ): Promise<{
       result: unknown;
       platformRequests: number;
@@ -4122,6 +4191,8 @@ function scopeClass(
         // stack: the bodies do not interleave, so set-and-clear here brackets exactly
         // one call. Same placement as the SQLite adapter's actor task, for this reason.
         this.invocationId = invokeOptions?.invocationId ?? null;
+        // §11: the call's trace, for the same span and the same reason.
+        this.traceId = callTraceIdOf(invokeOptions?.traceId);
         // #2762: counted for the same span, for the same reason.
         this.logTally = logTally ?? null;
         if (logTally) logTally.reached = true;
@@ -4231,6 +4302,7 @@ function scopeClass(
             : undefined;
           await this.revision.transaction(async () => {
             const checks: CheckTally = { calls: 0 };
+            const answers: ProcessAnswerTally = { rows: 0 };
             const ctx = this.operationContext(
               principal,
               tenantId,
@@ -4251,6 +4323,8 @@ function scopeClass(
               verifiedEmail,
               ceiling,
               delegated,
+              processPass,
+              answers,
             );
             // #116: a retry is answered from the recording, and nothing else runs
             // — not the guards, not the handler, not the permission check inside
@@ -4269,6 +4343,17 @@ function scopeClass(
                 replayed = true;
                 return;
               }
+            }
+            if (processPass?.approval !== undefined) {
+              await assertProcessApproval(
+                doSpineSql(this.sql), processPass,
+                idempotencySubjectRef.kind === 'principal' ? idempotencySubjectRef.id : undefined,
+                (job, moduleId) => {
+                  const declared = this.declaredJobs.get(job);
+                  return declared?.moduleId === moduleId ? declared.declaration.process : undefined;
+                },
+                ctx.check,
+              );
             }
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the
@@ -4297,10 +4382,13 @@ function scopeClass(
             await this.runGuards(operation, ctx, parsed);
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
+            // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
+            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
+            heldWatch?.assertUnchanged();
             if (guardedRef && invokeOptions?.ifMatch !== undefined) {
               assertIfMatch(guardedRef, invokeOptions.ifMatch, seen ?? null);
             }
@@ -4445,6 +4533,7 @@ function scopeClass(
           // and stamps its events with a call they had nothing to do with. A wrong
           // recorded fact, which is worse than the honest NULL this column uses.
           this.invocationId = null;
+          this.traceId = null;
           this.logTally = null;
         }
       });
@@ -5573,7 +5662,8 @@ function scopeClass(
       // #3540: a row this commit binned may now be the earliest due.
       await this.notePurgeDue(tenantId, scopeId);
       // K-74: the same, for the delivery broker. #3474: the rows this call wrote carry its trace.
-      await this.handOffCommitted(tenantId, scopeId, { invocationId, traceId: traceIdOf(currentTraceparent()) });
+      // §11: the trace the call carried, which the outbox rows hold too, else the ambient one.
+      await this.handOffCommitted(tenantId, scopeId, { invocationId, traceId: this.traceId ?? traceIdOf(currentTraceparent()) });
       if (liveSince === null) return;
       try {
         await this.fanOutLive(liveSince, tenantId, scopeId);
@@ -7663,6 +7753,27 @@ function scopeClass(
      * Queued like a check, so it never sees a half-applied operation. A read for presentation
      * (which tools `mountMcp` lists); every invoke still checks.
      */
+    /**
+     * Process v0 (`process.ts`): why a process run's next step may not run, or null — its starter,
+     * the hold's expiry, and the job's start key checked for the starter by this scope's checker, in
+     * its queue. The coordinator asks before every step (`runJobPass`'s `stepRefusal`).
+     */
+    async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
+      await this.ensureMigrations();
+      const run = this.sql
+        .exec('SELECT job, module_id, started_by, hold_until FROM _substrat_job_runs WHERE id = ?', runId)
+        .toArray()[0] as { job: string; module_id: string; started_by: string | null; hold_until: string | null } | undefined;
+      if (!run) return PROCESS_NO_STARTER_NOTE;
+      const declared = this.declaredJobs.get(run.job);
+      const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
+      return processStepRefusal(run, new Date().toISOString(), async (principal) =>
+        startKey !== undefined &&
+        (await this.queue.enqueue(() =>
+          this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
+        )).allowed,
+      );
+    }
+
     async principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null> {
       if (!this.checker.holdings) return null;
       await this.ensureMigrations();
@@ -10309,6 +10420,14 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN admission_misses INTEGER',
         // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
         'ALTER TABLE _substrat_job_runs ADD COLUMN definition_version INTEGER',
+        // Track C process v0: the starter and the hold. NULL = not a process and no hold, which is
+        // right for every run already there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN started_by TEXT',
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_entity_type TEXT',
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_entity_id TEXT',
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_until TEXT',
+        // process.ts: what a hold covers beyond its first entity. NULL = nothing more, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -10355,6 +10474,9 @@ function scopeClass(
         // #1237: the invocation column on a DO created before it. Nullable, and the
         // null is honestly "none was carried" for every legacy row.
         'ALTER TABLE _substrat_outbox ADD COLUMN invocation_id TEXT',
+        // §11: the trace column on a DO created before it. Nullable, and the null is honestly
+        // "none was carried" for every legacy row: a past call's trace cannot be recovered.
+        'ALTER TABLE _substrat_outbox ADD COLUMN trace_id TEXT',
         // #1525: the invocation a fired schedule ran in, on a scope DO created before
         // the column. Nullable, and the null is honestly "no call was carried" for
         // every legacy row — a past run's id cannot be recovered afterwards, exactly
@@ -11560,6 +11682,13 @@ function scopeClass(
      */
     private invocationId: string | null = null;
     /**
+     * §11: the W3C trace id of the `invoke` now running, or null outside one. Set and cleared
+     * beside `invocationId`, for its reason. Read from what the coordinator carried
+     * (`InvokeOptions.traceId`), because the request's async context, where the ambient trace
+     * lives, does not cross into this object.
+     */
+    private traceId: string | null = null;
+    /**
      * #2762: the `ctx.log` lines written during the `invoke` now running, or null outside one —
      * set and cleared beside `invocationId`, so a consumer its tail runs inline counts and an
      * alarm-driven drain does not. Handed out through `invoke`'s tally, not read off here.
@@ -11851,6 +11980,10 @@ function scopeClass(
        * one, so a consumer's, a schedule's or an import's context never carries it.
        */
       delegation?: ScopeDelegation,
+      /** Process v0: the process pass an invoke is a step of — the one writer its run's hold admits. */
+      processPass?: ProcessPass,
+      /** Process holds: where this invocation's answers to a process count their rows (`watchHeldTarget`). */
+      answers?: ProcessAnswerTally,
     ): OperationContext {
       const checker = this.checker;
       const relations = this.relations;
@@ -11967,6 +12100,9 @@ function scopeClass(
         else assertKernelAuthoredType(parsed.type); // a new kernel event must join the reserved set
         // #1672: the COMPLETE parsed event — entity id, type and subject as well as payload.
         assertNoSecret('ctx.emit', parsed, minted);
+        // Process v0: a write announcing itself on an entity a process holds is refused, unless it
+        // is that process's own step or an operation the holding run admits.
+        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass, operation);
         const full = domainEvent.parse({
           ...parsed,
           // #956: from the operation's instant, not a second reading of the clock.
@@ -11989,8 +12125,8 @@ function scopeClass(
           `INSERT INTO _substrat_outbox
              (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
               entity_type, entity_id, pii_class, subject_id, authorization,
-              impersonation, delegation, operation, version, caused_by, invocation_id, payload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           full.id,
           full.type,
           full.schemaVersion,
@@ -12016,6 +12152,8 @@ function scopeClass(
           delivery?.causedBy ?? null,
           // #1237: a fact about the surrounding CALL, like the version above.
           this.invocationId,
+          // §11: the call's trace, a fact about the call like the invocation above.
+          this.traceId,
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       };
@@ -12029,6 +12167,12 @@ function scopeClass(
         // the event actor says what it is instead. Every other door passes its own value.
         principal: capabilityId ? (capabilityId as unknown as PrincipalId) : principal,
         verifiedEmail: verifiedEmail ?? null,
+        // K-63: the platform's profile copy, read for this scope only, through the one kernel function.
+        personProfile: (person: PrincipalId) =>
+          readPersonProfile(
+            options.personProfiles === undefined ? undefined : (at) => options.personProfiles!(this.env, at),
+            { tenantId, scopeId, principal: person },
+          ),
         pageContinuation: (list, query) => visibleContinuation(
           this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy()),
           { scopeId, principal: `${subject.kind}:${subject.id}`, operation: operation ?? 'kernel', list, query },
@@ -12278,12 +12422,15 @@ function scopeClass(
           sql: doSpineSql(sql),
           // #2993: only the jobs of the modules this scope's type runs; the drive keeps the whole map.
           jobs: scopeTypePlan.declared ? new Map([...this.declaredJobs].filter(([, j]) => this.runs(j.moduleId))) : this.declaredJobs,
-          check: (permission) => runCheck(permission),
+          check: (permission, entity) => runCheck(permission, entity),
+          targetOf: (operation) => this.operationTarget.get(operation),
           now: at,
           mintId: ulid,
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
+          ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
           minted,
+          ...(answers ? { answers } : {}),
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),

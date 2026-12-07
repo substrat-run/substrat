@@ -456,9 +456,27 @@ export const verticalVersion = z.object({
    * absent = pushed before the control plane took it.
    */
   bundleDigest: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
+  /**
+   * #3374 decision (c): the date this version stops being served, set by staff for a version that
+   * holds the withdrawal of the shared credentials (K-58 step 7) back, and shown to the app's owner
+   * and to every install that runs it. At least `VERSION_RETIREMENT_MIN_DAYS` out when set, and never
+   * moved earlier (`versionRetirementJudgement` in the kernel). Nothing is done at the date yet. Null
+   * or absent = no retirement is set.
+   */
+  retiresAt: instant.nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;
+
+/**
+ * #3374 decision (c): the shortest notice a version's retirement date gives, in days from the
+ * moment staff set it. K-65's 90 days, the same an earlier major is served for after a new one.
+ */
+export const VERSION_RETIREMENT_MIN_DAYS = 90;
+
+/** The body of the staff route that sets a version's retirement date. */
+export const versionRetirementInput = z.object({ retiresAt: instant }).strict();
+export type VersionRetirementInput = z.infer<typeof versionRetirementInput>;
 
 export const publishVersionInput = verticalVersion
   .pick({

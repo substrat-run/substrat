@@ -126,13 +126,20 @@ Then, for #3161:
   notepad keys only: item notes have keys of their own, because their operations rely on the vouch
   of §4's last item, which a call made as a person does not pass.
 
+Then, for K-63's profile copy:
+
+- **Names and addresses, read by module code.** The door keeps each person's name and address as
+  the platform's profile copy (§5.2), and a dependent's operations read it with
+  `ctx.personProfile(principal)`, which has no write beside it. Each scope host is handed the read:
+  `SqliteScopeHost`'s `personProfiles`, and `defineScopeDO`'s, which the generated entry points at the
+  tenant's identity directory. `personProfileContractSuite` holds both. Neither demo shows a name
+  yet, so a dependent's screens still show ids.
+
 Not built:
 - **A declaration `substrat push` reads.** A dependent says so in its host wiring and in
   `substrat.calls`. Nothing refuses a push whose master does not implement the contract, and install
   does not bind the two.
 - **The owner seat of a dependent scope.** Provisioning still expects an owner to claim it.
-- **Names.** A dependent shows ids. Reading a display name is a separate peer call, or the profile
-  half of the contract (§5.2).
 - **Access per plugin.** The reference master keeps one flag per member for all plugins, because an
   operation cannot read which peer is calling it.
 - **A plugin's screens, deployed.** Todo draws Notes' features itself and reaches its API through
@@ -170,8 +177,14 @@ and keeps one that does not answer until the scheduled pass reaches it.
 Names and addresses are deferred, and a plugin that wants them will cache them in its own tables,
 which is the copy an erasure cannot reach. The proposed answer is a platform-held profile copy that
 module code reads and cannot write, erased by the platform when the master erases. **Decided by
-K-63**, together with the erasure of a person's login and seat rows in every dependent. The profile
-copy is unbuilt.
+K-63**, together with the erasure of a person's login and seat rows in every dependent. Built: the
+contract's profile question (`personProfileInput`), which the door asks about each person it lets in
+and keeps beside their login rows (`person_profile`), and which the same erasure removes and counts
+on the receipt (`profiles`). Also built: the address beside the name, which the same erasure
+removes, and the read for module code (`ctx.personProfile`): each scope host is handed a reader of
+the copy, the generated entry wiring the tenant's identity directory to the Durable Object, held by
+one contract suite on both hosts. Neither demo vertical shows a name yet, and a supervised scope
+cannot read the copy, since its facet reaches no store.
 
 ### 5.3 Calls on a person's behalf
 

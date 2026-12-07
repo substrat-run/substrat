@@ -10,7 +10,7 @@
  * the caller's tenant (§5), so a builder never types their own prefix. Auth is the same
  * tenant-scoped push token CI already carries.
  */
-import { oidcCallbackUrl, type AppEnvironmentView, type PreviewAuth } from '@substrat-run/contracts';
+import { oidcCallbackUrl, type AppEnvironmentView, type PeerRecording, type PreviewAuth } from '@substrat-run/contracts';
 import { ControlPlaneUsageError, type ControlPlaneBuilderClient } from '@substrat-run/control-plane-client';
 import { parseJsonBody } from './http.js';
 import { planeFor } from './plane.js';
@@ -468,6 +468,20 @@ export async function defineEnvironment(opts: {
 }
 
 /**
+ * What `environment rm` answers. With `deleteData`, D-83 (#3530): the environment's own script, once
+ * its data is gone, is deleted (`scriptDeleted`) or kept with the reason (`scriptKept`).
+ */
+export interface RemovedEnvironment {
+  removed: boolean;
+  deleted?: string | null;
+  storageStranded?: boolean;
+  scriptDeleted?: string;
+  scriptKept?: string;
+  /** D-83 with K-65: the scripts a listed app's environment left for a newer major. */
+  earlierScripts?: { deleted: string[]; kept: string[] };
+}
+
+/**
  * Take the name off. The preview stays; `substrat preview delete` reaps it after. #3530 step 4:
  * `deleteData` reaps the preview first, wherever its data is, and then takes the name off: the only
  * way to remove an environment that serves from a script of its own.
@@ -478,8 +492,8 @@ export async function removeEnvironment(opts: {
   slug: string;
   name: string;
   deleteData?: boolean;
-}): Promise<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }> {
-  return request<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }>(
+}): Promise<RemovedEnvironment> {
+  return request<RemovedEnvironment>(
     'environment rm failed',
     previewPlane(opts),
     `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}${opts.deleteData ? '?deleteData=true' : ''}`,
@@ -563,6 +577,54 @@ export async function setEnvironmentEffects(opts: {
   );
 }
 
+/**
+ * Give the environment a scrubbed recording to answer its calls to `target` from while that app has
+ * no environment of its name, or take it away with `null` (D-83, #3530).
+ */
+export async function setEnvironmentPeerRecording(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  target: string;
+  recording: PeerRecording | null;
+}): Promise<{ name: string; target: string; recorded: boolean; changed: boolean }> {
+  // The target may be `<tenant>/<app>`: its slash stays a path separator, which the route takes whole.
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/peer-recordings/` +
+    opts.target.split('/').map(encodeURIComponent).join('/');
+  return request<{ name: string; target: string; recorded: boolean; changed: boolean }>(
+    'environment record failed',
+    previewPlane(opts),
+    path,
+    opts.recording === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ recording: opts.recording }) },
+    { retry: 'idempotent' },
+  );
+}
+
+/**
+ * Pair the environment's calls to `target` with `target`'s environment `pair`, whatever its name, or by
+ * name again with `null` (D-83, #3530). Making one is refused by a control plane not switched to.
+ */
+export async function setEnvironmentPeerPair(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  target: string;
+  pair: string | null;
+}): Promise<{ name: string; target: string; pair: string | null; changed: boolean; before: string | null }> {
+  // The target may be `<tenant>/<app>`: its slash stays a path separator, which the route takes whole.
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/peer-pairs/` +
+    opts.target.split('/').map(encodeURIComponent).join('/');
+  return request<{ name: string; target: string; pair: string | null; changed: boolean; before: string | null }>(
+    'environment pair failed',
+    previewPlane(opts),
+    path,
+    opts.pair === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ environment: opts.pair }) },
+    { retry: 'idempotent' },
+  );
+}
+
 /** Render environments as an aligned table (the `substrat environment ls` output). Production first. */
 export function formatEnvironments(rows: AppEnvironmentView[]): string {
   const width = Math.max(...rows.map((r) => r.name.length), 4);
@@ -574,7 +636,9 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
           ? `production · ${r.scopeIds.length} install${r.scopeIds.length === 1 ? '' : 's'}`
           : r.scopeIds.length === 0
             ? '(its preview is being replaced)'
-            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}`,
+            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}` +
+              `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}` +
+              `${r.peerPairs && Object.keys(r.peerPairs).length ? `  paired: ${Object.entries(r.peerPairs).map(([app, env]) => `${app}→${env}`).join(', ')}` : ''}`,
       ].join('  '),
     )
     .join('\n');

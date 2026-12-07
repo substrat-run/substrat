@@ -39,24 +39,24 @@ export const steps: readonly Step[] = [
   {
     n: 1, kind: 'edge',
     title: 'Browser hits a hostname',
-    body: 'A tenant, a vertical, and a surface — all encoded in the name.',
+    body: 'A tenant, an app, and a surface — all encoded in the name.',
     mono: 'acme.ticket0.substrat.run',
   },
   {
     n: 2, kind: 'router',
     title: 'The router resolves the door',
-    body: 'One kernel-owned worker in front of every vertical. Its only binding is the control plane — it reads the directory to turn hostname → (tenant, scope, vertical, surface). It finds the door; it cannot open a scope even by mistake.',
+    body: 'One kernel-owned worker in front of every app. Its only binding is the control plane — it reads the directory to turn hostname → (tenant, scope, app, surface). It finds the door; it cannot open a scope even by mistake.',
     touches: 'cp',
   },
   {
     n: 3, kind: 'compute',
     title: 'Header handshake, then dispatch',
-    body: 'Every client x-substrat-* header is stripped; the router asserts the resolved node plus a shared secret, then dispatches to the vertical worker. The vertical has no public route — the router is the only way in.',
+    body: 'Every client x-substrat-* header is stripped; the router asserts the resolved node plus a shared secret, then dispatches to the app worker. The app has no public route — the router is the only way in.',
   },
   {
     n: 4, kind: 'compute',
-    title: 'Vertical worker resolves who you are',
-    body: 'The vertical worker holds no state between requests. It resolves your session to a principal in the tenant’s own identity database.',
+    title: 'App worker resolves who you are',
+    body: 'The app worker holds no state between requests. It resolves your session to a principal in the tenant’s own identity database.',
     touches: 'id',
   },
   {
@@ -75,17 +75,17 @@ export const steps: readonly Step[] = [
 export const dbs: readonly Db[] = [
   {
     key: 'cp', card: 'Directory', name: 'Control-plane DB', count: 'one per environment',
-    items: ['Tenant registry & scope lifecycle', 'Roles, tenant grants, entitlements', 'Hostnames, verticals & versions', 'Connections (ciphertext only)', 'The admin audit log'],
+    items: ['Tenant registry & scope lifecycle', 'Roles, tenant grants, entitlements', 'Hostnames, apps & versions', 'Connections (ciphertext only)', 'The admin audit log'],
     tag: 'Knows which door — never what’s behind it. A single singleton DO.',
   },
   {
     key: 'id', card: 'Application / auth', name: 'Identity DB', count: 'one per tenant',
-    items: ['Users, sessions, credentials', 'Its own auth engine, own SQLite', 'The login → principal map', 'The owner seat, set at provision'],
+    items: ['Users, sessions, credentials', 'Its own auth server, own SQLite', 'The login → principal map', 'The owner seat, set at provision'],
     tag: 'Separate DO, separate storage — one tenant’s users can’t leak to another.',
   },
   {
     key: 'sc', card: 'Business data', name: 'Scope DB', count: 'one per scope',
-    items: ['The vertical’s entities & kernel spine', 'Events, outbox, entity links', 'Applied migrations', 'Scope-level grants & permissions'],
+    items: ['The app’s entities & kernel spine', 'Events, outbox, entity links', 'Applied migrations', 'Scope-level grants & permissions'],
     tag: 'Where ctx.sql runs — one transaction per operation.',
   },
 ];
@@ -108,7 +108,7 @@ export const provKey =
 
 export const prov: readonly (readonly [string, string])[] = [
   ['Write the directory row.', 'The coordinator records the new scope in the control plane — the door now exists, gated by the tenant.'],
-  ['Address the Scope DO.', 'The moment it’s named, its SQLite is born. A lazy migration builds the kernel spine and runs the vertical’s own module migrations in order — a PITR bookmark taken before each pass.'],
+  ['Address the Scope DO.', 'The moment it’s named, its SQLite is born. A lazy migration builds the kernel spine and runs the app’s own module migrations in order — a PITR bookmark taken before each pass.'],
   ['Project permissions in.', 'The tenant’s current roles and grants are copied into the fresh scope so it can decide access from its own storage — then the migration frontier is recorded back to the directory.'],
   ['Identity DB, likewise.', 'The tenant’s Identity DO is created on first address — tables on construction, the owner seat set at provision, waiting to be claimed by the first login.'],
 ];
@@ -117,7 +117,7 @@ export const prov: readonly (readonly [string, string])[] = [
 export const isolation = {
   head: 'Why the shared control plane isn’t a shared blast radius',
   paragraphs: [
-    'A normal vertical runs <b>“CP-less” on the hot path</b>: it decides permissions from the scope’s <em>own</em> storage and trusts the node the router asserted — the shared control plane is <b>off the request path entirely</b>. It still owns provisioning and the audit spine, but a request serving one tenant never touches another tenant’s data, or the shared directory, to answer.',
+    'A normal app runs <b>“CP-less” on the hot path</b>: it decides permissions from the scope’s <em>own</em> storage and trusts the node the router asserted — the shared control plane is <b>off the request path entirely</b>. It still owns provisioning and the audit spine, but a request serving one tenant never touches another tenant’s data, or the shared directory, to answer.',
     'The result: the same kernel guarantees, a per-tenant database, and a shared control plane whose failure can’t read or corrupt a running scope. <b>Isolation is the default, not a configuration you can forget.</b>',
   ],
 } as const;
@@ -151,7 +151,7 @@ export interface Row {
 export const diagram = {
   aria:
     'A request travels from the browser to the router, which reads the control-plane ' +
-    'Durable Object to resolve the hostname, then dispatches to the vertical worker. ' +
+    'Durable Object to resolve the hostname, then dispatches to the app worker. ' +
     'The worker reads the tenant’s Identity Durable Object and opens the Scope Durable ' +
     'Object, where the operation runs. The response returns along a dashed path back ' +
     'through the router.',
@@ -173,7 +173,7 @@ export const diagram = {
   toWorker: 'dispatch · asserts the node + ROUTER_SECRET',
   worker: {
     tag: 'worker · one per version',
-    title: 'The vertical worker',
+    title: 'The app worker',
     sub: 'Your pushed bundle. No public route, no state between requests.',
   },
   toIdentity: 'session → principal',
@@ -241,7 +241,7 @@ export function alt(): string {
   const provisioning = prov.map(([head, body], i) => `${i + 1}. **${head}** ${body}`);
 
   const where = [
-    `- **The vertical worker** runs: ` +
+    `- **The app worker** runs: ` +
       residency.worker.map((p) => `${p.title} (${p.detail})`).join('; ') + '.',
     `- **The Scope DO** runs: ` + residency.scope.map((r) => r.text).join('; ') + '.',
   ];

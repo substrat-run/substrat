@@ -49,6 +49,7 @@ jobs:
       mtls_wasm: ${{ steps.corners.outputs.mtls_wasm }}
       woocommerce_live: ${{ steps.corners.outputs.woocommerce_live }}
       plugin_hooks: ${{ steps.corners.outputs.plugin_hooks }}
+      cold_app_build: ${{ steps.corners.outputs.cold_app_build }}
     steps:
       # Full history, not the default depth-1. Two checks read it: docs-drift
       # measures how far a page has fallen behind its source, and lint:changelog
@@ -58,8 +59,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Which of the three jobs that test one corner of the repo this run needs: mtls-wasm,
-      # woocommerce-live and plugin-hooks, each run only when its own files changed, and all three
+      # Which of the four jobs that test one corner of the repo this run needs: mtls-wasm,
+      # woocommerce-live, plugin-hooks and cold-app-build, each run only when its own files changed, and all four
       # on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
       # no runner: each used to start on every PR to find out it had nothing to do, and so queued
       # for a runner three times a run (in a queue of ~20 runners, often for half an hour). First in
@@ -78,6 +79,7 @@ jobs:
           corner mtls_wasm '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
+          corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -123,6 +125,11 @@ jobs:
       - run: pnpm test:override-advisories
       # The CF_API_TOKEN permission probes `secrets.mjs status` runs (#3814).
       - run: pnpm test:secrets-token-probes
+      # env-provision's --only-lake-read mints the lake's read token and nothing else (#3464).
+      - run: pnpm test:env-provision-lake-read
+      # A working deploy token in the env file is adopted, never minted over; a prod mint needs
+      # --mint-deploy-token; --only-token mints exactly one token.
+      - run: pnpm test:env-provision-tokens
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from
@@ -178,6 +185,10 @@ jobs:
           # K-72 (#3707): the rules the TEST peer window's preflight judges by (scripts/peer-test-preflight.mjs).
           pnpm test:peer-preflight
           node --test tools/preflight-pipelines.test.mjs
+          # RFC wire-signing §7: the signers' release gate both signers' cf:deploy scripts run before
+          # `wrangler deploy` (tools/wire-release-gate.mjs). Its marks are read from the signers' own
+          # sources here, so renaming one reddens the PR that renames it, not the next deploy.
+          node --test tools/wire-release-gate.test.mjs
           # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
           # platform worker's own Env interface for one it declares "must be set" and
           # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
@@ -359,6 +370,8 @@ jobs:
           # Union and parity fixtures include historical defects and aggregate --check refusal.
           pnpm test:docs-union
           pnpm test:docs-parity
+          # D-75's words in the manual's prose: the segmenter and the senses it keeps.
+          pnpm test:docs-outward
           pnpm lint:docs --check
           # The machine-readable-docs checkpoint (#751). llms.txt is emitted from the
           # sidebar, so a page nobody added there is invisible to every agent while
@@ -924,14 +937,40 @@ jobs:
           claude plugin validate --strict plugin/substrat
           claude plugin test plugin/substrat
 
+  # The platform build of every workspace vertical that declares one (runtimeNeeds.build), from a
+  # cold tree: the builder's dependency build (apps/builder/src/workspace-build.ts), then the
+  # declared build, each vertical with no `dist` but what its own dependency build made. Every
+  # other job builds the whole workspace first, so an app reading a package's `dist` the builder
+  # never builds passed them all and failed only when pushed: demos/todo's app and
+  # @substrat-run/elements, a 422 on every hosted push. Only when a vertical's manifest or app, a
+  # package's manifest or tsconfig, the builder's dependency build, the lockfile or this tool
+  # changed, and on every push to main.
+  cold-app-build:
+    needs: checks
+    # Only when checks' `corners` step says this run changed its files (always on a push to main),
+    # so a PR that did not takes no runner for it. Not skipped when checks itself is red: the answer is
+    # handed on from its first step, and this job's verdict is still worth having.
+    if: ${{ !cancelled() && needs.checks.outputs.cold_app_build == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:cold-app-build
+
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
   # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner
-  # job (mtls-wasm, woocommerce-live, plugin-hooks) that checks' `corners` step said this run does
+  # job (mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build) that checks' `corners` step said this run does
   # not need is skipped by design, and counts as done. Only `false` excuses it; an answer that never
   # arrived does not. Named `test` because that is the job name deploy-test waits on and the one a
   # merge has always been judged by.
   test:
-    needs: [checks, test-shard, test-windows, mtls-wasm, woocommerce-live, plugin-hooks]
+    needs: [checks, test-shard, test-windows, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -994,11 +1033,14 @@ jobs:
           WOOCOMMERCE_NEEDED: ${{ needs.checks.outputs.woocommerce_live }}
           PLUGIN_HOOKS: ${{ needs.plugin-hooks.result }}
           PLUGIN_HOOKS_NEEDED: ${{ needs.checks.outputs.plugin_hooks }}
+          COLD_APP_BUILD: ${{ needs.cold-app-build.result }}
+          COLD_APP_BUILD_NEEDED: ${{ needs.checks.outputs.cold_app_build }}
         run: |
-          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED)"
+          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED)"
           corner() { [ "$1" = "success" ] || { [ "$1" = "skipped" ] && [ "$2" = "false" ]; }; }
           [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] \
-            && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED"
+            && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
+            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
 
   # Deploy the prod apps to the shared TEST environment on every green push to
   # main. Prod itself is deployed separately, only on an actual changeset
@@ -1056,6 +1098,9 @@ jobs:
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
       # Source builds are required by every push (D-66). Deploy the test builder first.
       - run: pnpm --filter @substrat-run/builder cf:deploy:test
+      # The two signers' deploys (control plane, router) run the signers' release gate first
+      # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
+      # signed-only, a signer that would stop signing is refused.
       - run: pnpm --filter @substrat-run/control-plane cf:deploy:test
       # Outbound worker for the test dispatch namespace (#442) — before the router, which
       # names it in `dispatch_namespaces.outbound`.

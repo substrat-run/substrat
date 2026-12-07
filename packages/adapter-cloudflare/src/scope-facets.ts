@@ -159,7 +159,14 @@ export interface ScopePlatformSwitches {
 export interface ScopePlatformHandle {
   /** K-69: the scope's kick to the control plane (`kickControlPlane`), made by the supervisor. */
   kick(body: WakeKick, timeoutMs?: number): Promise<WakeAnswer | null>;
-  /** K-74: one call on this scope's own broker, `(tenant, app, environment)`. */
+  /**
+   * K-74: one call on this scope's own broker, `(tenant, app, environment)`. The environment is
+   * pinned too: only the one the control plane last confirmed in its answer to the supervisor's own
+   * kick, whatever the facet passes, and none until a kick has confirmed one (production's from the
+   * start only in a standalone script: one that hands off on every commit,
+   * `SUBSTRAT_DELIVERY_HANDOFF=always`, with no managed configuration, neither a control-plane origin
+   * nor the platform credential).
+   */
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
   /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
   sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
@@ -225,7 +232,7 @@ export const SCOPE_RPC_METHODS = [
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
   'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
-  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke',
+  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess',
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
@@ -249,7 +256,7 @@ export const SCOPE_RPC_METHODS = [
   'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
   'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'recordScheduleRun', 'jobRunStartOrJoin',
   'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
-  'jobRunMiss', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
+  'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
   'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests',

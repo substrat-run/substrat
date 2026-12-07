@@ -28,6 +28,7 @@ export type {
   LifecycleRetryOwner,
 } from './host.js';
 export { defineScopeDO, defineScopeFacet } from './scope-do.js';
+export type { ScopePersonProfiles } from './scope-do.js';
 // Track B (#3466): the scope supervisor and its facet, switched — only an entry generated with
 // `substrat.entry.scopes: "supervised"` exports them, and no deployed vertical declares it.
 export {
@@ -57,28 +58,40 @@ export {
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
+  BROKER_FACET_KEY,
   BROKER_FACET_MODULE,
   DEFAULT_BROKER_PREARM_MS,
+  brokerCarriedBy,
   type BrokerFacetCode,
   type DeliveryBrokerSupervisorEnv,
   type DeliveryBrokerSupervisorOptions,
 } from './delivery-broker-supervisor-do.js';
-export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet } from './delivery-broker-facet.js';
+export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet, handleTelemetrySink } from './delivery-broker-facet.js';
 export {
   assertBrokerNotSupervised,
+  BROKER_CARRIED,
+  BROKER_CARRIED_KEY,
+  brokerCarriedOf,
   holdsBrokerData,
   brokerRpcMethods,
   BrokerFacetFenced,
   BrokerSupervisedFenced,
   type BrokerAsk,
+  type BrokerCarried,
   type BrokerFacetEnv,
   type BrokerPlatformHandle,
   type BrokerScopeRead,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
-// #3466: the signed identity a supervisor checks before it takes a relayed message, off by default.
+// #3466: the signed identity a supervisor checks before it takes a relayed message or a peer call,
+// each off by default.
 export {
+  admitSignedPeer,
   admitSignedRelay,
+  SIGNED_PEER_PATH,
+  type PeerCallAsked,
+  type SignedPeerCall,
+  type SupervisorPeerVerdict,
   supervisorRouterKeys,
   SupervisorIdentityFault,
   type SupervisorRelayRefusal,
