@@ -30,6 +30,7 @@ test('a name is not a word: a field, a path, a flag, a header, a shape', () => {
     "say('set substrat.vertical in package.json');",
     "say('GET /verticals/todo answered 404');",
     "say('ask rebind-review?vertical=<target> first');",
+    "say('deploy it through POST /verticals/:slug/deploy instead');",
     "say('pass --vertical to name it');",
     "say('the x-substrat-vertical header is missing');",
     "say('expected { vertical, scope }');",
