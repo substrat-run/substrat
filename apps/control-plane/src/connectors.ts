@@ -1146,11 +1146,14 @@ const STRIPE: ConnectorRegistration = {
     };
   },
   // Each checkout row the pass reads is one `reconcile` call of the contract (#3377), made over the
-  // connection the pass opened; one pass's options, so its calls share what the pass remembers.
+  // connection the pass opened; one pass's options, so its calls share what the pass remembers. With
+  // `stripe` in CONNECTOR_STATE_IN_CALL (unset everywhere), each call carries its checkout row and its
+  // scope's binding, and its write of the row comes back as a compare-and-swap applied here.
   sweep: (env) => async (h, id, o) => {
     const pass = stripeSweepPass(stripeOptions(env));
     const door = firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
-    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', stripeReturnCalls(pass)), pass);
+    const calls = stripeReturnCalls(pass, carriesState(env, 'stripe') ? { carried: true } : {});
+    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
     try {

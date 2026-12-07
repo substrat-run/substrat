@@ -78,6 +78,22 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     expect(mock.requests.slice(before).filter((r) => r === 'GET /v1/account')).toHaveLength(1);
   });
 
+  // D-73's state half: each call carries its checkout row and its scope's binding, and its write of the row
+  // comes back as a compare-and-swap over what it was carried, which the platform applies.
+  it('carries each reconcile its rows and applies the row it answers as a swap, so a later sweep lands nothing again', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { carried: true });
+    await w.bind();
+    const { checkoutId } = await w.checkout({ reference: 'order-1' });
+    mock.pay(checkoutId);
+
+    expect(await w.sweep()).toMatchObject({ checked: 1, landed: 1, failed: [] });
+    expect(w.landed.map((c) => [c.checkoutId, c.status])).toEqual([[checkoutId, 'paid']]);
+    expect(await connectionStateOf(w.host.admin, w.connId).get(`stripe:checkout:${checkoutId}`)).toMatchObject({ landed: 'paid' });
+    await w.sweep();
+    expect(w.landed).toHaveLength(1);
+  });
+
   it('holds a reconcile call to its one scope, and serves none without the ledger and the scope’s door', async () => {
     const mock = new StripeMock();
     w = await world(mock);
@@ -386,11 +402,13 @@ describe('stripe connector — one account, one mode', () => {
   });
 
   it.each([
-    ['live', 'refused', 'rk_live_51Gone0000000000', 409],
-    ['test', 'free', 'rk_test_51Gone0000000000', null],
-  ] as const)('holds a %s checkout Stripe no longer has: nothing lands, it is not asked again, and its reference is %s', async (_, __, secretKey, refusal) => {
+    ['live', 'refused', 'rk_live_51Gone0000000000', 409, false],
+    ['test', 'free', 'rk_test_51Gone0000000000', null, false],
+    // #3377: carried, the call answers no write as it throws, and the pass marks the row itself.
+    ['live (its row carried in the call)', 'refused', 'rk_live_51Gone0000000000', 409, true],
+  ] as const)('holds a %s checkout Stripe no longer has: nothing lands, it is not asked again, and its reference is %s', async (_, __, secretKey, refusal, carried) => {
     const mock = new StripeMock({ secretKey });
-    w = await world(mock);
+    w = await world(mock, carried ? { carried } : {});
     await w.bind();
     const { checkoutId } = await w.checkout();
     await w.sweep();

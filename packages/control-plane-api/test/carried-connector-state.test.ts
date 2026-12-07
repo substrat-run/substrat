@@ -109,6 +109,53 @@ describe('connector state carried in the call (#3377)', () => {
     expect(stored.get(LEASE)).toMatchObject({ holder: 'taker' });
   });
 
+  // A call that holds no lease writes by compare and swap over what it was carried (Stripe's reconcile).
+  it('applies the swaps a call answers over the rows it carried, holding no lease, and drops one that lost', async () => {
+    const { state, stored } = connectionState({
+      'stripe:checkout:c1': { landed: null },
+      'stripe:checkout:c2': { landed: null },
+      'stripe:checkout:c4': null, // a tombstone, carried as no row
+    });
+    const keys = ['stripe:checkout:c1', 'stripe:checkout:c2', 'stripe:checkout:c3', 'stripe:checkout:c4'];
+    const response = await withCarriedState(state, { keys }, async (rows) => {
+      expect(rows).toEqual([
+        { key: 'stripe:checkout:c1', value: { landed: null } },
+        { key: 'stripe:checkout:c2', value: { landed: null } },
+      ]);
+      // Moved by another writer while the call ran: its swap loses, and the mover's row stands.
+      stored.set('stripe:checkout:c2', { landed: 'paid' });
+      return {
+        ...answer([], 'done'),
+        swaps: [
+          { key: 'stripe:checkout:c1', expected: { landed: null }, value: { landed: 'open' } },
+          { key: 'stripe:checkout:c2', expected: { landed: null }, value: { landed: 'open' } },
+          { key: 'stripe:checkout:c3', expected: null, value: { landed: 'open' } },
+          { key: 'stripe:checkout:c4', expected: null, value: { landed: 'open' } },
+        ],
+      };
+    });
+    expect(response).toEqual(answer([], 'done'));
+    expect(Object.fromEntries(stored)).toEqual({
+      'stripe:checkout:c1': { landed: 'open' },
+      'stripe:checkout:c2': { landed: 'paid' },
+      'stripe:checkout:c3': { landed: 'open' },
+      'stripe:checkout:c4': { landed: 'open' },
+    });
+  });
+
+  it.each([
+    ['a swap answered under a lease', writing, [], /writes by put, fenced on it/],
+    ['a swap beside a plain write', { keys: ['scrive:dispatch:inst-1'] }, [{ key: 'scrive:dispatch:inst-1', value: {} }], /compare and swap alone/],
+    ['a swap of a row the call did not carry', { keys: ['scrive:dispatch:inst-2'] }, [], /did not carry/],
+    ['a swap answered to a projected read', { prefix: 'scrive:dispatch:', project: (_key: string, value: unknown) => value }, [], /projected read writes nothing/],
+  ])('refuses %s, applying none of the answer', async (_, selection, writes, error) => {
+    const { state, stored } = connectionState({ 'scrive:dispatch:inst-1': { documentId: 'doc-1' } });
+    const swaps = [{ key: 'scrive:dispatch:inst-1', expected: { documentId: 'doc-1' }, value: { documentId: 'doc-9' } }];
+    await expect(withCarriedState(state, selection, async () => ({ ...answer(writes), swaps }))).rejects.toThrow(error);
+    expect(stored.get('scrive:dispatch:inst-1')).toEqual({ documentId: 'doc-1' });
+    expect(stored.get(LEASE) ?? null).toBeNull();
+  });
+
   it('carries a read projected, and fails one that does not fit a call before calling', async () => {
     const { state } = connectionState({ 'scrive:dispatch:inst-1': { documentId: 'doc-1', webhookToken: 'secret-token' } });
     let carried: unknown;

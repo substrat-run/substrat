@@ -83,9 +83,10 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
   /**
    * #3377 (D-73's state half): providers whose calls carry the connector state they need in the call and
    * answer their writes, which this process applies, instead of being handed the state live,
-   * comma-separated (`scrive`). Still in this process either way: it is the state a hop would carry, not
-   * the hop. Unset, which it is in every environment, every call is handed its state live, as before.
-   * A provider whose spec names no `carriedState` is ignored.
+   * comma-separated (`scrive`, `stripe`: Stripe's sweep answers its writes as compare-and-swaps). Still in
+   * this process either way: it is the state a hop would carry, not the hop. Unset, which it is in every
+   * environment, every call is handed its state live, as before. A provider whose calls name no rows to
+   * carry is ignored.
    */
   CONNECTOR_STATE_IN_CALL?: string;
   /**
