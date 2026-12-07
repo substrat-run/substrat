@@ -6,7 +6,8 @@
  * The directory publishes every later change itself (its triggers capture them, and it drains them
  * after each call), and switching the read model on already marks every key dirty. This is the
  * operator's handle on the same thing: run it after the control plane first deploys with the
- * ROUTES binding, and before the router's ROUTE_READ_MODEL is set to `compare` or `on`.
+ * ROUTES binding, and before a router bound to that namespace deploys: it reads the read model
+ * whenever the namespace is bound (K-72), falling back to the directory for a key not published yet.
  *
  *   node scripts/route-read-model-backfill.mjs                 # dry run: counts, writes nothing
  *   node scripts/route-read-model-backfill.mjs --apply         # marks every key dirty and publishes

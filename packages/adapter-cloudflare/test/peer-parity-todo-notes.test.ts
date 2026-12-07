@@ -5,7 +5,7 @@ import { heldVersion } from '@substrat-run/contract-tests';
 import { isPrimaryScope, ulid } from '@substrat-run/kernel';
 import todoPackage from '../../../demos/todo/package.json' with { type: 'json' };
 import notesPackage from '../../../demos/notes/package.json' with { type: 'json' };
-import router, { handlePeerCall, type Env } from '../../../apps/router/src/worker.js';
+import router, { type Env } from '../../../apps/router/src/worker.js';
 import {
   createPeerCallResolver,
   peerComparisonsIn,
@@ -23,17 +23,18 @@ import { warmDurableObject } from './do-warmup.js';
  * served and installed in ONE tenant through the host's admin calls a push and an install make —
  * no row is written by hand — as live primary installs with no residency pin.
  *
- * Both directions run through the router's own peer handler (`handlePeerCall`, the body of its
- * `PeerCalls` entrypoint) under `PEER_READ_MODEL=compare`, against the directory with the routing
- * read model on (`ROUTES_CONTROL_PLANE`, publishing to `TEST_ROUTES`). The caller is what egress
- * hands the entrypoint: the five fields of the dispatch parameters the router itself set when a
- * public request for the caller's hostname dispatched it (`apps/vertical-egress` `peerCall`).
+ * Both directions run through the peer resolver the router's handler builds (`createPeerCallResolver`)
+ * in the library's `compare` mode, against the directory with the routing read model on
+ * (`ROUTES_CONTROL_PLANE`, publishing to `TEST_ROUTES`). The router itself has no `compare` any more:
+ * it reads the read model wherever `ROUTES` is bound (K-72). This suite is the parity evidence that
+ * decision rested on, kept as a check on the resolver and the publisher. The caller is what egress
+ * hands the router's entrypoint: the five fields of the dispatch parameters the router itself set
+ * when a public request for the caller's hostname dispatched it (`apps/vertical-egress` `peerCall`).
  *
- * - **warm**: the router module's own memory, kept across calls, as one isolate keeps it.
- * - **cold**: a fresh isolate, the same resolver `handlePeerCall` builds over an empty memory, which
- *   reads every entry from KV.
+ * - **warm**: one memory kept across calls, as one router isolate keeps it.
+ * - **cold**: a fresh isolate, the same resolver over an empty memory, which reads every entry from KV.
  *
- * The router's `compare` lines are captured off `console.log` and judged by `peerComparisonsIn` and
+ * The `compare` lines are captured off `console.log` and judged by `peerComparisonsIn` and
  * `peerReadEvidence`, the reader and judge `apps/router/scripts/peer-read-evidence.mjs` runs over a
  * production export. To read the report:
  *
@@ -131,11 +132,10 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
     // What the router dispatched each install with, on a public request: the caller egress builds.
     const dispatched: Array<{ ref: string; policy: Record<string, unknown> }> = [];
     const routerEnv = (extra: Partial<Record<string, unknown>> = {}) => ({
+      // No `ROUTES`: the public request that sets each caller's dispatch reads the directory.
       CONTROL_PLANE: env.ROUTES_CONTROL_PLANE,
-      ROUTES: env.TEST_ROUTES,
       ROUTER_SECRET: 'test-router-credential',
       PLATFORM_SECRET: 'test-platform-credential',
-      PEER_READ_MODEL: 'compare',
       DISPATCH: {
         get: (ref: string, _args: unknown, opts: { outbound: { OUTBOUND_POLICY: Record<string, unknown> } }) => {
           dispatched.push({ ref, policy: opts.outbound.OUTBOUND_POLICY });
@@ -165,34 +165,20 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
 
     const other: Record<Slug, Slug> = { todo: 'notes', notes: 'todo' };
     type Served = 'dispatch' | 'not_found' | 'forbidden';
-    /** One peer call from `from`, through the router's handler (warm) or a fresh isolate's resolver (cold). */
+    /** One peer call from `from`, over the memory one isolate keeps (warm) or a fresh one (cold). */
+    const warm = new RouteMemoryCache();
     const call = async (from: Slug, cache: 'warm' | 'cold'): Promise<{ served: Served; line: PeerReadModelComparison }> => {
       const before = lines.length;
       const to = other[from];
+      const decision = await createPeerCallResolver(env.ROUTES_CONTROL_PLANE, {
+        kv: env.TEST_ROUTES, cache: cache === 'warm' ? warm : new RouteMemoryCache(), mode: 'compare',
+      })(callers[from], to);
       let served: Served;
-      if (cache === 'warm') {
-        const pending: Promise<unknown>[] = [];
-        dispatched.length = 0;
-        const outcome = await handlePeerCall(routerEnv(), callers[from], { vertical: to, operation: 'probe' }, undefined, {
-          waitUntil: (p) => pending.push(p),
-        });
-        await Promise.all(pending);
-        if (outcome.ok) {
-          served = 'dispatch';
-          // The target the directory chose, and its own parameters one hop deeper.
-          expect(dispatched).toHaveLength(1);
-          expect(dispatched[0]).toMatchObject({
-            ref: serving[to],
-            policy: { slug: to, tenant, scope: installs[to].scope, calls: declared[to].calls, depth: 1, primary: true },
-          });
-        } else {
-          served = outcome.code as Served;
-          expect(dispatched).toHaveLength(0);
-        }
+      if (decision.outcome === 'dispatch') {
+        served = 'dispatch';
+        // The target the directory chose, and its own parameters one hop deeper.
+        expect(decision).toMatchObject({ scopeId: installs[to].scope, vertical: to, deploymentRef: serving[to], calls: declared[to].calls, depth: 1 });
       } else {
-        const decision = await createPeerCallResolver(env.ROUTES_CONTROL_PLANE, {
-          kv: env.TEST_ROUTES, cache: new RouteMemoryCache(), mode: 'compare',
-        })(callers[from], to);
         served = decision.outcome === 'refused' ? decision.code as Served : 'dispatch';
       }
       expect(lines.length - before, `${from} → ${to}, ${cache}`).toBe(1);

@@ -33,7 +33,6 @@ export async function handleSupervisorRelay(
   rawSender: unknown,
   rawHandoff: unknown,
   admission: SupervisorRelayAdmission,
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<BrokerRelayOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -59,7 +58,7 @@ export async function handleSupervisorRelay(
     // A broker relays on its own account: it is never a hop in a chain of peer calls.
     depth: 0,
   };
-  return carryRelay(env, secret, caller, parsed.data, ctx);
+  return carryRelay(env, secret, caller, parsed.data);
 }
 
 /**
