@@ -90,10 +90,15 @@ describe('a child scope follows its parent between majors (K-64)', () => {
   const publish = async (version: string): Promise<string> => {
     const id = ulid();
     const doClasses = ['ScopeDO'];
+    const migrationDigest = await migrationDigestOf({ doClasses, migrations: [MIGRATION] });
+    // A stored manifest whole enough to read: provision-child reads the tenant's stores from it.
+    const manifest = {
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses, migrations: [MIGRATION],
+      digests: { manifest: `m-${version}`, permission: 'p', migration: migrationDigest },
+    };
     await host.admin.publishVersion(staff, {
-      id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
-      migrationDigest: await migrationDigestOf({ doClasses, migrations: [MIGRATION] }),
-      deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses, migrations: [MIGRATION] }),
+      id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p', migrationDigest,
+      deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify(manifest),
     });
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     return id;
