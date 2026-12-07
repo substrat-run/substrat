@@ -517,6 +517,26 @@ export function processContractSuite(
       expect((await ledger(s, runId)).find((r) => r.step === ':approval:sign')?.result).toContain('_substratRedacted');
     });
 
+    it('records a started run’s hold terms and its trace in their own columns, each read back from one run', async () => {
+      // The run's INSERT writes `hold_terms` and then `trace_id`: both are read back off one run, so a swap
+      // shows as lost terms and a lost trace. Once from declared `holds`, once from a holdless deadline.
+      const s = await newScope();
+      const trace = '0af7651916cd43dd8448eb211c80319c';
+      const traced = async (input: Record<string, unknown>) =>
+        ((await (await host.getScope(starter, t, s)).invoke('proc/start', input, { invocationId: ulid(), traceId: trace })) as JobStarted).runId;
+      const paired = await traced({ job: 'proc-pair', instance: 'i1', docId: 'd1', title: 'B', noteId: 'n1' });
+      expect((await host.jobRuns(t, s)).find((r) => r.job === 'proc-pair')).toMatchObject({ heldAlso: [{ entityType: 'pnote', entityId: 'n1' }] });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect((await runEvents(s, paired)).at(-1)).toMatchObject({ type: 'job.run-ended', traceId: trace });
+
+      const unheld = await traced({ job: 'proc-unheld-brief', instance: 'i2', docId: 'd1', title: 'C', holdless: true });
+      await new Promise((r) => setTimeout(r, 5));
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      // The deadline was read back off the terms: it is what failed the run.
+      expect((await host.jobRuns(t, s)).find((r) => r.job === 'proc-unheld-brief')).toMatchObject({ lastError: PROCESS_DEADLINE_NOTE });
+      expect((await runEvents(s, unheld)).at(-1)).toMatchObject({ type: 'job.run-ended', traceId: trace });
+    });
+
     it('records a compensation as the app acting for the starter, and erasing the starter blanks their records', async () => {
       const s = await newScope();
       const { runId } = await start(s, { job: 'proc-signed' });
