@@ -144,6 +144,10 @@ jobs:
           CF_PIPELINE_BROKER_DELIVERY_STREAM_ID: ${{ vars.CF_PIPELINE_BROKER_DELIVERY_STREAM_ID }}
           CF_KV_ROUTES_ID: ${{ vars.CF_KV_ROUTES_ID }}
           CF_KV_ROUTES_ID_TEST: ${{ vars.CF_KV_ROUTES_ID_TEST }}
+      # The two signers (control plane, router) each run the signers' release gate inside their
+      # cf:deploy, before `wrangler deploy` (tools/wire-release-gate.mjs, RFC wire-signing §7): while
+      # any environment may be signed-only, a signer whose flag is off, or a build that would not
+      # sign, is refused, and the release stops there rather than refusing every call down.
       - name: Deploy control-plane
         if: steps.gate.outputs.release == 'true'
         run: pnpm --filter @substrat-run/control-plane cf:deploy

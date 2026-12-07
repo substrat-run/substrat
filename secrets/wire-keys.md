@@ -393,8 +393,10 @@ up-channel still uses it, and only step 7 withdraws it.
 
 - **The switch** is the control plane's `WIRE_DOWN_CHANNEL`: exactly `signed-only` asks for the flip;
   unset, empty or `dual` keeps every deployment `dual`; anything else is refused and reads as `dual`.
-  It is plain configuration. No committed config and no env file carries it, and `secrets.mjs` does not
-  push it. Setting it changes nothing by itself: a walk makes the flip.
+  No committed config and no env file carries it, and `secrets.mjs` does not push it: set it as a secret
+  on the control plane (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`,
+  `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
+  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and the cutover counts over
   the last week clean: at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
@@ -409,12 +411,19 @@ up-channel still uses it, and only step 7 withdraws it.
   without judging the counts again: a refusal after the flip is the page of RFC §8, not a revert.
 - **When.** The readiness report clean on every page, then: set it, deploy the control plane, and run a
   walk with its confirming pass, test first and production after a week (#3373).
-- **Revert.** Set it back to `dual` (or unset it), deploy the control plane and walk: every upload gives
+- **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
+  `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),
+  deploy the control plane and walk: every upload gives
   `dual` at once and the walk takes every script back. The signers kept sending the legacy headers, so
   a reverted script accepts the shared credential again at once.
-- **Not here yet:** the signers' release gate (RFC §7), which refuses turning `sign` off while an
-  environment is `signed-only`. Until it is in each signer's deploy workflow, do not turn signing off
-  in a `signed-only` environment: revert the flip first.
+- **The signers' release gate** (RFC §7, `tools/wire-release-gate.mjs`): both signers' `cf:deploy` and
+  `cf:deploy:test` run it before `wrangler deploy`, in the workflows and on a laptop alike. It reads the
+  secret names of every environment's control plane; while any of them holds `WIRE_DOWN_CHANNEL`, or
+  cannot be read, it refuses a signer without `WIRE_SIGN`, and a build whose dry-run bundle lacks the
+  signer (the `WIRE_SIGN` read and the `wire-sign` line). Cloudflare never returns a secret's value, so
+  the setting at `dual` holds the gate as `signed-only` does, and an explicit `off` written over `on` is
+  not seen. A walk, not the setting, makes the flip: after deleting it, walk before touching `sign`.
+  A rollback outside the deploy (`wrangler rollback`, the dashboard) is not gated.
 
 ## Turning signing off
 
@@ -426,8 +435,9 @@ last given. To remove the flag instead, delete the secret on the worker, from it
 (`apps/router` or `apps/control-plane`): `pnpm exec wrangler secret delete WIRE_SIGN`, with
 `--env <env>` outside prod. Then blank the line, so the next push does not put it back. Either way,
 check the logs: the signer's `wire-sign` lines and the router's `wire` field stop, since none is
-written while the flag is off. This is step 2's revert (RFC §9). Once any environment is `signed-only`, the signers' release gate refuses
-it (RFC §7, follow-on 4); until then it is always safe, since nothing relies on a signature.
+written while the flag is off. This is step 2's revert (RFC §9). While any environment's control plane holds `WIRE_DOWN_CHANNEL`, the signers' release gate refuses
+to deploy a signer without `WIRE_SIGN` (RFC §7); it cannot see an explicit `off`, so revert the flip
+and walk first. Until an environment is `signed-only` it is always safe, since nothing relies on a signature.
 
 ## Checking a configured set
 

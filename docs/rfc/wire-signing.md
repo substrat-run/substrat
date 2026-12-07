@@ -955,7 +955,9 @@ the entry narrows but does not end.
    from the entries' `wire` lines, and records it; an upload follows the newest applied pass; each
    script also needs a bundle that can serve it (an entry that verifies the stream marker, and a scope
    host that keeps nonces, recorded as `nonceStore`). The readiness report's `signed-only` gate is no
-   longer advisory. The signers' release gate (follow-on 4's last part) is a separate change.
+   longer advisory. The signers' release gate (follow-on 4's last part) is `tools/wire-release-gate.mjs`,
+   run by both signers' `cf:deploy` before `wrangler deploy`: while any environment's control plane
+   holds the setting, a signer without its `sign` flag, or a bundle without the signer, is refused.
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
 
 ## 11. Not in scope

@@ -489,7 +489,7 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
   }
   const parsed = peerCallRequest.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return refuse('validation_failed', 'peer call refused: the body names a target app and an operation (#1706)');
+    return refuse('validation_failed', 'peer call refused: the body names the target app in `vertical` and the `operation` to call (#1706)');
   }
   // #2192: the calling request's id, so the target's line can name it as its parent. The
   // caller's claim, never part of WHO is calling: passed beside the caller, and only as one ULID.
