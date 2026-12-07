@@ -12,7 +12,7 @@
  *
  * Every string and template literal holding a space, in the shipped source (not tests, not
  * fixtures, not generated files) of the packages listed in `ROOTS`: the control plane, the
- * router, the app host, the kernel with its adapters, the connectors, and the build-time tools
+ * router, the app host, the kernel with its adapters, the published modules, the connectors, and the build-time tools
  * whose words reach a builder (`model-emit`, `model-view`, `boundary-lint`, the studio's
  * workspace gates). The studio's model prompt (`builder-generator`) is not read: it steers a
  * model, not a person. A template literal is read whole,
@@ -60,6 +60,7 @@ export const ROOTS = [
   'apps/router',
   'apps/vertical-egress',
   'connectors',
+  'engines',
   'packages/adapter-cloudflare',
   'packages/adapter-sqlite',
   'packages/boundary-lint',
