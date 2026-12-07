@@ -858,10 +858,36 @@ export interface DirectoryCutoverOptions {
   applyCarried: (write: CarriedWrite) => void;
   /** Arm the directory's alarm no later than `at`. */
   armRetry: (at: number) => Promise<void>;
+  /**
+   * Where the alarm pass keeps its rotation over the tenants it is not draining as behind (#4122): the
+   * directory object's storage in production, so a restart resumes the lap. Memory when absent.
+   */
+  rotation?: CutoverRotationStore;
   now?: () => number;
   /** How old a comparison may be and still admit a flip on. A day by default. */
   verifyMaxAgeMs?: number;
 }
+
+/** A key-value store for the pass's rotation; `DurableObjectStorage` is one. */
+export interface CutoverRotationStore {
+  get<T>(key: string): Promise<T | undefined>;
+  put<T>(key: string, value: T): Promise<void>;
+}
+
+const memoryRotation = (): CutoverRotationStore => {
+  const held = new Map<string, unknown>();
+  return {
+    get: async <T>(key: string) => held.get(key) as T | undefined,
+    put: async <T>(key: string, value: T) => {
+      held.set(key, value);
+    },
+  };
+};
+
+/** The last tenant the pass's rotation visited, as `[changed_at, tenant_id]`; null (or absent) at the start of a lap. */
+const ROTATION_AFTER = 'directory-cutover:rotation-after';
+/** Set when the alarm is re-armed because work remains; a lap that ends with it set starts another. */
+const ROTATION_DIRTY = 'directory-cutover:rotation-dirty';
 
 /** How soon the alarm drains again after a fallback that failed, or a drain that is not done. */
 export const CUTOVER_RETRY_MS = 10_000;
@@ -880,8 +906,21 @@ export class DirectoryCutover {
   /** First writes running in this directory, per tenant: a flip off completes only at zero. */
   private readonly running = new Map<string, number>();
 
+  private readonly rotation: CutoverRotationStore;
+
   constructor(readonly options: DirectoryCutoverOptions) {
     this.sql = options.sql;
+    this.rotation = options.rotation ?? memoryRotation();
+  }
+
+  /**
+   * Arm the alarm because work remains (a write whose fallback failed, a drain not done, a record the
+   * registry lacks), and mark the pass's lap so it runs another full one: the tenant this is about is
+   * reached within a lap, wherever the rotation stood.
+   */
+  private async rearm(at: number): Promise<void> {
+    await this.rotation.put(ROTATION_DIRTY, true);
+    await this.options.armRetry(at);
   }
 
   private now(): number {
@@ -1068,7 +1107,7 @@ export class DirectoryCutover {
       return true;
     });
     if (done) await this.recordInRegistry(tenantId);
-    else await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+    else await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
     return this.flag(tenantId)?.state ?? 'off';
   }
 
@@ -1146,7 +1185,7 @@ export class DirectoryCutover {
         out = await first(owner, version);
       } catch (err) {
         // The object may have committed before its reply was lost: arm the alarm, which drains what it owes.
-        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
         throw err;
       }
       try {
@@ -1154,7 +1193,7 @@ export class DirectoryCutover {
       } catch (err) {
         // The object made the write; the directory's copy follows from the alarm.
         console.error(`directory cutover: the fallback write of ${tenantId} failed; the alarm applies it`, err);
-        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       }
       return out;
     } finally {
@@ -1221,7 +1260,7 @@ export class DirectoryCutover {
 
   /** Arm the alarm to drain what the objects owe, soon. */
   async armDrain(): Promise<void> {
-    await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+    await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
   }
 
   /**
@@ -1248,7 +1287,7 @@ export class DirectoryCutover {
       });
     } catch (err) {
       console.error(`directory cutover: recording ${tenantId}'s flag in the registry failed; the alarm tries again`, err);
-      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       return false;
     }
     this.options.transaction(() =>
@@ -1275,23 +1314,37 @@ export class DirectoryCutover {
    * their scope writes are refused until they are drained, and a copy backfill or a tenant un-delete
    * answers `unavailable` meanwhile, so they cannot wait behind healthy tenants. One whose drain does not
    * finish goes to the back of that queue. The rest of the pass, and whatever share the behind queue left,
-   * takes the other tenants in the order they always had (`changed_at`), so behind tenants whose drains
-   * keep failing cannot hold a flip off, or an owed write of another family, back for good. A queue cut
-   * short with work in it (a behind tenant, one draining back, a flip the registry lacks) arms the next pass.
+   * is a rotation over every other tenant not off or not recorded, by `(changed_at, tenant_id)`: each pass
+   * starts after the last tenant the previous one visited and wraps to the start, so no state of a flag or
+   * its record ranks one tenant below another. A pass that does not finish its lap arms the next one, and a
+   * lap that ended with the alarm re-armed for work (`rearm`) runs another full one, so a tenant with work
+   * is reached within a lap: at most ceil(tenants / share) passes.
    */
   async retry(): Promise<void> {
     const share = Math.ceil(CUTOVER_ALARM_TENANTS / 2);
     const behindRows = this.sql.exec(
-      `SELECT f.*, 1 AS behind, 1 AS work FROM ${FLAGS} f JOIN ${BEHIND} b ON b.tenant_id = f.tenant_id ORDER BY b.since LIMIT ?`,
+      `SELECT f.*, 1 AS behind FROM ${FLAGS} f JOIN ${BEHIND} b ON b.tenant_id = f.tenant_id ORDER BY b.since LIMIT ?`,
       share,
-    ).toArray() as unknown as (FlagRow & { behind: number; work: number })[];
-    const otherRows = this.sql.exec(
-      `SELECT f.*, 0 AS behind, (f.state = 'draining' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version) AS work FROM ${FLAGS} f
-       WHERE f.tenant_id NOT IN (SELECT tenant_id FROM ${BEHIND})
-         AND (f.state <> 'off' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version)
-       ORDER BY f.changed_at LIMIT ?`,
-      CUTOVER_ALARM_TENANTS - behindRows.length,
-    ).toArray() as unknown as (FlagRow & { behind: number; work: number })[];
+    ).toArray() as unknown as (FlagRow & { behind: number })[];
+    const room = CUTOVER_ALARM_TENANTS - behindRows.length;
+    const lap = (cond: string, args: string[], limit: number) =>
+      this.sql.exec(
+        `SELECT f.*, 0 AS behind FROM ${FLAGS} f
+         WHERE f.tenant_id NOT IN (SELECT tenant_id FROM ${BEHIND})
+           AND (f.state <> 'off' OR f.recorded_version IS NULL OR f.recorded_version <> f.since_version) ${cond}
+         ORDER BY f.changed_at, f.tenant_id LIMIT ?`,
+        ...args, limit,
+      ).toArray() as unknown as (FlagRow & { behind: number })[];
+    const after = (await this.rotation.get<[string, string] | null>(ROTATION_AFTER)) ?? null;
+    let otherRows = after ? lap('AND (f.changed_at, f.tenant_id) > (?, ?)', after, room) : lap('', [], room);
+    // Fewer than the room left after the cursor: this pass ends the lap, and the rest of the room starts the next.
+    const lapEnds = otherRows.length < room;
+    if (lapEnds && after) otherRows = [...otherRows, ...lap('AND (f.changed_at, f.tenant_id) <= (?, ?)', after, room - otherRows.length)];
+    const last = otherRows.at(-1);
+    await this.rotation.put<[string, string] | null>(ROTATION_AFTER, last ? [last.changed_at, last.tenant_id] : null);
+    // A lap ending with work re-armed in it runs another; the mark is cleared first, so this pass's own re-arms count.
+    const anotherLap = lapEnds && ((await this.rotation.get<boolean>(ROTATION_DIRTY)) ?? false);
+    if (lapEnds) await this.rotation.put(ROTATION_DIRTY, false);
     const rows = [...behindRows, ...otherRows];
     for (const r of rows) {
       try {
@@ -1302,12 +1355,12 @@ export class DirectoryCutover {
         }
         const state = this.flag(r.tenant_id)?.state;
         if (state === 'draining') await this.settleDraining(r.tenant_id, 'directory:drain');
-        else if ((state === 'on' || Number(r.behind) === 1) && !(await this.drain(r.tenant_id))) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+        else if ((state === 'on' || Number(r.behind) === 1) && !(await this.drain(r.tenant_id))) await this.rearm(this.now() + CUTOVER_RETRY_MS);
         const held = this.flag(r.tenant_id);
         if (held && (held.recorded_version === null || Number(held.recorded_version) !== Number(held.since_version))) await this.recordInRegistry(r.tenant_id);
       } catch (err) {
         console.error(`directory cutover: the alarm's pass over ${r.tenant_id} failed`, err);
-        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
       } finally {
         // Still behind after its turn: to the back of the queue, so the ones after it are reached.
         if (Number(r.behind) === 1 && this.scopesBehind(r.tenant_id)) {
@@ -1315,9 +1368,8 @@ export class DirectoryCutover {
         }
       }
     }
-    // A queue cut short with work in it may hold more after it: the next pass comes soon.
-    const filled = behindRows.length === share || (otherRows.length === CUTOVER_ALARM_TENANTS - behindRows.length && otherRows.some((r) => Number(r.work) === 1));
-    if (filled) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+    // The behind queue filled its share, the lap is not done, or another lap is owed: the next pass comes soon.
+    if (behindRows.length === share || !lapEnds || anotherLap) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
   }
 
   status(query: { tenantId?: string; after?: string; limit?: number } = {}): CutoverStatus {

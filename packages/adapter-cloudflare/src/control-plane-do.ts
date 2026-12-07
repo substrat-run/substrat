@@ -2225,6 +2225,11 @@ export class ControlPlaneDO extends DurableObject {
         const current = await ctx.storage.getAlarm();
         if (current === null || current > at) await ctx.storage.setAlarm(at);
       },
+      // #4122: the alarm pass's rotation resumes where it stood after a restart.
+      rotation: {
+        get: <T>(key: string) => ctx.storage.get<T>(key),
+        put: <T>(key: string, value: T) => ctx.storage.put<T>(key, value),
+      },
       ...this.directoryCutoverOptions(),
     });
     this.backfillArmed = ctx.blockConcurrencyWhile(async () => {

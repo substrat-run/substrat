@@ -1396,6 +1396,36 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await directory.settleDirectoryCutover();
     expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'off' }] });
   });
+
+  it('the alarm pass rotates over the other tenants, so an older one owing a fallback write is reached within a lap whatever stands after it (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // On and recorded, it owes a write whose fallback failed; no scope marker sets it apart.
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'scope', op: { kind: 'claimReap', scopeId: world.scope, expiredBy: null, copiesPending: false } },
+    });
+    // A full pass of newer tenants after it, and the rotation standing just past it: the worst place to be.
+    await runInDurableObject(directory, async (_i, state) => {
+      const sql = state.storage.sql;
+      for (let i = 0; i < 50; i++) {
+        sql.exec(
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by, recorded_version, tables) VALUES (?, 'on', 1, ?, 'staff:test', 1, '[]')`,
+          ulid(), '2999-01-01T00:00:00.000Z',
+        );
+      }
+      const { changed_at } = sql.exec(`SELECT changed_at FROM directory_mirror_cutover WHERE tenant_id = ?`, t).one() as { changed_at: string };
+      await state.storage.put('directory-cutover:rotation-after', [changed_at, t]);
+      // Only the passes below run: an alarm firing between them would be a pass of its own.
+      await state.storage.deleteAlarm();
+    });
+    const claimed = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT reap_claimed_at FROM scopes WHERE scope_id = ?`, world.scope).one()['reap_claimed_at']);
+    await directory.settleDirectoryCutover();
+    expect(await claimed()).toBeNull();
+    // The lap wraps on the next pass, which reaches it: ceil(51 / 50) passes.
+    await directory.settleDirectoryCutover();
+    expect(await claimed()).toEqual(expect.any(String));
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------
