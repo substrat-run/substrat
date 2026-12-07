@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
-import { DirectoryCutover, type CutoverSender, type CutoverWant } from '../src/directory-cutover.js';
+import { DirectoryCutover, rewindRegistryFenced, type CutoverSender, type CutoverWant, type RewindableRegistry } from '../src/directory-cutover.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED } from '../src/directory-object-rewind.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { seed } from './directory-split-fixture.js';
 
@@ -393,6 +394,50 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     );
     expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
     expect(await wantOf(t)).toMatchObject({ outcome: 'adopted' });
+  });
+
+  it('fences the registry before it schedules a restore, so a lost reply cannot let an adoption under way cut a tenant over', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    let entered!: () => void;
+    const inObject = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    // A registry that schedules its restore and loses the reply.
+    let restoring = false;
+    const lost: RewindableRegistry = {
+      rewindState: async () => ({ session: 'registry-before', restoring }),
+      rewind: async () => ((restoring = true), Promise.reject(new Error('the reply was lost'))),
+    };
+    const [row, fenced] = await withSender(
+      directory,
+      (base) => ({ parked: async (owner) => (entered(), await held, base.parked(owner)) }),
+      async (cutover, state) => {
+        const on = cutover.cutOver(t, 'on', 'staff:test');
+        await inObject;
+        await expect(() => rewindRegistryFenced(lost, cutover, { bookmark: 'b' })).rejects.toThrow(/the reply was lost/);
+        release();
+        return [await on, state.storage.sql.exec(`SELECT fenced FROM directory_mirror_cutover_walk`).one().fenced] as const;
+      },
+    );
+    expect(row.state).toBe('off');
+    expect(await flagsOf(directory, t)).toEqual([]);
+    expect(fenced).toBe('registry-before');
+  });
+
+  it('takes the fence off a rewind that was not scheduled, refused or found so', async () => {
+    const directory = decidingDirectory();
+    for (const failure of [new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}not a bookmark`), new Error('the call did not arrive')]) {
+      const unscheduled: RewindableRegistry = {
+        rewindState: async () => ({ session: 'registry-now', restoring: false }),
+        rewind: async () => Promise.reject(failure),
+      };
+      const fenced = await withSender(directory, () => ({}), async (cutover, state) => {
+        await expect(() => rewindRegistryFenced(unscheduled, cutover, { bookmark: 'b' })).rejects.toThrow(failure.message);
+        return state.storage.sql.exec(`SELECT fenced FROM directory_mirror_cutover_walk`).one().fenced;
+      });
+      expect(fenced).toBeNull();
+    }
   });
 
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {

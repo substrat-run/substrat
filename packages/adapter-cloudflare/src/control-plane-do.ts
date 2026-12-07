@@ -318,7 +318,7 @@ import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type Bac
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { connectionTenantIn, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -2367,7 +2367,14 @@ export class ControlPlaneDO extends DurableObject {
    * tenant is not one this directory knows.
    */
   private directoryObjectOf(target: string):
-    | { stub: { bookmarks(): Promise<DirectoryObjectBookmarks>; rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> }; tenantId: string | null }
+    | {
+        stub: {
+          bookmarks(): Promise<DirectoryObjectBookmarks>;
+          rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+          rewindState(): Promise<{ session: string; restoring: boolean }>;
+        };
+        tenantId: string | null;
+      }
     | { refused: string } {
     const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
     const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
@@ -2409,11 +2416,10 @@ export class ControlPlaneDO extends DurableObject {
       at: new Date().toISOString(),
     });
     try {
-      const rewound = await object.stub.rewind(input);
-      // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over reconciles with
-      // the registry's view once the restore lands (`DirectoryCutover.registryRewound`).
-      if (object.tenantId === null) await this.directoryCutover?.registryRewound(rewound.session);
-      return rewound;
+      // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
+      // registry can schedule the restore, and reconciles with the registry's view once it has landed.
+      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input);
+      return await object.stub.rewind(input);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };

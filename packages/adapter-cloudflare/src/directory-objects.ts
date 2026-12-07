@@ -106,6 +106,7 @@ import {
   recordDirectorySchema,
   rewindDirectoryObjectStorage,
   schemaDigestOf,
+  DIRECTORY_OBJECT_REWIND_REFUSED,
   type DirectoryObjectBookmarks,
   type DirectoryObjectRewindInput,
   type DirectoryObjectRewound,
@@ -203,9 +204,23 @@ abstract class DirectoryObjectBase extends DurableObject {
    * D-78: restore this object's whole storage to a point in time (`rewindDirectoryObjectStorage`). The
    * directory's staff door is the caller, and audits first (`ControlPlaneDO.rewindDirectoryObject`).
    */
-  async rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> {
-    return { ...(await rewindDirectoryObjectStorage(this.ctx, input, Date.now())), session: this.session };
+  async rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound> {
+    // Addressed to an instance the directory has fenced (K-68 step 3e): a restarted object is not it.
+    if (session !== undefined && session !== this.session) {
+      throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}the object restarted since the rewind was asked; ask again`);
+    }
+    const rewound = await rewindDirectoryObjectStorage(this.ctx, input, Date.now());
+    this.restoring = true;
+    return { ...rewound, session: this.session };
   }
+
+  /** This instance, and whether it has a restore scheduled for its restart (a rewind whose answer was lost). */
+  rewindState(): { session: string; restoring: boolean } {
+    return { session: this.session, restoring: this.restoring };
+  }
+
+  /** A rewind armed the restore that this instance's restart completes. */
+  private restoring = false;
 
   /**
    * This instance, as an id it took when it started. A rewind's restore lands on the next start, so the

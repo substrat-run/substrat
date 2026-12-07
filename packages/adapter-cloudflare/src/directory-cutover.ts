@@ -131,6 +131,7 @@ import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
 import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuples.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 
 /**
  * The tables a cut-over tenant's object writes first and serves, family by family, in the order they
@@ -1327,14 +1328,29 @@ export class DirectoryCutover {
    * the registry's view. A registry-held generation could not do this: the restore discards whatever the
    * registry wrote before it landed.
    */
-  async registryRewound(session?: string): Promise<void> {
+  async registryRewound(session?: string): Promise<string | null> {
     this.newestWant.clear();
-    this.options.transaction(() => {
+    const prior = this.options.transaction(() => {
       const walk = this.walk();
       this.setWalk({ epoch: walk.epoch + 1, fenced: session ?? walk.fenced, wanted_at: null, tenant_id: null });
+      return walk.fenced;
     });
     await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+    return prior;
   }
+
+  /**
+   * The rewind fenced for `session` was not scheduled (refused, or the instance says it has nothing to
+   * restore): its answers are good again. The epoch stays moved on; that only sends what was under way
+   * through the pass once more.
+   */
+  registryRewindNotScheduled(session: string, prior: string | null): void {
+    this.options.transaction(() => {
+      const walk = this.walk();
+      if (walk.fenced === session) this.setWalk({ ...walk, fenced: prior });
+    });
+  }
+
 
 
   /**
@@ -1686,4 +1702,42 @@ export function directoryCutoverFor(
   options.transaction(() => cutover.install());
   if (options.mirror) options.mirror.firstOf = (owner) => cutover.firstOf(owner);
   return cutover;
+}
+
+/** The registry as the rewind door reaches it: its instance, and the rewind addressed to that instance. */
+export interface RewindableRegistry {
+  rewindState(): Promise<{ session: string; restoring: boolean }>;
+  rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+}
+
+/**
+ * Rewind the registry (D-78) with the cut-over fenced FIRST (K-68 step 3e): the registry's instance is read,
+ * fenced ({@link DirectoryCutover.registryRewound}), and only then asked to schedule its restore, addressed
+ * to that very instance (a restarted one refuses). A reply lost after the restore was scheduled leaves the
+ * fence standing, so nothing under way, and nothing that instance still answers, is adopted. The fence
+ * comes off only when no restore was scheduled: an explicit refusal, or the same instance answering that
+ * it has none. When the registry cannot say, it stays: an instance that never restarts holds the pass
+ * back, which staff see, rather than letting a want the restore removed cut a tenant over.
+ */
+export async function rewindRegistryFenced(
+  registry: RewindableRegistry,
+  cutover: DirectoryCutover | null,
+  input: DirectoryObjectRewindInput,
+): Promise<DirectoryObjectRewound> {
+  if (!cutover) return registry.rewind(input);
+  const { session } = await registry.rewindState();
+  const prior = await cutover.registryRewound(session);
+  try {
+    return await registry.rewind(input, session);
+  } catch (err) {
+    const refused = (err instanceof Error ? err.message : String(err)).includes(DIRECTORY_OBJECT_REWIND_REFUSED);
+    const scheduled = refused
+      ? false
+      : await registry.rewindState().then(
+          (now) => now.session !== session || now.restoring,
+          () => true,
+        );
+    if (!scheduled) cutover.registryRewindNotScheduled(session, prior);
+    throw err;
+  }
 }
