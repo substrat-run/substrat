@@ -99,7 +99,8 @@ export function processContractSuite(
       throw new Error('not refused');
     };
     const title = async (s: ScopeId) => ((await call(s, other, 'proc/read-doc', { docId: 'd1' })) as { title: string }).title;
-    const answer = (s: ScopeId, as: PrincipalId, approved: boolean) => call(s, as, 'proc/answer', { job: 'proc-signed', instance: 'i1', docId: 'd1', approved });
+    const answer = (s: ScopeId, as: PrincipalId, approved: boolean, job = 'proc-signed') =>
+      call(s, as, 'proc/answer', { job, instance: 'i1', docId: 'd1', approved });
     const resolve = (s: ScopeId, as: PrincipalId, outcome: 'retry' | 'abandon') =>
       call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
     const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
@@ -258,7 +259,7 @@ export function processContractSuite(
       expect(await title(s)).toBe('B (draft)');
       // A comment is legal while the document waits, so the hold lets it through, and records it.
       await call(s, other, 'proc/comment-doc', { docId: 'd1' });
-      await answer(s, signer, true);
+      await answer(s, signer, true, 'proc-admits');
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: `${PROCESS_ENTITY_CHANGED_NOTE}: 'proc/comment-doc'` });
       // The approved step never ran, and the draft is undone: the hold stood, so only what the lifecycle admits changed it.
