@@ -999,7 +999,14 @@ export class DirectoryCutover {
     const version = this.options.transaction(() => takeMirrorVersion(this.sql));
     this.running.set(tenantId, (this.running.get(tenantId) ?? 0) + 1);
     try {
-      const out = await first(owner, version);
+      let out: T;
+      try {
+        out = await first(owner, version);
+      } catch (err) {
+        // The object may have committed before its reply was lost: arm the alarm, which drains what it owes.
+        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        throw err;
+      }
       try {
         await this.drain(tenantId);
       } catch (err) {
