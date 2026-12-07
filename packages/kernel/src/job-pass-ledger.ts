@@ -151,12 +151,21 @@ export function loseVanishedJobPasses(db: JobPassSql, runId: string, owner: stri
 const HOST_MAX = 255;
 
 /**
- * Add one request and its bytes to `owner`'s open pass record on a run (`JOB_PASS_EGRESS_SQL`). The
- * host is lower-cased and cut to a host name's length; bytes are whole and never negative. True =
- * counted; false = no open record under that lease.
+ * Add egress to `owner`'s open pass record on a run (`JOB_PASS_EGRESS_SQL`): `requests` (one by
+ * default; zero for bytes of a request already counted, as the pass box records a body while it is
+ * delivered) and `bytes`. The host is lower-cased and cut to a host name's length; counts are whole
+ * and never negative. True = counted; false = no open record under that lease, or its run no longer
+ * holds it.
  */
-export function recordJobPassEgress(db: JobPassSql, runId: string, owner: string, host: string, bytes: number): boolean {
+export function recordJobPassEgress(
+  db: JobPassSql,
+  runId: string,
+  owner: string,
+  host: string,
+  bytes: number,
+  requests = 1,
+): boolean {
+  const whole = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
   const name = host.trim().toLowerCase().slice(0, HOST_MAX) || '*';
-  const n = Number.isFinite(bytes) ? Math.max(0, Math.floor(bytes)) : 0;
-  return db.run(JOB_PASS_EGRESS_SQL, [name, JOB_PASS_EGRESS_MAX_HOSTS, name, n, runId, owner]) > 0;
+  return db.run(JOB_PASS_EGRESS_SQL, [name, JOB_PASS_EGRESS_MAX_HOSTS, name, whole(requests), whole(bytes), runId, owner]) > 0;
 }

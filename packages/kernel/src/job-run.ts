@@ -560,24 +560,25 @@ export const JOB_PASS_EGRESS_OF_SQL = `SELECT host, requests, bytes FROM _substr
     WHERE pass_id = ? ORDER BY bytes DESC, host LIMIT ?`;
 
 /**
- * D-85: add one request and its bytes to the egress of `owner`'s OPEN pass on a run, under the host's
+ * D-85: add requests (one, or none for bytes of a request already counted) and bytes to the egress of
+ * `owner`'s OPEN pass on a run, under the host's
  * own row while the pass has fewer than `JOB_PASS_EGRESS_MAX_HOSTS` named hosts (or already has this
  * one), else under '*'. A pass whose record is closed, or never opened (the switch off), takes nothing,
  * and so does one whose run no longer holds its lease (a takeover, or an erasure that settled the run
  * under it): `JOB_PASS_LIST_SQL` already reads that pass as lost, so a late report must not add to it.
  *
- * Params: host, max hosts, host, bytes, run_id, lease_owner.
+ * Params: host, max hosts, host, requests, bytes, run_id, lease_owner.
  */
 export const JOB_PASS_EGRESS_SQL = `INSERT INTO _substrat_job_pass_egress (pass_id, host, requests, bytes)
    SELECT p.id,
           CASE WHEN EXISTS (SELECT 1 FROM _substrat_job_pass_egress e WHERE e.pass_id = p.id AND e.host = ?)
                  OR (SELECT COUNT(*) FROM _substrat_job_pass_egress e WHERE e.pass_id = p.id AND e.host <> '*') < ?
                THEN ? ELSE '*' END,
-          1, ?
+          ?, ?
      FROM _substrat_job_passes p
      JOIN _substrat_job_runs r ON r.id = p.run_id AND r.status = 'running' AND r.lease_owner = p.lease_owner
     WHERE p.run_id = ? AND p.lease_owner = ? AND p.ended_at IS NULL
-   ON CONFLICT (pass_id, host) DO UPDATE SET requests = requests + 1, bytes = bytes + excluded.bytes`;
+   ON CONFLICT (pass_id, host) DO UPDATE SET requests = requests + excluded.requests, bytes = bytes + excluded.bytes`;
 
 /** How a pass ended. `lost` = it vanished, and is counted to its last stamp. */
 export type JobPassEnd = 'committed' | 'failed' | 'lost';
@@ -1237,11 +1238,12 @@ export interface JobRunStore {
   /** D-85: a page of the scope's pass records (`JOB_PASS_LIST_SQL`). Absent: none. */
   listPasses?(page: JobPassPage): Promise<JobPassRow[]>;
   /**
-   * D-85: add one egress request and its bytes to `owner`'s open pass record on a run
-   * (`JOB_PASS_EGRESS_SQL`). True = counted; false = no open record under that lease (the switch is
-   * off, or the pass ended or lost its run). Absent: egress is not recorded.
+   * D-85: add egress to `owner`'s open pass record on a run (`JOB_PASS_EGRESS_SQL`): `requests` (1 by
+   * default; 0 for bytes of a request already counted) and `bytes`. True = counted; false = no open
+   * record under that lease (the switch is off, or the pass ended or lost its run). Absent: egress is
+   * not recorded.
    */
-  recordPassEgress?(runId: string, owner: string, host: string, bytes: number): Promise<boolean>;
+  recordPassEgress?(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
 }
 
 /** `conflict` reason: two `step()` calls under one name in one pass. */

@@ -8788,13 +8788,13 @@ function scopeClass(
     }
 
     /**
-     * D-85, K-70: add one egress request and its bytes to `owner`'s open pass record on a run
-     * (`recordJobPassEgress`), as the pass box reports it. False with the switch off, or with no open
-     * record under that lease.
+     * D-85, K-70: add egress (`requests`, 1 by default, and `bytes`) to `owner`'s open pass record on a
+     * run (`recordJobPassEgress`), as the pass box reports it. False with the switch off, or with no
+     * open record under that lease.
      */
-    async jobPassEgress(runId: string, owner: string, host: string, bytes: number): Promise<boolean> {
+    async jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean> {
       if (this.platformSwitches().passRecords !== PASS_RECORDS_ON) return false;
-      return recordJobPassEgress(this.passDb, runId, owner, host, bytes);
+      return recordJobPassEgress(this.passDb, runId, owner, host, bytes, requests);
     }
 
     /**

@@ -9,14 +9,19 @@ import { SubstratPassBox, SubstratPassEgress } from '../src/supplied-pass-box.js
 const HOST_KEY = Symbol.for('substrat.scope-due-host');
 const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
-const counted: { runId: string; host: string; bytes: number }[] = [];
+const counted: { runId: string; host: string; bytes: number; requests?: number }[] = [];
 
 globals[HOST_KEY] = () => ({
   serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
     failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
     return new Response('{}');
   },
-  recordContainerPassEgress: async (_tenant: string, _scope: string, ticket: { runId: string }, egress: { host: string; bytes: number }) => {
+  recordContainerPassEgress: async (
+    _tenant: string,
+    _scope: string,
+    ticket: { runId: string },
+    egress: { host: string; bytes: number; requests?: number },
+  ) => {
     counted.push({ runId: ticket.runId, ...egress });
     return true;
   },
@@ -156,8 +161,10 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
   it('counts a read that went out, with its bytes, before its body ends; nothing off, or for a request never sent', async () => {
     globalThis.fetch = (async () => new Response('hello')) as typeof fetch;
     const read = await exit('on', 1_000).fetch(new Request('https://example.com/a'));
+    // The request is counted before the container has the answer: a pass may use only the status and commit.
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
     expect(await read.text()).toBe('hello');
-    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 5 }]);
+    expect(counted.at(-1)).toEqual({ runId: 'r6', host: 'example.com', bytes: 5, requests: 0 });
 
     counted.length = 0;
     await (await exit(undefined, 1_000).fetch(new Request('https://example.com/a'))).text();
@@ -165,7 +172,7 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect(counted).toEqual([]);
   });
 
-  it('counts a read whose body the container cancels, with the bytes it carried so far, once', async () => {
+  it('counts a read whose body the container cancels, with the bytes it carried so far', async () => {
     globalThis.fetch = (async () =>
       new Response(
         new ReadableStream<Uint8Array>({
@@ -177,6 +184,9 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
     expect((await reader.read()).value?.byteLength).toBe(6);
     await reader.cancel('read enough');
-    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 6 }]);
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 6, requests: 0 },
+    ]);
   });
 });

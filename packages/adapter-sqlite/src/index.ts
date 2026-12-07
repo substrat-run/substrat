@@ -9079,8 +9079,8 @@ export class SqliteScopeHost implements ScopeHost {
         }),
       listPasses: (page: JobPassPage) => turn(() => db.prepare(JOB_PASS_LIST_SQL).all(...jobPassPageArgs(page)) as JobPassRow[]),
       // D-85, K-70: off, nothing is counted (no record is open to count it on).
-      recordPassEgress: (runId: string, owner: string, host: string, bytes: number) =>
-        turn(() => passRecords && recordJobPassEgress(passDb, runId, owner, host, bytes)),
+      recordPassEgress: (runId: string, owner: string, host: string, bytes: number, requests?: number) =>
+        turn(() => passRecords && recordJobPassEgress(passDb, runId, owner, host, bytes, requests)),
     };
   }
 

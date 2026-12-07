@@ -100,7 +100,8 @@ describe('a pass record on its way to the usage ledger (D-85, K-70)', () => {
     open(db, 'lease-a');
     expect(recordJobPassEgress(sql, 'run-1', 'lease-b', 'a.example', 9)).toBe(false); // not this lease's record
     expect(recordJobPassEgress(sql, 'run-1', 'lease-a', 'A.example', 100)).toBe(true);
-    recordJobPassEgress(sql, 'run-1', 'lease-a', 'a.example', 50);
+    recordJobPassEgress(sql, 'run-1', 'lease-a', 'a.example', 30);
+    recordJobPassEgress(sql, 'run-1', 'lease-a', 'a.example', 20, 0); // bytes of a request already counted
     for (let i = 1; i < JOB_PASS_EGRESS_MAX_HOSTS; i++) recordJobPassEgress(sql, 'run-1', 'lease-a', `h${i}.example`, 1);
     recordJobPassEgress(sql, 'run-1', 'lease-a', 'late.example', 7);
     recordJobPassEgress(sql, 'run-1', 'lease-a', 'later.example', 8);

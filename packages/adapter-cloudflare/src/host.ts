@@ -2188,7 +2188,7 @@ interface ScopeStubRpc {
   jobPassOpen(open: JobPassOpen): Promise<boolean>;
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
   /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
-  jobPassEgress(runId: string, owner: string, host: string, bytes: number): Promise<boolean>;
+  jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
     runId: string,
     step: string,
@@ -4491,7 +4491,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
       openPass: (open) => stub.jobPassOpen(open),
       listPasses: (page) => stub.jobPassList(page),
-      recordPassEgress: (runId, owner, host, bytes) => stub.jobPassEgress(runId, owner, host, bytes),
+      recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
 
@@ -4678,8 +4678,9 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
-   * D-85, K-70: count one request a detached container pass made through the one exit, and its
-   * bytes, on the pass's open record (`JobRunStore.recordPassEgress`). The platform's pass box calls
+   * D-85, K-70: count a request a detached container pass made through the one exit (`requests`, 1 by
+   * default), or bytes its body delivered (`requests: 0`), on the pass's open record
+   * (`JobRunStore.recordPassEgress`). The platform's pass box calls
    * it, beside `serveContainerPass`, only while `SUBSTRAT_PASS_RECORDS` is on; the scope object
    * judges the same switch again, and counts nothing for a ticket whose lease no longer holds.
    * Carried on the pass's `job.pass-ended` event.
@@ -4688,9 +4689,9 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     ticket: Pick<DetachedPassTicket, 'runId' | 'owner'>,
-    egress: { host: string; bytes: number },
+    egress: { host: string; bytes: number; requests?: number },
   ): Promise<boolean> {
-    return this.jobStore(tenantId, scopeId).recordPassEgress!(ticket.runId, ticket.owner, egress.host, egress.bytes);
+    return this.jobStore(tenantId, scopeId).recordPassEgress!(ticket.runId, ticket.owner, egress.host, egress.bytes, egress.requests);
   }
 
   async jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]> {
