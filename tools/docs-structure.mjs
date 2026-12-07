@@ -125,7 +125,7 @@ const GROUPS = [
   ['strategy', '`strategy/`', 'Why we build this, for whom, at what price. These are **satellites of the master plan**, not rivals to it: where one disagrees with the plan, the plan wins and the satellite is stale. Several are cited as normative by `architecture/` documents and open questions, so none of them is idle background.'],
   ['architecture', '`architecture/`', 'How the platform works **today** — present tense. A document here may not open by calling itself unbuilt.'],
   ['architecture/builder', '`architecture/builder/`', 'The builder subsystem — one plane, three documents.'],
-  ['engines', '`engines/`', 'One per engine, mirroring `engines/*`.'],
+  ['engines', '`engines/`', 'One per published module, mirroring `engines/*`.'],
   ['rfc', '`rfc/`', 'Open proposals. A document leaves when it is decided — to `architecture/` rewritten in present tense, or marked `superseded` / `historical` in place. One that never leaves is a signal.'],
   ['briefs', '`briefs/`', 'Handoffs with a short shelf life by design. They become `historical` once consumed.'],
 ];

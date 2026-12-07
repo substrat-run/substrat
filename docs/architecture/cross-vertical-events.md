@@ -1,10 +1,10 @@
 ---
 status: building
 layer: kernel
-description: How one vertical receives another vertical's events in the same tenant — exports, imports, and a watermark the consumer keeps.
+description: How one app receives another app's events in the same tenant — exports, imports, and a watermark the consumer keeps.
 ---
 
-# Cross-vertical events: exports, imports, and a consumer-held watermark
+# Cross-app events: exports, imports, and a consumer-held watermark
 
 > **Target architecture — this document describes today's shape.** The target changes who delivers
 > an event to another app ([target §5](../target-architecture.md#5-delivery-the-broker)) and how
@@ -18,14 +18,14 @@ description: How one vertical receives another vertical's events in the same ten
 first PR. The hosted transport (the control plane reaching both scopes over `/internal`, with the
 router kick for prompt delivery) is in the second. The third adds the replay lever, the edge-health
 view, the payload-schema rule in CI and the promote refusal. **Related:** #1706 (workload identity between
-verticals, which supplies the principal and the `peers` grant used here), #1582 (a scope-wide
+apps, which supplies the principal and the `peers` grant used here), #1582 (a scope-wide
 read after a watermark), #938 (live reads), #427 (`provides`/`requires`).
 
 ## The question
 
 Within one scope, integration by event is the platform's strongest idea: a module emits a fat
 event, another declares `consumes`, and the kernel delivers it at-least-once with a journal, a
-cascade limit and `caused_by`. Nothing is wired by hand. Between two **verticals** of the same
+cascade limit and `caused_by`. Nothing is wired by hand. Between two **apps** of the same
 tenant (a CRM, and a board-room app with its own audience and login, in its own scope) there
 was no equivalent. A consumer had to build a pull with a hand-kept cursor, or a push with a
 shared secret. Either was a weaker copy of a guarantee the kernel already had.
@@ -65,8 +65,8 @@ The **consumer keeps a watermark** per producer (`_substrat_import_cursors`), in
 Each pass of the platform sweep:
 
 1. asks the consumer scope for its declared imports and its watermark (`HostAdmin.importState`);
-2. resolves the producer. That is the tenant's one primary instance of the named vertical, and
-   the consumer must be its own vertical's one primary instance. Forks and previews are never
+2. resolves the producer. That is the tenant's one primary instance of the named app, and
+   the consumer must be its own app's one primary instance. Forks and previews are never
    either end, and two installs are refused rather than guessed between;
 3. reads the producer's outbox after the watermark **in the producer's scope, by the producer's
    code** (`HostAdmin.readExportedEvents`): `exports ∩ wants`, gated by the receiver's key;
@@ -104,7 +104,7 @@ The identity source, the resolver and the door are shared with #1706. Only the q
 - **Only `piiClass: 'none'` crosses** (below).
 - **The crossed fact, not the authority record.** An exported event carries its id, type,
   version, time, entity and payload. It carries nothing of the producer's `actor`,
-  `authorization` or `impersonation`: a principal id means nothing to another vertical, and it
+  `authorization` or `impersonation`: a principal id means nothing to another app, and it
   identifies a person to anyone who can join it back.
 
 A row that is classified, at a version the consumer does not declare, past the hop cap, or
@@ -129,7 +129,7 @@ outbox, where the producer's erasure already reaches.
 **Loops.** An export's hop count is 1 + the hops of the nearest import in its cause chain, found
 by a bounded walk of `caused_by` in the producer's outbox. Past 8 it is withheld as `cascade`.
 The in-scope 50-round cap only defers a round to the next call, so on its own it would let two
-verticals feed each other forever at sweep pace.
+apps feed each other forever at sweep pace.
 
 ## PII: only `none` crosses
 
@@ -137,7 +137,7 @@ verticals feed each other forever at sweep pace.
   cannot see the consumer.
 - Crypto-shredding covers the copies the platform keeps (dumps, the lake). A live copy in the
   consumer would be Tier 1 and need redaction: a cross-scope erasure that does not exist.
-- Where a crossed payload actually lands is the consumer's OWN tables. That is vertical-owned
+- Where a crossed payload actually lands is the consumer's OWN tables. That is app-owned
   PII, which `shredSubject` documents it does not reach, and no kernel code reads a model's
   `erasable` fields today. So "shredding reaches the consumer's copy" cannot be delivered at the
   place the data lands.
@@ -154,12 +154,12 @@ attributable.
   versions (K-39's loud failure). It is never handed to a handler.
 - **Promote.** `exports` and `imports` sit in the permission registry, omitted when empty so no
   existing digest moves. An edge change therefore moves `digests.permission` and needs
-  acknowledging, and it renders in both verticals' `PERMISSIONS.md`. On top of that, a promote
+  acknowledging, and it renders in both apps' `PERMISSIONS.md`. On top of that, a promote
   whose incoming version drops or re-versions an exported (type, schemaVersion) that the outgoing
   version promised, and that a running consumer imports, is refused unless acknowledged
   (`exportBreak`, `substrat promote --ack-export-break`). A consumer is a primary, active scope of
-  another vertical in a tenant where the producer is installed, whose running version declares the
-  import (`exportBreaksOf`). That over-approximates a listed vertical's tenants still pinned to an
+  another app in a tenant where the producer is installed, whose running version declares the
+  import (`exportBreaksOf`). That over-approximates a listed app's tenants still pinned to an
   older producer version, on purpose. The host's refusal counts and names no tenant, because it
   does not know who is asking. The promote route lists the affected apps: a confined caller sees
   its own tenant's apps and the rest as a count, as the store backfill does. `bindScopeVersion`
@@ -167,8 +167,8 @@ attributable.
   (#1756).
 - **CI.** Each exported type's payload JSON Schema is in the checked-in `model.json`
   (`exportedEventSchemasOf` → `emitModel`'s `exports`, held to the code by `lint:model --check`).
-  That it is there at all is enforced: `lint:permissions` refuses (exit 2) a vertical whose
-  manifest exports a (type, schemaVersion) its `model.json` does not carry. No vertical in the repo
+  That it is there at all is enforced: `lint:permissions` refuses (exit 2) an app whose
+  manifest exports a (type, schemaVersion) its `model.json` does not carry. No app in the repo
   exports yet, so the three gates pass over nothing today. The first export is held by all three.
   `lint:export-schemas` compares it with the merge-base. At an unchanged schemaVersion it refuses a
   removed, retyped, newly required or no-longer-required field, and a version that went down. A
@@ -213,7 +213,7 @@ phase never asks every scope whether it imports anything:
   call.
 - **So "zero calls with no importer" has one exception, and it is deliberate.** A scope the
   registry cannot answer for is asked once per sweep tick, whether or not it imports anything:
-  a version the registry does not know, an unreadable manifest, or a scope bound to a vertical
+  a version the registry does not know, an unreadable manifest, or a scope bound to an app
   but to no version (`<slug>@(no version)`). It is never asked on a kick pass. The cost is one
   `importState` per such scope per tick, and each tick names them in a `version:` row, so the
   fix (re-push, or bind a version) is visible. A fleet whose every scope runs a version with a
@@ -241,10 +241,10 @@ pauses the phase.
 ## The hosted transport
 
 On the hosted path neither end of an edge lives in the control plane. Each scope's storage is in
-its own vertical's dispatch deployment, and the control plane's `SCOPE` namespace is the
+its own app's dispatch deployment, and the control plane's `SCOPE` namespace is the
 module-less placeholder. So the control plane runs the phase (in its scheduled sweep, and on the
 router kick below) and reaches both ends over the platform-secret-gated `/internal` surface every
-vertical mounts with `mountPlatformSurface`:
+app mounts with `mountPlatformSurface`:
 
 | Step | Route | Far end |
 | --- | --- | --- |
@@ -254,7 +254,7 @@ vertical mounts with `mountPlatformSurface`:
 
 `hostedCrossVerticalReach` (control-plane-api) is that reach. It resolves each scope's deployment
 by the ladder every delegated verb uses (serving script, then bound version, then slug). A scope
-whose vertical resolves no deployment fails its edge. It never answers "imports nothing".
+whose app resolves no deployment fails its edge. It never answers "imports nothing".
 
 **An empty answer and "cannot answer" never look alike.** "Nothing new" is a real answer, so a
 deployment that cannot give one must not produce it. A script that predates the routes answers
@@ -267,11 +267,11 @@ scope's code imports but its deployment answers that it imports nothing. That sc
 running the version the registry names, and saying so beats every edge into it quietly
 disappearing.
 
-**Every far end proves the scope is one it serves.** A vertical's deployment is CP-less and has no
+**Every far end proves the scope is one it serves.** An app's deployment is CP-less and has no
 directory. An unprovisioned Durable Object answers every read with something plausible, such as a
 watermark of "never read", which a pass would act on by re-delivering from the start. So each far
 end first checks that the scope was provisioned in this deployment for this tenant. Provisioning
-projects the vertical's role definitions under the tenant (`_substrat_roles`), and a restore
+projects the app's role definitions under the tenant (`_substrat_roles`), and a restore
 re-projects them. The check reads that without migrating, and refuses `conflict` otherwise. The
 refusal is 409 on the wire, which the platform cannot mistake for the 404 of a script that
 predates the route. On the shared control plane the directory's own gate (`assertServedHere`)
@@ -284,7 +284,7 @@ still refuses a hosted scope outright.
 
 The sweep is the backstop, and one tick is a long time for an event another app is waiting on. An
 invoke that commits an event of an exported type (its own emit, or one a consumer made in its
-post-commit tail) fires `ScopeStubOptions.onExportedEvents`, and the vertical flags its response
+post-commit tail) fires `ScopeStubOptions.onExportedEvents`, and the app flags its response
 `x-substrat-exported-events` (`EXPORTED_EVENTS_HEADER`) beside the existing
 `x-substrat-platform-request`. A worker wires both with one call,
 `...kickFlags((name, value) => c.header(name, value))`. The router's drain kick then carries
@@ -299,9 +299,9 @@ coalescer** to run its outgoing edges (`runCrossVerticalFrom`). Delivery then ta
   by alarm. So a burst costs one pass plus one trailing pass, fleet-wide, whatever the tenant
   sends. The trailing pass is what keeps coalescing lossless: an event committed after the first
   pass read the outbox still moves within one window.
-- **A platform-secret holder cannot mint coalescers either.** Every pushed vertical holds
+- **A platform-secret holder cannot mint coalescers either.** Every pushed app holds
   `PLATFORM_SECRET`, and could call `/internal/drain-scope` itself. So the route reads the
-  directory first. A scope that is not an active, primary install of a vertical is answered
+  directory first. A scope that is not an active, primary install of an app is answered
   `not-a-producer`, at the cost of that one read, with no Durable Object and no pass. A real
   producer named this way is held to its own coalescer's bound, the same as a flagged response.
   The secret still identifies no caller, exactly as for the intent drain beside it.
@@ -312,15 +312,15 @@ coalescer** to run its outgoing edges (`runCrossVerticalFrom`). Delivery then ta
   its pass throws, nothing fails on the request path, and the scheduled sweep moves the edge.
 
 - **Both flags are response headers.** The router strips every inbound `x-substrat-*` header
-  before it forwards a request, so a caller can neither raise the flag nor get a vertical to echo
+  before it forwards a request, so a caller can neither raise the flag nor get an app to echo
   one. The kick names the scope the router resolved, never one a response names.
 - **A kick runs what the next sweep would run, narrowed.** It reads the producer's tenant only.
   It runs only the edges whose producer RESOLVES to the kicked scope, so a fork, a preview or a
   second install runs nothing. It asks the registry only for consumers that import from that
-  vertical, and it keeps the consumer cap. The watermark's compare-and-set makes an overlapping
+  app, and it keeps the consumer cap. The watermark's compare-and-set makes an overlapping
   kick and sweep safe.
 - **What it does not cover.** Exported events committed by a peer call, a schedule or a
-  cross-vertical delivery do not pass through a routed response. They wait for the sweep.
+  cross-app delivery do not pass through a routed response. They wait for the sweep.
 
 ## Where it is visible
 
@@ -364,7 +364,7 @@ Each mode is held to its direction, so the acknowledgement names what actually m
 - **Between the move and the redelivery**, a cause walk through a moved event's id ends at
   `missing`, and an export read in the consumer's scope counts fewer hops for a chain through it.
   Both heal when the next pass redelivers. The undercount only loosens the loop bound for that
-  window: a loop between two verticals may run a round or two longer before the hop cap cuts it.
+  window: a loop between two apps may run a round or two longer before the hop cap cuts it.
   The cap bounds loops; it authorizes nothing, so no event crosses that the producer's exports,
   its grants and the PII rule would not already release.
 - **A pass in flight cannot undo a move.** The batch's compare-and-set refuses it as `stale`.

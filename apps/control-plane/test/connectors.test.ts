@@ -351,6 +351,24 @@ describe('connector registry', () => {
     expect(Object.keys(paymentCheckoutsFor(ENV))).toEqual(['stripe']);
   });
 
+  it('refuses a Stripe checkout for an unbound scope before opening the connection, as a contract call too (#3377)', async () => {
+    const id = connectionId.parse('01JZ0000000000000000000031');
+    const t = tenantId.parse('01JZ0000000000000000000032');
+    const scope = scopeId.parse('01JZ0000000000000000000033');
+    const opened: string[] = [];
+    const host = {
+      admin: {
+        getConnectorState: async () => undefined,
+        openConnection: async () => void opened.push('opened'),
+      },
+    } as unknown as ScopeHost;
+    const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+    const request = { tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' } as never;
+    const checkout = paymentCheckoutsFor({ ...ENV, CONNECTOR_CHECKOUT_CALL: 'stripe' })['stripe']!;
+    await expect(checkout(host, row, scope, request)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/nowhere to land/) });
+    expect(opened).toEqual([]);
+  });
+
   it("judges a Stripe key before the relay stores it, refusing in the relay's own terms (#3189)", async () => {
     // A publishable key is refused before any call to Stripe, so this needs no network.
     const prepare = connectionInspectorsFor(ENV)['stripe']!.prepareCandidate!;

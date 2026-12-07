@@ -34,7 +34,7 @@ It has two halves:
 For each scope in its window, the control plane does all of the following before it asks any
 deployment (`sweepScopeAttachments`, `packages/control-plane-api/src/attachment-sweep.ts`):
 
-1. **Reads its own directory.** The scope must be on record, active, primary, bound to a vertical,
+1. **Reads its own directory.** The scope must be on record, active, primary, bound to an app,
    and under an active tenant.
 2. **Reads the whole copy ledger itself.** Every entry for the scope must be `done`, the kernel's
    allowlist (`SETTLED_COPY_STATES`). A pending, eligible, kept or retained copy in another
@@ -85,14 +85,14 @@ deployment's side.
     recent dry-run row for it, or because the scope refused the destructive pass for want of its
     own licence (`orphan_sweep_unlicensed`). In that second case the dry run runs in the same visit.
   - `noStore`: the deployment holds no attachment store for the tenant, and the scope holds no
-    attachment row (`bucket: 'none'`): a vertical that keeps no files. A scope that does hold an
+    attachment row (`bucket: 'none'`): an app that keeps no files. A scope that does hold an
     attachment row but has no store has a missing store binding. That is not `noStore`: it fails,
     and lands in `errors`.
 
   None of the three is an error, so the failure digest does not repeat them every pass. Anything
   else that fails is an `attachment-sweep` error.
 - The tail logs the phase's counts whenever it found or deleted an orphan, or a scope was refused
-  or unsupported. `noStore` alone does not print it, since file-less verticals answer that on every
+  or unsupported. `noStore` alone does not print it, since file-less apps answer that on every
   visit.
 - If the admin-log row cannot be written after a pass deleted anything, the pass logs a line with
   the scope, the counts and every deleted key, and records an `attachment-sweep` error. The bytes
@@ -168,7 +168,7 @@ runs the dry run in the same visit and counts it in `awaitingDryRun`. Every othe
 `refused`. The admin-log rows are written as before and stay the operator's record.
 
 **Migration.** Nothing is backfilled. A scope that holds an admin-log row but no record of its own
-(every scope, once its vertical is re-pushed) answers its first destructive request with
+(every scope, once its app is re-pushed) answers its first destructive request with
 `orphan_sweep_unlicensed`, is dry-run in that visit, and is deleted on a later one.
 
 ## Runbook: turning it on
@@ -185,17 +185,17 @@ The phase is **off** by default. Turn it on in this order, one step at a time:
    that the counts are plausible next to the scope's attachments. Also look at the tail and the
    pass's errors:
    - an `attachment-sweep` error saying a scope "holds attachment rows" but has no store is a
-     missing store binding: re-push that vertical. (`noStore` is a vertical that keeps no files,
+     missing store binding: re-push that app. (`noStore` is an app that keeps no files,
      and is not printed on its own);
-   - an `unsupported` scope needs its vertical redeployed;
+   - an `unsupported` scope needs its app redeployed;
    - `refused` names the scopes the pass may not judge right now. The reasons:
      - an unsettled copy (#1722), which needs settling before the scope is swept;
      - a script deployed as another version than the directory says runs there. A promote that
        races the pass causes one, and the next pass reads again;
      - a script that carries no version identity (pushed before the version binding). It dry-runs
        and writes licence rows, then refuses every delete. It shows in the tail on every pass
-       until the vertical is re-pushed;
-     - a scope whose serving ref is no longer its vertical's current one. The pass is routed to
+       until the app is re-pushed;
+     - a scope whose serving ref is no longer its app's current one. The pass is routed to
        that script but expects the bound version, so it is refused on every pass. This fails
        closed, and the scope needs its serving ref repaired.
 
@@ -234,7 +234,7 @@ Per visited scope, the control plane's reach makes three directory reads, and ea
 access-log row (K-24):
 - the scope's record;
 - its tenant;
-- either its vertical's serving pointer (a scope on a serving script) or its bound version (any
+- either its app's serving pointer (a scope on a serving script) or its bound version (any
   other scope).
 
 In delete mode the licence read adds a fourth. At the default batch of 25 and the 15-minute cron,

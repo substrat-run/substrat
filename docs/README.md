@@ -45,7 +45,7 @@ kept in the target document alone.
 | how a shipped part of the platform works | [`architecture/`](architecture/), present tense, `status: built` |
 | a change to where the platform is going, once an RFC or a record carries it | the section of [`target-architecture.md`](target-architecture.md) it changes, in the same PR |
 | that a part of the target is now built | its row in [`target-architecture.md`](target-architecture.md), in the PR that builds it |
-| a spec for an engine | [`engines/`](engines/) |
+| a spec for a published module | [`engines/`](engines/) |
 | positioning, pricing, market | [`strategy/`](strategy/) |
 | a brief for a design tool or an agent | [`briefs/`](briefs/) — expect it to become `historical` once consumed |
 | a dated snapshot of the outside world | not here — put what it found, with links to its sources, in the proposal that needs it (D-82) |
@@ -99,13 +99,13 @@ These are recorded rather than fixed:
   but were never logged: the TypeScript-derived permission registry (D-47 — its own draft
   had claimed the already-taken number 41), builder-studio's nine (D-48…D-56) and kernel
   open question 11 (K-38). Transcribed from their authors' text and ratified 2026-08-19.
-- **`strategy/commerce-gaps.md` §6.1 is out of date.** It says engines have no tests and
-  there is no engine analogue of `contract-tests`; all seven engines now have test scripts
+- **`strategy/commerce-gaps.md` §6.1 is out of date.** It says published modules have no tests and
+  there is no published module analogue of `contract-tests`; all seven published modules now have test scripts
   and `packages/engine-test-kit` exists. The rest of the document still reads true.
 - **~~`engines/{workorder,invoicing,invites}` have no design doc~~** — written later,
   from the source rather than from a prior argument, and each says so in its header.
 - **Kernel open question 16 has passed its own deadline.** It says decide before a third
-  party consumes an engine event; all seven engines are on public npm.
+  party consumes a published module event; all seven published modules are on public npm.
   ([#128](https://github.com/substrat-run/substrat/issues/128))
 - **`architecture/` is present tense but not yet *rewritten*.** The August 2026 restructure corrected the
   status lines of 18 documents that described shipped work as unbuilt, and the gate now
@@ -153,7 +153,7 @@ Why we build this, for whom, at what price. These are **satellites of the master
 
 | document | status | |
 |---|---|---|
-| [candidate-verticals.md](strategy/candidate-verticals.md) | `canonical` | Living catalog of application categories. Falsifies the engine set; not a roadmap. |
+| [candidate-verticals.md](strategy/candidate-verticals.md) | `canonical` | Living catalog of application categories. Falsifies the module set; not a roadmap. |
 | [commerce-gaps.md](strategy/commerce-gaps.md) | `historical` | Commerce capability gap walk, 2026-07-17. Its §6.1 precondition is now out of date. |
 | [commercial-model.md](strategy/commercial-model.md) | `proposed` | Tiers, marketplace, what may be metered. Not ratified. |
 | [generated-verticals.md](strategy/generated-verticals.md) | `proposed` | The prompt-to-app channel. Explicitly not scheduled. |
@@ -166,27 +166,27 @@ How the platform works **today** — present tense. A document here may not open
 
 | document | status | |
 |---|---|---|
-| [api-surface.md](architecture/api-surface.md) | `built` | Every vertical serves its own OpenAPI; Scalar renders it. |
+| [api-surface.md](architecture/api-surface.md) | `built` | Every app serves its own OpenAPI; Scalar renders it. |
 | [broker-lake-pilot.md](architecture/broker-lake-pilot.md) | `built` | The protocol that proves one controlled event of the pilot app reaches the lake through its broker, once, sealed and within seconds, with the drain shipping nothing; the read-only check behind it. |
 | [connections.md](architecture/connections.md) | `built` | The integrations hub: connections, connectors, executor runtime. |
 | [console-data-source.md](architecture/console-data-source.md) | `building` | One query-first contract the console's views read; each source declares what it can answer. |
-| [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-vertical deployments sit on. |
-| [cross-vertical-events.md](architecture/cross-vertical-events.md) | `building` | How one vertical receives another vertical's events in the same tenant — exports, imports, and a watermark the consumer keeps. |
+| [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-app deployments sit on. |
+| [cross-vertical-events.md](architecture/cross-vertical-events.md) | `building` | How one app receives another app's events in the same tenant — exports, imports, and a watermark the consumer keeps. |
 | [dashboard-teams.md](architecture/dashboard-teams.md) | `built` | One login, many teams; team = tenant. |
 | [dashboard.md](architecture/dashboard.md) | `built` | The tenant-facing self-service surface. apps/dashboard. |
 | [dependency-policy.md](architecture/dependency-policy.md) | `built` | Peer vs direct dependencies, and the declared-deps gate. |
 | [error-model.md](architecture/error-model.md) | `built` | One error model — RFC 9457 problem+json, a closed code taxonomy, typed throws that survive the RPC hop. |
-| [generated-entry.md](architecture/generated-entry.md) | `building` | A vertical's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
+| [generated-entry.md](architecture/generated-entry.md) | `building` | An app's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
 | [kernel-design.md](architecture/kernel-design.md) | `canonical` | Technical shape of the plan's decisions, and the K log. |
 | [marketplace-publish.md](architecture/marketplace-publish.md) | `built` | Push to your team, publish to everyone. |
 | [membership.md](architecture/membership.md) | `built` | Membership, invites, and the admin as first consumer. |
 | [multi-scope-manyfold.md](architecture/multi-scope-manyfold.md) | `built` | Multi-scope Manyfold and the Data-tab scope switcher. |
 | [observability.md](architecture/observability.md) | `built` | Piggyback Cloudflare; stamp only what Cloudflare cannot know. |
-| [oidc-only-demos.md](architecture/oidc-only-demos.md) | `built` | Remove the credential store from the verticals. |
-| [orchestration.md](architecture/orchestration.md) | `built` | Portal-driven vertical deploy. Superseded in part by D-37/K-33. |
+| [oidc-only-demos.md](architecture/oidc-only-demos.md) | `built` | Remove the credential store from the apps. |
+| [orchestration.md](architecture/orchestration.md) | `built` | Portal-driven app deploy. Superseded in part by D-37/K-33. |
 | [orphan-attachment-sweep.md](architecture/orphan-attachment-sweep.md) | `built` | How the platform collects attachment bytes no row names, and the runbook for turning it on. |
 | [permission-registry-enforcement.md](architecture/permission-registry-enforcement.md) | `built` | The permission registry, derived from TypeScript. Logged as D-47. |
-| [platform-intents.md](architecture/platform-intents.md) | `built` | How a sandbox-clean vertical requests a privileged platform action. |
+| [platform-intents.md](architecture/platform-intents.md) | `built` | How a sandbox-clean app requests a privileged platform action. |
 | [platform-neutral-surface.md](architecture/platform-neutral-surface.md) | `built` | What Substrat exposes, minus Cloudflare. |
 | [preview-and-snapshots.md](architecture/preview-and-snapshots.md) | `built` | Run a version against a copy of the data. |
 | [scheduler.md](architecture/scheduler.md) | `built` | The platform scheduler. |
@@ -194,9 +194,9 @@ How the platform works **today** — present tense. A document here may not open
 | [scope-local-permissions.md](architecture/scope-local-permissions.md) | `built` | Permission checks off the control-plane hot path. |
 | [self-serve-deploy.md](architecture/self-serve-deploy.md) | `built` | The untrusted trust model and the sandbox contract. |
 | [signature-contact-carrier.md](architecture/signature-contact-carrier.md) | `built` | Reaching a signatory without putting them in the spine. |
-| [sub-transactions.md](architecture/sub-transactions.md) | `built` | Sub-transactions at the engine seam: ctx.atomic. |
+| [sub-transactions.md](architecture/sub-transactions.md) | `built` | Sub-transactions at the module seam: ctx.atomic. |
 | [vertical-auth-detach.md](architecture/vertical-auth-detach.md) | `built` | Pick your issuer at install. All four phases implemented. |
-| [vertical-connectors.md](architecture/vertical-connectors.md) | `building` | A vertical defines its own connector, ships it with substrat push, and the platform runs it in the vertical's worker. |
+| [vertical-connectors.md](architecture/vertical-connectors.md) | `building` | An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker. |
 
 ### `architecture/builder/`
 
@@ -205,13 +205,13 @@ The builder subsystem — one plane, three documents.
 | document | status | |
 |---|---|---|
 | [harness.md](architecture/builder/harness.md) | `building` | Model catalog and harness efficiency. Row 7 open (#663). |
-| [plane.md](architecture/builder/plane.md) | `built` | Tenant-owned verticals, self-serve. |
+| [plane.md](architecture/builder/plane.md) | `built` | Tenant-owned apps, self-serve. |
 | [quality-runs.md](architecture/builder/quality-runs.md) | `building` | What 50 graded todo builds taught us, and what to try next. |
-| [studio.md](architecture/builder/studio.md) | `built` | Chat to vertical, hosted. Its nine proposals landed as D-48..D-56. |
+| [studio.md](architecture/builder/studio.md) | `built` | Chat to app, hosted. Its nine proposals landed as D-48..D-56. |
 
 ### `engines/`
 
-One per engine, mirroring `engines/*`.
+One per published module, mirroring `engines/*`.
 
 | document | status | |
 |---|---|---|
@@ -221,8 +221,8 @@ One per engine, mirroring `engines/*`.
 | [invites.md](engines/invites.md) | `built` | Invitations to an organization, and the connector seam that effects membership. |
 | [invoicing.md](engines/invoicing.md) | `built` | The invoice-basis ledger — consumes delivery events, immutable after export. |
 | [metering.md](engines/metering.md) | `built` | The billable-usage ledger. |
-| [notifications.md](engines/notifications.md) | `built` | Turning an occasion a vertical names into email — preferences, templates, tracked deliveries. |
-| [protocol.md](engines/protocol.md) | `built` | Protocol and checklist engine. OQ11 decided and logged as K-38. |
+| [notifications.md](engines/notifications.md) | `built` | Turning an occasion an app names into email — preferences, templates, tracked deliveries. |
+| [protocol.md](engines/protocol.md) | `built` | Protocol and checklist published module. OQ11 decided and logged as K-38. |
 | [workorder.md](engines/workorder.md) | `built` | The work-order state machine, with append-only time and material reporting. |
 
 ### `rfc/`

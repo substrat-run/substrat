@@ -31,6 +31,7 @@ import type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  PublicReadRow,
   ScopeWorkDay,
   TenantMetricsRow,
   RequestFacetKey,
@@ -40,6 +41,7 @@ import type {
 } from './observability.js';
 import {
   TENANT_METRICS_LIMIT,
+  PUBLIC_READ_ROWS_MAX,
   REQUEST_FACET_KEYS,
   INVOCATION_KINDS,
   invocationKindOf,
@@ -775,6 +777,13 @@ export interface CfObservabilityOptions {
    */
   connectorCallsDataset?: string;
   /**
+   * D-86: the Analytics Engine dataset the egress worker meters every subrequest into
+   * (`substrat_egress`, `substrat_egress_test` on TEST — `apps/vertical-egress/wrangler.jsonc`).
+   * Stated by the caller and defaulted nowhere, for `routerDataset`'s reason. Absent ⇒
+   * `publicReads` is not exposed and the route 501s.
+   */
+  egressDataset?: string;
+  /**
    * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474,
    * `SUBSTRAT_BROKER_TELEMETRY` on an app's script). Stated by the caller and defaulted nowhere,
    * for `routerDataset`'s reason. Absent ⇒ `brokerTrace` is not exposed, and a trace says its
@@ -1369,6 +1378,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         }
       : {}),
 
+    // D-86: the same switch for the egress dataset — present only when named.
+    ...(opts.egressDataset
+      ? {
+          publicReads: (input: Parameters<NonNullable<ObservabilityReader['publicReads']>>[0]) =>
+            queryPublicReads(opts.egressDataset!, input),
+        }
+      : {}),
+
     // K-69 (#3540): the same switch for the scope-work dataset — present only when named.
     ...(opts.scopeWorkDataset
       ? {
@@ -1776,6 +1793,55 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         statements: aeNum(r['statements']),
       }];
     });
+  }
+
+  /**
+   * D-86: one tenant's public reads per (app, host), from the egress worker's meter. Its published
+   * shape: index1 = the app as dispatched, blob1 = host, blob2 = verdict, blob3 = tenant, and on a
+   * public read's datapoint double1 = the bytes its body carried. `public-read` and `capped` are reads
+   * that left; `budget` is one refused before it did. Weighted by `_sample_interval`, bytes included.
+   */
+  async function queryPublicReads(
+    dataset: string,
+    input: { tenantId: string; hours: number; since?: string; until?: string },
+  ): Promise<PublicReadRow[]> {
+    const hours = Math.max(1, Math.floor(input.hours));
+    const window = input.since === undefined && input.until === undefined ? null : resolveObservabilityWindow(input);
+    const where = window
+      ? [
+          `timestamp >= toDateTime(${Math.ceil(Date.parse(window.since) / 1000)})`,
+          `timestamp < toDateTime(${Math.ceil(Date.parse(window.until) / 1000)})`,
+        ]
+      : [`timestamp > now() - INTERVAL '${hours}' HOUR`];
+    where.push(`blob3 = ${aeLiteral(input.tenantId)}`);
+    // `budget` is a read refused because the day's budget was used; a read refused because no budget
+    // could count it is metered `unbudgeted` by the egress worker and is not a spent budget, so it is
+    // not read here.
+    where.push(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
+    const left = `(blob2 = 'public-read' OR blob2 = 'capped')`;
+    const sql = `
+      SELECT
+        index1 AS app,
+        blob1 AS host,
+        sum(if(${left}, _sample_interval, 0)) AS reads,
+        sum(if(${left}, double1 * _sample_interval, 0)) AS bytes,
+        sum(if(blob2 = 'capped', _sample_interval, 0)) AS capped,
+        sum(if(blob2 = 'budget', _sample_interval, 0)) AS overBudget
+      FROM ${aeDataset(dataset)}
+      WHERE ${where.join(' AND ')}
+      GROUP BY app, host
+      ORDER BY reads DESC
+      LIMIT ${PUBLIC_READ_ROWS_MAX}
+      FORMAT JSON`;
+    const rows = await analyticsEngineSql(sql);
+    return rows.map((r) => ({
+      app: String(r['app'] ?? ''),
+      host: String(r['host'] ?? ''),
+      reads: Math.round(aeNum(r['reads'])),
+      bytes: Math.round(aeNum(r['bytes'])),
+      capped: Math.round(aeNum(r['capped'])),
+      overBudget: Math.round(aeNum(r['overBudget'])),
+    }));
   }
 
   async function queryConnectorCallsSeries(

@@ -124,13 +124,13 @@ export function defaultGates(verticalDir: string): GateSpec[] {
 			// api-diff is opt-in per vertical (api-surface.md §3): a vertical without
 			// src/api.ts simply is not documented yet, which is not a failure.
 			appliesWhen: async (ws) => await ws.exists(`${verticalDir}/src/api.ts`),
-			note: 'no src/api.ts — vertical has not opted into the API catalog yet',
+			note: 'no src/api.ts — the app has not opted into the API catalog yet',
 		},
 		{
 			name: 'scenario',
 			cmd: `pnpm --filter ./${verticalDir} test`,
 			appliesWhen: async (ws) => await ws.exists(`${verticalDir}/test`),
-			note: 'no test/ directory in the vertical',
+			note: 'no test/ directory in the app',
 		},
 		{
 			name: 'migration-replay',
@@ -450,7 +450,7 @@ async function appUnserved(ws: Workspace, projectDir: string): Promise<string | 
 	}
 	if (assets) return null;
 	if (!(await ws.exists(`${projectDir}/app/index.html`))) return null;
-	return 'app/ has a UI that a push would not serve: substrat push refuses it, since the deployed vertical would answer the API and 404 on /. Declare it under substrat.runtimeNeeds in package.json: "build": "pnpm --dir app build", and "assets": { "directory": "app/dist", "notFoundHandling": "single-page-application", "runWorkerFirst": ["/api/*", "/internal/*"] }.';
+	return 'app/ has a UI that a push would not serve: substrat push refuses it, since the deployed app would answer the API and 404 on /. Declare it under substrat.runtimeNeeds in package.json: "build": "pnpm --dir app build", and "assets": { "directory": "app/dist", "notFoundHandling": "single-page-application", "runWorkerFirst": ["/api/*", "/internal/*"] }.';
 }
 
 /**
@@ -714,7 +714,7 @@ export function standaloneGates(projectDir: string): GateSpec[] {
 			name: 'api',
 			cmd: `pnpm exec tsx tools/api-diff.mts --root ${projectDir} --check`,
 			appliesWhen: async (ws) => await ws.exists(`${projectDir}/src/api.ts`),
-			note: 'no src/api.ts — vertical has not opted into the API catalog yet',
+			note: 'no src/api.ts — the app has not opted into the API catalog yet',
 			exitConvention: 'substrat',
 		},
 		{

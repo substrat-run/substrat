@@ -15,7 +15,7 @@
 | `list:create` | Create lists of your own | `@app/shared-lists` |
 | `list:manage` | Rename, delete and share a list, and delete any item on it | `@app/shared-lists` |
 
-## 2. Roles — as defined by this vertical's provisioning code
+## 2. Roles — as defined by this app's provisioning code
 
 Identical in every tenant. Per-tenant customisation is a runtime concern.
 
@@ -44,8 +44,8 @@ no role in §3 but listed here is deliberate, not a gap.
 ## 5. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
-proof walk lists this module's keys only; a composed engine's key it reaches is declared by
-the engine. "Checked in code, not declared" is an operation whose handler makes its own check
+proof walk lists this module's keys only; a composed module's key it reaches is declared by
+the module. "Checked in code, not declared" is an operation whose handler makes its own check
 with nothing declared, so no artifact can name its key. Who holds a key is §3 and the grant
 shapes.
 

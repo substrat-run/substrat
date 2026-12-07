@@ -4,17 +4,17 @@ layer: plan
 description: Pick your issuer at install. All four phases implemented.
 ---
 
-# RFC: detachable vertical auth — pick your issuer at install
+# RFC: detachable app auth — pick your issuer at install
 
 **Status:** **built** — all four phases implemented 2026-07-26 (§3). **Extends:** [scope-local-permissions.md](./scope-local-permissions.md)
-Phase 3 (sandbox-clean verticals) and the first-run/TOFU model (PRs #214/#215). **Depends
+Phase 3 (sandbox-clean apps) and the first-run/TOFU model (PRs #214/#215). **Depends
 on:** [dashboard-ui.md](../briefs/dashboard-ui.md) (New-app flow, the Env tab),
 [marketplace-publish.md](./marketplace-publish.md) (registry-driven catalog), the K-31
-platform→vertical surface (`packages/control-plane-api/src/vertical-client.ts`).
+platform→app surface (`packages/control-plane-api/src/vertical-client.ts`).
 
 ## 1. Problem
 
-Every hosted vertical currently embeds its own identity stack: Better Auth running inside
+Every hosted app currently embeds its own identity stack: Better Auth running inside
 the per-tenant `IdentityDO` (`packages/vertical-auth`). That was the right Phase-3 move —
 sandbox-clean, no shared auth database — but it has hardened into three walls:
 
@@ -26,12 +26,12 @@ sandbox-clean, no shared auth database — but it has hardened into three walls:
   install — worker env cannot express "this instance uses Supabase, that one uses the
   team's auth server."
 - **The OIDC path is verify-only.** `oidcAuthProvider` validates a presented bearer token;
-  no browser login flow exists in any vertical SPA. "The SPA redirects to the issuer" is
+  no browser login flow exists in any app SPA. "The SPA redirects to the issuer" is
   documented intent, not code.
 
 Meanwhile `demos/auth-server` is a full Better Auth OIDC issuer (discovery, authorize,
 token, JWKS, open dynamic client registration, admin SPA) — and it is an island: the
-registry mistook it for a dispatch vertical and its install failed with a 500 (the
+registry mistook it for a dispatch app and its install failed with a 500 (the
 `/internal/provision` → SPA-fallback incident, 2026-07-25).
 
 **Goal:** auth moves *out* of Meridian and Manyfold. At app creation (and later in
@@ -44,7 +44,7 @@ Settings) the installer picks the app's identity source:
 
 Three moves, each independently shippable.
 
-### 2.1 auth-server becomes a real multi-instance vertical
+### 2.1 auth-server becomes a real multi-instance app
 
 Today: one fixed-name DO (`idFromName('auth-server')`), issuer identity from a
 per-deployment `PUBLIC_ORIGIN` env. Converted:
@@ -70,14 +70,14 @@ the escape hatch.
 
 ### 2.2 Per-instance config, delivered through the platform seam
 
-Sandbox-clean verticals have no control-plane binding, so config must be *pushed to* the
+Sandbox-clean apps have no control-plane binding, so config must be *pushed to* the
 instance, not read from a shared store. The dashboard's Env tab already authors per-app
 values (`dashboard/set-app-env`) and explicitly defers delivery — this is that missing
 step, with auth as its first consumer:
 
 - **`POST /internal/configure`** joins the K-31 verbs (platform-secret-authenticated,
   same trust line as provision): upserts `{ key, value }` config entries for one scope
-  into the vertical's own storage. Idempotent; re-runnable by the reconciliation sweep.
+  into the app's own storage. Idempotent; re-runnable by the reconciliation sweep.
 - **`ProvisionInstanceInput` gains optional `config`** so a new app arrives configured
   atomically — no window where the instance is live but auth-less.
 - Control-plane route + `TenantNarrowedControlPlane.configureInstance` +
@@ -97,26 +97,26 @@ Auth config is a reserved, structured entry within that mechanism:
 ```
 
 **The read side (`resolveScopedEnvSpec`).** Delivery only lands the value in the scope's own
-storage; the vertical still has to READ it there and overlay it on its manifest env-spec at
+storage; the app still has to READ it there and overlay it on its manifest env-spec at
 request time. `resolveScopedEnvSpec(spec, env, delivered)` (contracts) is that merge —
 precedence **delivered > env > default**, declared keys only — where `delivered` is the
-per-scope config the vertical read back from its own store (auth-server's `cfg:` rows,
+per-scope config the app read back from its own store (auth-server's `cfg:` rows,
 vertical-auth's `scope_config` table). Reading `resolveEnvSpec(env)` alone is the trap: the
 env-spec defaults ride as worker bindings shared by every install of one serving script, so a
 per-install override saved in the Env tab is invisible to it and the instance silently serves
-the default (the #374 incident). A hosted vertical reads per-scope; only a standalone deploy
-reads env. For a vertical on `@substrat-run/vertical-auth`, the `delivered` map comes from
+the default (the #374 incident). A hosted app reads per-scope; only a standalone deploy
+reads env. For an app on `@substrat-run/vertical-auth`, the `delivered` map comes from
 `IdentityDO.getScopeConfig(scopeId)` (or from `authWiring()`'s `config`, already in hand on
 the auth path — Meridian resolves its ordinary keys from that same hop, no extra round-trip).
 
-### 2.3 Verticals become pure OIDC relying parties
+### 2.3 Apps become pure OIDC relying parties
 
 - **Login flow:** generalize `@substrat-run/oidc-rp` (Authorization Code + PKCE, cookie
   sessions — already proven in the dashboard and console) to take its
   issuer/client/secrets from a config object per request instead of worker env. Meridian
   and Manyfold mount it when the instance's auth mode is `oidc`: `/api/auth/login` →
   issuer `/authorize` → `/callback` verifies the ID token → session cookie. The session
-  cookie is signed with a per-instance secret minted in the vertical's own DO (the same
+  cookie is signed with a per-instance secret minted in the app's own DO (the same
   pattern `IdentityDO`/`AuthServerDO` use for their secrets).
 - **The SPA sign-in screen** becomes a "Continue with sign-in" redirect button in OIDC
   mode; the email/password forms remain only for `builtin` mode during deprecation.
@@ -164,7 +164,7 @@ live instance orphans every mapping — members would re-claim via fresh invites
 2. **Config delivery seam** ✅ — `/internal/configure` (+ `tenantId` on the wire, for
    tenant-sharded harness stores) + provision-time `config` + Env-tab delivery with a
    `delivered` flag. Generic; unblocks any per-instance setting, not just auth.
-3. **RP flow in verticals** ✅ — `oidcRpAuthProvider` in vertical-auth (oidc-rp needed
+3. **RP flow in apps** ✅ — `oidcRpAuthProvider` in vertical-auth (oidc-rp needed
    no refactor — its env is already a parameter; jose 5→6 so node JWKS fetching matches
    workerd), per-tenant DO-minted session secret, Meridian per-scope provider selection
    + login screen + invites-over-OIDC. **Manyfold parity still pending.**
@@ -176,8 +176,8 @@ live instance orphans every mapping — members would re-claim via fresh invites
 ## 4. Decisions — how they landed
 
 - **D1 — default for a new app: `builtin`, explicit opt-in to an issuer.** The registry
-  does not yet declare which verticals SUPPORT `substrat:auth`, so defaulting to an
-  issuer would break installs of verticals that ignore it (Callout did, at the time). Upgrading the
+  does not yet declare which apps SUPPORT `substrat:auth`, so defaulting to an
+  issuer would break installs of apps that ignore it (Callout did, at the time). Upgrading the
   default to "the team's auth server when exactly one exists" waits on a capability
   flag on the registry row.
 - **D2 — session mechanism: server-side RP with cookie sessions** (oidc-rp reused;

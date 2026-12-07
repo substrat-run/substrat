@@ -1,10 +1,10 @@
 ---
 status: built
 layer: kernel
-description: Sub-transactions at the engine seam: ctx.atomic.
+description: Sub-transactions at the module seam: ctx.atomic.
 ---
 
-# Sub-transactions at the engine seam — `ctx.atomic`
+# Sub-transactions at the module seam — `ctx.atomic`
 
 Status: **built** (v0.2 — shipped as `ctx.atomic` in `@substrat-run/kernel`, `runSub` in both
 adapters, the atomic contract suite, and boundary-lint R7; #770, #786)
@@ -16,12 +16,12 @@ adapters, the atomic contract suite, and boundary-lint R7; #770, #786)
 > [platform-neutral-surface.md](platform-neutral-surface.md) (the non-Cloudflare mapping)
 > and [platform-intents.md](platform-intents.md) (one of the four things that must roll back).
 >
-> **The gap this closed.** A vertical composes engine in-scope functions inside **one** scope
+> **The gap this closed.** An app composes published modules' in-scope functions inside **one** scope
 > transaction. The adapter opens the transaction once per operation and rolls back only if
 > the *handler* throws ([adapter-sqlite/src/index.ts:1858](../../packages/adapter-sqlite/src/index.ts#L1858)).
-> There was no boundary at the engine call, so a vertical that caught an engine error was
-> sitting on that engine's partial writes and committed them. The only correct advice was
-> "never catch an engine error" — a convention, in a repo whose premise is that this
+> There was no boundary at the module call, so an app that caught a published module error was
+> sitting on that module's partial writes and committed them. The only correct advice was
+> "never catch a published module error" — a convention, in a repo whose premise is that this
 > category gets a mechanism.
 >
 > **v0.2** rewrote the adapter contract (§3) after taking a third adapter seriously. v0.1
@@ -70,7 +70,7 @@ that statement. This is why the seam has to be a kernel verb rather than a helpe
 ## 1. The third adapter changes the problem statement
 
 Portability is a first-class claim: *"write a scope host over Postgres, or over your own
-Kubernetes cluster … make `@substrat-run/contract-tests` pass, and your verticals run there
+Kubernetes cluster … make `@substrat-run/contract-tests` pass, and your apps run there
 unchanged"* ([why-substrat.md](../strategy/why-substrat.md)), with the suite named as **the
 specification of what an adapter must do**. Issue
 [#123](https://github.com/substrat-run/substrat/issues/123) makes the Kubernetes path a
@@ -82,12 +82,12 @@ until `ROLLBACK` or `ROLLBACK TO SAVEPOINT`. (Stated from known Postgres behavio
 probed here, unlike everything in §0.) Contrast the last SQLite probe, where an ordinary
 constraint violation left the transaction usable.
 
-So *"catch an engine error and keep going"* had **three different meanings** across the
+So *"catch a published module error and keep going"* had **three different meanings** across the
 substrates we claim portability for:
 
-| Substrate | What a caught engine error did before `ctx.atomic` |
+| Substrate | What a caught published module error did before `ctx.atomic` |
 |---|---|
-| SQLite | silently commits the engine's partial writes — the #770 bug |
+| SQLite | silently commits the module's partial writes — the #770 bug |
 | Durable Objects | same class: the writes stay in the enclosing transaction |
 | Postgres | the operation dies at the *next* statement, with an unrelated-looking error |
 
@@ -105,19 +105,19 @@ Rolls back everything `fn` wrote if it throws, then **rethrows the original erro
 `fn`'s value otherwise. Always a `Promise` — operations are already async, and the DO
 adapter's nesting primitive is the async one.
 
-Explicit, not implicit per-engine-function. The decisive argument is §1's:
+Explicit, not implicit per-module-function. The decisive argument is §1's:
 
-**Implicit wrapping only makes one pattern safe** — catching around exactly one engine call.
-A vertical that catches an error from *its own* code (a Zod parse, a constraint on its own
+**Implicit wrapping only makes one pattern safe** — catching around exactly one module call.
+An app that catches an error from *its own* code (a Zod parse, a constraint on its own
 table) is, on Postgres, still holding a poisoned transaction with no savepoint to return to.
-`ctx.atomic` is a general recoverable-region primitive; implicit engine wrapping is a special
+`ctx.atomic` is a general recoverable-region primitive; implicit published module wrapping is a special
 case of it, and the general one is what a third adapter needs anyway.
 
 Three supporting reasons:
 
 1. **Implicit taxes reads for nothing.** Two of `engine-workorder`'s five in-scope exports
    are pure reads (`getReportedLines`, `listOrders`); `engine-protocol` has more.
-2. **The per-call boundary is the wrong boundary.** A vertical composes *several* engine
+2. **The per-call boundary is the wrong boundary.** An app composes *several* published module
    calls into one logical step — `demos/handlebar` does — and what it wants atomic is the
    composed step. Implicit cannot express that; explicit does, for free, by putting more
    than one call in the callback.
@@ -126,9 +126,9 @@ Three supporting reasons:
    unchanged and adds cost.
 
 There is also a hard constraint behind reason 3: **implicit is not implementable at the
-seam.** An engine in-scope function is a plain TypeScript call (`createWorkOrder(ctx, …)`) —
-deliberately, so a vertical extends by composition instead of forking. The runtime never sees
-it happen. Implicit would require either every engine wrapping itself (a convention with a
+seam.** A published module in-scope function is a plain TypeScript call (`createWorkOrder(ctx, …)`) —
+deliberately, so an app extends by composition instead of forking. The runtime never sees
+it happen. Implicit would require either every published module wrapping itself (a convention with a
 different holder, equally un-lintable) or reifying the call — see §9.
 
 **The issue's objection to explicit — "that is a convention again" — is answered by making it
@@ -136,10 +136,10 @@ lintable, which implicit never could be.** Shipped as `boundary-lint` **R7**
 ([#786](https://github.com/substrat-run/substrat/issues/786),
 [boundary-lint/src/index.ts](../../packages/boundary-lint/src/index.ts)):
 
-> In module code, a `catch` whose `try` block calls an imported engine in-scope function, and
+> In module code, a `catch` whose `try` block calls an imported published module in-scope function, and
 > which is not lexically inside a `ctx.atomic` callback, is a violation.
 
-That turns "never catch an engine error" from a sentence in a doc into a mechanical gate.
+That turns "never catch a published module error" from a sentence in a doc into a mechanical gate.
 Sequenced after the mechanism, so the lint has something to point people at.
 
 **It is R7, not the R6 this document proposed.** Rule numbers are claimed when they ship:
@@ -149,11 +149,11 @@ stale proposal. What it decided, of the questions #786 left open:
 
 | Question | Decision |
 |---|---|
-| A TypeScript AST pass? | **No.** One offset-preserving mask of comments/strings/regexes, then brace matching, run only on files that import an engine. Putting `typescript` in `dependencies` would buy a type checker — ~20MB into every scaffolded vertical — to answer two questions a scanner answers exactly |
+| A TypeScript AST pass? | **No.** One offset-preserving mask of comments/strings/regexes, then brace matching, run only on files that import a published module. Putting `typescript` in `dependencies` would buy a type checker — ~20MB into every scaffolded app — to answer two questions a scanner answers exactly |
 | `try`/`finally`, no `catch` | **Allowed** — it swallows nothing |
 | A re-throwing `catch` | **Allowed** — the operation still fails and the whole transaction rolls back. Read as a rethrow when the catch's last top-level statement is a `throw`, wrapped or not. A throw inside an `if` **block** is not that, so `catch (e) { if (fatal(e)) { throw e } return null }` is still flagged |
 | An escape hatch | **None.** Unlike R5's one-time handoff there is no legitimate unprotected swallow, so a hatch would only ever silence the rule |
-| False positives | Under-fires on purpose, so a clean run is not a proof: an engine call moved into a local helper is invisible to it; the promise spelling (`engineCall(…).catch(…)`) is not the `catch` clause the rule names; and the *unbraced* `catch (e) { if (rare) throw e; }` sits at top level and reads as an always-rethrow. Widening is fixtures, not a redesign |
+| False positives | Under-fires on purpose, so a clean run is not a proof: a published module call moved into a local helper is invisible to it; the promise spelling (`engineCall(…).catch(…)`) is not the `catch` clause the rule names; and the *unbraced* `catch (e) { if (rare) throw e; }` sits at top level and reads as an always-rethrow. Widening is fixtures, not a redesign |
 
 ## 3. D-2 — one closure-shaped adapter method; the kernel owns every semantic
 
@@ -245,8 +245,8 @@ lives in the **kernel**, around `runSub` — not in either adapter, and not in t
   deep, including a failing sibling beside a succeeding one.
 - **SQLite / Postgres**: named savepoints by depth (`s0`, `s1`, …). Stacking verified.
 
-Engine→engine calls stay forbidden (star topology, R1) — this is about a *vertical* wrapping
-several engine calls, which is ordinary and now expressible. No depth cap is proposed; if one
+Published module→published module calls stay forbidden (star topology, R1) — this is about a *vertical* wrapping
+several published module calls, which is ordinary and now expressible. No depth cap is proposed; if one
 is ever wanted it is a kernel constant, not a redesign.
 
 The rule both runtimes independently confirm, and which the contract test must pin: **a
@@ -281,18 +281,18 @@ One operation, one `ctx.atomic` whose callee throws, asserting:
 - [x] **stacked**: one atomic fails, a sibling succeeds — both land correctly
 - [x] **provisional commit**: the operation throws after a *successful* atomic → the atomic's
       writes are discarded too
-- [x] **the caller's own error is recoverable too** — catching a non-engine error raised inside
+- [x] **the caller's own error is recoverable too** — catching a non-module error raised inside
       an atomic leaves the transaction usable (§1: the assertion a Postgres host must satisfy,
       and the one the old suite could not express)
 
-## 7. D-6 — what a vertical may then assume
+## 7. D-6 — what an app may then assume
 
-The engine-composition section of [CLAUDE.md](../../CLAUDE.md) used to imply the "never
+The module-composition section of [CLAUDE.md](../../CLAUDE.md) used to imply the "never
 catch" convention. It now says:
 
-> An engine call may be wrapped in `await ctx.atomic(() => …)`. If it throws, everything that
-> call wrote — rows, events, links, grants, platform intents — is gone, the vertical's own
-> writes survive, and it all commits once. Outside `ctx.atomic`, catching an engine error is
+> A published module call may be wrapped in `await ctx.atomic(() => …)`. If it throws, everything that
+> call wrote — rows, events, links, grants, platform intents — is gone, the app's own
+> writes survive, and it all commits once. Outside `ctx.atomic`, catching a published module error is
 > still forbidden, and boundary-lint R7 rejects it.
 
 ## 8. Cost, and one honest caveat
@@ -307,28 +307,28 @@ guarantees *the callee's writes are discarded and the caller's survive*; it does
 guarantee the enclosing operation survives an arbitrary storage-level failure. Stated where
 the guarantee is documented, rather than discovered at 3am.
 
-## 9. Deliberately deferred — the reified engine call
+## 9. Deliberately deferred — the reified published module call
 
-The long-term fork is not explicit-versus-implicit; it is whether the engine seam ever becomes
+The long-term fork is not explicit-versus-implicit; it is whether the module seam ever becomes
 **reified** — `ctx.call(workorder.create, input)`, the Convex shape. Convex can wrap component
 calls implicitly precisely because they go through its runtime; ours is a plain function call,
 and the runtime cannot see it (§2).
 
-The one scenario that would force reification is **engines running out-of-process**, which is
+The one scenario that would force reification is **published modules running out-of-process**, which is
 plausibly what a mature Kubernetes deployment eventually wants — a plain function call cannot
 be made remote; a reified one can.
 
 Not now: it is unconsumed generality by the master plan's own §3 test, and it costs the
-composition property that keeps engines un-forked. But it is worth recording that `ctx.atomic`
+composition property that keeps published modules un-forked. But it is worth recording that `ctx.atomic`
 is the **no-regret** move — if `ctx.call` is ever built it uses this same machinery
-internally, whereas implicit-per-engine-function is the option that would have to be unwound.
+internally, whereas implicit-per-module-function is the option that would have to be unwound.
 
 Two adjacent things land on this seam if it exists:
 
-- **[#771](https://github.com/substrat-run/substrat/issues/771)** (validate engine return
+- **[#771](https://github.com/substrat-run/substrat/issues/771)** (validate published module return
   values) is the *same boundary*, filed from the same Convex comparison. `atomic` is where a
-  returned value crosses back, so it gives #771 a seam to live in instead of a per-engine habit.
-- Engine-version telemetry ([#114](https://github.com/substrat-run/substrat/issues/114)) would
+  returned value crosses back, so it gives #771 a seam to live in instead of a per-module habit.
+- Module-version telemetry ([#114](https://github.com/substrat-run/substrat/issues/114)) would
   have one place to observe rather than none.
 
 ## 10. Sequencing — all done
@@ -338,5 +338,5 @@ Two adjacent things land on this seam if it exists:
 2. Contract-tests: the suite in §6 (fails against both adapters).
 3. `adapter-sqlite`: `runSub` via savepoints.
 4. `adapter-cloudflare`: `runSub` via nested `storage.transaction`.
-5. CLAUDE.md §engine-composition (§7), and the caveat in §8.
+5. CLAUDE.md §module-composition (§7), and the caveat in §8.
 6. **Separately, after the above**: boundary-lint R7 (§2) — done, #786.

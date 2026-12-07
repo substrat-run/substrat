@@ -537,9 +537,9 @@ describe('permission-diff — the cross-vertical edge (#1705)', () => {
 		expect((await tool(['tools/permission-diff.mts', '--root', dir])).code).toBe(0);
 		const artifact = join(dir, 'PERMISSIONS.md');
 		const rendered = await readFile(artifact, 'utf8');
-		expect(rendered).toContain('Exported events — what leaves this vertical');
+		expect(rendered).toContain('Exported events — what leaves this app');
 		expect(rendered).toContain('| `acme.thing-made` | 2 | `acme:read` | `acme` |');
-		expect(rendered).toContain('Imported events — what this vertical receives from others');
+		expect(rendered).toContain('Imported events — what this app receives from others');
 		expect(rendered).toContain('| `acme/crm` | `crm.customer-created` | 1 | `acme` |');
 		// A LOCAL consume is not an edge, and must not be rendered as one.
 		expect(rendered).not.toContain('acme.local');

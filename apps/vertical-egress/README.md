@@ -45,7 +45,8 @@ Two decisions per subrequest, by **destination hostname**:
   platform's defaults): past it a public read is refused with a 429 and `retry-after` to UTC
   midnight, metered as `budget`. A read reserves its maximum when it is admitted and gives back
   what it did not carry when it ends, so reads running at once cannot pass the bytes together.
-  With no budget bound, every public read is refused.
+  With no budget bound, or one that cannot be reached, every public read is refused, metered as
+  `unbudgeted`, never as `budget`: a failure is not a spent budget.
   Not yet: the five-hop count over a redirect chain.
 
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
