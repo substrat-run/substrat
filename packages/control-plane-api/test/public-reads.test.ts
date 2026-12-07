@@ -52,6 +52,9 @@ describe('cf observability publicReads (D-86)', () => {
     expect(sql).toContain(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
     expect(sql).toContain('double1 * _sample_interval');
     expect(sql).toContain(`INTERVAL '6' HOUR`);
+    // Ranked as the combined view ranks, before the limit: a budget-only pair (no reads) is never cut
+    // in favour of one with fewer refusals, and equal pairs keep one order.
+    expect(sql).toMatch(/ORDER BY reads DESC, overBudget DESC, app ASC, host ASC\s+LIMIT 200/);
     expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }]);
   });
 });

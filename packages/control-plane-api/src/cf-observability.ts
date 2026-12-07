@@ -1927,7 +1927,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       FROM ${aeDataset(dataset)}
       WHERE ${where.join(' AND ')}
       GROUP BY app, host
-      ${only ? '' : 'ORDER BY reads DESC'}
+      ${only ? '' : 'ORDER BY reads DESC, overBudget DESC, app ASC, host ASC'}
       LIMIT ${only ? Math.max(1, only.apps.length * only.hosts.length) : PUBLIC_READ_ROWS_MAX}
       FORMAT JSON`;
     const rows = await analyticsEngineSql(sql);

@@ -447,5 +447,10 @@ export function mergePublicReads(a: readonly PublicReadRow[], b: readonly Public
         : { ...r },
     );
   }
-  return [...rows.values()].sort((x, y) => y.reads - x.reads || y.overBudget - x.overBudget).slice(0, PUBLIC_READ_ROWS_MAX);
+  // The meter's own ranking, so the rows it kept are the ones this keeps: reads, then budget
+  // refusals, then the pair itself for a stable order.
+  const byName = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  return [...rows.values()]
+    .sort((x, y) => y.reads - x.reads || y.overBudget - x.overBudget || byName(x.app, y.app) || byName(x.host, y.host))
+    .slice(0, PUBLIC_READ_ROWS_MAX);
 }
