@@ -561,7 +561,7 @@ const ROUTES = 'directory_mirror_cutover_connections';
 
 /** Before a cut-over tenant's object creates connection `id`: route the id to its tenant. */
 export function routeConnectionIn(sql: SqlStorage, id: string, tenantId: string, at: string): void {
-  sql.exec(`INSERT OR IGNORE INTO ${ROUTES} (connection_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at);
+  sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_connections (connection_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at);
 }
 
 /** A creation the object refused: the id names nothing, and routes nowhere. */
@@ -605,7 +605,7 @@ const DIRECTORY_DDL = [
   // The seventh family: a connection a cut-over tenant's object is asked to create, routed to that
   // tenant before the object writes it, so a call naming its id finds the object while the fallback is
   // still owed. Pruned once the directory's copy holds the connection.
-  `CREATE TABLE IF NOT EXISTS ${ROUTES} (connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS directory_mirror_cutover_connections (connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
 ];
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;

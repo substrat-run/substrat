@@ -84,13 +84,13 @@ export type LiveConnectionRow = ConnectionDoRow & { key_id: string; ciphertext: 
 // -- reads ------------------------------------------------------------------
 
 export function readConnectionIn(sql: SqlStorage, id: string): ConnectionDoRow | undefined {
-  return sql.exec(`SELECT * FROM ${CONNECTIONS} WHERE id = ?`, id).toArray()[0] as unknown as ConnectionDoRow | undefined;
+  return sql.exec(`SELECT * FROM _substrat_connections WHERE id = ?`, id).toArray()[0] as unknown as ConnectionDoRow | undefined;
 }
 
 /** This connection's key rows — every one, current and retired (#687). */
 export function readConnectionKeysIn(sql: SqlStorage, connectionId: string): ConnectionKeyRow[] {
   return sql
-    .exec(`SELECT key_id, public_key, wrapped_key_id, wrapped_private, retired_at FROM ${CONNECTION_KEYS} WHERE connection_id = ?`, connectionId)
+    .exec(`SELECT key_id, public_key, wrapped_key_id, wrapped_private, retired_at FROM _substrat_connection_keys WHERE connection_id = ?`, connectionId)
     .toArray() as unknown as ConnectionKeyRow[];
 }
 
@@ -105,7 +105,7 @@ export function listConnectionsIn(sql: SqlStorage, filter: ConnectionFilter): Co
   else if (filter.ownerScopeId) (where.push('owner_scope_id = ?'), params.push(filter.ownerScopeId));
   if (!filter.includeRevoked) where.push('revoked_at IS NULL');
   return sql
-    .exec(`SELECT * FROM ${CONNECTIONS} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY tenant_id, vertical, provider`, ...params)
+    .exec(`SELECT * FROM _substrat_connections ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY tenant_id, vertical, provider`, ...params)
     .toArray() as unknown as ConnectionDoRow[];
 }
 
@@ -122,8 +122,8 @@ export function readLiveConnectionIn(
   const rows = sql
     .exec(
       `SELECT c.*, s.key_id, s.ciphertext
-       FROM ${CONNECTIONS} c
-       JOIN ${CONNECTION_SECRETS} s ON s.connection_id = c.id
+       FROM _substrat_connections c
+       JOIN _substrat_connection_secrets s ON s.connection_id = c.id
        WHERE c.tenant_id = ? AND c.vertical = ? AND c.provider = ? AND c.revoked_at IS NULL
        ${externalAccountRef === undefined ? '' : 'AND c.external_account_ref = ?'}
        AND ${ownerScopeId === undefined ? 'c.owner_scope_id IS NULL' : 'c.owner_scope_id = ?'}
@@ -148,14 +148,14 @@ export function readLiveConnectionIn(
 
 export function getConnectorStateIn(sql: SqlStorage, id: string, key: string): string | undefined {
   const row = sql
-    .exec(`SELECT value FROM ${CONNECTOR_STATE} WHERE connection_id = ? AND state_key = ?`, id, key)
+    .exec(`SELECT value FROM _substrat_connector_state WHERE connection_id = ? AND state_key = ?`, id, key)
     .toArray()[0] as unknown as { value: string } | undefined;
   return row?.value;
 }
 
 export function listConnectorStateIn(sql: SqlStorage, id: string, prefix?: string): { key: string; value: string }[] {
   const rows = sql
-    .exec(`SELECT state_key, value FROM ${CONNECTOR_STATE} WHERE connection_id = ? ORDER BY state_key`, id)
+    .exec(`SELECT state_key, value FROM _substrat_connector_state WHERE connection_id = ? ORDER BY state_key`, id)
     .toArray() as unknown as { state_key: string; value: string }[];
   // Prefix filter in JS on the coordinator side — the per-connection key space
   // is small, and it avoids LIKE/GLOB escaping on caller-supplied prefixes.
@@ -173,7 +173,7 @@ export function listConnectorStateIn(sql: SqlStorage, id: string, prefix?: strin
 export function insertConnectionIn(store: ConnectionStore, row: ConnectionInsert): { refused?: string } {
   const live = store.sql
     .exec(
-      `SELECT id FROM ${CONNECTIONS}
+      `SELECT id FROM _substrat_connections
        WHERE tenant_id = ? AND vertical = ? AND provider = ?
          AND COALESCE(external_account_ref, '') = COALESCE(?, '')
          AND COALESCE(owner_scope_id, '') = COALESCE(?, '') AND revoked_at IS NULL`,
@@ -194,7 +194,7 @@ export function insertConnectionIn(store: ConnectionStore, row: ConnectionInsert
     };
   }
   store.sql.exec(
-    `INSERT INTO ${CONNECTIONS}
+    `INSERT INTO _substrat_connections
        (id, tenant_id, vertical, provider, label, status, external_account_ref,
         scopes, expires_at, last_ok_at, last_error, last_error_at,
         created_by, created_at, revoked_at, owner_scope_id)
@@ -212,7 +212,7 @@ export function insertConnectionIn(store: ConnectionStore, row: ConnectionInsert
     row.ownerScopeId,
   );
   store.sql.exec(
-    `INSERT INTO ${CONNECTION_SECRETS} (connection_id, key_id, ciphertext, updated_at) VALUES (?, ?, ?, ?)`,
+    `INSERT INTO _substrat_connection_secrets (connection_id, key_id, ciphertext, updated_at) VALUES (?, ?, ?, ?)`,
     row.id,
     row.keyId,
     row.ciphertext,
@@ -226,14 +226,14 @@ export function insertConnectionIn(store: ConnectionStore, row: ConnectionInsert
 /** A re-sealed credential: the secret replaced, and the record back to `active` with the new expiry. */
 export function updateConnectionSecretIn(store: ConnectionStore, id: string, keyId: string, ciphertext: string, expiresAt: string | null, at: string): void {
   const secret = store.sql.exec(
-    `UPDATE ${CONNECTION_SECRETS} SET key_id = ?, ciphertext = ?, updated_at = ? WHERE connection_id = ?`,
+    `UPDATE _substrat_connection_secrets SET key_id = ?, ciphertext = ?, updated_at = ? WHERE connection_id = ?`,
     keyId,
     ciphertext,
     at,
     id,
   ).rowsWritten;
   const record = store.sql.exec(
-    `UPDATE ${CONNECTIONS} SET status = 'active', expires_at = ?, last_error = NULL, last_error_at = NULL WHERE id = ?`,
+    `UPDATE _substrat_connections SET status = 'active', expires_at = ?, last_error = NULL, last_error_at = NULL WHERE id = ?`,
     expiresAt,
     id,
   ).rowsWritten;
@@ -252,11 +252,11 @@ export function revokeConnectionIn(store: ConnectionStore, id: string, at: strin
   const row = readConnectionIn(store.sql, id);
   if (!row) throw new Error(`connection not found: ${id}`);
   if (row.revoked_at) return false;
-  store.sql.exec(`UPDATE ${CONNECTIONS} SET status = 'revoked', revoked_at = ? WHERE id = ?`, at, id);
+  store.sql.exec(`UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ?`, at, id);
   store.touched?.(CONNECTIONS, [id]);
-  if (store.sql.exec(`DELETE FROM ${CONNECTION_SECRETS} WHERE connection_id = ?`, id).rowsWritten > 0) store.touched?.(CONNECTION_SECRETS, [id]);
+  if (store.sql.exec(`DELETE FROM _substrat_connection_secrets WHERE connection_id = ?`, id).rowsWritten > 0) store.touched?.(CONNECTION_SECRETS, [id]);
   // Connector state dies with the connection — its private bookkeeping.
-  const state = store.sql.exec(`DELETE FROM ${CONNECTOR_STATE} WHERE connection_id = ? RETURNING state_key`, id).toArray() as { state_key: string }[];
+  const state = store.sql.exec(`DELETE FROM _substrat_connector_state WHERE connection_id = ? RETURNING state_key`, id).toArray() as { state_key: string }[];
   for (const s of state) store.touched?.(CONNECTOR_STATE, [id, s.state_key]);
   // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
   // next gather, so no later provision/reconcile delivers them again.
@@ -276,7 +276,7 @@ export function tombstoneConnectionGrantsIn(sql: SqlStorage, id: string, at: str
  */
 export function insertConnectionKeyIn(store: ConnectionStore, row: ConnectionKeyInsert): { key_id: string; public_key: string } | undefined {
   const inserted = store.sql.exec(
-    `INSERT OR IGNORE INTO ${CONNECTION_KEYS}
+    `INSERT OR IGNORE INTO _substrat_connection_keys
        (connection_id, key_id, public_key, wrapped_key_id, wrapped_private, created_at, retired_at)
      VALUES (?, ?, ?, ?, ?, ?, NULL)`,
     row.connectionId,
@@ -288,7 +288,7 @@ export function insertConnectionKeyIn(store: ConnectionStore, row: ConnectionKey
   ).rowsWritten;
   if (inserted > 0) store.touched?.(CONNECTION_KEYS, [row.connectionId, row.keyId]);
   return store.sql
-    .exec(`SELECT key_id, public_key FROM ${CONNECTION_KEYS} WHERE connection_id = ? AND retired_at IS NULL`, row.connectionId)
+    .exec(`SELECT key_id, public_key FROM _substrat_connection_keys WHERE connection_id = ? AND retired_at IS NULL`, row.connectionId)
     .toArray()[0] as unknown as { key_id: string; public_key: string } | undefined;
 }
 
@@ -300,7 +300,7 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
   const written =
     error === null
       ? store.sql.exec(
-          `UPDATE ${CONNECTIONS}
+          `UPDATE _substrat_connections
            SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
                status = CASE WHEN status = 'error' THEN 'active' ELSE status END
            WHERE id = ?`,
@@ -308,7 +308,7 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
           id,
         ).rowsWritten
       : store.sql.exec(
-          `UPDATE ${CONNECTIONS}
+          `UPDATE _substrat_connections
            SET last_error = ?, last_error_at = ?,
                status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
            WHERE id = ?`,
@@ -317,7 +317,7 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
           id,
         ).rowsWritten;
   if (written > 0) store.touched?.(CONNECTIONS, [id]);
-  const row = store.sql.exec(`SELECT tenant_id, vertical, provider FROM ${CONNECTIONS} WHERE id = ?`, id).toArray()[0] as
+  const row = store.sql.exec(`SELECT tenant_id, vertical, provider FROM _substrat_connections WHERE id = ?`, id).toArray()[0] as
     | { tenant_id: string; vertical: string; provider: string }
     | undefined;
   return row ? { tenantId: row.tenant_id, vertical: row.vertical, provider: row.provider } : null;
@@ -325,7 +325,7 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
 
 export function putConnectorStateIn(store: ConnectionStore, id: string, key: string, value: string, at: string): void {
   store.sql.exec(
-    `INSERT INTO ${CONNECTOR_STATE} (connection_id, state_key, value, updated_at) VALUES (?, ?, ?, ?)
+    `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT (connection_id, state_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     id,
     key,
@@ -340,7 +340,7 @@ export function swapConnectorStateIn(store: ConnectionStore, id: string, key: st
   const cursor =
     expected === null
       ? store.sql.exec(
-          `INSERT INTO ${CONNECTOR_STATE} (connection_id, state_key, value, updated_at) VALUES (?, ?, ?, ?)
+          `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at) VALUES (?, ?, ?, ?)
            ON CONFLICT (connection_id, state_key) DO NOTHING`,
           id,
           key,
@@ -348,7 +348,7 @@ export function swapConnectorStateIn(store: ConnectionStore, id: string, key: st
           at,
         )
       : store.sql.exec(
-          `UPDATE ${CONNECTOR_STATE} SET value = ?, updated_at = ? WHERE connection_id = ? AND state_key = ? AND value = ?`,
+          `UPDATE _substrat_connector_state SET value = ?, updated_at = ? WHERE connection_id = ? AND state_key = ? AND value = ?`,
           value,
           at,
           id,
@@ -417,7 +417,7 @@ export type ConnectionOpResult = {
 
 /** A connection this object holds names its tenant: one of another tenant's is not this object's to run. */
 function sameTenant(sql: SqlStorage, tenantId: string, id: string): void {
-  const held = sql.exec(`SELECT tenant_id FROM ${CONNECTIONS} WHERE id = ?`, id).toArray()[0] as { tenant_id: string } | undefined;
+  const held = sql.exec(`SELECT tenant_id FROM _substrat_connections WHERE id = ?`, id).toArray()[0] as { tenant_id: string } | undefined;
   if (held && held.tenant_id !== tenantId) throw new Error(`connection ${id} of ${held.tenant_id} is not ${tenantId}'s`);
 }
 
