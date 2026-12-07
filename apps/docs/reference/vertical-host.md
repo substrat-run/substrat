@@ -558,17 +558,38 @@ injected into every dispatch script.
 
 ::: warning Deprecated
 These calls go up to the control plane with the platform credential, which the platform is
-retiring. They are replaced by a consent round the platform mints and owns: your app writes a request,
-and the person is sent to a page the platform owns, which returns them to your app. That round is
-not built yet. These exports are removed in the next major of `@substrat-run/vertical-host`.
+retiring. They are replaced by a link the platform mints and mails itself: your operation writes a
+request with `requestConnectLink` from `@substrat-run/kernel`, and your app never holds the link's URL.
+These exports are removed in the next major of `@substrat-run/vertical-host`.
 
 Until then, `listConnectLinks` needs no `platformSecret` when you call it from your worker, on the
 request it is serving: the platform accepts the caller the dispatch proves instead. Minting and
 revoking still present it.
 Revoking a link is asked for by writing now: call `requestConnectLinkRevoke(ctx, { linkId })` from
 `@substrat-run/kernel` in your operation, after its own check, and the platform tells your app with a
-`connect-link.revoked` event (or `connect-link.revoke-refused`). Minting still calls up, because the
-link's URL is a credential that must not be kept in your app's records.
+`connect-link.revoked` event (or `connect-link.revoke-refused`).
+
+Minting is asked for by writing too, on a platform that has it switched on. The link's URL is a
+credential that must not be kept in your app's records, so the platform mails it for you:
+
+```ts
+import { requestConnectLink } from '@substrat-run/kernel';
+
+assertAllowed(await ctx.check(PERM.manageIntegrations));
+const requestId = requestConnectLink(ctx, {
+  provider: 'fortnox',
+  to: client.fortnoxAdminEmail,             // who approves at the provider
+  subject: `Connect ${client.name} to Fortnox`,
+  message: `Your bookkeeper asks you to connect ${client.name}'s Fortnox account.`,
+  subjectRef: client.id,                    // stored on the link, shown when you list it
+  ttlSeconds: 14 * 24 * 60 * 60,            // optional: default 7 days, at most 30
+});
+```
+
+The message is plain text; the platform appends the link and when it stops working, and sends from
+its own address (`fromName` sets the display name). Your app needs the email-sender capability. The
+platform answers with a `connect-link.sent` event carrying `linkId` and `expiresAt` (keep the id, as
+below), or `connect-link.send-refused`. The person whose check passed is the link's `createdBy`.
 :::
 
 The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
