@@ -561,8 +561,8 @@ multi-tenant vertical SaaS, in the EU. That intersection is the category.
   and proudly **ejectable** ("no runtime dependencies"). The exact opposite pole: they
   generate the foundation and leave; we are the foundation and stay. Cleanest contrast for
   positioning.
-- **Enterprise low-code (LCAP)** (OutSystems, Mendix, Appian, Power Apps, ServiceNow App
-  Published module): the strongest existing answer — they genuinely solve permissions, audit,
+- **Enterprise low-code (LCAP)** (OutSystems, Mendix, Appian, Power Apps, ServiceNow App Engine):
+  the strongest existing answer — they genuinely solve permissions, audit,
   governance, and compliance as a hosted platform, and their pricing proves the
   willingness to pay ([OutSystems from ~$36k/yr entry, enterprise $100k+](https://www.outsystems.com/pricing-and-editions/);
   [Mendix from ~€52.50/user/mo](https://www.mendix.com/pricing/);
