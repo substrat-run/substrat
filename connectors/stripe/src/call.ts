@@ -129,7 +129,12 @@ export interface StripeCallCheckout {
 export interface StripeCallLanding {
   /** The ledger, live. Absent, the call's own `state` is the ledger and its writes are answered as `swaps`. */
   state?: StripeState;
-  scope(): Promise<StripeScopeDoor>;
+  /**
+   * The call's one scope. Absent (the ledger carried, too), the call lands nothing itself: it answers
+   * the landing (`land`) with the rows it decided it against (`holds`), and the platform lands it in
+   * that scope once those rows still hold, then applies the swaps (#3377).
+   */
+  scope?(): Promise<StripeScopeDoor>;
   /**
    * With the ledger carried, in process: the live ledger, read for one row alone, the scope's binding,
    * re-read just before the landing, which is refused if it is no longer the binding the call carried.
@@ -205,14 +210,29 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
 
   // A reconcile's ledger: the live one handed beside the call, or the call's own, whose writes are answered.
   const carried = req.role === 'reconcile' && deps.landing && !deps.landing.state ? carriedLedger(req.state) : undefined;
+  // Handed no door into its scope either, the call answers what it lands.
+  const answered = req.role === 'reconcile' && carried && !deps.landing?.scope ? recordedLandings() : undefined;
   const landing =
-    req.role === 'reconcile' && deps.landing && carried ? { ...deps.landing, state: carried.state, scope: landingHeldToBinding(req, deps.landing) } : deps.landing;
+    req.role === 'reconcile' && deps.landing && carried
+      ? { ...deps.landing, state: carried.state, scope: answered ? answered.scope : landingHeldToBinding(req, deps.landing) }
+      : deps.landing;
   try {
     const result = await runRole(req, options, { ...deps, ...(landing ? { landing } : {}) });
     // A probe or a bind writes no state, and a reconcile writes the ledger through the live state it was
-    // handed or answers its swaps; every provider call went through the platform's recorded `fetch`.
-    // Built, not written as a literal: the oldest contracts this compiles against name no `swaps`.
-    const answer = { ok: true as const, result, state: [], uses: [], ...(carried ? { swaps: carried.swaps() } : {}) };
+    // handed or answers its swaps, and lands through the door it was handed or answers its landings;
+    // every provider call went through the platform's recorded `fetch`.
+    // Built, not written as a literal: the oldest contracts this compiles against name no `swaps`, `land` or `holds`.
+    const land = answered?.land() ?? [];
+    const answer = {
+      ok: true as const,
+      result,
+      state: [],
+      uses: [],
+      ...(carried ? { swaps: carried.swaps() } : {}),
+      // What it lands was decided against the rows it was carried: the checkout as it stood, and the
+      // scope's binding. The platform lands nothing once either moved, and the next pass reads it again.
+      ...(land.length > 0 ? { land, holds: heldBy(req) } : {}),
+    };
     return answer;
   } catch (e) {
     if (deps.rethrow && req.role === 'reconcile') throw e;
@@ -264,6 +284,7 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
     const { secret, ...connection } = req.connection;
     const { state, scope } = deps.landing;
     if (!state) throw new ConnectorRefusal('reconcile is not served by the Stripe connector without its ledger');
+    if (!scope) throw new ConnectorRefusal('reconcile is not served by the Stripe connector with its ledger live and no door into the scope');
     return reconcileStripeRecord({ connection, secret, fetch: deps.fetch, state, scopeId: req.scopeId, scope }, req.record, options);
   }
   if (req.role === 'bind') {
@@ -283,9 +304,9 @@ async function runRole(req: ConnectorScriptCallRequest, options: StripeCallOptio
 function landingHeldToBinding(
   req: { record: string; scopeId: string; state: readonly { key: string; value: unknown }[] },
   landing: StripeCallLanding,
-): () => Promise<StripeScopeDoor> {
+): (() => Promise<StripeScopeDoor>) | undefined {
   const { live, scope } = landing;
-  if (!live) return scope;
+  if (!live || !scope) return scope;
   const [, bindingKey] = stripeCallState({ role: 'reconcile', record: req.record, scopeId: req.scopeId }).keys;
   const carried = JSON.stringify(req.state.find((r) => r.key === bindingKey)?.value ?? null);
   return async () => {
@@ -299,6 +320,31 @@ function landingHeldToBinding(
       },
     };
   };
+}
+
+/** Every row a reconcile was carried, as it was carried: `null` for one it found absent. */
+function heldBy(req: ConnectorScriptCallRequest): { key: string; expected: unknown }[] {
+  if (req.role !== 'reconcile') return [];
+  return stripeCallState({ role: 'reconcile', record: req.record, scopeId: req.scopeId }).keys.map((key) => ({
+    key,
+    expected: req.state.find((r) => r.key === key)?.value ?? null,
+  }));
+}
+
+/**
+ * A carried reconcile's door into its scope when it is handed none: what it lands is recorded, in order,
+ * to be answered (`land`) for the platform to land as the connection. The landing's own answer is not
+ * read by the reconcile, so nothing is lost by its not being there yet.
+ */
+function recordedLandings(): { scope(): Promise<StripeScopeDoor>; land(): { operation: string; input: unknown }[] } {
+  const landed: { operation: string; input: unknown }[] = [];
+  const door: StripeScopeDoor = {
+    invoke: async (operation, input) => {
+      landed.push({ operation, input });
+      return undefined;
+    },
+  };
+  return { scope: async () => door, land: () => [...landed] };
 }
 
 /**
@@ -372,20 +418,34 @@ export function stripeReturnCalls(
     carried?: true;
     /** With `carried`: the live ledger, by which each landing re-reads its scope's binding just before it lands. */
     live?: Pick<StripeState, 'get'>;
+    /**
+     * With `carried`: each call is handed no door into its scope and answers what it lands, with the rows
+     * it holds, which the platform lands as the connection before applying its swaps (#3377). `live` is
+     * not read: the platform checks the rows held.
+     */
+    answered?: true;
   } = {},
 ): {
   config(): Record<string, string>;
   carriedState?: typeof stripeCallState;
-  serve(request: unknown, io: { fetch: FetchLike; state?: StripeState; scope(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
+  answersLanding?: true;
+  serve(request: unknown, io: { fetch: FetchLike; state?: StripeState; scope?(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
 } {
+  if (how.answered && !how.carried) throw new Error('a Stripe reconcile answers what it lands only when its rows are carried');
   return {
     config: (): Record<string, string> => (options.apiBase ? { apiBase: options.apiBase } : {}),
     ...(how.carried ? { carriedState: stripeCallState } : {}),
+    ...(how.answered ? { answersLanding: true as const } : {}),
     serve: (request, io) =>
       runStripeCall(request, {
         fetch: io.fetch,
-        // Handed none, the platform carried the rows in the call and applies the swaps answered.
-        landing: { ...(io.state ? { state: io.state } : {}), scope: io.scope, ...(how.live ? { live: how.live } : {}) },
+        // Handed none, the platform carried the rows in the call and applies the swaps answered; handed
+        // no scope either, it lands what the call answers.
+        landing: {
+          ...(io.state ? { state: io.state } : {}),
+          ...(io.scope ? { scope: io.scope } : {}),
+          ...(how.live && !how.answered ? { live: how.live } : {}),
+        },
         options,
         ...(io.rethrow ? { rethrow: true } : {}),
       }),

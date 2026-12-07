@@ -1,5 +1,7 @@
 import {
+  connectorCallLandings,
   connectorCallState,
+  connectorCallStateHolds,
   connectorCallStateSwaps,
   connectorCallStateWrites,
   type ConnectorCallResponse,
@@ -38,6 +40,12 @@ import type { FirstPartyConnectionState } from './first-party-connections.js';
  *   swap.
  * - **A failed answer writes nothing**, as the contract says: the writes a call made before it failed
  *   are not applied, where a live door had already written them.
+ * - **A call handed no door into its scope lands what it answers** (the answer's `land`, #3377, Stripe's
+ *   reconcile first): after the whole answer is judged, each row it holds (`holds`) is read live and one
+ *   that moved stops it, then each landing is invoked in order, as the connection, in the call's one
+ *   scope (`landing`), and only then are its writes applied. A landing that fails stops the rest and
+ *   writes nothing, as a throw from the door did in process. An answer that lands, handed no `landing`,
+ *   is refused whole: a landing dropped is an outcome lost.
  *
  * Which rows a call carries is the connector's own knowledge, run here in the platform's process: a
  * first-party connector's selection is its code, as its `bindings(state)` reader is for a
@@ -93,7 +101,12 @@ export async function withCarriedState(
   state: FirstPartyConnectionState,
   selection: CarriedStateSelection,
   call: (carried: ConnectorCallState) => Promise<ConnectorCallResponse>,
-  io: { now?: () => number; leaseMs?: number } = {},
+  io: {
+    now?: () => number;
+    leaseMs?: number;
+    /** The call's one scope, as the connection, which the answer's landings are invoked in. Absent, an answer that lands is refused. */
+    landing?: { scope(): Promise<{ invoke(operation: string, input?: unknown): Promise<unknown> }> };
+  } = {},
 ): Promise<ConnectorCallResponse> {
   if (selection.lease !== undefined && (selection.prefix !== undefined || selection.project)) {
     throw new Error('a carried call that writes names its rows by key, and carries them whole');
@@ -120,29 +133,54 @@ export async function withCarriedState(
     if (!response.ok) return response;
     const writes = connectorCallStateWrites.parse(response.state);
     const swaps = connectorCallStateSwaps.parse(response.swaps ?? []);
-    const { swaps: _answered, ...answer } = response;
-    if (writes.length === 0 && swaps.length === 0) return { ...answer, state: [] };
+    const land = connectorCallLandings.parse(response.land ?? []);
+    const holds = connectorCallStateHolds.parse(response.holds ?? []);
+    const { swaps: _answered, land: _land, holds: _holds, ...answer } = response;
     const keys = selection.keys ?? [];
+    const carriedKeys = [...keys, ...carried.map((r) => r.key)];
+    // The whole answer is judged before anything lands, so one refused for its writes has landed nothing.
+    if ((land.length > 0 || holds.length > 0) && !io.landing) {
+      const what = land.length > 0 ? `a landing through '${land[0]!.operation}'` : `a hold on '${holds[0]!.key}'`;
+      throw new Error(`the connector answered ${what}, and this call lands nothing; nothing was landed or written`);
+    }
+    if ((land.length > 0 || holds.length > 0) && selection.project) throw new Error('a projected read lands nothing; nothing was landed or written');
+    const unheld = holds.find((h) => !carriedKeys.includes(h.key));
+    if (unheld) throw new Error(`the connector answered a hold on '${unheld.key}', which this call did not carry; nothing was landed or written`);
+    let apply: () => Promise<void> = async () => {};
     if (swaps.length > 0) {
       if (leaseKey !== undefined) throw new Error(`a call under a lease writes by put, fenced on it, and this one answered a swap of '${swaps[0]!.key}'; nothing was written`);
       if (writes.length > 0) throw new Error(`a call that holds no lease writes by compare and swap alone, and this one answered a write to '${writes[0]!.key}'; nothing was written`);
       if (selection.project) throw new Error(`a projected read writes nothing, and this one answered a swap of '${swaps[0]!.key}'; nothing was written`);
-      const carriedKeys = [...keys, ...carried.map((r) => r.key)];
       const strayed = swaps.find((w) => !admitted(carriedKeys, w.key));
       if (strayed) throw new Error(`the connector answered a swap of '${strayed.key}', which this call did not carry; nothing was written`);
-      for (const w of swaps) await swapOne(state, w.key, w.expected, w.value === undefined ? null : w.value);
-      return { ...answer, state: [] };
+      apply = async () => {
+        for (const w of swaps) await swapOne(state, w.key, w.expected, w.value === undefined ? null : w.value);
+      };
+    } else if (writes.length > 0) {
+      if (leaseKey === undefined || mine === undefined) {
+        throw new Error(`the connector answered state writes to a read, which writes nothing: ${writes[0]!.key}`);
+      }
+      const stray = writes.find((w) => !admitted(keys, w.key));
+      if (stray) throw new Error(`the connector answered a write to '${stray.key}', which this call did not carry; nothing was written`);
+      const fence = { key: leaseKey, expected: mine };
+      apply = async () => {
+        const landed = await state.putFenced(
+          fence,
+          writes.map((w) => ({ key: w.key, value: w.value === undefined ? null : w.value })),
+        );
+        if (!landed) throw new Error(`the lease on '${selection.lease}' passed to another call before the answer was written; nothing was written`);
+      };
     }
-    if (leaseKey === undefined || mine === undefined) {
-      throw new Error(`the connector answered state writes to a read, which writes nothing: ${writes[0]!.key}`);
+    for (const h of holds) {
+      if (!(await holdsStill(state, h.key, h.expected))) {
+        throw new Error(`'${h.key}' moved while the call ran, and what it lands was decided against it; nothing was landed or written, and the record is read again`);
+      }
     }
-    const stray = writes.find((w) => !admitted(keys, w.key));
-    if (stray) throw new Error(`the connector answered a write to '${stray.key}', which this call did not carry; nothing was written`);
-    const landed = await state.putFenced(
-      { key: leaseKey, expected: mine },
-      writes.map((w) => ({ key: w.key, value: w.value === undefined ? null : w.value })),
-    );
-    if (!landed) throw new Error(`the lease on '${selection.lease}' passed to another call before the answer was written; nothing was written`);
+    if (land.length > 0) {
+      const scope = await io.landing!.scope();
+      for (const l of land) await scope.invoke(l.operation, l.input);
+    }
+    await apply();
     return { ...answer, state: [] };
   } finally {
     // Given back only while it is still this call's; a failed release just runs out.
@@ -158,6 +196,15 @@ export async function withCarriedState(
 async function swapOne(state: FirstPartyConnectionState, key: string, expected: unknown, value: unknown): Promise<boolean> {
   if (expected !== null && expected !== undefined) return state.swap(key, expected, value);
   return (await state.swap(key, undefined, value)) || state.swap(key, null, value);
+}
+
+/**
+ * Whether a row still holds what the call was carried: `null` (or nothing) for a row that does not exist
+ * or is a tombstone, which a call carries alike; anything else by its serialised value.
+ */
+async function holdsStill(state: FirstPartyConnectionState, key: string, expected: unknown): Promise<boolean> {
+  const live = await state.get(key);
+  return JSON.stringify(live ?? null) === JSON.stringify(expected ?? null);
 }
 
 /** The rows a selection names, as the call carries them: tombstones left out, parsed against the contract's bounds. */

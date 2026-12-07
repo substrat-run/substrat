@@ -236,6 +236,52 @@ export const connectorCallStateSwaps = z
   });
 export type ConnectorCallStateSwaps = z.infer<typeof connectorCallStateSwaps>;
 
+/** Landings one `reconcile` answer may carry (`connectorCallLandings`). */
+export const CONNECTOR_CALL_MAX_LANDINGS = 16;
+
+/**
+ * #3377 (D-73, Stripe first): what a `reconcile` call answers it lands, when it was handed no door into
+ * its scope. Each is one invocation of `operation` with `input`, made by the platform after the call, as
+ * the connection, in the call's one scope, in order. So a reconcile that crosses a hop lands what an
+ * in-process one invoked through its scope door, and its connection's grants decide what it may land,
+ * exactly as they decide what the door admits. A landing must be safe to repeat: one that fails stops
+ * the rest, nothing the answer writes is applied, and the record is reconciled again.
+ *
+ * Applied only to a call that carried its state and was handed no scope door (control-plane-api's
+ * `withCarriedState`, with a landing): a caller that applies none refuses an answer that carries one,
+ * since a landing dropped is a payment outcome lost.
+ */
+export const connectorCallLandings = z
+  .array(z.object({ operation: z.string().min(1).max(200), input: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a reconcile answers at most ${CONNECTOR_CALL_MAX_LANDINGS} landings` })
+  .superRefine((entries, ctx) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector landings are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallLandings = z.infer<typeof connectorCallLandings>;
+
+/**
+ * #3377 (D-73): rows a call's landings hold to. Each names a row the call carried and the value it was
+ * carried (`expected`, `null` for none). The platform reads each live just before it lands anything, and
+ * one that no longer holds stops the call: nothing lands and nothing is written, and the record is
+ * reconciled again. So what a landing was decided against (Stripe: the binding naming the operation it
+ * lands through) cannot have moved while the provider was read. Compare only: a hold writes nothing.
+ * Over carried rows only, applied with the call's landings.
+ */
+export const connectorCallStateHolds = z
+  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a call holds at most ${CONNECTOR_CALL_MAX_LANDINGS} rows` })
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state holds name a key twice' });
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector state holds are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallStateHolds = z.infer<typeof connectorCallStateHolds>;
+
 const useTiming = {
   durationMs: z.number().nonnegative().optional(),
   status: z.number().int().optional(),
@@ -673,7 +719,17 @@ export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
 }
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, swaps: connectorCallStateSwaps.optional(), uses }).strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      result: z.unknown(),
+      state: connectorCallStateWrites,
+      swaps: connectorCallStateSwaps.optional(),
+      land: connectorCallLandings.optional(),
+      holds: connectorCallStateHolds.optional(),
+      uses,
+    })
+    .strict(),
   connectorCallFailure,
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;
