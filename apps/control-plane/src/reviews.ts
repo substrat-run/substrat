@@ -175,11 +175,11 @@ export function createReviewApi(deps: {
     if (p.kind === 'builder') {
       // A staff review names no vertical (a `slug` sent anyway is not recorded); a builder's must.
       const raw = form.get('slug');
-      if (typeof raw !== 'string' || raw.trim() === '') return refuse('validation_failed', 'name the vertical the review is for (slug)');
+      if (typeof raw !== 'string' || raw.trim() === '') return refuse('validation_failed', 'name the app the review is for (slug)');
       // The bare slug is formed into the tenant's namespace the way every builder route forms it.
       const vertical = raw.startsWith(`${p.tenantSlug}/`) ? raw : `${p.tenantSlug}/${raw}`;
       if ((await deps.ownerOf!(p.actor, vertical)) !== p.tenantId) {
-        return refuse('forbidden', 'the vertical is not one this workspace owns');
+        return refuse('forbidden', 'the app is not one this workspace owns');
       }
       tenant = { tenantId: p.tenantId, vertical };
     }

@@ -100,6 +100,7 @@ import {
   storedVersionInput,
   AUTO_ADMISSION_NOTE,
   admittedBundleAudit,
+  publicReadOfJson,
   routeTarget,
   ROUTE_SCOPE_HOSTNAMES_MAX,
   registerVerticalInput,
@@ -12001,6 +12002,10 @@ export class SqliteScopeHost implements ScopeHost {
                     CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                          THEN json_extract(sv.manifest_json, '$.outbound')
                          ELSE json_extract(vv.manifest_json, '$.outbound') END AS outbound_json,
+                    -- D-86: the public read of the same version, as the Cloudflare read lifts it.
+                    CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
+                         THEN json_extract(sv.manifest_json, '$.publicRead')
+                         ELSE json_extract(vv.manifest_json, '$.publicRead') END AS public_read_json,
                     s.kind, s.forked_from,
                     -- #2005: the scope's own addresses, bounded as the Cloudflare read bounds them.
                     (SELECT json_group_array(sh.hostname) FROM (
@@ -12030,6 +12035,7 @@ export class SqliteScopeHost implements ScopeHost {
               region: string | null;
               deployment_ref: string | null;
               outbound_json: string | null;
+              public_read_json: string | null;
               kind: string | null;
               forked_from: string | null;
               scope_hostnames_json: string;
@@ -12055,6 +12061,7 @@ export class SqliteScopeHost implements ScopeHost {
           surface: r.surface,
           region: r.region,
           outboundHosts,
+          publicRead: publicReadOfJson(r.public_read_json),
           // #2005: the egress worker holds a fork or a preview to no third-party egress.
           primary: isPrimaryScopeRow(r),
           hostnames: JSON.parse(r.scope_hostnames_json) as string[],

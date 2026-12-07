@@ -51,6 +51,7 @@ import {
 } from './directory-mirror.js';
 import { readOwnerRows } from './directory-mirror-backfill.js';
 import { computeRouteReadModelEntry, routeEntryOfRead } from './route-read-model-publisher.js';
+import { publicReadOf } from './route-read-model.js';
 
 // ---------------------------------------------------------------------------
 // The object's half: digest its rows of one key range and compare.
@@ -489,7 +490,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       const v = typeof id === 'string' ? versions.get(id) : undefined;
       // A bound version the registry does not hold reads as the directory's LEFT JOIN does: none.
       const version = v
-        ? { id: String(v['version_id']), deployment_ref: v['version_ref'] as string | null, outbound_json: v['outbound_json'] as string | null, calls_json: v['calls_json'] as string | null, scope_stores_json: v['scope_stores_json'] as string | null }
+        ? { id: String(v['version_id']), deployment_ref: v['version_ref'] as string | null, outbound_json: v['outbound_json'] as string | null, calls_json: v['calls_json'] as string | null, scope_stores_json: v['scope_stores_json'] as string | null, ...publicReadOf({ public_read_json: v['public_read_json'] as string | null }) }
         : null;
       if (JSON.stringify(routeEntryOfRead(read, version)) !== expected[i]) {
         out.differ += 1;

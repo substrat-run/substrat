@@ -74,7 +74,7 @@ async function verticalOfPrimaryScope(
   scopeId: ScopeId,
 ): Promise<string> {
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
-  if (!rec?.vertical) throw new ConnectUrlRelayError('scope has no vertical bound', 404);
+  if (!rec?.vertical) throw new ConnectUrlRelayError('scope has no app bound', 404);
   // #2005: a preview or a fork has no connections of its own to start a round for, and
   // nothing it minted could land anywhere — the store refuses its writes too.
   if (!isPrimaryScope(rec)) throw new ConnectUrlRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
