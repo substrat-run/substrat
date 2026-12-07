@@ -355,7 +355,7 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': boom });
     expect(report.pending).toBe(1);
     expect(settled[0]!.status).toBe('pending');
-    expect(settled[0]!.lastError).toMatch(/vertical unreachable/);
+    expect(settled[0]!.lastError).toMatch(/app unreachable/);
   });
 
   it('the attempt ceiling (#570): a pending outcome at the ceiling settles failed + records an ops-failure', async () => {
@@ -491,7 +491,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
       outage(client);
       const { seen, handler } = recording();
       await expect(drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler })).rejects.toThrow(
-        /vertical unreachable/,
+        /app unreachable/,
       );
       // Still refused: an outage on the way back does not turn into running the handler.
       expect(seen).toEqual([]);
@@ -503,7 +503,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
       outage(client);
       const { handler } = recording();
       await expect(drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler })).rejects.toThrow(
-        /vertical unreachable/,
+        /app unreachable/,
       );
     });
 
@@ -1620,7 +1620,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
       intent('provision-tenant', { payload: outside }),
     );
     expect(refused.status).toBe('failed');
-    expect(refused.error).toMatch(/does not include the payload's vertical 'some-other-product'/);
+    expect(refused.error).toMatch(/does not include the payload's app 'some-other-product'/);
 
     // A declared target passes the bound end-to-end.
     const inside = payloadFor(ulid(), ulid());
@@ -1679,7 +1679,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const payload = { ...payloadFor(ulid(), ulid()), tenant: { id: ulid(), slug: 'customer-2', name: 'Two' } };
     const outcome = await provisionTenantHandler(unbound)(ctx, intent('provision-tenant', { payload }));
     expect(outcome.status).toBe('failed');
-    expect(outcome.error).toMatch(/no deployment is bound for vertical 'managed-product'/);
+    expect(outcome.error).toMatch(/no deployment is bound for app 'managed-product'/);
   });
 
   it('adopts a still-provisioning scope onto the serving script between passes (#570)', async () => {

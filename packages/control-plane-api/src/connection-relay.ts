@@ -308,7 +308,7 @@ export async function relayConnectionUpsert(
   let grants = input.grants;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
-      throw new ConnectionRelayError(`'${input.provider}' is an app-defined provider, and this deployment is not configured to run one`, 503);
+      throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
     }
     const found = await options.declarationOf(input.provider, { tenantId: input.tenantId, vertical });
     if ('refused' in found) throw new ConnectionRelayError(found.refused, 409);

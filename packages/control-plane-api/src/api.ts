@@ -5943,7 +5943,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref);
     if (!source || !dest) {
-      throw new ControlPlaneError(501, 'rebind-app needs dispatch resolution for both ends');
+      throw new ControlPlaneError(501, '`rebind-vertical` needs dispatch resolution for both ends');
     }
     // #1742, as adopt. Data landed on the target script — only then do routing flip and the
     // pointer cross. `bindScopeVersion` rewrites `scopes.vertical` from the version row, audited.

@@ -402,7 +402,8 @@ const PREDATES = Symbol('predates');
 type RouteRule = { legacy501: boolean; lost: string };
 
 /** What a scaffolded worker's catch-all answers, 200, for a path it does not route (the template's `app.all('*')`). */
-const scaffoldPointer = z.object({ service: z.literal('substrat app') });
+// outward-words-allow: the value a scaffolded worker sends, matched as it is sent
+const scaffoldPointer = z.object({ service: z.literal('substrat vertical') });
 
 /** #1722's kept-copy and fenced-wipe verbs: a host without the method answers a 501. */
 const FENCED: RouteRule = { legacy501: true, lost: 'it may or may not have acted' };
@@ -3081,7 +3082,7 @@ export class VerticalClient {
       legacy501: false,
       lost,
       predates:
-        `the deployment serving scope ${scopeId} predates cross-app events (#1705) — redeploy the vertical. ` +
+        `the deployment serving scope ${scopeId} predates cross-app events (#1705) — redeploy the app. ` +
         `Nothing was read or delivered; the edge's watermark holds.`,
       shape: `app answered ${verb} with an unexpected shape for scope ${scopeId}` + (opts.write ? ` — ${lost}` : '.'),
     };

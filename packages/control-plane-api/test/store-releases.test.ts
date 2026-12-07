@@ -658,7 +658,7 @@ describe('a rollout canaries, then moves every vertical that declared the driver
     const f = fleet();
     const push = ulid();
     expect(await host.admin.holdStoreDriver(staff, { driver: 'graph', holder: push, mode: 'shared', ttlMs: 60_000 })).toBe(true);
-    expect(await refusal(run(f, sha('1')))).toMatchObject({ status: 409, message: expect.stringMatching(/being rolled out or a vertical declaring it is being pushed/) });
+    expect(await refusal(run(f, sha('1')))).toMatchObject({ status: 409, message: expect.stringMatching(/being rolled out or an app declaring it is being pushed/) });
     expect(f.events).toEqual([]);
     expect((await host.admin.storeDriverState(staff, 'graph')).rollouts).toEqual([]);
   });

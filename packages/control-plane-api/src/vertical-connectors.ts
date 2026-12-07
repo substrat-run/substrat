@@ -216,7 +216,7 @@ async function openFor(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connectio
   }
   for (const [key, value] of Object.entries(open.secret as Record<string, unknown>)) {
     if (typeof value !== 'string') {
-      throw new Error(`the stored credential of connection ${row.id} holds a non-string value under '${key}'; an app-defined connector is handed strings only`);
+      throw new Error(`the stored credential of connection ${row.id} holds a non-string value under '${key}'; a namespaced connector is handed strings only`);
     }
   }
   return connectorCallConnection.parse({

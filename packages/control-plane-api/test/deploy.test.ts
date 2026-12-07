@@ -133,7 +133,7 @@ describe('assertSandboxContract', () => {
 
   it('refuses a binding named for the connect-state key, whatever its type', () => {
     for (const type of ['secret_text', 'plain_text']) {
-      expectRefusal([{ type, name: 'CONNECT_STATE_KEY' }], /is a platform key, never a vertical's binding/);
+      expectRefusal([{ type, name: 'CONNECT_STATE_KEY' }], /is a platform key, never an app's binding/);
     }
   });
 

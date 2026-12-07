@@ -1323,7 +1323,7 @@ describe('the operator’s capability revoke reaches the deployment serving the 
     const refused = await old.admin.revokeCapability(staff, t, s, link.id).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(ControlPlaneError);
     expect((refused as ControlPlaneError).status).toBe(501);
-    expect(String((refused as Error).message)).toMatch(/redeploy the vertical/);
+    expect(String((refused as Error).message)).toMatch(/redeploy the app/);
     expect(await phasesOf(link.id)).toEqual(['intent', 'refused']);
     expect(await exchange(s, link.secret)).toMatchObject({ kind: 'session' });
   });

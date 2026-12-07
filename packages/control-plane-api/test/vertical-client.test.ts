@@ -200,9 +200,9 @@ describe('VerticalClient — transport rejections become diagnosable 502s (#391)
     const client = rejecting('Durable Object reset');
     await expect(
       client.provisionInstance({ tenantId: t, scopeId: s, owner: 'o' as never, slug: 'x', name: 'X' }),
-    ).rejects.toThrow(/vertical unreachable during provisioning: Durable Object reset/);
+    ).rejects.toThrow(/app unreachable during provisioning: Durable Object reset/);
     await expect(client.listScopeTables(s)).rejects.toThrow(
-      /vertical unreachable during introspection: Durable Object reset/,
+      /app unreachable during introspection: Durable Object reset/,
     );
   });
 
@@ -332,7 +332,7 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
     );
     expect(err!.status).toBe(503);
     expect(err!.message).toBe(
-      'vertical refused provisioning (503): no tenant store attached for t-x (binding AUTH_DB_TX) — provision first',
+      'app refused provisioning (503): no tenant store attached for t-x (binding AUTH_DB_TX) — provision first',
     );
   });
 
@@ -343,12 +343,12 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
 
   it('JSON of any OTHER shape surfaces as its raw text rather than being dropped', async () => {
     const err = await provisionErr(answering(500, JSON.stringify({ message: 'boom', code: 7 })));
-    expect(err!.message).toBe('vertical refused provisioning (500): {"message":"boom","code":7}');
+    expect(err!.message).toBe('app refused provisioning (500): {"message":"boom","code":7}');
   });
 
   it('only a genuinely empty body falls back to the status line', async () => {
     const err = await provisionErr(answering(503, '', 'Service Unavailable'));
-    expect(err!.message).toBe('vertical refused provisioning: 503 Service Unavailable');
+    expect(err!.message).toBe('app refused provisioning: 503 Service Unavailable');
   });
 
   it('an oversized body is truncated, not dropped', async () => {
@@ -677,7 +677,7 @@ describe('VerticalClient — database size (#1524)', () => {
       platformSecret: 'secret',
     });
     const err = (await client.databaseSize(s).then(() => null, (e: unknown) => e)) as ControlPlaneError;
-    expect(err).toMatchObject({ status: 404, body: undefined, message: 'vertical refused introspection: 404 Not Found' });
+    expect(err).toMatchObject({ status: 404, body: undefined, message: 'app refused introspection: 404 Not Found' });
   });
 });
 
@@ -840,7 +840,7 @@ describe('VerticalClient.revokeCapability (#1686)', () => {
     const err = await failure(answering(() => new Response('404 Not Found', { status: 404 })));
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect(err!.status).toBe(501);
-    expect(err!.message).toMatch(/predates the capability revoke.*redeploy the vertical.*Nothing was revoked/);
+    expect(err!.message).toMatch(/predates the capability revoke.*redeploy the app.*Nothing was revoked/);
   });
 
   // The twin of the 404: an answer that may have landed never claims nothing happened.
@@ -921,7 +921,7 @@ describe('VerticalClient.systemSwitch (#1666)', () => {
     const err = await answering(res).systemSwitch(input).then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect((err as ControlPlaneError).status).toBe(501);
-    expect((err as ControlPlaneError).message).toMatch(/predates the schedule switch.*redeploy the vertical.*Nothing was switched/);
+    expect((err as ControlPlaneError).message).toMatch(/predates the schedule switch.*redeploy the app.*Nothing was switched/);
   });
 
   // #2010: a deployment that has the route can move the switch and then lose its answer. That
@@ -1053,7 +1053,7 @@ describe('VerticalClient.wipeCarriedCopy (#1722)', () => {
     const err = (await answering(broken).wipeCarriedCopy(input).then(() => null, (e: unknown) => e)) as ControlPlaneError;
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect(err.status).toBe(502);
-    expect(err.message).toMatch(/reading the vertical's answer to wipe-carried failed.*stream reset.*may or may not have acted/);
+    expect(err.message).toMatch(/reading the app's answer to wipe-carried failed.*stream reset.*may or may not have acted/);
   });
 
   // Codex #2008 r2 and #2014 r1: only a status is skew. A truncated answer, or any HTML page —
@@ -1278,7 +1278,7 @@ describe('VerticalClient.systemGrantsStatus (#1674)', () => {
     const err = await answering(res).systemGrantsStatus(input).then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect((err as ControlPlaneError).status).toBe(501);
-    expect((err as ControlPlaneError).message).toMatch(/predates the schedule switch's status read.*redeploy the vertical/);
+    expect((err as ControlPlaneError).message).toMatch(/predates the schedule switch's status read.*redeploy the app/);
   });
 
   it.each([
@@ -1552,7 +1552,7 @@ describe('VerticalClient.peerSwitch (#1706)', () => {
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect((err as ControlPlaneError).status).toBe(501);
     expect((err as ControlPlaneError).message).toMatch(
-      /predates the peer kill switch.*redeploy the vertical.*Nothing was switched/,
+      /predates the peer kill switch.*redeploy the app.*Nothing was switched/,
     );
   });
 

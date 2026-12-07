@@ -419,7 +419,7 @@ describe('GET /tenants/:t/scopes/:s/capabilities (#1686)', () => {
       });
       const res = await post(revokeRoute(link.id), asStaff, skewed);
       expect(res.status).toBe(501);
-      expect(await res.text()).toMatch(/redeploy the vertical/);
+      expect(await res.text()).toMatch(/redeploy the app/);
       expect(await exchanges(link)).toBe(true);
     });
   });

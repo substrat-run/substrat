@@ -134,7 +134,7 @@ export function compileDirectoryLakeQuery(dataset: DirectoryLakeDataset, filter:
 /** A row the engine handed back outside the data set or tenant asked about. */
 export class DirectoryLakeMismatchError extends Error {
   constructor(what: string) {
-    super(`directory lake: the published module returned a row outside ${what}; the read is refused whole`);
+    super(`directory lake: the query engine returned a row outside ${what}; the read is refused whole`);
     this.name = 'DirectoryLakeMismatchError';
   }
 }
