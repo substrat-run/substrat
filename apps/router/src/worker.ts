@@ -266,6 +266,13 @@ interface OutboundPolicy {
   tenant: string;
   hosts: string[] | null;
   /**
+   * D-86: the public read the dispatched version declares, from the same resolve as `hosts` — the
+   * most bytes one read may carry. The egress worker admits a request to a host `hosts` does not
+   * name as a public read only with it. Set on a dispatch resolved from a hostname; left out of a
+   * peer, connector or relay dispatch, whose undeclared hosts stay refused.
+   */
+  publicRead?: { maxBytes: number } | null;
+  /**
    * #1706: the SCOPE this dispatch serves, the declared outgoing peer calls of the code it
    * runs, and how deep a chain of peer calls this dispatch already sits in. Together with
    * `slug` and `tenant` they are the caller's whole identity on a peer call — set here, by
@@ -321,6 +328,7 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       slug: target.verticalSlug,
       tenant: target.tenantId,
       hosts: target.outboundHosts,
+      publicRead: target.publicRead,
       scope: target.scopeId,
       calls: target.calls,
       stores: target.scopeStores,

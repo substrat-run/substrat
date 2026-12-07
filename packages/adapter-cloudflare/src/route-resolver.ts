@@ -4,6 +4,7 @@ import {
   PEER_CALL_DEPTH_MAX,
   peerRecording,
   previewCallerMessage,
+  publicReadOfJson,
   routeTarget,
   undeclaredCallMessage,
   type PeerCaller,
@@ -89,6 +90,8 @@ export interface RouteRowLike {
   calls_json?: string | null;
   /** `scopeStores` from the same manifest. Absent on a resolver that predates it. */
   scope_stores_json?: string | null;
+  /** `publicRead` from the same manifest (D-86). Absent on a resolver that predates it: none. */
+  public_read_json?: string | null;
   /** Whether the scope is the real install (#2005), decided by the control-plane DO. Absent
    *  from one that predates the field, which resolves `primary: true` — the skew window
    *  `routeTarget` documents. */
@@ -164,6 +167,8 @@ export function toRouteTarget(row: RouteRowLike | undefined): RouteTarget | unde
     surface: row.surface,
     region: row.region,
     outboundHosts,
+    // D-86: malformed or absent reads as none, so an undeclared host stays refused.
+    publicRead: publicReadOfJson(row.public_read_json),
     calls,
     scopeStores: scopeStoresOf(row.scope_stores_json),
     // #2005: absent only from a control-plane DO that predates the field, which the schema
