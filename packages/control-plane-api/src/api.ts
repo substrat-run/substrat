@@ -18051,7 +18051,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // `/store-drivers/:driver` below is the driver's release state and stays as it was.
   app.get('/store-drivers', async (c) => {
     const parsed = verticalSlug.safeParse(c.req.query('vertical'));
-    if (!parsed.success) return refuse(c, 'validation_failed', 'app is required: the slug the push deploys as');
+    if (!parsed.success) return refuse(c, 'validation_failed', '`vertical` is required: the slug of the app the push deploys as');
     const vertical = parsed.data;
     const p = c.get('principal');
     const pin = c.req.header(TENANT_HEADER)?.trim();
