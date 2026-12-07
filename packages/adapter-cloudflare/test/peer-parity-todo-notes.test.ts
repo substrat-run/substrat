@@ -179,7 +179,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
         // The target the directory chose, and its own parameters one hop deeper.
         expect(decision).toMatchObject({ scopeId: installs[to].scope, vertical: to, deploymentRef: serving[to], calls: declared[to].calls, depth: 1 });
       } else {
-        served = decision.code as Served;
+        served = decision.outcome === 'refused' ? decision.code as Served : 'dispatch';
       }
       expect(lines.length - before, `${from} → ${to}, ${cache}`).toBe(1);
       const [line] = peerComparisonsIn(lines[before]).comparisons;
@@ -249,7 +249,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
           expect({ served, outcome: line.outcome, path: line.path }, label).toEqual(step[from]);
           expect(line.at, label).toBe(new Date(start + step.at * 1000).toISOString());
           // `compare` served the directory: the line's directory decision is what the call got.
-          expect(line.directory.outcome === 'dispatch' ? 'dispatch' : line.directory.code, label).toBe(served);
+          expect(line.directory.outcome === 'refused' ? line.directory.code : 'dispatch', label).toBe(served);
         }
       }
       await directory().settleRouteReadModel();

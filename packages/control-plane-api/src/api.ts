@@ -213,7 +213,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -17071,6 +17071,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const name = c.req.param('name');
     const out = await c.var.admin.setEnvironmentEffects(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, parsed.data.effects);
     return c.json({ name, effects: parsed.data.effects, changed: out.changed, before: out.before });
+  });
+
+  // D-83 (#3530): give a named environment a scrubbed recording to answer its calls to `target` from
+  // while that app has no environment of its name, or take it away. A choice the app's owner makes per
+  // environment, audited (`setEnvironmentPeerRecording`) without the recording, which holds the other
+  // app's data. The router answers from it only while switched on (`ENVIRONMENT_RECORDED_PEER_CALLS`).
+  app.put('/verticals/:slug/environments/:name/peer-recordings/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentPeerRecordingBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerRecording(
+      c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, parsed.data.recording);
+    return c.json({ name, target, recorded: true, calls: parsed.data.recording.calls.length, changed: out.changed });
+  });
+  app.delete('/verticals/:slug/environments/:name/peer-recordings/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
+    return c.json({ name, target, recorded: false, changed: out.changed });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts

@@ -1,5 +1,6 @@
 import {
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   environmentPreviewOfScopeIn,
   isPrimaryScopeRow,
@@ -47,7 +48,16 @@ export interface PeerCallTargetRow {
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
-  target: PeerCandidateRow | null;  /**
+  target: PeerCandidateRow | null;
+  /**
+   * D-83 (#3530): the recording a named environment's call to an app with no pair is answered from
+   * (`environmentPeerRecordingIn`). Set only for a router that asked (`recorded`), only beside
+   * `not-installed` for an environment's caller, and only when the environment was given one. Never
+   * published: the read model holds no environment's answer. JSON text, as `outbound_json` is, so the
+   * row stays a type Durable Object RPC carries; the resolver parses it (`peerRecording`).
+   */
+  recorded?: string;
+  /**
    * #3707: set by `ControlPlaneDO.peerCallTarget` alone, and only when the router asked (`explain`,
    * which `PEER_READ_MODEL=on` alone sends) and the call is residency-pinned (K-36), so that router can
    * say why the answer is the directory's. `readPeerCallTarget` never sets it: the read model's rows stay as they were.
@@ -102,7 +112,15 @@ export function readPeerCallTarget(
    * caller is `not-primary`, as every preview's is, so a router from before cannot dispatch a pair as
    * an install whichever is deployed first.
    */
-  opts?: { environments?: boolean },
+  opts?: {
+    environments?: boolean;
+    /**
+     * D-83 (#3530): hand a named environment with no pair the recording it was given for the target
+     * app. Only a router switched to answer from it asks (`ENVIRONMENT_RECORDED_PEER_CALLS`); without
+     * it, such a caller is refused as before, so a directory or a router from before answers nothing new.
+     */
+    recorded?: boolean;
+  },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
     .exec(
@@ -182,6 +200,10 @@ export function readPeerCallTarget(
     (caller?.bound_target_scope_id as ScopeId | undefined) ?? null,
     caller?.binding_invalidated === 1,
   );
+  // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
+  const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
+    ? environmentPeerRecordingIn(readSql(sql), tenant, callerScopeId, vertical)
+    : null;
   const resolved =
     resolution.outcome === 'resolved'
       ? (candidates.find((r) => r.scope_id === resolution.instance.scopeId) ?? null)
@@ -220,6 +242,7 @@ export function readPeerCallTarget(
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
       target,
+      ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {
       target: resolved ? { serving_ref: resolved.serving_ref, version_ref: resolved.version_ref } : null,
