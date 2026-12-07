@@ -440,13 +440,10 @@ export function runConnectionOp(store: ConnectionStore, admin: (entry: Connectio
       return { connection: { changed: true } };
     case 'revokeConnection': {
       sameTenant(store.sql, tenantId, op.id);
-      let changed: boolean;
-      try {
-        changed = revokeConnectionIn(store, op.id, op.at, false);
-      } catch (err) {
-        // Thrown before any write: answered as data, so the directory rethrows it as it would have.
-        return { connection: { missing: (err as Error).message } };
-      }
+      // An absent connection is answered as data, before any write, so the directory rethrows it as it
+      // would have. Anything the revocation itself throws propagates, and its transaction rolls back.
+      if (!readConnectionIn(store.sql, op.id)) return { connection: { missing: `connection not found: ${op.id}` } };
+      const changed = revokeConnectionIn(store, op.id, op.at, false);
       if (changed && op.audit) admin(op.audit);
       return { connection: { changed } };
     }

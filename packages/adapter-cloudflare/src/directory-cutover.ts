@@ -559,12 +559,16 @@ const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
 
-/** Before a cut-over tenant's object creates connection `id`: route the id to its tenant. */
-export function routeConnectionIn(sql: SqlStorage, id: string, tenantId: string, at: string): void {
-  sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_connections (connection_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at);
+/**
+ * Before a cut-over tenant's object creates connection `id`: route the id to its tenant. Answers whether
+ * this call recorded the route: one already there was recorded by an earlier attempt, which the object
+ * may have committed with its reply lost, so it stays until the fallback lands.
+ */
+export function routeConnectionIn(sql: SqlStorage, id: string, tenantId: string, at: string): boolean {
+  return sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_connections (connection_id, tenant_id, at) VALUES (?, ?, ?)`, id, tenantId, at).rowsWritten > 0;
 }
 
-/** A creation the object refused: the id names nothing, and routes nowhere. */
+/** A creation the object refused, whose route this call recorded: the id names nothing, and routes nowhere. */
 export function unrouteConnectionIn(sql: SqlStorage, id: string): void {
   sql.exec(`DELETE FROM ${ROUTES} WHERE connection_id = ?`, id);
 }
@@ -972,6 +976,8 @@ export class DirectoryCutover {
             for (const change of w.changes) {
               if (!tables.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table of ${tenantId}`);
               writeMirrorChange(this.sql, change);
+              // A connection's route is no longer needed once the directory's copy holds its record.
+              if (change.table === '_substrat_connections' && change.row !== null) unrouteConnectionIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
             }
             for (const carried of w.carried ?? []) this.options.applyCarried(carried);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
@@ -980,11 +986,6 @@ export class DirectoryCutover {
             }
           }
           this.sql.exec(`UPDATE ${FLAGS} SET applied_seq = ? WHERE tenant_id = ?`, fresh.at(-1)!.seq, tenantId);
-          // A connection's route is no longer needed once the directory's copy holds it.
-          this.sql.exec(
-            `DELETE FROM ${ROUTES} WHERE tenant_id = ? AND connection_id IN (SELECT id FROM _substrat_connections WHERE tenant_id = ?)`,
-            tenantId, tenantId,
-          );
         } finally {
           this.sql.exec(`DELETE FROM ${APPLYING}`);
         }

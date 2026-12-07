@@ -7108,13 +7108,14 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * A cut-over tenant's new connection: its id routed to the tenant first (so a call naming it finds the
    * object while the fallback is owed), then created there. A refusal (a live one already holds the
-   * account) removes the route and is thrown as the directory throws it.
+   * account) is thrown as the directory throws it, and removes the route if this call recorded it: a
+   * retry of a creation the object committed is refused by that same row, which the route still names.
    */
   private async insertConnectionFirst(row: ConnectionInsert, audit?: AdminEntryInput): Promise<void> {
-    routeConnectionIn(this.sql, row.id, row.tenantId, new Date().toISOString());
+    const routed = routeConnectionIn(this.sql, row.id, row.tenantId, new Date().toISOString());
     const answer = await this.connectionFirst(row.tenantId, { kind: 'insertConnection', row, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null });
     if ('refused' in answer) {
-      unrouteConnectionIn(this.sql, row.id);
+      if (routed) unrouteConnectionIn(this.sql, row.id);
       throw new Error(answer.refused);
     }
   }
