@@ -161,6 +161,10 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `/scopes/:s/subjects/:id/shred`, which redacts the spine payloads and destroys the sealing
   key in one audited, idempotent call — returning **a receipt the DSAR response is written
   from**. Deliberately staff-only: a builder forwards the request, the platform executes it.
+  The body may name the person's sign-ins at the app, `{ "signIns": [{ "issuer", "sub" }] }`
+  (at most 8): each scope store is then also asked to erase what it keeps under the pseudonymous
+  id the platform signs for that person on a store call. A control plane that cannot compute it
+  answers `503` before anything is erased.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under

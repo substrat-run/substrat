@@ -1,6 +1,6 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -398,6 +398,31 @@ function problem(c: Context, answer: ApiError, carried?: Readonly<Record<string,
   });
 }
 
+/** The most sign-ins one subject erasure may name (K-67): each is one actor per held key, in every store. */
+const SUBJECT_SIGN_INS_MAX = 8;
+
+/**
+ * A subject erasure's optional body (K-67): the person's sign-ins, each the issuer and the `sub` the
+ * person signs in with at the app, so the stores can be asked to erase the actor the router signed
+ * for them. No body, or one naming none, is the erasure as it was.
+ */
+const subjectErasureBody = z
+  .object({
+    signIns: z
+      .array(
+        z
+          .object({
+            issuer: z.string().url().max(2048).refine((issuer) => !issuer.includes('\n')),
+            sub: z.string().min(1).max(1024),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(SUBJECT_SIGN_INS_MAX)
+      .optional(),
+  })
+  .strict();
+
 /** A refusal this route decided, by its code (#113): the status follows from the catalog. */
 function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<Record<string, unknown>>): Response {
   return problem(c, coded(code, detail), carried);
@@ -779,6 +804,14 @@ export interface ControlPlaneApiOptions {
    * one: the hosted worker passes none, so the reviewed registry is the one it runs.
    */
   storeDrivers?: readonly StoreDriverRegistration[];
+  /**
+   * K-67: the store actor keys this control plane holds, newest first (`storeActorKeysFrom`), so a
+   * subject erasure that names the person's sign-ins (`signIns`) finds the actor each key made of them
+   * and hands it to every store's `substrat.erase`. Undefined, or answering none, when it holds none:
+   * an erasure naming a sign-in is then refused (503) before anything is erased, and one naming none
+   * is unchanged. It throws on a key list it cannot use, which refuses the same way.
+   */
+  storeActorKeys?: () => Promise<readonly string[] | undefined>;
   /**
    * #3476 M2: every upload this plane makes (a push's version script, a channel's serving script on
    * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
@@ -9230,6 +9263,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // K-67: the person's sign-ins, when the request names them, become the actor each held key makes
+    // of them, and every store is asked to erase those beside the subject. Worked out before anything
+    // is erased, so a control plane that holds no usable key refuses with the subject key kept.
+    const named = subjectErasureBody.safeParse(await c.req.json().catch(() => ({})));
+    if (!named.success) {
+      return refuse(c, 'validation_failed', `an erasure takes { signIns?: [{ issuer, sub }] }, at most ${SUBJECT_SIGN_INS_MAX} sign-ins`);
+    }
+    let actors: string[] | undefined;
+    if (named.data.signIns) {
+      const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
+      if (keys === null) return refuse(c, 'unavailable', 'the store actor keys this control plane holds are not usable; nothing was erased');
+      if (!keys || keys.length === 0) {
+        return refuse(c, 'unavailable', 'this control plane holds no store actor key, so it cannot find the person in a scope store; nothing was erased');
+      }
+      actors = [...new Set((await Promise.all(named.data.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
+    }
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
@@ -9298,7 +9347,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Not asked is `undefined`, not `[]` (#2242): with no platform path the host's own stores
     // (the pure adapter's co-located runners) are erased in its shred or its finalize.
     const eraseStores = async (): Promise<StoreErasure[] | undefined> =>
-      reach ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores }) : undefined;
+      reach
+        ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores, ...(actors ? { actors } : {}) })
+        : undefined;
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
       const storeErasures = await eraseStores();

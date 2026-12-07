@@ -62,11 +62,14 @@ export {
 export * from './scope-store-transport.js';
 export {
   STORE_ACTOR_KEY_MIN_BYTES,
+  STORE_ACTOR_KEYS_MAX,
   STORE_SESSION_OTHER_ACTOR_CODE,
   STORE_SESSION_OTHER_ACTOR_STATUS,
   StoreActorKeyError,
   storeActorKeyId,
+  storeActorKeysFrom,
   storePersonActor,
+  storePersonActors,
   storeSessionActorVerdict,
   type StoreSessionVerdict,
 } from './store-actor.js';

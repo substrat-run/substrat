@@ -920,7 +920,20 @@ export function storeAnswerOf(status: number, json: unknown): StoreResponse | un
 export const storeSizeResult = z.object({ bytes: z.number().int().nonnegative() });
 export type StoreSizeResult = z.infer<typeof storeSizeResult>;
 
-export const storeEraseInput = z.object({ subjectId: z.string().min(1) });
+/**
+ * `substrat.erase`'s input. `actors` (K-67), when present, are the person actors the control plane
+ * computed for the subject, one per actor key it holds and per sign-in the erasure named
+ * (`storePersonActors`): a driver that keeps rows by actor (a session bound to one) erases those as
+ * well. Absent, a driver erases by `subjectId` alone, as before.
+ */
+export const storeEraseInput = z.object({
+  subjectId: z.string().min(1),
+  actors: z
+    .array(z.string().regex(/^person:[A-Za-z0-9_-]{11}:[0-9a-f]{64}$/))
+    .min(1)
+    .max(64)
+    .optional(),
+});
 export const storeEraseResult = z.object({ erased: z.number().int().nonnegative() });
 export type StoreEraseResult = z.infer<typeof storeEraseResult>;
 
