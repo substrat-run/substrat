@@ -75,6 +75,7 @@ import {
   type CutoverRecord,
   type CutoverSender,
   type CutoverWant,
+  type PendingWants,
   type WantCursor,
   type DefineRoleFirst,
   type OwedWrite,
@@ -202,9 +203,15 @@ abstract class DirectoryObjectBase extends DurableObject {
    * D-78: restore this object's whole storage to a point in time (`rewindDirectoryObjectStorage`). The
    * directory's staff door is the caller, and audits first (`ControlPlaneDO.rewindDirectoryObject`).
    */
-  rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> {
-    return rewindDirectoryObjectStorage(this.ctx, input, Date.now());
+  async rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> {
+    return { ...(await rewindDirectoryObjectStorage(this.ctx, input, Date.now())), session: this.session };
   }
+
+  /**
+   * This instance, as an id it took when it started. A rewind's restore lands on the next start, so the
+   * directory tells an answer from the storage before the restore by this id (K-68 step 3e's wants).
+   */
+  protected readonly session: string = crypto.randomUUID();
 
   /**
    * Every write of this object runs here: one transaction, then (D-78) the export armed if the write
@@ -390,12 +397,12 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
    * adopts it (`directory-cutover.ts`). The latest want replaces any earlier one.
    */
   wantTenantCutover(input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): CutoverWant {
-    return this.tx(() => wantCutoverIn(this.sql, input));
+    return { ...this.tx(() => wantCutoverIn(this.sql, input)), session: this.session };
   }
 
   /** The wants the directory has not adopted or refused yet, oldest first. */
-  pendingTenantCutoverWants(limit: number, after?: WantCursor): CutoverWant[] {
-    return pendingWantsIn(this.sql, limit, after ?? null);
+  pendingTenantCutoverWants(limit: number, after?: WantCursor): PendingWants {
+    return { wants: pendingWantsIn(this.sql, limit, after ?? null).map((want) => ({ ...want, session: this.session })), session: this.session };
   }
 
   /** What the directory made of want `seq`: adopted (`refusal` null) or refused. A newer want stays pending. */
@@ -606,7 +613,7 @@ export function durableCutoverSender(env: unknown): CutoverSender | null {
     parked: async (owner) => (await stubOf(owner).mirrorStatus()).parked,
     record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),
     want: async (input) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).wantTenantCutover(input)) as CutoverWant,
-    pendingWants: async (limit, after) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).pendingTenantCutoverWants(limit, after)) as CutoverWant[],
+    pendingWants: async (limit, after) => (await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).pendingTenantCutoverWants(limit, after)) as PendingWants,
     settleWant: async (tenantId, seq, at, refusal) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).settleTenantCutoverWant(tenantId, seq, at, refusal),
   };
 }

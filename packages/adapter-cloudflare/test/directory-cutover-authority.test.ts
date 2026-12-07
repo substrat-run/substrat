@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
-import { DirectoryCutover, type CutoverSender } from '../src/directory-cutover.js';
+import { DirectoryCutover, type CutoverSender, type CutoverWant } from '../src/directory-cutover.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { seed } from './directory-split-fixture.js';
 
@@ -183,9 +183,9 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
         // The first answer holds a parked change (after the alarm has read the want); later ones hold none.
         parked: async () => (asked++ === 0 ? (entered(), await held, 1) : 0),
         pendingWants: async (limit, after) => {
-          const wants = await base.pendingWants(limit, after);
+          const page = await base.pendingWants(limit, after);
           read();
-          return wants;
+          return page;
         },
       }),
       async (cutover) => {
@@ -238,7 +238,7 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
 
     // A new instance (the directory restarted between the two wants' adoptions and this read), handed the
     // first want late, as a registry read delayed past the second would: it knows nothing in memory.
-    await withSender(directory, () => ({ pendingWants: async () => [{ ...first, outcome: 'pending' as const }] }), (cutover) => cutover.retry());
+    await withSender(directory, () => ({ pendingWants: async () => ({ wants: [{ ...first, outcome: 'pending' as const }] }) }), (cutover) => cutover.retry());
     expect(await flagsOf(directory, t)).toMatchObject([{ state: 'off' }]);
     expect(await wantOf(t)).toMatchObject({ seq: 2, to: 'off', outcome: 'adopted' });
   });
@@ -359,6 +359,40 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await flagsOf(directory, t)).toEqual([]);
     expect(await wantOf(t)).toBeNull();
     expect(await adoptionOf(directory, t)).toEqual([]);
+  });
+
+  it('adopts nothing the registry answers until the instance a rewind replaces has restarted', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    // A want the old registry still holds, and the rewind's answer naming the instance that holds it.
+    const { session } = await registry().wantTenantCutover({ tenantId: t, to: 'on', at: AT, by: 'staff:test' });
+    let restarted = false;
+    const fresh = (want: CutoverWant): CutoverWant => (restarted ? { ...want, session: 'after-restart' } : want);
+    await withSender(
+      directory,
+      (base) => ({
+        pendingWants: async (limit, after) => {
+          const page = await base.pendingWants(limit, after);
+          return restarted ? { wants: page.wants.map(fresh), session: 'after-restart' } : page;
+        },
+        want: async (input) => fresh(await base.want(input)),
+      }),
+      async (cutover, state) => {
+        await cutover.registryRewound(session);
+        // Before the restore lands, the old instance answers both the pass and a staff call: neither adopts.
+        await state.storage.deleteAlarm();
+        await cutover.retry();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        await expect(cutover.cutOver(t, 'on', 'staff:during')).rejects.toThrow(/has not restarted yet/);
+        expect(await flagsOf(directory, t)).toEqual([]);
+        expect(await wantOf(t)).toMatchObject({ outcome: 'pending' });
+
+        restarted = true;
+        await cutover.retry();
+      },
+    );
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
+    expect(await wantOf(t)).toMatchObject({ outcome: 'adopted' });
   });
 
   it("walks the registry's pending wants a page at a time from where it stopped, so wants that keep failing do not hide the rest", async () => {

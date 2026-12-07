@@ -2412,7 +2412,7 @@ export class ControlPlaneDO extends DurableObject {
       const rewound = await object.stub.rewind(input);
       // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over reconciles with
       // the registry's view once the restore lands (`DirectoryCutover.registryRewound`).
-      if (object.tenantId === null) await this.directoryCutover?.registryRewound();
+      if (object.tenantId === null) await this.directoryCutover?.registryRewound(rewound.session);
       return rewound;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
