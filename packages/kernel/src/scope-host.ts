@@ -3059,7 +3059,30 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
     signIn: ScopeSignIn | null,
+    /**
+     * The hold `beginScopeSignIn` gave the delivery this records, released by this call. Under a
+     * hold another delivery took after this one's lapsed, or one taken tainted, null is recorded
+     * instead of `signIn`: which of the two deliveries the instance applied last is not known.
+     */
+    hold?: string,
   ): Promise<void>;
+
+  /**
+   * K-67: hold the scope for one delivery of `substrat:auth`, so two deliveries cannot record out
+   * of the order the instance applied them. Taken before the delivery and released by its
+   * `recordScopeSignIn`; it lapses on its own after a minute. Null while another delivery holds
+   * the scope. `not_found` for a scope the tenant does not hold, or one reaped.
+   *
+   * Optional, with `abandonScopeSignIn`: a host that records sign-ins and has no hold records them
+   * in the order they arrive.
+   */
+  beginScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
+
+  /**
+   * K-67: the delivery under `hold` failed. The hold lapses at once; the next delivery may start,
+   * and records null, since the failed one may still land at the instance.
+   */
+  abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
 
   /** Keep a preview alive only while the same copy move and scope state are pending.
    * Returns false when another poll changed the expiry or the move was settled. Audited on change. */

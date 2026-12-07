@@ -48,6 +48,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   },
   scopes: { to: 'tenant', rfc: 'D; the routing columns to KV' },
   scope_script_copies: { to: 'tenant', rfc: 'D, claimed by the tenant object’s alarm' },
+  scope_sign_in_holds: {
+    to: 'tenant',
+    rfc: 'not covered (K-67, after the RFC)',
+    ambiguous: 'A transient hold on one scope’s sign-in delivery, beside the scope row it records on. Assumed: D, and never mirrored.',
+  },
   hostnames: {
     to: 'tenant',
     rfc: 'G owns uniqueness; D owns the binding; KV serves it',

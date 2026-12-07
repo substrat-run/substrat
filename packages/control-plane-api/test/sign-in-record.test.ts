@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { deliveredSignIn } from '../src/sign-in-record.js';
+import { deliveredSignIn, SIGN_IN_BUSY } from '../src/sign-in-record.js';
 
 /**
  * K-67: a delivery of `substrat:auth` records the sign-in it names in the directory, which the
@@ -41,7 +41,11 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
   let dir: string;
   let host: SqliteScopeHost;
   let failDelivery = false;
+  let delivered = 0;
   const recorded: [string, string, ScopeSignIn | null][] = [];
+  // The hold the stand-in host gives: one at a time, and what became of each.
+  let held: string | null = null;
+  const holds: string[] = [];
   const planes = {} as Record<'on' | 'off', ReturnType<typeof createControlPlaneApi>>;
 
   beforeAll(async () => {
@@ -49,12 +53,27 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
     host = new SqliteScopeHost({ dir });
     // The pure host records no sign-in (the router reading it is the hosted one): stand one in.
     Object.assign(host.admin, {
-      recordScopeSignIn: async (_actor: unknown, t: string, s: string, signIn: ScopeSignIn | null) => {
+      recordScopeSignIn: async (_actor: unknown, t: string, s: string, signIn: ScopeSignIn | null, hold?: string) => {
         recorded.push([t, s, signIn]);
+        if (hold !== undefined) {
+          holds.push(`recorded ${hold === held}`);
+          held = null;
+        }
+      },
+      beginScopeSignIn: async () => {
+        if (held !== null) return null;
+        held = ulid();
+        holds.push('begun');
+        return held;
+      },
+      abandonScopeSignIn: async (_actor: unknown, _t: string, _s: string, hold: string) => {
+        holds.push(`abandoned ${hold === held}`);
+        held = null;
       },
     });
     const vertical = {
       configureInstance: async () => {
+        delivered++;
         if (failDelivery) throw new Error('the instance did not take it');
       },
     } as unknown as VerticalClient;
@@ -100,5 +119,39 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
       failDelivery = false;
     }
     expect(recorded).toEqual([]);
+  });
+
+  it('holds the scope for one delivery with the setting on: another is refused with a 409 and delivers nothing; off, none is held', async () => {
+    recorded.length = 0;
+    holds.length = 0;
+    expect((await configure('on', [oidc()])).status).toBe(200);
+    expect(holds).toEqual(['begun', 'recorded true']);
+
+    held = 'another delivery';
+    delivered = 0;
+    try {
+      const refused = await configure('on', [oidc()]);
+      expect(refused.status).toBe(409);
+      expect(refused.headers.get('content-type')).toContain('application/problem+json');
+      expect(await refused.json()).toMatchObject({ detail: SIGN_IN_BUSY });
+      expect(delivered).toBe(0);
+      // Off, nothing is held, so nothing is refused.
+      expect((await configure('off', [oidc()])).status).toBe(200);
+      expect(delivered).toBe(1);
+    } finally {
+      held = null;
+    }
+    expect(holds).toEqual(['begun', 'recorded true']);
+    expect(recorded).toEqual([[tA, sA, { issuer: ISSUER, clientId: 'app-client' }], [tA, sA, null]]);
+
+    // A delivery that fails gives its hold up, and records nothing.
+    failDelivery = true;
+    try {
+      expect((await configure('on', [oidc()])).status).toBeGreaterThanOrEqual(500);
+    } finally {
+      failDelivery = false;
+    }
+    expect(holds).toEqual(['begun', 'recorded true', 'begun', 'abandoned true']);
+    expect(recorded).toHaveLength(2);
   });
 });

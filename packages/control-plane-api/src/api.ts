@@ -315,7 +315,7 @@ import {
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
-import { recordDeliveredSignIn } from './sign-in-record.js';
+import { deliverSignIn } from './sign-in-record.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -8519,15 +8519,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }
     try {
-      await vertical.configureInstance({ tenantId, scopeId, entries: input.entries });
+      // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
+      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries,
+        () => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
       }
       throw e;
     }
-    // K-67: the sign-in it delivered, recorded once the instance holds it.
-    await recordDeliveredSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries);
     return c.json({ applied: input.entries.length });
   });
 
@@ -16237,8 +16237,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
-        await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
-        await recordDeliveredSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries);
+        await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+          () => retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries })));
       }
     };
 
@@ -16261,8 +16261,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           deliver: async (entries) => {
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
-            await recordDeliveredSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries);
+            await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+              () => retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries })));
           },
         });
       } catch (e) {
@@ -16311,8 +16311,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
-      await retryTransient(() => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }));
-      await recordDeliveredSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth);
+      await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth,
+        () => retryTransient(() => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth })));
       const offered = personas.filter((p) => p.sub);
       return {
         status: 'personas',

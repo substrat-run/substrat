@@ -1,4 +1,4 @@
-import type { PlatformActorId, ScopeId, ScopeSignIn, TenantId } from '@substrat-run/contracts';
+import { substratError, type PlatformActorId, type ScopeId, type ScopeSignIn, type TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 
 /**
@@ -12,6 +12,13 @@ import type { HostAdmin } from '@substrat-run/kernel';
  * is not https, a value that does not parse) clears the record, so the router never verifies a
  * person against an issuer the instance no longer signs in at. A delivery without the key leaves
  * the record as it is.
+ *
+ * One delivery at a time per scope (`deliverSignIn`): with recording on, a delivery of
+ * `substrat:auth` holds the scope from before it is sent until its record, so the directory never
+ * records an older sign-in over a newer one the instance applied after it. Another delivery is
+ * refused with a 409 meanwhile. A delivery that fails, or outlives its hold, leaves what the instance
+ * holds unknown, and the next delivery records null: a person's store call is then refused until a
+ * delivery records again, which is what the router does with no record at all.
  *
  * Behind a control-plane setting, off by default. Nothing is backfilled: an instance delivered
  * before the setting was on is recorded at its next delivery, and until then a store call naming a
@@ -67,22 +74,50 @@ export interface SignInRecordDeps {
   readonly enabled?: boolean;
 }
 
+/** The 409's detail while another delivery holds the scope. */
+export const SIGN_IN_BUSY = 'a sign-in change for this scope is in progress, try again';
+
 /**
- * Record what `entries` delivered to the scope, if they deliver `substrat:auth`: the sign-in with
- * recording on, and a clear with it off, so a record is never kept past a delivery that replaced it.
- * Call it once the delivery succeeded. A host that does not record sign-ins records nothing. A
- * failure is thrown: the delivery stands, and repeating it records again.
+ * Deliver `entries` to the scope's instance (`deliver`), then record the sign-in they delivered,
+ * if they deliver `substrat:auth`: the sign-in with recording on, and a clear with it off, so a
+ * record is never kept past a delivery that replaced it. A host that does not record sign-ins
+ * records nothing. A failure to record is thrown: the delivery stands, and repeating it records again.
+ *
+ * With recording on, the delivery and its record run under the scope's hold
+ * (`HostAdmin.beginScopeSignIn`), so two deliveries cannot record out of the order the instance
+ * applied them: while one holds the scope, another is refused with a 409 (`SIGN_IN_BUSY`) before it
+ * delivers anything. A delivery that fails abandons its hold, and one whose hold lapsed or was taken
+ * over records null, since what the instance holds is then not known. With recording off no hold is
+ * taken, and nothing is refused.
  */
-export async function recordDeliveredSignIn(
+export async function deliverSignIn(
   deps: SignInRecordDeps,
   tenantId: TenantId,
   scopeId: ScopeId,
   entries: readonly { key: string; value: string }[],
+  deliver: () => Promise<unknown>,
 ): Promise<void> {
-  if (!deps.admin.recordScopeSignIn) return;
-  const signIn = deliveredSignIn(entries);
-  if (signIn === undefined) return;
-  // Off, the delivery still replaced the sign-in the instance uses, so a record an earlier delivery
-  // left is cleared. With none recorded, the host writes nothing and leaves no admin row.
-  await deps.admin.recordScopeSignIn(deps.actor, tenantId, scopeId, deps.enabled === true ? signIn : null);
+  const { admin, actor } = deps;
+  const signIn = admin.recordScopeSignIn ? deliveredSignIn(entries) : undefined;
+  if (signIn === undefined || !admin.recordScopeSignIn) {
+    await deliver();
+    return;
+  }
+  if (deps.enabled !== true || !admin.beginScopeSignIn) {
+    await deliver();
+    // Off, the delivery still replaced the sign-in the instance uses, so a record an earlier delivery
+    // left is cleared. With none recorded, the host writes nothing and leaves no admin row.
+    await admin.recordScopeSignIn(actor, tenantId, scopeId, deps.enabled === true ? signIn : null);
+    return;
+  }
+  const hold = await admin.beginScopeSignIn(actor, tenantId, scopeId);
+  if (hold === null) throw substratError('conflict', SIGN_IN_BUSY);
+  try {
+    await deliver();
+  } catch (e) {
+    // Best effort: a hold not abandoned lapses on its own, and the next delivery records null.
+    await admin.abandonScopeSignIn?.(actor, tenantId, scopeId, hold).catch(() => undefined);
+    throw e;
+  }
+  await admin.recordScopeSignIn(actor, tenantId, scopeId, signIn, hold);
 }

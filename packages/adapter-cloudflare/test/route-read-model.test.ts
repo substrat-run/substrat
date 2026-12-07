@@ -275,6 +275,73 @@ describe('#3395: the routing read model', () => {
     });
   });
 
+  it('records one sign-in delivery at a time, and null for one whose hold lapsed, was taken over or was abandoned (K-67)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string): { hold: string } | { refused: 'busy' | 'not_found' };
+        abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const A = { issuer: 'https://a.example.com', clientId: 'a' };
+      const B = { issuer: 'https://b.example.com', clientId: 'b' };
+      const audit = (signIn: SignIn) => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = () => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const record = (signIn: SignIn, hold: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold);
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const lastAudit = () => {
+        const rows = sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ? ORDER BY rowid`, w.scope).toArray();
+        const last = rows.at(-1)!;
+        return { count: rows.length, before: JSON.parse(String(last['before'])), after: JSON.parse(String(last['after'])) };
+      };
+
+      expect(dir.beginScopeSignIn(ulid(), w.scope), 'another tenant').toEqual({ refused: 'not_found' });
+      // A holds the scope: B is refused until A's record, which releases it.
+      const a = begin();
+      expect(dir.beginScopeSignIn(w.tenant, w.scope)).toEqual({ refused: 'busy' });
+      expect(record(A, a)).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(record(B, begin())).toBe(true);
+      expect(recorded()).toEqual(B);
+      expect(lastAudit()).toEqual({ count: 2, before: { signIn: A }, after: { signIn: B } });
+
+      // A's hold lapses and B takes it over: either may land at the instance last, so neither is recorded.
+      const a2 = begin();
+      sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      const b2 = begin();
+      expect(record(A, a2)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(lastAudit()).toEqual({ count: 3, before: { signIn: B }, after: { signIn: null } });
+      expect(record(B, b2)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(lastAudit().count).toBe(3);
+
+      // An abandoned delivery frees the scope at once; the next one records null, the one after records.
+      expect(record(B, begin())).toBe(true);
+      const c = begin();
+      dir.abandonScopeSignIn(w.tenant, w.scope, c);
+      expect(record(A, begin())).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(record(A, begin())).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds`).one()['n']).toBe(0);
+      await dir.settleRouteReadModel();
+      expect(await env.TEST_ROUTES.get(routeKvKey(w.host), 'json')).toMatchObject({ sign_in: { issuer: A.issuer, client_id: 'a' } });
+    });
+  });
+
   it('never publishes a residency-pinned route, and the directory still answers it (K-36)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory;

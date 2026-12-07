@@ -1264,7 +1264,10 @@ export interface ControlPlaneStub {
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
-  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry): Promise<boolean>;
+  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string): Promise<boolean>;
+  /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`). */
+  beginScopeSignIn(tenantId: string, scopeId: string): Promise<{ hold: string } | { refused: 'busy' | 'not_found' }>;
+  abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
@@ -11015,8 +11018,16 @@ export class CloudflareScopeHost implements ScopeHost {
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
       },
-      recordScopeSignIn: async (actor, tenantId, scopeId, signIn) => {
+      recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
+        if (hold !== undefined) {
+          // Under a hold the directory judges, releases and compares in one call, and audits what
+          // it recorded (its before and after replace these).
+          const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
+            this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold);
+          if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+          return;
+        }
         const scope = await this.cp.getScopeRecord(tenantId, scopeId);
         if (!scope || scope.status === 'reaped') throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         const before = scope.sign_in_issuer && scope.sign_in_client_id
@@ -11027,6 +11038,15 @@ export class CloudflareScopeHost implements ScopeHost {
         const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
           this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, { signIn: before }, { signIn: next }));
         if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      beginScopeSignIn: async (_actor, tenantId, scopeId) => {
+        const begun = await this.cp.beginScopeSignIn(tenantId, scopeId);
+        if ('hold' in begun) return begun.hold;
+        if (begun.refused === 'busy') return null;
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
+        await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
       },
       keepAlivePendingScopeCopy: async (actor, tenantId, scopeId, moveId, status, expectedExpiresAt, expiresAt) => {
         return this.cp.keepAlivePendingScopeCopy(

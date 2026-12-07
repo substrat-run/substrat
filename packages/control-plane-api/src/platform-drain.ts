@@ -72,7 +72,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { reconcileThenReassert } from './reconcile.js';
-import { recordDeliveredSignIn } from './sign-in-record.js';
+import { deliverSignIn } from './sign-in-record.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
@@ -1807,8 +1807,8 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         step = `configuring its '${payload.instance.vertical}' instance`;
         try {
           const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
-          await vertical.configureInstance({ tenantId, scopeId, entries });
-          await recordDeliveredSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, tenantId, scopeId, entries);
+          await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, tenantId, scopeId, entries,
+            () => vertical.configureInstance({ tenantId, scopeId, entries }));
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
           // the same tolerance the settings route extends. Anything else is transient.
@@ -1900,7 +1900,8 @@ async function registerManagedSignIn(
     { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
   ];
   try {
-    await app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered });
+    await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, app.tenantId, app.scopeId, delivered,
+      () => app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }));
   } catch (e) {
     // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
     // settles failed. The client just ensured would then be listed by nothing and removed by
@@ -1913,7 +1914,6 @@ async function registerManagedSignIn(
     }
     throw e;
   }
-  await recordDeliveredSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, app.tenantId, app.scopeId, delivered);
   const place = placeRegistration.parse({ appScopeId: app.scopeId, clientId: client.clientId, hostname: app.hostname, name: app.name });
   // Every hostname the scope actively answers on, as the dashboard's redirects pass sends them.
   const bound = await deps.host.admin.listHostnames(deps.actor, { scopeId: app.scopeId, status: 'active' });
