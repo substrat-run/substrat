@@ -272,10 +272,10 @@ class Deriver {
       const after = objectOf(bind.after);
       const versionId = stringOf(after?.versionId);
       const vertical = stringOf(after?.vertical) ?? bind.vertical;
-      if (!versionId || !vertical) return { failure: `bind row ${bind.id} names no version or vertical` };
+      if (!versionId || !vertical) return { failure: `bind row ${bind.id} names no version or app` };
       return this.scriptOf(versionId, vertical);
     }
-    if (!tl.vertical) return { failure: 'its vertical is not in the log or the directory' };
+    if (!tl.vertical) return { failure: 'its app is not in the log or the directory' };
     return this.slugAt(tl.vertical, at, until);
   }
 
@@ -295,7 +295,7 @@ class Deriver {
       if (pinnedBefore(tl, row.id)) return [];
       const vertical = stringOf(after?.vertical) ?? row.vertical;
       const versionId = stringOf(after?.versionId);
-      if (!versionId || !vertical) return [{ failure: 'the bind row names no version or vertical' }];
+      if (!versionId || !vertical) return [{ failure: 'the bind row names no version or app' }];
       const ids = [versionId, stringOf(before?.versionId)].filter((v): v is string => v !== null);
       return Promise.all(ids.map((id) => this.scriptOf(id, vertical)));
     }

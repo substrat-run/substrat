@@ -33,6 +33,20 @@ Two decisions per subrequest, by **destination hostname**:
   whose body names the host and says what to declare (`package.json substrat.outbound`).
   A version pushed by a pre-#303 CLI carries no list (`hosts: null`) and passes through
   unenforced until its next push.
+- **A public read** (D-86), only with `PUBLIC_READ=on`, which no environment sets: a version that
+  declares `substrat.publicRead` (`true` or `{ maxBytes }`, carried on `OUTBOUND_POLICY`) may
+  also `GET` or `HEAD`, with no body, a public host by name that its list does not declare
+  (contracts' `publicReadRefusal`). `authorization`, `proxy-authorization` and `cookie` are
+  dropped from the request and `set-cookie` from the response, the body is cut off at the
+  declared maximum and the read at the platform's time limit, and a redirect comes back to the
+  vertical unfollowed. Metered as `public-read` (or `capped`) with the bytes as the one double.
+  Each (tenant, app) has a daily budget, one `PublicReadBudget` Durable Object per pair holding
+  today's reads and bytes (`PUBLIC_READ_DAILY_REQUESTS`, `PUBLIC_READ_DAILY_BYTES`, else the
+  platform's defaults): past it a public read is refused with a 429 and `retry-after` to UTC
+  midnight, metered as `budget`. A read reserves its maximum when it is admitted and gives back
+  what it did not carry when it ends, so reads running at once cannot pass the bytes together.
+  With no budget bound, every public read is refused.
+  Not yet: the five-hop count over a redirect chain.
 
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
 Engine datapoint (`substrat_egress`: index = vertical slug, blobs = [hostname, verdict,

@@ -225,9 +225,9 @@ export type FetchVerticalAssetFn = (
  */
 const NAMED_REFUSALS: Record<string, string> = {
   service:
-    'a vertical is one serving script; it reaches the platform through the router (K-27), never a service binding',
+    'an app is one serving script; it reaches the platform through the router (K-27), never a service binding',
   dispatch_namespace:
-    "the platform's Workers-for-Platforms dispatch fabric is never a vertical's to bind",
+    "the platform's Workers-for-Platforms dispatch fabric is never an app's to bind",
 };
 
 /**
@@ -411,7 +411,7 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // The directory binding is refused by NAME, whatever type it claims, because the whole
     // point of masquerading would be to slip the type check.
     if (b.name === 'CONTROL_PLANE') {
-      refuse("'CONTROL_PLANE' is the platform's directory, not a vertical's");
+      refuse("'CONTROL_PLANE' is the platform's directory, not an app's");
     }
     // The platform's own injected names (#1242): a vertical that could declare
     // `SUBSTRAT_VERSION_ID` itself would collide with the injected binding — a
@@ -422,7 +422,7 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // The consent rounds' key lives on the control plane and the dashboard only. A vertical
     // declaring a binding of that name is refused, so no script ever carries one.
     if (b.name === CONNECT_STATE_KEY_NAME) {
-      refuse(`'${CONNECT_STATE_KEY_NAME}' is a platform key, never a vertical's binding`);
+      refuse(`'${CONNECT_STATE_KEY_NAME}' is a platform key, never an app's binding`);
     }
     if (b.name.startsWith(PLATFORM_BINDING_PREFIX)) {
       refuse(`the '${PLATFORM_BINDING_PREFIX}' binding namespace is the platform's — these names are injected at deploy, never declared`);
@@ -436,10 +436,10 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // bundle didn't declare.
     if (b.type === 'durable_object_namespace') {
       if (b.script_name) {
-        refuse(`cross-script DO binding (script '${b.script_name}') — a vertical may bind only its OWN DO classes`);
+        refuse(`cross-script DO binding (script '${b.script_name}') — an app may bind only its OWN DO classes`);
       }
       if (b.class_name && !own.has(b.class_name)) {
-        refuse(`DO class '${b.class_name}' is not one of the vertical's own classes [${m.doClasses.join(', ') || 'none'}]`);
+        refuse(`DO class '${b.class_name}' is not one of the app's own classes [${m.doClasses.join(', ') || 'none'}]`);
       }
     }
   }

@@ -5858,7 +5858,7 @@ describe('control-plane API — deploy', () => {
     await host.admin.setVerticalTenantProvisioner(staff, 'sku-console', true);
     const res = await push('flows', form(manifest()));
     expect(res.status).toBe(422);
-    expect(await res.text()).toMatch(/'flows' is not available as a vertical name/);
+    expect(await res.text()).toMatch(/'flows' is not available as an app name/);
     expect((await push('flows-2', form(manifest()))).status).toBe(201);
   });
 
