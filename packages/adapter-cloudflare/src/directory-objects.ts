@@ -209,18 +209,13 @@ abstract class DirectoryObjectBase extends DurableObject {
     if (session !== undefined && session !== this.session) {
       throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}the object restarted since the rewind was asked; ask again`);
     }
-    const rewound = await rewindDirectoryObjectStorage(this.ctx, input, Date.now());
-    this.restoring = true;
-    return { ...rewound, session: this.session };
+    return { ...(await rewindDirectoryObjectStorage(this.ctx, input, Date.now())), session: this.session };
   }
 
-  /** This instance, and whether it has a restore scheduled for its restart (a rewind whose answer was lost). */
-  rewindState(): { session: string; restoring: boolean } {
-    return { session: this.session, restoring: this.restoring };
+  /** This instance (`session`), which a rewind's restore replaces on its restart. */
+  rewindState(): { session: string } {
+    return { session: this.session };
   }
-
-  /** A rewind armed the restore that this instance's restart completes. */
-  private restoring = false;
 
   /**
    * This instance, as an id it took when it started. A rewind's restore lands on the next start, so the

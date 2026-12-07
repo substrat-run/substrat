@@ -1340,8 +1340,7 @@ export class DirectoryCutover {
   }
 
   /**
-   * The rewind fenced for `session` was not scheduled (refused, or the instance says it has nothing to
-   * restore): its answers are good again. The epoch stays moved on; that only sends what was under way
+   * The rewind fenced for `session` was refused, so no restore was scheduled: its answers are good again. The epoch stays moved on; that only sends what was under way
    * through the pass once more.
    */
   registryRewindNotScheduled(session: string, prior: string | null): void {
@@ -1706,7 +1705,7 @@ export function directoryCutoverFor(
 
 /** The registry as the rewind door reaches it: its instance, and the rewind addressed to that instance. */
 export interface RewindableRegistry {
-  rewindState(): Promise<{ session: string; restoring: boolean }>;
+  rewindState(): Promise<{ session: string }>;
   rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
 }
 
@@ -1714,10 +1713,11 @@ export interface RewindableRegistry {
  * Rewind the registry (D-78) with the cut-over fenced FIRST (K-68 step 3e): the registry's instance is read,
  * fenced ({@link DirectoryCutover.registryRewound}), and only then asked to schedule its restore, addressed
  * to that very instance (a restarted one refuses). A reply lost after the restore was scheduled leaves the
- * fence standing, so nothing under way, and nothing that instance still answers, is adopted. The fence
- * comes off only when no restore was scheduled: an explicit refusal, or the same instance answering that
- * it has none. When the registry cannot say, it stays: an instance that never restarts holds the pass
- * back, which staff see, rather than letting a want the restore removed cut a tenant over.
+ * fence standing, so nothing under way, and nothing that instance still answers, is adopted, until an
+ * instance with a new id answers. The fence comes off only on an explicit refusal, which proves no restore
+ * was scheduled. Any other failure leaves it: the call may still be running and schedule one, and an
+ * instance that never restarts holds the pass back, which staff see, rather than letting a want the
+ * restore removed cut a tenant over.
  */
 export async function rewindRegistryFenced(
   registry: RewindableRegistry,
@@ -1730,14 +1730,7 @@ export async function rewindRegistryFenced(
   try {
     return await registry.rewind(input, session);
   } catch (err) {
-    const refused = (err instanceof Error ? err.message : String(err)).includes(DIRECTORY_OBJECT_REWIND_REFUSED);
-    const scheduled = refused
-      ? false
-      : await registry.rewindState().then(
-          (now) => now.session !== session || now.restoring,
-          () => true,
-        );
-    if (!scheduled) cutover.registryRewindNotScheduled(session, prior);
+    if ((err instanceof Error ? err.message : String(err)).includes(DIRECTORY_OBJECT_REWIND_REFUSED)) cutover.registryRewindNotScheduled(session, prior);
     throw err;
   }
 }

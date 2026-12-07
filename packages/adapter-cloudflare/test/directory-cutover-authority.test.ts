@@ -404,10 +404,9 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     // A registry that schedules its restore and loses the reply.
-    let restoring = false;
     const lost: RewindableRegistry = {
-      rewindState: async () => ({ session: 'registry-before', restoring }),
-      rewind: async () => ((restoring = true), Promise.reject(new Error('the reply was lost'))),
+      rewindState: async () => ({ session: 'registry-before' }),
+      rewind: async () => Promise.reject(new Error('the reply was lost')),
     };
     const [row, fenced] = await withSender(
       directory,
@@ -425,18 +424,20 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(fenced).toBe('registry-before');
   });
 
-  it('takes the fence off a rewind that was not scheduled, refused or found so', async () => {
+  it('takes the fence off only a rewind the registry refused, which proves no restore was scheduled', async () => {
     const directory = decidingDirectory();
-    for (const failure of [new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}not a bookmark`), new Error('the call did not arrive')]) {
-      const unscheduled: RewindableRegistry = {
-        rewindState: async () => ({ session: 'registry-now', restoring: false }),
-        rewind: async () => Promise.reject(failure),
-      };
-      const fenced = await withSender(directory, () => ({}), async (cutover, state) => {
-        await expect(() => rewindRegistryFenced(unscheduled, cutover, { bookmark: 'b' })).rejects.toThrow(failure.message);
+    const cases = [
+      { failure: new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}not a bookmark`), fenced: null },
+      // The call may still be running, and schedule the restore after this answer: the fence stands.
+      { failure: new Error('the call did not answer'), fenced: 'registry-now' },
+    ];
+    for (const { failure, fenced } of cases) {
+      const failing: RewindableRegistry = { rewindState: async () => ({ session: 'registry-now' }), rewind: async () => Promise.reject(failure) };
+      const after = await withSender(directory, () => ({}), async (cutover, state) => {
+        await expect(() => rewindRegistryFenced(failing, cutover, { bookmark: 'b' })).rejects.toThrow(failure.message);
         return state.storage.sql.exec(`SELECT fenced FROM directory_mirror_cutover_walk`).one().fenced;
       });
-      expect(fenced).toBeNull();
+      expect(after).toBe(fenced);
     }
   });
 

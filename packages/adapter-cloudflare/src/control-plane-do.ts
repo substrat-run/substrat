@@ -2371,7 +2371,7 @@ export class ControlPlaneDO extends DurableObject {
         stub: {
           bookmarks(): Promise<DirectoryObjectBookmarks>;
           rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
-          rewindState(): Promise<{ session: string; restoring: boolean }>;
+          rewindState(): Promise<{ session: string }>;
         };
         tenantId: string | null;
       }
