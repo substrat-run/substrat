@@ -159,7 +159,7 @@ describe('assertSandboxContract', () => {
   it("refuses a DO binding to a class the bundle didn't declare", () => {
     expectRefusal(
       [{ type: 'durable_object_namespace', name: 'X', class_name: 'OtherDO' }],
-      /not one of the vertical's own classes/,
+      /not one of the app's own classes/,
     );
   });
 

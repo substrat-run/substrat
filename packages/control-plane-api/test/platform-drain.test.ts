@@ -1546,7 +1546,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const outcome = await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload: payloadFor(other, ulid()) }));
     expect(outcome).toEqual({
       status: 'failed',
-      error: "the payload's tenant was not provisioned by this vertical's tenant",
+      error: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     });
     expect(await host.admin.listEntitlements(staff, other)).toEqual([]);
@@ -2142,7 +2142,7 @@ describe('setEntitlementsHandler — reconcile a managed tenant to a plan\'s tar
     );
     expect(outcome).toEqual({
       status: 'failed',
-      error: "the payload's tenant was not provisioned by this vertical's tenant",
+      error: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     });
     // The reconcile's revoke side never ran: a 'flows' grant the other tenant held is still held.
