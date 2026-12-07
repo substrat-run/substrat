@@ -54,13 +54,16 @@ const adoptionOf = (directory: Directory, t: string) =>
  * leaves it: the registry's row as it was, and the directory told (the PITR restore itself needs the
  * production plane).
  */
-async function rewindRegistryTo(directory: Directory, want: { tenantId: string; to: 'on' | 'off'; seq: number; at: string }): Promise<void> {
-  await runInDurableObject(registry(), (_i, s) =>
+type RestoredWant = { tenantId: string; to: 'on' | 'off'; seq: number; at: string };
+const restoreRegistryTo = (want: RestoredWant) =>
+  runInDurableObject(registry(), (_i, s) =>
     s.storage.sql.exec(
       `UPDATE directory_tenant_cutover SET wanted = ?, wanted_seq = ?, wanted_at = ?, settled_seq = ?, refusal = NULL WHERE tenant_id = ?`,
       want.to, want.seq, want.at, want.seq - 1, want.tenantId,
     ),
   );
+async function rewindRegistryTo(directory: Directory, want: RestoredWant): Promise<void> {
+  await restoreRegistryTo(want);
   await runInDurableObject(directory, (instance) => (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover.registryRewound());
 }
 
@@ -408,6 +411,34 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     expect(await directory.directoryTenantCutoverParity(t)).toMatchObject({ standing: 'parity', verdict: 'agrees' });
   });
 
+  it('moves the epoch and fences a registry rewound while the cut-over is uninstalled, so the restored want is decided afresh (#4126)', async () => {
+    const directory = decidingDirectory();
+    const t = await compared(directory);
+    await directory.cutOverTenantDirectory(t, 'on', 'staff:first');
+    const first = (await wantOf(t))!;
+    await directory.cutOverTenantDirectory(t, 'off', 'staff:second');
+    // The registry schedules its restore; the instance that answers after it is a new one.
+    const restoring: RewindableRegistry = { rewindState: async () => ({ session: 'registry-before' }), rewind: async () => ({ rewindingTo: 'b', undo: 'u' }) };
+    const uninstalled = await runInDurableObject(directory, async (instance) => {
+      const own = (instance as unknown as { directoryCutover: DirectoryCutover }).directoryCutover;
+      const { sql, transaction, verify, recordAdmin, applyCarried, armRetry } = own.options;
+      // The switch off and no tenant on: the directory restarts with no cut-over built, and is rewound so.
+      const off = directoryCutoverFor({ DIRECTORY_CUTOVER: 'off' }, own.options.sender, { sql, transaction, mirror: null, verify, recordAdmin, applyCarried, armRetry });
+      await rewindRegistryFenced(restoring, off, { bookmark: 'b' }, own.options);
+      return off;
+    });
+    expect(uninstalled).toBeNull();
+    await restoreRegistryTo(first);
+
+    // The switch on again: the directory restarts with the cut-over built, and its start pass reads the want.
+    await withSender(directory, () => ({}), async (cutover) => {
+      cutover.options.transaction(() => cutover.install());
+      await cutover.retry();
+    });
+    expect(await flagsOf(directory, t)).toMatchObject([{ state: 'on' }]);
+    expect(await wantOf(t)).toMatchObject({ seq: 1, to: 'on', outcome: 'adopted' });
+  });
+
   it('flips nothing for a want still in flight when the registry is rewound to before it, and leaves nothing pending', async () => {
     const directory = decidingDirectory();
     const t = await compared(directory);
@@ -492,7 +523,7 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
           rewindState: async () => ({ session: 'registry-before' }),
           rewind: async () => ((asked = walkOf(state)), Promise.reject(new Error('the reply was lost'))),
         };
-        await expect(() => rewindRegistryFenced(lost, cutover, { bookmark: 'b' })).rejects.toThrow(/the reply was lost/);
+        await expect(() => rewindRegistryFenced(lost, cutover, { bookmark: 'b' }, cutover.options)).rejects.toThrow(/the reply was lost/);
         release();
         return [await on, before, asked, walkOf(state)] as const;
       },
@@ -516,14 +547,14 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     };
     const walk = (state: DurableObjectState) => state.storage.sql.exec(`SELECT fenced, rewinding FROM directory_mirror_cutover_walk`).toArray()[0] ?? null;
     const unarmed = await withSender(directory, () => ({}), async (cutover, state) => {
-      await expect(() => rewindRegistryFenced(registryNow, cutover, { bookmark: 'b' })).rejects.toThrow(/the alarm could not be set/);
+      await expect(() => rewindRegistryFenced(registryNow, cutover, { bookmark: 'b' }, cutover.options)).rejects.toThrow(/the alarm could not be set/);
       return walk(state);
     }, { armRetry: async () => Promise.reject(new Error('the alarm could not be set')) });
     expect([unarmed?.['fenced'] ?? null, unarmed?.['rewinding'] ?? null]).toEqual([null, null]);
     expect(asked).toBe(0);
     // The next rewind of that very instance is not refused as one in progress: it proceeds, and fences.
     const fenced = await withSender(directory, () => ({}), async (cutover, state) => {
-      await rewindRegistryFenced(registryNow, cutover, { bookmark: 'b' });
+      await rewindRegistryFenced(registryNow, cutover, { bookmark: 'b' }, cutover.options);
       return walk(state);
     });
     expect(asked).toBe(1);
@@ -540,7 +571,7 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
     for (const { failure, fenced } of cases) {
       const failing: RewindableRegistry = { rewindState: async () => ({ session: 'registry-now' }), rewind: async () => Promise.reject(failure) };
       const after = await withSender(directory, () => ({}), async (cutover, state) => {
-        await expect(() => rewindRegistryFenced(failing, cutover, { bookmark: 'b' })).rejects.toThrow(failure.message);
+        await expect(() => rewindRegistryFenced(failing, cutover, { bookmark: 'b' }, cutover.options)).rejects.toThrow(failure.message);
         return state.storage.sql.exec(`SELECT fenced FROM directory_mirror_cutover_walk`).one().fenced;
       });
       expect(after).toBe(fenced);
@@ -565,10 +596,10 @@ describe('directory cut-over decided by the registry (K-68 step 3e)', () => {
       async (cutover, state) => {
         const on = cutover.cutOver(t, 'on', 'staff:test');
         await inObject;
-        const a = rewindRegistryFenced(first, cutover, { bookmark: 'a' });
+        const a = rewindRegistryFenced(first, cutover, { bookmark: 'a' }, cutover.options);
         while (!schedule) await new Promise((resolve) => setTimeout(resolve, 1));
         // The second, while the first's call is out: refused, and the first's fence is untouched.
-        await expect(() => rewindRegistryFenced(first, cutover, { bookmark: 'b' })).rejects.toThrow(/already in progress/);
+        await expect(() => rewindRegistryFenced(first, cutover, { bookmark: 'b' }, cutover.options)).rejects.toThrow(/already in progress/);
         schedule({ rewindingTo: 'a', undo: 'u' });
         await a;
         release();

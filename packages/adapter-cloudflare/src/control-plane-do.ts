@@ -2250,9 +2250,9 @@ export class ControlPlaneDO extends DurableObject {
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
     this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits());
+    this.directoryCutoverStorage = { sql: this.sql, transaction: (fn) => ctx.storage.transactionSync(fn) };
     this.directoryCutover = directoryCutoverFor(env, durableCutoverSender(env), {
-      sql: this.sql,
-      transaction: (fn) => ctx.storage.transactionSync(fn),
+      ...this.directoryCutoverStorage,
       mirror: this.directoryMirror,
       verify: this.directoryVerify,
       recordAdmin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
@@ -2349,6 +2349,8 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Set where `DIRECTORY_CUTOVER` is on, or a tenant is not off yet; null otherwise. */
   private readonly directoryCutover: DirectoryCutover | null;
+  /** The cut-over's storage and transaction, which the registry's rewind fences in when no cut-over is built (#4126). */
+  private readonly directoryCutoverStorage: { sql: SqlStorage; transaction: <T>(fn: () => T) => T };
 
   /** The cut-over's comparison age limit: the production default, other in a test directory. */
   protected directoryCutoverOptions(): { verifyMaxAgeMs?: number } {
@@ -2499,7 +2501,7 @@ export class ControlPlaneDO extends DurableObject {
     try {
       // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
       // registry can schedule the restore, and reconciles with the registry's view once it has landed.
-      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input);
+      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage);
       return await object.stub.rewind(input);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
