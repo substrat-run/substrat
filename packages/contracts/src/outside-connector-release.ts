@@ -35,7 +35,7 @@ export type OutsideConnectorRole = z.infer<typeof outsideConnectorRole>;
  * vertical-defined connector's (vertical-connectors.md §4), which a release can never claim.
  */
 export const outsideConnectorProvider = connectionProvider.refine((p) => !p.includes('.'), {
-  message: 'an outside connector provider is a plain slug; a dotted name is a vertical-defined connector',
+  message: 'an outside connector provider is a plain slug; a dotted name is a namespaced connector',
 });
 
 /** A module's name in a release: relative, printable ASCII without spaces, never climbing out. */

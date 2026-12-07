@@ -174,7 +174,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     answers.set(sc, { roles: [{ key: 'runner', permissions: ['a:run'] }], seated: ['runner'] });
     const legacy = (await (await promote(slug, v2.id)).json()) as { error: string };
     expect(legacy.error).toContain(`In scope ${sc}: role 'runner' is held by a principal (stored with no holder, from before holders were recorded (#2480))`);
-    expect(legacy.error).toMatch(/a host principal the vertical seats itself and a person are stored alike/);
+    expect(legacy.error).toMatch(/a host principal the app seats itself and a person are stored alike/);
     expect(deploys).toEqual([]);
 
     // Twin: the seat taken back, the same promote serves and adopts.

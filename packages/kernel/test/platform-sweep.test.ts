@@ -3130,7 +3130,7 @@ describe('installs judged from their receipt and retirements (#2185)', () => {
   it('names what an unfinished group waits for, and what a vertical built on packages that cannot report must do', () => {
     expect(installsReconciledNote({ versionId: 'v3', runningVersionId: null, retirementsFinished: false, boundShapes: [], installs: 2, example: 's1' })).toBe(
       '2 install(s) that reconciled v3 with its retirements not finished (one is s1); the drop waits for their retirements to finish: ' +
-        "the sweep reconciles them again each pass. An install whose vertical's @substrat-run/adapter-cloudflare or " +
+        "the sweep reconciles them again each pass. An install whose app's @substrat-run/adapter-cloudflare or " +
         '@substrat-run/vertical-host predates the retirement report (#2185) stays here: push a version built on current ' +
         'releases of both packages',
     );
@@ -3198,7 +3198,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
   it('names the types a group bound, ids only', () => {
     expect(installsReconciledNote(group({ boundShapes: ['contact', 'ticket'] }))).toBe(
       '2 install(s) that last reconciled v3, where links have bound people to contact, ticket (one is s1); the drop waits for their reconcile. ' +
-        "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host that cannot reconcile), " +
+        "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host that cannot reconcile), " +
         'no sweep writes its receipt: fix the reconcile or push a version built on a current vertical-host, so the retirement reaches it',
     );
   });
@@ -3207,13 +3207,13 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(installsReconciledNote(group({ boundShapes: null }))).toBe(
       '2 install(s) that reconciled v3 without reporting which binding shapes links have bound (one is s1), so every bootstrap ' +
         'shape of v3 with a table holder counts as bound; the drop waits for their report: the sweep reconciles them again each ' +
-        "pass. An install whose vertical's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the binding " +
+        "pass. An install whose app's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the binding " +
         'report (#2184) stays here: push a version built on current releases of both packages',
     );
     expect(installsReconciledNote(group({ boundShapes: null, retirementsFinished: false }))).toBe(
       '2 install(s) that reconciled v3 with its retirements not finished and without reporting which binding shapes links have ' +
         'bound (one is s1), so every bootstrap shape of v3 with a table holder counts as bound; the drop waits for their ' +
-        'retirements to finish and their report: the sweep reconciles them again each pass. An install whose vertical\'s ' +
+        'retirements to finish and their report: the sweep reconciles them again each pass. An install whose app\'s ' +
         '@substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the retirement and binding reports (#2185, ' +
         '#2184) stays here: push a version built on current releases of both packages',
     );
@@ -3265,7 +3265,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
       expect(installsReconciledNote(group({ versionId: 'v1', runningVersionId: 'v3', boundShapes: [] }))).toBe(
         '2 install(s) that last reconciled v1 (one is s1), and run v3, which that receipt does not speak for: every bootstrap shape ' +
           'of v3 with a table holder counts as bound and its retirements as not run; the drop waits for their reconcile. ' +
-          "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host that cannot reconcile), " +
+          "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host that cannot reconcile), " +
           'no sweep writes its receipt: fix the reconcile or push a version built on a current vertical-host, so the retirement reaches it',
       );
     });

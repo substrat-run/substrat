@@ -1460,7 +1460,7 @@ describe('a coordinator that reserves nothing, in front of a ScopeDO class that 
       expect(errorCodeOf(refused)).toBe('forbidden');
       expect(refused?.message).toMatch(/role 'staffer' is held by a principal \(with no definition stored\)/);
       // Named by scope as well as role, so staff can find every scope a release is refused at (SF4).
-      expect(refused?.message).toContain(`tenant ${tenant}, scope ${scope}: the vertical's roles cannot be defined here`);
+      expect(refused?.message).toContain(`tenant ${tenant}, scope ${scope}: the app's roles cannot be defined here`);
       expect(await rowOf()).toEqual([{ holder: 'person', permissions: JSON.stringify([MIXED[0]]), tombstoned: true }]);
     });
 

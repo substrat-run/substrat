@@ -77,7 +77,7 @@ export function engineSeam(engine: string): {
         .join('; ');
       throw substratError(
         'internal',
-        `${engine}: ${surface} does not match the shape this engine publishes — ${issues}`,
+        `${engine}: ${surface} does not match the shape this module publishes — ${issues}`,
       );
     },
 

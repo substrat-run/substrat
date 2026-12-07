@@ -1882,7 +1882,7 @@ function derivableEntity(
   entities: Record<string, EntityDef>,
 ): { def: EntityDef; head: PlanHead } | string {
   const def = entities[entityName];
-  if (!def) return `'${entityName}' is not this module's entity — a composed engine's table is the engine's to read`;
+  if (!def) return `'${entityName}' is not this module's entity — a composed module's table is that module's to read`;
   const primaryKey = primaryKeyOf(entityName, def);
   if (primaryKey.length !== 1) return `'${entityName}' has a composite primary key, so no one id addresses a row`;
   return {
@@ -2294,7 +2294,7 @@ function createPlan(decl: DeclarationRead, entities: Record<string, EntityDef>):
   // only moves the clash to the insert. What re-creating one means is the vertical's to decide.
   const hides = [base.def.trash ? '`trash`' : null, base.def.archive ? '`archive`' : null].filter(Boolean);
   if (key.length > 0 && hides.length > 0) {
-    return `'${name}' declares ${hides.join(' and ')} and a natural key, so a replay could answer a row the kernel hides — whether re-creating one restores it, unarchives it or refuses is the vertical's call, so its handler is written by hand`;
+    return `'${name}' declares ${hides.join(' and ')} and a natural key, so a replay could answer a row the kernel hides — whether re-creating one restores it, unarchives it or refuses is the app's call, so its handler is written by hand`;
   }
   return {
     kind: 'create',
@@ -2940,9 +2940,9 @@ export function eventsExportedBy(
         throw new Error(
           `eventsExportedBy: '${type}' cannot be exported — ${seen.classified.join(', ')} ` +
             `classif${seen.classified.length === 1 ? 'ies' : 'y'} it as carrying personal data. ` +
-            `Only piiClass 'none' crosses a vertical boundary (#1705): a shred in this scope cannot ` +
-            `reach what another vertical derived from it. Export a textless event instead, and let ` +
-            `the receiving vertical read the subject's data through a governed call.`,
+            `Only piiClass 'none' crosses an app boundary (#1705): a shred in this scope cannot ` +
+            `reach what another app derived from it. Export a textless event instead, and let ` +
+            `the receiving app read the subject's data through a governed call.`,
         );
       }
       if (seen.versions.size > 1) {
@@ -3653,7 +3653,7 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       // which is still long before anything serves a request.
       if (!op) {
         throw new Error(
-          `defineEngineRoutes: '${name}' is not an operation of this engine — it declares ` +
+          `defineEngineRoutes: '${name}' is not an operation of this module — it declares ` +
             `${Object.keys(operations).sort().join(', ')}`,
         );
       }

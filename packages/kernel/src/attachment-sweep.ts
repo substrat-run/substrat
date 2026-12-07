@@ -367,7 +367,7 @@ export function unsettledCopyRefusal(scopeId: string, copies: readonly { state: 
 export function missingAttachmentStore(tenantId: string, scopeId: string): Error {
   return new Error(
     `scope ${scopeId} holds attachment rows, but this deployment holds no attachment store for tenant ${tenantId}: ` +
-      'its store binding is missing. Re-push the vertical so the store is declared, then sweep again',
+      'its store binding is missing. Re-push the app so the store is declared, then sweep again',
   );
 }
 

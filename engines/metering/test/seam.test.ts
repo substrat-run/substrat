@@ -116,14 +116,14 @@ describe('engine-metering — the seam is parsed, not asserted', () => {
     await drift(`UPDATE metering_entries SET qty = '100 tokens'`);
 
     await expect(total()).rejects.toThrow(
-      /does not match the shape this engine publishes.*qty/s,
+      /does not match the shape this module publishes.*qty/s,
     );
     await expect(staff.invoke('metering/total', { meter: 'ai.tokens', from: t(1), to: t(10) }))
-      .rejects.toThrow(/does not match the shape this engine publishes/);
+      .rejects.toThrow(/does not match the shape this module publishes/);
     // The close folds through the SAME path, so it refuses too — which is what
     // matters: a period is immutable once written.
     await expect(h.run((ctx) => closePeriod(ctx, { from: t(1), to: t(10) }), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
   });
 
@@ -138,20 +138,20 @@ describe('engine-metering — the seam is parsed, not asserted', () => {
     );
 
     await expect(h.run((ctx) => listEntries(ctx), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes.*occurred_at/s,
+      /does not match the shape this module publishes.*occurred_at/s,
     );
     await expect(staff.invoke<Page<UsageEntry>>('metering/list-entries')).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
     // The fold reads `occurred_at` too — it is what CHOSE these summands — so
     // refusing it only on the entry read would parse the number and trust the
     // thing that decided which numbers there were.
     await expect(total()).rejects.toThrow(
-      /does not match the shape this engine publishes.*occurred_at/s,
+      /does not match the shape this module publishes.*occurred_at/s,
     );
     // And the close, which freezes that choice into an immutable line.
     await expect(h.run((ctx) => closePeriod(ctx, { from: t(1), to: t(10) }), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes.*occurred_at/s,
+      /does not match the shape this module publishes.*occurred_at/s,
     );
     expect(await h.run((ctx) => listPeriods(ctx), ALL)).toEqual([]);
   });
@@ -169,7 +169,7 @@ describe('engine-metering — the seam is parsed, not asserted', () => {
 
     await expect(
       h.run((ctx) => usageTotal(ctx, { meter: 'storage.bytes', from: t(5), to: t(10) }), ALL),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*occurred_at/s);
+    ).rejects.toThrow(/does not match the shape this module publishes.*occurred_at/s);
   });
 
   it('a retyped `active` is caught BEFORE it is normalised to a boolean', async () => {
@@ -181,14 +181,14 @@ describe('engine-metering — the seam is parsed, not asserted', () => {
     await drift(`UPDATE metering_meters SET active = 'yes'`);
 
     await expect(h.run((ctx) => listMeters(ctx), ALL)).rejects.toThrow(
-      /meter row .* does not match the shape this engine publishes.*active/s,
+      /meter row .* does not match the shape this module publishes.*active/s,
     );
     await expect(
       h.run(
         (ctx) => recordUsage(ctx, { meter: 'ai.tokens', qty: '1', dedupeKey: 'k3' }),
         ALL,
       ),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*active/s);
+    ).rejects.toThrow(/does not match the shape this module publishes.*active/s);
   });
 
   it('a drifted period and its lines are published through the same seam', async () => {
@@ -200,14 +200,14 @@ describe('engine-metering — the seam is parsed, not asserted', () => {
     // one that must never be answered with a plausible window.
     await drift(`UPDATE metering_periods SET from_at = '2030-01-1T00:00:00.000Z'`);
     await expect(h.run((ctx) => listPeriods(ctx), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes.*from_at/s,
+      /does not match the shape this module publishes.*from_at/s,
     );
 
     await drift(`UPDATE metering_periods SET from_at = '${t(1)}'`);
     await drift(`UPDATE metering_period_lines SET qty = '150 tokens'`);
     await expect(
       h.run((ctx) => periodLines(ctx, { periodId: period!.id }), ALL),
-    ).rejects.toThrow(/does not match the shape this engine publishes.*qty/s);
+    ).rejects.toThrow(/does not match the shape this module publishes.*qty/s);
   });
 
   it('blames the engine, not the caller: a drifted row is `internal`', async () => {
