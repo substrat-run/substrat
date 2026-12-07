@@ -40,6 +40,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
+import { deleteScopeHostnamesIn } from './directory-tenant-hostnames.js';
 
 export const SCOPES = 'scopes';
 
@@ -537,11 +538,13 @@ export function clearScopeReceiptIn(store: ScopeStore, scopeId: string): void {
  * A reaped fork's row removed (preview-and-snapshots.md §9), with what the directory holds of it
  * (`scopeDeleted`). #2555: with `onlyWhile`, only a scope still in that status. Answers whether it removed it.
  */
-export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'provisioning' | undefined): boolean {
+export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'provisioning' | undefined, hostnames = false): boolean {
   if (onlyWhile) {
     const row = store.sql.exec('SELECT status FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { status: string } | undefined;
     if (row?.status !== onlyWhile) return false;
   }
+  // The tenth family: a tenant whose bindings are its object's releases them here, each with its claim.
+  if (hostnames) deleteScopeHostnamesIn(store, scopeId);
   store.carry({ kind: 'scopeDeleted', scopeId });
   store.sql.exec('DELETE FROM scopes WHERE scope_id = ?', scopeId);
   // Named whether or not a row went: the directory's removal of what it holds of the scope rides it.
@@ -575,7 +578,8 @@ export type ScopeOp =
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
   | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
-  | { kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null };
+  // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
+  | { kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null; hostnames?: boolean };
 
 /** What a scope unit answers across the hop: its value, or the refusal it threw before writing (#113's wire form). */
 export type ScopeOpResult = { scope: { value: unknown } | { refused: WireFailure } };
@@ -624,7 +628,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       clearScopeReceiptIn(store, op.scopeId);
       return null;
     case 'delete':
-      return deleteScopeIn(store, op.scopeId, op.onlyWhile ?? undefined);
+      return deleteScopeIn(store, op.scopeId, op.onlyWhile ?? undefined, op.hostnames ?? false);
     default:
       throw new Error(`unknown scope op ${(op as { kind: string }).kind}`);
   }
