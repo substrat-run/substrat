@@ -7088,7 +7088,7 @@ function scopeClass(
 
     /** #2029: the peer door's pin, for a call acting as `vertical:<slug>` — `assertDoorPin`. */
     private assertPeerDoor(vertical: string, expected: string | undefined): void {
-      this.assertDoorPin(`vertical '${vertical}'`, 'peer door', expected);
+      this.assertDoorPin(`app '${vertical}'`, 'peer door', expected);
     }
 
     /**
