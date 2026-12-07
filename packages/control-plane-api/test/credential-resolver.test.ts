@@ -137,6 +137,7 @@ describe('resolveInjectedCredential', () => {
     ['has expired', { expiresAt: '2026-12-07T11:59:59.000Z', secret: { apiKey: SECRET_VALUE } }, 409],
     ['holds no value for the field', { expiresAt: null, secret: { region: 'eu' } }, 404],
     ['holds a value that could end a header line', { expiresAt: null, secret: { apiKey: `${SECRET_VALUE}\r\nx-evil: 1` } }, 422],
+    ['holds a value a header would trim', { expiresAt: null, secret: { apiKey: ` ${SECRET_VALUE} ` } }, 422],
   ] as const)('refuses a connection whose credential %s', async (_name, over, status) => {
     const open = { id: connectionId.parse('01JZ00000000000000000000C7'), tenantId: TENANT, vertical: SLUG, provider: PROVIDER, ...over } as OpenConnection;
     const answer = await resolveInjectedCredential(deps({ open }).d, caller(), ref());
