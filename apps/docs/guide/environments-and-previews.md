@@ -209,6 +209,17 @@ off for every app:
   A call the recording does not hold is refused, and nothing is ever sent to the other app's
   production. The scrub removes credential fields and e-mail addresses only, so read the file
   before you send it. Until this is on, such a call is refused as described above.
+- **Pairing with an environment of another name.** Your environment can call another
+  environment of the other app, whatever it is named, in place of the one with the same name:
+
+  ```sh
+  substrat environment pair test ledger staging   # test's calls to ledger reach ledger's staging
+  substrat environment pair test ledger --remove  # back to ledger's test
+  ```
+
+  It is never the other app's production, and when the other app has no environment of that
+  name the call is refused, never sent to the one of the same name. Until this is on, a pairing
+  cannot be made, and every environment calls the one of its own name.
 
 ### Copying less than all of prod
 

@@ -24,8 +24,10 @@ import { promotionAcknowledgement } from './registry.js';
  * serve. One given in another environment, or production's on a promote, never counts for it.
  *
  * An edge between two apps is bound per environment (D-83, #3530 step 5): a named environment's peer
- * call reaches the same environment of the app it calls. One whose target app has no environment of
- * its name is answered from a recording the environment was given (`peer-recording.ts`), or refused.
+ * call reaches the same environment of the app it calls, or the environment of it a person paired it
+ * with (`setEnvironmentPeerPair`), which may have another name and is never production. One whose
+ * target app has no such environment is answered from a recording the environment was given
+ * (`peer-recording.ts`), or refused.
  */
 
 /** The production environment's identifier. It is never stored: production is what runs. */
@@ -135,8 +137,26 @@ export const appEnvironment = z.object({
    * is never answered from one.
    */
   peerRecordings: z.array(z.string()).optional(),
+  /**
+   * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
+   * one of its own name (`setEnvironmentPeerPair`), by target app. Absent on production, which is
+   * paired with production alone, and on an environment paired by name only.
+   */
+  peerPairs: z.record(z.string(), z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
+
+/** The most target apps one environment is paired with an environment of another name for. */
+export const PEER_PAIRS_PER_ENVIRONMENT_MAX = 16;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/peer-pairs/:target`: the environment's calls to `target`
+ * reach `target`'s environment `environment` (D-83, #3530), whatever its name. Never production: a name
+ * that is not an environment's is refused, and nothing but production calls production. `DELETE` on the
+ * same path pairs it by name again.
+ */
+export const setEnvironmentPeerPairBody = z.object({ environment: environmentName });
+export type SetEnvironmentPeerPairBody = z.infer<typeof setEnvironmentPeerPairBody>;
 
 /**
  * One environment as the control plane's API answers it (`GET /verticals/:slug/environments`):

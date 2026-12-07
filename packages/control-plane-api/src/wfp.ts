@@ -10,6 +10,8 @@ import {
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
+  PASS_RECORDS_BINDING,
+  PASS_RECORDS_ON,
   PURGE_DUE_BINDING,
   PURGE_DUE_BY_EVENT,
   SCOPE_WORK_BINDING,
@@ -149,6 +151,12 @@ export interface WfpUploaderOptions {
    * environment's setting at each upload and in-place serve.
    */
   purgeDue?: typeof PURGE_DUE_BY_EVENT;
+  /**
+   * D-85: `on` binds `SUBSTRAT_PASS_RECORDS` on every pushed script, so its scopes record each
+   * container pass (what it ran on, from when to when, how it ended). Undefined binds nothing: no
+   * pass is recorded. Plain text, so it follows the environment's setting at each upload and serve.
+   */
+  passRecords?: typeof PASS_RECORDS_ON;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -381,6 +389,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
           }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
+      ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

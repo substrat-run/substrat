@@ -5,6 +5,8 @@ import {
   STORE_CLASS_PLACEHOLDER,
   STORE_ENTRY_MODULE,
   STORE_DRIVER_PLACEHOLDER,
+  STORE_ENTRY_PYTHON_VERIFIER_SOURCE,
+  STORE_ENTRY_SOURCE,
   STORE_OBJECT_BINDING,
   STORE_OBJECT_CLASS,
   STORE_PYTHON_DATA_CONTENT_TYPE,
@@ -50,6 +52,12 @@ describe('withStoreEntry', async () => {
       { type: 'plain_text', name: 'SUBSTRAT_STORE_CALLER_KEYS', text: caller.publicKey },
       { type: 'plain_text', name: 'SUBSTRAT_STORE_PLATFORM_KEYS', text: platform.publicKey },
     ]);
+    // K-67: the envelope minimum is bound only when asked for, and then as exactly `2`.
+    expect(withStoreEntry(driverBundle(), { ...options, envelopeMin: 2 }).bindings.at(-1)).toEqual({
+      type: 'plain_text',
+      name: 'SUBSTRAT_STORE_ENVELOPE_MIN',
+      text: '2',
+    });
   });
 
   it.each([
@@ -201,5 +209,38 @@ describe('withPythonStoreEntry', async () => {
     expect(digest).not.toBe(await storeDriverReleaseDigest(base));
     expect(digest).not.toBe(await storeDriverReleaseDigest(changed));
     expect(await storeDriverReleaseDigest({ ...withVendor, modules: [...withVendor.modules].reverse() })).toBe(digest);
+  });
+});
+
+describe('the envelope minimum (K-67)', async () => {
+  const caller = await generateScopeStoreKeyPair();
+  const platform = await generateScopeStoreKeyPair();
+  const keys = { callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
+  const sha256 = async (text: string) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (b) => b.toString(16).padStart(2, '0')).join('');
+  const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+  const VERSION_REFUSAL = 'unauthorized: version';
+
+  it('uploads every script but the named one from the entry as it was, and only the named one refuses version 1', async () => {
+    // Pinned to the entry and verifier every store script runs before K-67's minimum. These bytes
+    // are the platform's half of the fingerprint (`storePlatformFingerprint`): a change moves every
+    // existing script's build digest, and the rebuild walk re-uploads the whole fleet. So a change
+    // here is a deliberate release of its own, never a side effect of an off-by-default setting.
+    expect(await sha256(STORE_ENTRY_SOURCE)).toBe('108da7b1e25c1587ff0a89daca8921ba098c15e72a57a936a56882157b78fdc7');
+    expect(await sha256(STORE_ENTRY_PYTHON_VERIFIER_SOURCE)).toBe('0c5992b45d4d1f2e16718a6ffc98830e834994f02e9b01b064ae61040715cb53');
+    expect(STORE_ENTRY_SOURCE).not.toContain(VERSION_REFUSAL);
+    expect(STORE_ENTRY_PYTHON_VERIFIER_SOURCE).not.toContain(VERSION_REFUSAL);
+
+    const js = { className: 'Driver', script: 'substrat-store-counter-docs', ...keys };
+    const plain = text(withStoreEntry(driverBundle(), js).modules[0]!.content);
+    const named = text(withStoreEntry(driverBundle(), { ...js, envelopeMin: 2 }).modules[0]!.content);
+    expect(plain).toBe(STORE_ENTRY_SOURCE.split(STORE_DRIVER_PLACEHOLDER).join('./driver.js').split(STORE_CLASS_PLACEHOLDER).join('Driver'));
+    expect(named.split(VERSION_REFUSAL)).toHaveLength(2);
+
+    const release = { entry: 'driver_graph/store.py', modules: [{ name: 'driver_graph/store.py', content: new TextEncoder().encode('class GraphStore: pass\n') }] };
+    const py = { className: 'GraphStore', script: 'substrat-store-graph-acme', ...keys };
+    const verifierOf = (script: ReturnType<typeof withPythonStoreEntry>) => text(script.modules.find((m) => m.name === STORE_VERIFIER_MODULE)!.content);
+    expect(verifierOf(withPythonStoreEntry(release, py))).toBe(STORE_ENTRY_PYTHON_VERIFIER_SOURCE);
+    expect(verifierOf(withPythonStoreEntry(release, { ...py, envelopeMin: 2 })).split(VERSION_REFUSAL)).toHaveLength(2);
   });
 });

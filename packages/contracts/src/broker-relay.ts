@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { environmentName } from './environments.js';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
 import { exportedEvent, withheldEvent } from './vertical-events.js';
 
@@ -90,8 +91,13 @@ export const relayEnvelope = z
   .object({
     tenantId,
     caller: brokerRelayCaller,
-    /** The receiving app, and the instance the router resolved for it, by the peer call's one rule. */
-    target: z.object({ app: verticalSlug, scopeId }).strict(),
+    /**
+     * The receiving app, and the instance the router resolved for it, by the peer call's one rule.
+     * `environment` (D-83, #3530): the named environment that instance is the scope of, when the relay
+     * is between two environments' brokers, so the receiving deployment hands it to that environment's
+     * broker. Absent: production's install, and production's broker, as before.
+     */
+    target: z.object({ app: verticalSlug, scopeId, environment: environmentName.optional() }).strict(),
     message: relayMessage,
   })
   .strict();

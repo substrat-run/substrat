@@ -39,7 +39,8 @@
  *    attempt is spent, the hold stands, and it is re-checked at most every `PROCESS_WAIT_RECHECK_MS`
  *    or as soon as the answer lands); denied, the process fails; approved, the answer names the
  *    approver and opens THEIR door (`approval.scope()`), so the approved step runs as them, with
- *    their own checks, and is the second writer the hold lets through.
+ *    their own checks, and is the second writer the hold lets through. The scope re-checks the
+ *    approval key on the held entity inside each invoke through that door, before it can act.
  * 5. **Compensations, as the app on the person's behalf** (§5.6, §5.7). A step may declare how to
  *    undo it (`pass.step(name, fn, retry, { compensate })`): an operation and its input, from the
  *    step's result. When the process fails for good — a refusal, a denial, a step out of retries —
@@ -196,8 +197,8 @@ export interface ProcessStepOptions<T> {
 export interface ProcessPassHooks {
   /** The approvals the run's job declares, by name. */
   readonly approvals: ReadonlySet<string>;
-  /** `principal`'s door for this pass, marked with it (an approved step's). */
-  openAs(principal: string, pass: object): Promise<ScopeStub>;
+  /** `principal`'s door for this pass and named approval, checked on every invoke. */
+  openAs(principal: string, pass: object, approval?: string): Promise<ScopeStub>;
   /** The run module's system door, marked with this pass: where compensations run. */
   openCompensation(pass: object): Promise<ScopeStub>;
 }
@@ -255,6 +256,21 @@ export const PROCESS_LEDGER_PREFIX = ':';
 /** The step ledger row an approval's answer is written to. */
 export const processApprovalStep = (name: string): string => `:approval:${name}`;
 
+/** An approval's answer as `ctx.jobs.approve` wrote it, or null when none can be read. */
+export function approvalOf(raw: string | null): { by: string; approved: boolean } | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as { by?: unknown; approved?: unknown };
+    if (typeof v.by === 'string' && typeof v.approved === 'boolean') return { by: v.by, approved: v.approved };
+  } catch {
+    // An erased answer: the erasure also fails the run.
+  }
+  return null;
+}
+
+export const PROCESS_APPROVER_REFUSED = 'process_approver_refused';
+export const PROCESS_APPROVER_REFUSED_NOTE = 'the approver no longer holds the process approval key';
+
 /** The step ledger row a compensation that ran is recorded in. */
 export const processCompensatedStep = (step: string): string => `:compensated:${step}`;
 
@@ -289,6 +305,8 @@ const APPROVAL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 export interface ProcessPass {
   readonly runId: string;
   readonly owner: string;
+  /** Present only on the door opened by a named approval. */
+  readonly approval?: string;
 }
 
 /** Throws unless `declaration` is a process declaration a host may register. */
@@ -338,6 +356,36 @@ export function processPassHolds(sql: ScopedSql, pass: ProcessPass | undefined):
     sql.query(`SELECT 1 FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`, [pass.runId, pass.owner])
       .length > 0
   );
+}
+
+/** The target that `ctx.jobs.approve` checked, also used when the approved step invokes. */
+export function processApprovalTarget(run: { hold_entity_type: string | null; hold_entity_id: string | null }): EntityRef | undefined {
+  if (run.hold_entity_type !== null && run.hold_entity_id !== null) {
+    return { entityType: run.hold_entity_type, entityId: run.hold_entity_id };
+  }
+}
+
+/** Inside the scope's queued invoke, bind the approving person to the live answer and re-check its key. */
+export async function assertProcessApproval(
+  sql: ScopedSql,
+  pass: ProcessPass,
+  principal: string | undefined,
+  declarationOf: (job: string, moduleId: string) => ProcessDeclaration | undefined,
+  check: (permission: PermissionKey, entity?: EntityRef) => Promise<{ allowed: boolean }>,
+): Promise<void> {
+  if (pass.approval === undefined) return;
+  const [run] = sql.query<{ job: string; module_id: string; hold_entity_type: string | null; hold_entity_id: string | null; result: string | null }>(
+    `SELECT r.job, r.module_id, r.hold_entity_type, r.hold_entity_id, s.result
+     FROM _substrat_job_runs r JOIN _substrat_job_steps s ON s.run_id = r.id AND s.step = ?
+     WHERE r.id = ? AND r.status = 'running' AND r.lease_owner = ?`,
+    [processApprovalStep(pass.approval), pass.runId, pass.owner],
+  );
+  const answer = approvalOf(run?.result ?? null);
+  const approvals = run && declarationOf(run.job, run.module_id)?.approvals;
+  const permission = approvals && Object.hasOwn(approvals, pass.approval) ? approvals[pass.approval]?.permission : undefined;
+  if (!run || !answer?.approved || answer.by !== principal || !permission || !(await check(permission, processApprovalTarget(run))).allowed) {
+    throw substratError('forbidden', `${PROCESS_APPROVER_REFUSED_NOTE}: '${pass.approval}'`, { reason: PROCESS_APPROVER_REFUSED });
+  }
 }
 
 /**

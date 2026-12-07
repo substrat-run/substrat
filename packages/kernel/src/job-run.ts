@@ -1,7 +1,9 @@
-import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId } from '@substrat-run/contracts';
+import { dataSubjectId, errorCodeOf, substratError, type DataSubjectId, type ModuleId, type SubstratError } from '@substrat-run/contracts';
 import { backoffAt, resolveRetryPolicy, type ExecutorRetryPolicy } from './connector-transport.js';
 import {
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED,
+  PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATING_STEP,
   PROCESS_COMPENSATIONS_STEP,
   PROCESS_COMPENSATION_FAILED_NOTE,
@@ -13,6 +15,7 @@ import {
   PROCESS_STEP_STARTED,
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
+  approvalOf,
   holdTermsOf,
   processApprovalStep,
   processCompensatedStep,
@@ -21,7 +24,7 @@ import {
   type ProcessStepOptions,
 } from './process.js';
 import { assertRowLimit } from './retention.js';
-import type { ScopeAttachments, ScopeStub } from './scope-host.js';
+import type { InvokeOptions, ScopeAttachments, ScopeStub } from './scope-host.js';
 import { ulid } from './ulid.js';
 
 /**
@@ -272,6 +275,32 @@ export const JOB_RUN_DDL = `
     recorded_at TEXT NOT NULL,
     PRIMARY KEY (run_id, step)
   );
+  -- D-85: the pass record, one row per container pass (rfc/container-passes.md §3.9). Opened under the
+  -- pass's lease before its container starts (JOB_PASS_OPEN_SQL), stamped at every renewal
+  -- (JOB_PASS_STAMP_SQL) and closed with the pass's outcome (JOB_PASS_CLOSE_SQL), each in the
+  -- transaction of the run write it rides on. Written only while the scope's PASS_RECORDS_BINDING is
+  -- on. A row left open by a pass that vanished reads as 'lost' at its last stamp once its run no
+  -- longer holds its lease (JOB_PASS_LIST_SQL). Ids and declarations only, never a payload: it carries
+  -- nothing a subject erasure would have to find.
+  CREATE TABLE IF NOT EXISTS _substrat_job_passes (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    module_id TEXT NOT NULL,
+    job TEXT NOT NULL,
+    -- The lease the pass ran under: every write after the open is conditional on it.
+    lease_owner TEXT NOT NULL,
+    -- The placement the pass ran in: a curated runtime and a Cloudflare instance type.
+    runtime TEXT NOT NULL,
+    instance_type TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    -- The last moment the pass was known to run: its open, then each renewal, then its end.
+    stamped_at TEXT NOT NULL,
+    -- NULL while the pass is open.
+    ended_at TEXT,
+    -- 'committed' | 'failed'; NULL while open. 'lost' is never stored, only read.
+    outcome TEXT
+  );
+  CREATE INDEX IF NOT EXISTS _substrat_job_passes_run ON _substrat_job_passes (run_id, lease_owner);
 `;
 
 /**
@@ -414,6 +443,148 @@ export const JOB_STEP_RECORD_SQL = `INSERT INTO _substrat_job_steps (run_id, ste
                                             attempts = excluded.attempts,
                                             last_error = excluded.last_error,
                                             recorded_at = excluded.recorded_at`;
+
+// -- D-85: the pass record --------------------------------------------------------------------------
+
+/**
+ * D-85: the env binding a scope object reads its pass-record switch from, and its one value that
+ * turns it on. The uploader binds it from the control plane's `VERTICAL_PASS_RECORDS`; the pure host
+ * takes `SqliteScopeHostOptions.passRecords`. Off (the default), no pass record is written.
+ */
+export const PASS_RECORDS_BINDING = 'SUBSTRAT_PASS_RECORDS';
+export const PASS_RECORDS_ON = 'on';
+
+/**
+ * D-85: open a container pass's record, under its lease, before its container starts. One row written
+ * = the pass still holds its run; none = it lost it, and its container must not start.
+ *
+ * Params: id, runtime, instance_type, started_at, stamped_at (the store's now, both), run id, lease_owner.
+ */
+export const JOB_PASS_OPEN_SQL = `INSERT INTO _substrat_job_passes
+     (id, run_id, module_id, job, lease_owner, runtime, instance_type, started_at, stamped_at)
+   SELECT ?, id, module_id, job, lease_owner, ?, ?, ?, ?
+     FROM _substrat_job_runs WHERE id = ? AND status = 'running' AND lease_owner = ?`;
+
+/**
+ * D-85: stamp an open pass record at a lease renewal. Both adapters run it after a
+ * `JOB_RUN_RENEW_SQL` that held, in its transaction; with no open record it changes nothing.
+ *
+ * Params: stamped_at, run_id, lease_owner.
+ */
+export const JOB_PASS_STAMP_SQL = `UPDATE _substrat_job_passes SET stamped_at = ?
+   WHERE run_id = ? AND lease_owner = ? AND ended_at IS NULL`;
+
+/**
+ * D-85: close an open pass record with its outcome. Both adapters run it after a
+ * `JOB_RUN_PATCH_SQL` that applied, in its transaction: `committed` from a commit, `failed` from any
+ * other patch. With no open record it changes nothing.
+ *
+ * Params: at (stamped_at), at (ended_at), outcome, run_id, lease_owner.
+ */
+export const JOB_PASS_CLOSE_SQL = `UPDATE _substrat_job_passes SET stamped_at = ?, ended_at = ?, outcome = ?
+   WHERE run_id = ? AND lease_owner = ? AND ended_at IS NULL`;
+
+/**
+ * D-85: a page of pass records in id order (the order they opened), after `after`.
+ *
+ * A record still open whose run no longer holds its lease reads as `lost`, ended at its last stamp:
+ * the pass vanished (a takeover claimed the run), or the run was settled under it (an erasure, a
+ * scope copy). So the vanished pass is counted up to the last moment it was known to run, whatever
+ * ended its run, and no write in any of those paths has to know about passes.
+ *
+ * Params: after (`''` = from the start), limit.
+ */
+export const JOB_PASS_LIST_SQL = `SELECT p.id, p.run_id, p.module_id, p.job, p.runtime, p.instance_type, p.started_at,
+       p.stamped_at,
+       CASE WHEN p.ended_at IS NOT NULL THEN p.ended_at
+            WHEN r.status = 'running' AND r.lease_owner = p.lease_owner THEN NULL
+            ELSE p.stamped_at END AS ended_at,
+       CASE WHEN p.ended_at IS NOT NULL THEN p.outcome
+            WHEN r.status = 'running' AND r.lease_owner = p.lease_owner THEN NULL
+            ELSE 'lost' END AS outcome
+     FROM _substrat_job_passes p LEFT JOIN _substrat_job_runs r ON r.id = p.run_id
+    WHERE p.id > ? ORDER BY p.id LIMIT ?`;
+
+/** How a pass ended. `lost` = it vanished, and is counted to its last stamp. */
+export type JobPassEnd = 'committed' | 'failed' | 'lost';
+
+/** One pass record, as `JOB_PASS_LIST_SQL` reads it. */
+export interface JobPassRow {
+  id: string;
+  run_id: string;
+  module_id: string;
+  job: string;
+  runtime: string;
+  instance_type: string;
+  started_at: string;
+  stamped_at: string;
+  ended_at: string | null;
+  outcome: JobPassEnd | null;
+}
+
+/**
+ * What a host opens a pass record with: the pass's lease and its placement. Its start is the store's
+ * now as the statement runs, as every lease time is (#2042 r4).
+ */
+export interface JobPassOpen {
+  id: string;
+  runId: string;
+  owner: string;
+  runtime: string;
+  instanceType: string;
+}
+
+/** A page of pass records: after a record id, up to a limit. */
+export interface JobPassPage {
+  /** The last id the previous page returned. Absent: from the first record. */
+  after?: string;
+  /** Default 50, at most 500. */
+  limit?: number;
+}
+
+/** One container pass, as the operator and the usage read see it. */
+export interface JobPass {
+  id: string;
+  runId: string;
+  moduleId: ModuleId;
+  job: string;
+  runtime: string;
+  instanceType: string;
+  startedAt: string;
+  /** The last moment the pass was known to run. */
+  stampedAt: string;
+  /** Null while the pass is open. */
+  endedAt: string | null;
+  /** Null while the pass is open. */
+  outcome: JobPassEnd | null;
+  /** From its start to its end, or to its last stamp while it is open. */
+  durationMs: number;
+}
+
+/** A pass record row as the read returns it. */
+export function jobPassOf(row: JobPassRow): JobPass {
+  const until = row.ended_at ?? row.stamped_at;
+  return {
+    id: row.id,
+    runId: row.run_id,
+    moduleId: row.module_id as ModuleId,
+    job: row.job,
+    runtime: row.runtime,
+    instanceType: row.instance_type,
+    startedAt: row.started_at,
+    stampedAt: row.stamped_at,
+    endedAt: row.ended_at,
+    outcome: row.outcome,
+    durationMs: Math.max(0, Date.parse(until) - Date.parse(row.started_at)),
+  };
+}
+
+/** The row budget of one pass-record read, normalised as `jobRunListLimit` is. */
+export function jobPassPageArgs(page: JobPassPage): [string, number] {
+  const asked = page.limit;
+  const limit = typeof asked === 'number' && Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, 500) : 50;
+  return [page.after ?? '', limit];
+}
 
 /** Where a run is. A killed run is `running` — that is what makes it resumable. */
 export type JobRunStatus = 'running' | 'done' | 'failed';
@@ -978,6 +1149,17 @@ export interface JobRunStore {
     owner: string,
     leaseMs: number,
   ): Promise<boolean>;
+  /**
+   * D-85: open a container pass's record (`JOB_PASS_OPEN_SQL`), under its lease, before its container
+   * starts. True = start it: the record opened, or this store writes none (its switch is off). False
+   * = the pass no longer holds its run, and its container must not start. Absent: no record.
+   *
+   * The record's stamp and close are not methods: `beginStep`, `recordStep`, `commitPass` and `patch`
+   * write them in their own transactions (`JOB_PASS_STAMP_SQL`, `JOB_PASS_CLOSE_SQL`).
+   */
+  openPass?(open: JobPassOpen): Promise<boolean>;
+  /** D-85: a page of the scope's pass records (`JOB_PASS_LIST_SQL`). Absent: none. */
+  listPasses?(page: JobPassPage): Promise<JobPassRow[]>;
 }
 
 /** `conflict` reason: two `step()` calls under one name in one pass. */
@@ -1309,18 +1491,6 @@ function compensatingReason(raw: string | null): string | null {
   return PROCESS_COMPENSATION_FAILED_NOTE;
 }
 
-/** An approval's answer as `ctx.jobs.approve` wrote it, or null when there is none to read. */
-function approvalOf(raw: string | null): { by: string; approved: boolean } | null {
-  if (raw === null) return null;
-  try {
-    const v = JSON.parse(raw) as { by?: unknown; approved?: unknown };
-    if (typeof v.by === 'string' && typeof v.approved === 'boolean') return { by: v.by, approved: v.approved };
-  } catch {
-    // An erased answer: the erasure fails the run, so there is nothing to wait for either.
-  }
-  return null;
-}
-
 class LeaseLost extends Error {
   constructor(readonly pass: object) {
     super('this pass no longer holds the run: its lease was taken over or the run was settled');
@@ -1469,6 +1639,29 @@ export async function runJobPass(options: {
   const inert = <T extends object>(): T =>
     new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
   const opened = <T extends object>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.resolve(inert<T>()) : open());
+  // A handler may already hold a door when the pass stops. Re-check at each call through it.
+  const guardedScope = async (opening: Promise<ScopeStub>, approval?: string): Promise<ScopeStub> => {
+    const stub = await opening;
+    if (!proc) return stub;
+    return {
+      tenantId: stub.tenantId,
+      scopeId: stub.scopeId,
+      subjectKind: stub.subjectKind,
+      heldPermissions: stub.heldPermissions?.bind(stub),
+      invoke: async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+        if (halt.by) throw halt.by;
+        try {
+          return await stub.invoke<O, I>(operation, input, options);
+        } catch (err) {
+          if (approval !== undefined && errorCodeOf(err) === 'forbidden' && (err as SubstratError).extensions?.reason === PROCESS_APPROVER_REFUSED) {
+            throw stop(new ProcessStepRefused(`${PROCESS_APPROVER_REFUSED_NOTE}: '${approval}'`));
+          }
+          throw err;
+        }
+      },
+    };
+  };
+  const openStarter = () => (scope ??= guardedScope(openScope(passToken)));
   const approverDoors = new Map<string, Promise<ScopeStub>>();
   /** Process: the starter and the hold, re-checked before a step acts. */
   const refuseStep = async (): Promise<void> => {
@@ -1579,10 +1772,10 @@ export async function runJobPass(options: {
       count: (name, by = 1) => {
         counters[name] = (counters[name] ?? 0) + by;
       },
-      scope: () => opened(() => (scope ??= openScope(passToken))),
+      scope: () => opened(openStarter),
       systemScope: () =>
         opened(() =>
-          options.openSystemScope ? (systemScope ??= options.openSystemScope(passToken)) : (scope ??= openScope(passToken)),
+          options.openSystemScope ? (systemScope ??= guardedScope(options.openSystemScope(passToken))) : openStarter(),
         ),
       attachments: () =>
         opened(() => (files ??= options.openAttachments
@@ -1612,10 +1805,10 @@ export async function runJobPass(options: {
           by,
           scope: () =>
             opened(() => {
-              let door = approverDoors.get(by);
+              let door = approverDoors.get(name);
               if (!door) {
-                door = proc.openAs(by, passToken);
-                approverDoors.set(by, door);
+                door = guardedScope(proc.openAs(by, passToken, name), name);
+                approverDoors.set(name, door);
               }
               return door;
             }),
@@ -1713,6 +1906,7 @@ export async function runJobPass(options: {
         try {
           value = await fn();
         } catch (err) {
+          if (halt.by) throw halt.by;
           // #1834: the door's "not now" is not this step's failure, so it is not one of its attempts.
           const wait = deferral(err);
           if (wait) {
@@ -1743,6 +1937,8 @@ export async function runJobPass(options: {
         }
         const at = now();
         held(await store.recordStep(run.id, name, stored, attempts, null, at, owner, leaseMs));
+        // A callback that caught a halt may already have committed work. Keep its compensation.
+        if (halt.by) throw halt.by;
         // RETURNED THROUGH THE STORED FORM, not as the raw value. The resume path
         // returns `JSON.parse(row.result)`, so returning `value` here would hand the
         // handler a `Date` on the first pass and the string `"2026-01-01T…"` on the
