@@ -198,6 +198,14 @@ export {
 } from './provision-reconcile-intent.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
+  RECONCILE_WARMUP_BATCH,
+  RECONCILE_WARMUP_GAP_MS,
+  reconcileWarmupEnabled,
+  reconcileWarmupPlan,
+  type ReconcileWarmupPlan,
+  type ReconcileWarmupTarget,
+} from './reconcile-warmup.js';
+export {
   tenantDueEvidenceRange,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
   type TenantDueEvidenceQuery,
@@ -558,7 +566,7 @@ export {
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event
 // transport. Which one a deployment binds is its choice; the drain never learns.
-export { createPipelinesEventSink } from './pipelines-sink.js';
+export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.js';
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
@@ -642,7 +650,10 @@ export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
 
 // D-81 (#3640): the running versions whose connectors bind a secret to no host.
-export { unboundConnectorVersions, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
+export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
+
+// Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
+export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima's sweep-connection call, Fortnox's poll of one scope, Scrive's return path).
 export {

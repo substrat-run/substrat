@@ -53,6 +53,8 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type CredentialResolution,
+  type CredentialResolver,
   CONNECT_PROVIDER_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
@@ -203,6 +205,7 @@ import {
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
+  type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
@@ -247,6 +250,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  resolveInjectedCredential,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -277,6 +281,8 @@ import {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
   reconcileWakeOnlyOf,
+  reconcileWarmupEnabled,
+  reconcileWarmupPlan,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
@@ -328,6 +334,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
+import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
 import type { SendEmailBinding } from '@substrat-run/adapter-email';
@@ -504,6 +511,34 @@ export async function scopeWokeAtFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>, t: T
 }
 
 /**
+ * K-69 (rfc/tenant-scale.md §7.5): one object per vertical, where a promote's warm-up steps from its
+ * alarm (`reconcile-warmup.ts`). A woken install is one kick of its own drain object: the drain's pull
+ * runs the migration pass, which writes the reconcile ask the same drain then settles.
+ */
+export const ReconcileWarmupDO = defineReconcileWarmupDO<Env>({
+  plan: (env, vertical) => reconcileWarmupPlan(hostFor(env).admin, SWEEP_ACTOR, vertical),
+  wake: async (env, target) => {
+    const kicked = await kickPlatformDrain(env, target);
+    return kicked === 'lost' || kicked === 'unwired' ? 'lost' : 'woken';
+  },
+});
+
+/**
+ * The promote's starter for the warm-up, or undefined when it is off: `PROVISION_RECONCILE_WARMUP`
+ * unset, the object or the drain objects it kicks not bound, or the on-wake handler switched off (a
+ * woken install's ask would then settle without reconciling).
+ */
+export function reconcileWarmupStarterFor(
+  env: Pick<Env, 'PROVISION_RECONCILE_WARMUP' | 'PROVISION_RECONCILE_ON_WAKE' | 'RECONCILE_WARMUP' | 'PLATFORM_DRAIN_KICK'>,
+): ((vertical: string, versionId: string) => Promise<void>) | undefined {
+  const ns = env.RECONCILE_WARMUP;
+  if (!reconcileWarmupEnabled(env.PROVISION_RECONCILE_WARMUP) || !reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE)) return undefined;
+  if (!ns || !env.PLATFORM_DRAIN_KICK) return undefined;
+  return (vertical, versionId) =>
+    (ns.get(ns.idFromName(reconcileWarmupName(vertical))) as unknown as ReconcileWarmupDo).start(vertical, versionId);
+}
+
+/**
  * K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep when
  * `CONNECTOR_SWEEP_OWNER` selects it (`connection-sweep.ts`). The sweep is the pass's own
  * `runConnectorSweep` over the one connection, with the pass's options, so the object holds no
@@ -567,11 +602,21 @@ function scopeWakeAnswerFor(env: Env) {
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
  */
+/**
+ * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
+ * written only with `LAKE_EVENTS_TRACE_ID=on`, set in the deploy that binds a stream recreated from
+ * the current `outbox-stream-schema.generated.json`: a stream created before the column refuses a
+ * row that carries it, and the drain would stall on every scope.
+ */
+function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape {
+  return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
+}
+
 async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
   const owned = await brokerOwnsLakeFor(env, t, s);
   if (!owned && scopeWakeAnswerFor(env).events !== 'scope') return 0;
   const holdFrom = owned ? brokerHoldFrom('live', opts.byBroker, Date.now()) : undefined;
-  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!), {
+  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -833,6 +878,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   LAKE_PAYLOAD_SEAL?: string;
   /**
+   * Target architecture §11: `on` once the bound events stream was recreated from the schema that
+   * carries `trace_id`, so the drain writes the call's trace id into the lake. Unset, it writes the
+   * shape every earlier stream has (`eventRowShapeOf`).
+   */
+  LAKE_EVENTS_TRACE_ID?: string;
+  /**
    * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
    * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
    * writing what the right key cannot open (`box-canary.ts`). The value names how a directory with no
@@ -1063,6 +1114,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   PROVISION_RECONCILE_WAKE_ONLY?: string;
   /**
+   * K-69 (rfc/tenant-scale.md §7.5): `on` starts a warm-up after each promote served on prod: the
+   * vertical's installs behind on what they run, less those the stale-scopes report calls idle, are
+   * woken a batch at a time from `RECONCILE_WARMUP`, so a person's first request after the promote
+   * does not pay for the reconcile. Unset, the default, or anything else: no warm-up. Needs
+   * `PROVISION_RECONCILE_ON_WAKE` on, since the woken install's own ask is what reconciles it.
+   */
+  PROVISION_RECONCILE_WARMUP?: string;
+  /**
    * #2314: the orphan-attachment sweep. Unset or `off` (the default) skips it. `dry-run` reports, in
    * the admin log, what each visited scope's pass would delete and deletes nothing. `delete`
    * deletes, but only on a scope whose dry-run row is in the admin log from the last 7 days; any
@@ -1091,6 +1150,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * each is armed. Unset, the default, or `pass`: the pass sweeps them as before.
    */
   CONNECTOR_SWEEP_OWNER?: string;
+  /**
+   * Track D (#3476): `on` lets `CredentialResolverCalls` open a connection's credential for the
+   * egress worker to inject. Unset, the default in every environment, it refuses every call, and no
+   * environment binds the egress worker's `CREDENTIALS` to it yet.
+   */
+  CREDENTIAL_RESOLVER?: string;
   /**
    * #3376: how the pass finds the selected connections whose alarm needs it (`connection-sweep.ts`).
    * `compare` and `index` have each object note in the tenant due index when it is next due, arm a
@@ -1144,6 +1209,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_DRAIN_KICK?: DurableObjectNamespace;
   /** K-69, step 4.2: one Durable Object per connection, whose alarm runs its sweep (`ConnectionSweepDO`). */
   CONNECTION_SWEEP?: DurableObjectNamespace;
+  /** K-69: one Durable Object per vertical, where a promote's warm-up steps (`ReconcileWarmupDO`). */
+  RECONCILE_WARMUP?: DurableObjectNamespace;
   TENANT_DUE_WORK?: DurableObjectNamespace;
   /** K-69's safety net (#3540): the one tenant due index (`TenantDueIndexDO`). Read only under `TENANT_DUE_INDEX_NOTES`. */
   TENANT_DUE_INDEX?: DurableObjectNamespace;
@@ -1391,6 +1458,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BUNDLE_ADMISSION?: string;
   /**
+   * D-81: `refuse` refuses a serve of a version whose vertical-defined connector holds a secret field
+   * naming no host, pushed before a push refused one (`unboundCredentialServe` in control-plane-api).
+   * Unset, such a version is named by `GET /connectors/unbound-credentials` and served as before.
+   */
+  UNBOUND_CREDENTIAL_SERVE?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -1565,6 +1638,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * signer has sent only version 2 for a week.
    */
   WIRE_ENVELOPE_MIN?: string;
+  /**
+   * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
+   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, a week
+   * of clean cutover counts) and an upload only after an applied walk gave it, each to a script whose
+   * bundle can serve it. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
+   * and reads as `dual`. Setting it back to `dual` and walking is the revert.
+   */
+  WIRE_DOWN_CHANNEL?: string;
   /**
    * The public halves a store script verifies with (#2287): raw Ed25519 keys, base64url,
    * comma-separated, one list per audience, read through `scopeStorePublicKeysFrom`. Not secret. The
@@ -2232,6 +2313,9 @@ const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
 const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR');
+// The actor the credential resolver reads the directory and registry as (Track D, #3476): its
+// reads land in the access log under this id, apart from the connector calls it mirrors.
+const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -4179,6 +4263,31 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
   }
 }
 
+/**
+ * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
+ * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
+ * connection, of a vertical-defined connector its running version declares, and answers the value
+ * with the field's D-81 binding and the scheme the field declares (`injectAs`), or a refusal naming
+ * no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ */
+export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
+  async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
+    if (this.env.CREDENTIAL_RESOLVER !== 'on') {
+      return { ok: false, status: 503, reason: 'credential injection is not available in this environment (#3476)' };
+    }
+    const host = hostFor(this.env);
+    return resolveInjectedCredential(
+      {
+        reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
+        open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        now: () => new Date().toISOString(),
+      },
+      caller,
+      ref,
+    );
+  }
+}
+
 /** Use the same capability decision before telling a scope live, holding intents or handing off its lake. */
 export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
   const switches = deliveryBrokerSwitchesOf(env);
@@ -4987,7 +5096,7 @@ export default {
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
-          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
+          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, eventRowShapeOf(env)), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
@@ -6464,6 +6573,7 @@ export default {
         ...(env.DIRECTORY_LAKE_STREAM ? { directoryLakeSink: createPipelinesDirectoryLakeSink(env.DIRECTORY_LAKE_STREAM) } : {}),
         platformScopeStores: platformStoresFor(env),
         deployVertical: deployVerticalFor(env),
+        startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
@@ -6494,6 +6604,7 @@ export default {
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
           platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
           envelopeMin: env.WIRE_ENVELOPE_MIN,
+          downChannel: env.WIRE_DOWN_CHANNEL,
         },
         ...(wireSettings ? { wireSettings } : {}),
         ensureScopeStores: ensureScopeStoresFor(env),
@@ -6502,6 +6613,7 @@ export default {
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
+        ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

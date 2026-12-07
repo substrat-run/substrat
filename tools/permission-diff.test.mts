@@ -419,6 +419,16 @@ test('declared scope types get a section: each type\'s modules, roles, stores, c
   assert.match(md, /\| `clinic:book` \| `home` \|\n\| `record:read` \| `record` \|/);
 });
 
+test('a type naming its owner role adds the Owner role column, `—` on a type that names none (#3962)', () => {
+  const dir = writeTypesFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
+    { name: 'record', modules: ['@fixture/record'], roles: ['clinician'], ownerRole: 'clinician' },
+    { name: 'home', modules: ['@fixture/clinic'], roles: ['staff'], children: ['record'] },
+  ]);
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(rendered(dir), /\| Reached \| Owner role \|\n[^\n]+\n\| `home` [^\n]+\| directly \| — \|\n\| `record` [^\n]+\| through its parent \| `clinician` \|/);
+});
+
 test('its twin: a vertical that declares no scope types renders no Scope types section, and one whose types do not hold together is exit 2', () => {
   const none = writeFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [note]);
   assert.equal(run(none).status, 0);

@@ -928,9 +928,13 @@ export interface ScopeTypeRow {
   readonly stores: string[];
   readonly children: string[];
   readonly accepts: string[];
+  /** #3962: the role its owner is seated in, or `null` for the app's one owner role (no column, or `—`). */
+  readonly ownerRole: string | null;
 }
 
 const SCOPE_TYPES_HEADER = ['Type', 'Modules', 'Roles', 'Stores', 'Children', 'Reached'];
+/** #3962: the column `lint:permissions` adds once a type names its owner role. */
+const OWNER_ROLE_COLUMN = 'Owner role';
 const SCOPE_TYPE_KEYS_HEADER = ['Key', 'Exists on'];
 const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent' };
 
@@ -951,17 +955,28 @@ function readScopeTypes(
   keysBody: string | undefined,
 ): { types: Record<string, ScopeTypeRow>; keys: Record<string, string[]> } | { unreadable: string } {
   const [header = [], ...rows] = tableOf(body);
-  if (header.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
+  const owners = header.length === SCOPE_TYPES_HEADER.length + 1 && header[header.length - 1] === OWNER_ROLE_COLUMN;
+  const columns = owners ? header.slice(0, -1) : header;
+  if (columns.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
   if (rows.length === 0) return { unreadable: 'its table has no rows' };
   const types: Record<string, ScopeTypeRow> = {};
   for (const cells of rows) {
-    if (cells.length !== SCOPE_TYPES_HEADER.length) return { unreadable: `a row has ${cells.length} cells, not ${SCOPE_TYPES_HEADER.length}` };
+    if (cells.length !== header.length) return { unreadable: `a row has ${cells.length} cells, not ${header.length}` };
     const [name, ...lists] = cells.slice(0, 5).map(listCell);
     if (name?.length !== 1 || lists.some((l) => l === undefined)) return { unreadable: `the row ${cells[0]} is not a type and its lists` };
     const accepts = cells[5]!.split(', ').map((w) => REACHED[w]);
     if (accepts.some((a) => a === undefined)) return { unreadable: `the type ${name[0]} is reached in a way this classifier does not know (${cells[5]})` };
     const [modules, roles, stores, children] = lists as string[][];
-    types[name[0]!] = { modules: modules!, roles: roles!, stores: stores!, children: children!, accepts: (accepts as string[]).sort() };
+    const owner = owners ? listCell(cells[6]!) : [];
+    if (owner === undefined || owner.length > 1) return { unreadable: `the type ${name[0]}'s owner role is not one role or — (${cells[6]})` };
+    types[name[0]!] = {
+      modules: modules!,
+      roles: roles!,
+      stores: stores!,
+      children: children!,
+      accepts: (accepts as string[]).sort(),
+      ownerRole: owner[0] ?? null,
+    };
   }
   if (keysBody === undefined) return { unreadable: 'it has no Keys by scope type table' };
   const [keysHeader = [], ...keyRows] = tableOf(keysBody);
@@ -1185,7 +1200,9 @@ export function classifyPermissions(baseText: string | null, headText: string | 
  * or way in, is a flagged minor (a widening the checkpoint reads). A type removed, or one losing any
  * of those, is major: a scope's type is fixed for its life, so a scope of it loses what it was
  * provisioned with, and a type that may no longer hold a child, or be reached a way it was, refuses
- * what an app did against it. A key no longer existing on a type is the same narrowing.
+ * what an app did against it. A key no longer existing on a type is the same narrowing. The role a
+ * type seats its owner in moving (#3962) is a flagged minor: no seat is taken back, and a reconcile
+ * seats the owner in the new role beside the old one.
  *
  * A vertical that declares no types has one implicit `home` type running every module and role,
  * and its artifact has no section. Declaring types for the first time is ranked against that: below
@@ -1270,6 +1287,11 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
       const parents = setDiff(parentsOf(b.scopeTypes!, name), parentsOf(h.scopeTypes!, name));
       if (parents.removed.length) breaks(`scope type ${name}`, `may no longer be a child of ${parents.removed.join(', ')} — narrowing its parent`);
       if (parents.added.length) flag(`scope type ${name}`, `may now be a child of ${parents.added.join(', ')} — widening`);
+      // #3962: who the platform seats as a new scope's owner, and in what, moving is a permission change.
+      if (bt.ownerRole !== ht.ownerRole) {
+        const said = (r: string | null) => r ?? "the app's owner role";
+        flag(`scope type ${name}`, `seats its owner in ${said(ht.ownerRole)}, was ${said(bt.ownerRole)}`);
+      }
     },
   });
   // A key moving between types without a module doing so (its declaring module changed).

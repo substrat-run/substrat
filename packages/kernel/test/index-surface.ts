@@ -164,6 +164,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_CLAIMS_DDL',
   // K-68 (directory split), step 3a: the crossing ledger, built by both adapters' directories.
   'DIRECTORY_CROSSINGS_DDL',
+  // D-78: the tables each lake data set reads; a directory object's export leaves them out.
+  'DIRECTORY_LAKE_DATASETS',
   // K-70: the backfill route's data set enum and the control plane's switch.
   'DIRECTORY_LAKE_DATASET_NAMES',
   // K-70: both adapters' directory DDL.
@@ -294,10 +296,17 @@ export const INDEX_VALUE_EXPORTS = [
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
+  'PROCESS_APPROVAL_DENIED_NOTE',
+  'PROCESS_COMPENSATION_FAILED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
+  'PROCESS_NEEDS_ACTION_NOTE',
+  'PROCESS_NOT_COMPENSATED_NOTE',
   'PROCESS_NO_STARTER_NOTE',
   'PROCESS_STARTER_REFUSED_NOTE',
+  'PROCESS_STEP_ABANDONED_NOTE',
+  'PROCESS_UNFINISHED_NOTE',
+  'PROCESS_WAIT_RECHECK_MS',
   'PROVISIONED_VERSIONS_SQL',
   'PROVISION_RECONCILE_BATCH',
   // #3540: a scope's purge alarm never re-arms sooner than this after a run without progress; the Durable Object reads it.
@@ -453,6 +462,7 @@ export const INDEX_VALUE_EXPORTS = [
   'admissionBackoffMs',
   'admissionMissOutcome',
   'admitPeer',
+  'admittedIn',
   'advanceDirectoryLakeBackfill',
   // K-74: how far a broker's answer moves a scope's handoff marks; both adapters' scopes.
   'advanceMarks',
@@ -544,6 +554,8 @@ export const INDEX_VALUE_EXPORTS = [
   'bytesStream',
   'callReservedStoreOperation',
   'callScopeStore',
+  // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.
+  'callTraceIdOf',
   'canonicalInstant',
   // #3161: a delegated call's ceiling, which both adapters thread into every decision a call makes.
   'capCoverage',
@@ -772,6 +784,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
   'holdStoreDriverIn',
+  'holdTermsOf',
   'holdingRunOf',
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
@@ -984,6 +997,8 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
+  'ownerRoleOfScopeType',
   // #2995: a type other than home is provisioned under a parent (the owner's word on #3604).
   'parentlessScopeRefusal',
   // K-70: the control plane's capture switch.
@@ -1402,6 +1417,7 @@ export const INDEX_VALUE_EXPORTS = [
   'vouchedWithin',
   'walkEventCause',
   'walkEventEffects',
+  'watchHeldTarget',
   'watchUpdatedStamps',
   'webCryptoSecretBox',
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.

@@ -1,0 +1,117 @@
+/**
+ * RFC wire-signing follow-on 7, the flip: the pure halves of its gate. How the down-channel setting is
+ * read, how the cutover counts are tallied and judged (RFC §8), which walk row admits the flip, and what
+ * a script's own bundle must carry. The walk and the upload over a real fleet are in
+ * `wire-readiness.test.ts`, beside the report that shows the same gate.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  readWireCounts,
+  wireCutoverHolds,
+  wireCutoverTally,
+  wireDownChannelAdmitted,
+  wireDownChannelOf,
+  WIRE_CUTOVER_WINDOW_DAYS,
+  WIRE_DOWN_CHANNEL_HOLDS as H,
+  type WireCountRow,
+  type WireCounts,
+} from '../src/wire-down-channel.js';
+import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
+import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
+
+const row = (outcome: string | null, legacy: string | null, count: number, extra: Partial<WireCountRow> = {}): WireCountRow => ({
+  outcome,
+  reason: null,
+  fault: null,
+  legacy,
+  count,
+  ...extra,
+});
+const counts = (rows: WireCountRow[], over: Partial<WireCounts> = {}): WireCounts => ({ since: 'a', until: 'b', rows, sampled: false, complete: true, ...over });
+const days = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
+
+describe('the down-channel setting', () => {
+  it('is dual unset, empty or dual; signed-only asks for the flip; anything else is refused', () => {
+    for (const v of [undefined, null, '', ' dual ']) expect(wireDownChannelOf(v), String(v)).toBe('dual');
+    expect(wireDownChannelOf(' signed-only ')).toBe('signed-only');
+    for (const v of ['signedonly', 'on', 'legacy-only']) expect(wireDownChannelOf(v), v).toEqual({ refused: 'WIRE_DOWN_CHANNEL is `dual` or `signed-only`' });
+    expect(wireDownChannelOf(1)).toEqual({ refused: 'WIRE_DOWN_CHANNEL is not text' });
+  });
+});
+
+describe('the cutover counts (RFC §8)', () => {
+  it('hold nothing over signed traffic, and leave out the noise of clients that sent nothing', () => {
+    const clean = counts([row('signed-accepted', 'valid', 12), row('refused', 'absent', 4, { reason: 'missing' })]);
+    expect(wireCutoverTally(clean.rows)).toEqual({ signedAccepted: 12, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 4, unknown: 0 });
+    expect(wireCutoverHolds(clean)).toEqual([]);
+  });
+
+  it('name each kind of line that holds the flip, a refusal read on its reason whatever its outcome', () => {
+    const dirty = counts([
+      row('signed-accepted', 'valid', 9),
+      // An envelope missing beside a valid legacy credential: the router sent no signature. Not noise.
+      row('legacy-accepted', 'valid', 2, { reason: 'missing' }),
+      row('dual-mismatch', 'valid', 1),
+      row('fault', 'valid', 3, { fault: 'no-nonce-store' }),
+      row('refused', 'absent', 5, { reason: 'expired' }),
+      row('throttled', 'valid', 1),
+    ]);
+    expect(wireCutoverHolds(dirty)).toEqual([
+      `2 legacy acceptances ${days}`,
+      `1 dual-mismatches ${days}`,
+      `3 faults ${days}`,
+      `7 refused envelopes outside client noise ${days}`,
+      `1 lines of an outcome this control plane does not know ${days}`,
+    ]);
+  });
+
+  it('hold the flip with no signed traffic, counts that are estimated or cut short, and counts it could not read', async () => {
+    expect(wireCutoverHolds(counts([row('refused', 'absent', 4, { reason: 'missing' })]))).toEqual([H.noSigned]);
+    expect(wireCutoverHolds(counts([row('signed-accepted', 'valid', 1)], { sampled: true, complete: false }))).toEqual([H.sampled, H.incomplete]);
+    expect(await readWireCounts(undefined, new Date())).toEqual({ unread: H.noReader });
+    const failing = await readWireCounts(async () => {
+      throw new Error('upstream said something');
+    }, new Date());
+    expect(failing).toEqual({ unread: H.unread });
+    expect(wireCutoverHolds(failing)).toEqual([H.unread]);
+  });
+
+  it('are read over the window ending now', async () => {
+    const now = new Date('2026-12-07T00:00:00.000Z');
+    const read = await readWireCounts(async (w) => counts([], w), now);
+    expect(read).toMatchObject({ until: now.toISOString(), since: new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString() });
+  });
+});
+
+describe('the flip admitted by a walk', () => {
+  const pass = (after: unknown) => ({ after });
+  it('is the newest applied pass’s, dry runs passed over; it fails closed', () => {
+    expect(wireDownChannelAdmitted([pass({ apply: false, downChannel: 'dual' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(true);
+    expect(wireDownChannelAdmitted([pass({ apply: true, downChannel: 'dual' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
+    // A refused pass, or one written before the flip existed, names no state.
+    expect(wireDownChannelAdmitted([pass({ apply: true }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
+    expect(wireDownChannelAdmitted([pass({ apply: 'yes' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
+    expect(wireDownChannelAdmitted([pass({ apply: false, downChannel: 'signed-only' })])).toBe(false);
+    expect(wireDownChannelAdmitted([])).toBe(false);
+  });
+});
+
+describe('what a script’s own bundle must carry for signed-only', () => {
+  const kind = 'application/javascript+module';
+  const mod = (name: string, text: string) => ({ name, content: new TextEncoder().encode(text), contentType: kind });
+  const host = "class Host { claimWireNonceLocal() {} }; const ddl = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+
+  it('the nonce store is read from the vertical’s own modules, both marks, never from the platform’s entry', () => {
+    expect(wireNonceStoreOf([mod('worker.js', host)])).toBe(true);
+    expect(wireNonceStoreOf([mod('worker.js', 'class Host { claimWireNonceLocal() {} }')])).toBe(false);
+    expect(wireNonceStoreOf([mod(PLATFORM_ENTRY_MODULE, host), mod('worker.js', 'export default {}')])).toBe(false);
+    expect(wireNonceStoreOf([{ name: 'data.txt', content: new TextEncoder().encode(host), contentType: 'text/plain' }])).toBe(false);
+  });
+
+  it('an entry, one that verifies the stream marker, and the nonce store; a version 1 entry is not held here', () => {
+    expect(wireSignedOnlyHolds({ envelope: 2, streamMarker: 1, nonceStore: 1 })).toEqual([]);
+    expect(wireSignedOnlyHolds({ envelope: 1, streamMarker: 1, nonceStore: 1 })).toEqual([]);
+    expect(wireSignedOnlyHolds({ envelope: null })).toEqual([S.envelope, S.streamMarker, S.nonceStore]);
+    expect(wireSignedOnlyHolds({ envelope: 2, streamMarker: 1 })).toEqual([S.nonceStore]);
+  });
+});

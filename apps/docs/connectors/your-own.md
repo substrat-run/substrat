@@ -98,6 +98,20 @@ narrow it further, to methods and path prefixes, when the secret is only ever se
 
 A value that is never sent, such as a key that signs something locally, says `sentTo: { hosts: [] }`.
 
+A secret field may also say how the platform would add its value to a request your app makes without
+holding it: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, or
+`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. It is only a
+declaration for now: injecting a credential into a request is not switched on in any environment, and
+a field without `injectAs` is never injected. A push refuses `injectAs` on a field that is not secret,
+or on one sent nowhere, and an injected value goes only where the field's `sentTo` admits.
+
+A connector whose code should not hold the credential when it works for one scope is defined with
+`injectedConnector({ … })` from `@substrat-run/vertical-host/connectors`: `bind`, `sweep` and
+`dispatch` are handed a context with no `secret`, the platform sends those calls none, and every secret
+field must declare `injectAs`. `probe`, `sweepConnection` and `probeCandidate` still hold the
+credential: they serve no scope, so there is nothing yet to inject it for. Until injection is switched
+on, the scoped hooks have no way to authenticate, so keep the default for now.
+
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before
 it is sent: the call throws a refusal and the attempt shows on the connection's health. Redirects
