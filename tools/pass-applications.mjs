@@ -241,16 +241,23 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  *   existing version's own archive script and uploads nothing, so a reused version whose application
  *   was deleted fails every pass at start until the next release. Those are prod's channel
  *   `versionId` and `servingVersionId`, the vertical's `servingVersionId` and each earlier major's
- *   `versionId`, and the newest `BUILT_VERSION_WINDOW` versions of each vertical;
+ *   `versionId`, and the newest `BUILT_VERSION_WINDOW` versions of each vertical (by id, as Run reads
+ *   them, and by recording time);
  * - and serves no scope: no scope in any status but `reaped` names it as its `servingRef`, and none
  *   without a `servingRef` (per-version dispatch, where the bound version's own script holds the
  *   data) is bound to one of those versions. Archived and suspended scopes keep their data, so they
  *   count.
  *
  * A pass runs in the script its scope lives in, so a script no scope lives in starts no pass. Anything
- * else is KEPT, with the reason. What this does not see: a copy of a moved scope's data still on the
- * old script (the copy ledger), whose alarm could still try a pass. Such a pass would fail at start
- * once the application is gone, which is the moved scope's leftover, never the live scope's.
+ * else is KEPT, with the reason. What this does not see:
+ *
+ * - a copy of a moved scope's data still on the old script (the copy ledger), whose alarm could still
+ *   try a pass. Such a pass would fail at start once the application is gone, which is the moved
+ *   scope's leftover, never the live scope's.
+ * - a preview a person later binds to a retired version by naming it (`POST /verticals/:slug/previews`
+ *   with its `versionId`), which uploads nothing. Its passes fail at start until that script is
+ *   uploaded again: nothing restores an application on a bind. That is why `retired` is a level of its
+ *   own, which only the operator sets.
  *
  * @param {object} input
  * @param {{ complete: boolean, active: Array<{ name: string, id: string | null, namespaceId: string | null, boundBy: Array<{ namespace: string, script: string }> }> }} input.classified
@@ -290,9 +297,15 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
     list.push(v);
     bySlug.set(v.verticalSlug, list);
   }
+  // Run's window is the newest by id (`listVersions` pages by id), and an id is not always minted at
+  // the time the version was recorded; the newest by recording time are kept too, as the safe side.
+  const desc = (key) => (a, b) => (a[key] === b[key] ? (a.id < b.id ? 1 : -1) : a[key] < b[key] ? 1 : -1);
   for (const [slug, list] of bySlug) {
-    const newest = [...list].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1));
-    for (const v of newest.slice(0, BUILT_VERSION_WINDOW)) reuse(v.id, `one of ${slug ?? 'its vertical'}'s newest ${BUILT_VERSION_WINDOW} versions`);
+    for (const key of ['id', 'createdAt']) {
+      for (const v of [...list].sort(desc(key)).slice(0, BUILT_VERSION_WINDOW)) {
+        reuse(v.id, `one of ${slug ?? 'its vertical'}'s newest ${BUILT_VERSION_WINDOW} versions by ${key === 'id' ? 'id' : 'recording time'}`);
+      }
+    }
   }
   const versionsByRef = new Map();
   for (const v of versions) {

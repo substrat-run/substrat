@@ -50,7 +50,9 @@
  *   --reap-pass-applications <orphaned|retired>
  *                         the setting that lets `--apply` delete pass-box applications, up to
  *                         that level (implies --pass-applications; deleting needs Containers Edit).
- *                         Unset, they are reported and never deleted.
+ *                         Unset, they are reported and never deleted. `retired` is not safe against a
+ *                         preview a person later binds to such a version by naming it: it uploads
+ *                         nothing, and its passes fail at start until that script is uploaded again.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -275,6 +277,10 @@ if (!passApplications) {
     ? 'REPORT ONLY: none is deleted (set --reap-pass-applications to let --apply reap them)'
     : `--apply reaps the ${REAP_PASSES === 'retired' ? 'apparently orphaned and the retired' : 'apparently orphaned'} ones`;
   console.log(`\npass-box applications in account ${p.account} — ${reaps}:`);
+  if (REAP_PASSES === 'retired') {
+    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing, so its passes');
+    console.log('  fail at start until that script is uploaded again. Nothing restores an application on a bind.');
+  }
   console.log(`  active (bound by a script): ${p.active.length}`);
   list('    retired (only retired version scripts bind it)', passRetirement.retired,
     (a) => `${a.name} — ${a.reason}`);

@@ -142,7 +142,7 @@ const NOW = Date.parse('2026-12-07T12:00:00Z');
 const OLD = '2020-01-01T00:00:00.000Z';
 const NEW = new Date(NOW - 60_000).toISOString();
 /** Ten versions newer than OLD and older than a week, with no script that binds an application. */
-const PADDING = Array.from({ length: BUILT_VERSION_WINDOW }, (_, i) => ({ id: `ver-p${i}`, deploymentRef: `p-${i}`, createdAt: `2021-01-0${1 + (i % 9)}T00:00:0${i}.000Z` }));
+const PADDING = Array.from({ length: BUILT_VERSION_WINDOW }, (_, i) => ({ id: `ver-z${i}`, deploymentRef: `p-${i}`, createdAt: `2021-01-0${1 + (i % 9)}T00:00:0${i}.000Z` }));
 
 /**
  * Run tools/cleanup-orphans.mjs against a synthetic control plane and Cloudflare: `v-1` binds
@@ -162,7 +162,7 @@ const runCleanup = (args) => {
       entries: [{ id: 'ver-1', deploymentRef: 'v-1', createdAt: OLD }, { id: 'ver-2', deploymentRef: 'v-2', createdAt: OLD }, ...PADDING],
       nextCursor: null,
     },
-    'http://cp.test/api/verticals/v/channels?limit=200': { entries: [{ channel: 'prod', versionId: 'ver-p0', servingVersionId: 'ver-p0' }], nextCursor: null },
+    'http://cp.test/api/verticals/v/channels?limit=200': { entries: [{ channel: 'prod', versionId: 'ver-z0', servingVersionId: 'ver-z0' }], nextCursor: null },
     ...Object.fromEntries(Object.entries(whole).map(([p, b]) => [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${p}`, b])),
     // One genuinely orphaned dispatch script, so --apply has something of its own to delete.
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}?per_page=1000`]: ok([{ id: 'v-1' }, { id: 'v-2' }, { id: 'stray' }]),
@@ -234,6 +234,7 @@ test("an application is retired only when every script binding it is an old vers
         active('run-major', 'v-rm'),
         active('run-channel', 'v-rc'),
         active('run-window', 'v-rw'),
+        active('run-id-window', 'v-zz'),
       ],
     },
     namespace: NS,
@@ -254,6 +255,8 @@ test("an application is retired only when every script binding it is an old vers
         { id: 'ver-rs', deploymentRef: 'v-rs', createdAt: OLD },
         { id: 'ver-rm', deploymentRef: 'v-rm', createdAt: OLD },
         { id: 'ver-rc', deploymentRef: 'v-rc', createdAt: OLD },
+        // Recorded long before the padding, and still the newest by id, which is the order Run reads.
+        { id: 'ver-zz', deploymentRef: 'v-zz', createdAt: OLD },
         ...PADDING,
       ].map((v) => ({ ...v, verticalSlug: 'app' })),
       { id: 'ver-todo', verticalSlug: 'todo', deploymentRef: 'todo', createdAt: OLD },
@@ -274,7 +277,7 @@ test("an application is retired only when every script binding it is an old vers
   const why = Object.fromEntries(r.kept.map((k) => [k.name, k.reason]));
   assert.deepEqual(Object.keys(why), [
     'preview', 'served', 'young', 'undated', 'stable', 'major', 'unrecorded', 'elsewhere', 'mixed',
-    'run-serving', 'run-major', 'run-channel', 'run-window',
+    'run-serving', 'run-major', 'run-channel', 'run-window', 'run-id-window',
   ]);
   assert.match(why.preview, /s-preview \(active\) runs its version ver-preview on per-version dispatch/);
   assert.match(why.served, /s-served \(archived\) is served from it/);
@@ -289,7 +292,8 @@ test("an application is retired only when every script binding it is an old vers
   assert.match(why['run-serving'], /ver-rs is app's serving version, which the studio's Run may bind a preview to/);
   assert.match(why['run-major'], /ver-rm is an earlier major's version of app/);
   assert.match(why['run-channel'], /ver-rc is the version app's prod channel names/);
-  assert.match(why['run-window'], /ver-rw is one of small's newest 10 versions/);
+  assert.match(why['run-window'], /ver-rw is one of small's newest 10 versions by id/);
+  assert.match(why['run-id-window'], /ver-zz is one of app's newest 10 versions by id/);
 
   // A partial inventory may have missed a live binder, so it retires nothing.
   const partial = retiredPassApplications({ ...input, classified: { ...input.classified, complete: false } });
