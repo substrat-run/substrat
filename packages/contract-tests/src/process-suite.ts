@@ -367,16 +367,16 @@ export function processContractSuite(
       // them (`noted`, the app's own): the payload goes, the envelope stays. On the outbox and in the kept ledger.
       await call(s, signer, 'proc/note-person', { subject: signer });
       const noted = async () =>
-        (await host.admin.readUndrainedEvents(staff, t, s, 500)).find((e) => e.type === 'pperson.noted' && e.subjectId === signer)!;
+        (await host.admin.readUndrainedEvents(staff, t, s, 500)).find((e) => e.type === 'pperson.noted' && String(e.subjectId) === signer)!;
       const shape = (e: { actor: unknown; piiClass: string; subjectId?: unknown; payload?: unknown }) =>
         ({ actor: e.actor, piiClass: e.piiClass, subjectId: e.subjectId, erased: (e.payload ?? null) === null });
       expect(shape(step(':approval:sign')!)).toEqual({ ...shape(await noted()), erased: false });
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(signer));
       const after = await runEvents(s, runId);
-      const approvalAfter = after.find((e) => e.subjectId === signer)!;
+      const approvalAfter = after.find((e) => String(e.subjectId) === signer)!;
       expect(shape(approvalAfter)).toEqual({ actor: signer, piiClass: 'pseudonymous', subjectId: signer, erased: true });
       expect(shape(approvalAfter)).toEqual(shape(await noted()));
-      expect(after.filter((e) => e.subjectId === starter && e.payload != null)).toHaveLength(2);
+      expect(after.filter((e) => String(e.subjectId) === starter && e.payload != null)).toHaveLength(2);
       expect((await ledger(s, runId)).find((r) => r.step === ':approval:sign')?.result).toContain('_substratRedacted');
     });
 
@@ -399,7 +399,7 @@ export function processContractSuite(
       expect(events.every((e) => (e.traceId ?? null) === null)).toBe(true);
 
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(starter));
-      expect((await runEvents(s, runId)).filter((e) => e.subjectId === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
+      expect((await runEvents(s, runId)).filter((e) => String(e.subjectId) === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
       expect((await ledger(s, runId)).find((r) => r.step === ':compensated:draft')?.result).toContain('_substratRedacted');
     });
 
