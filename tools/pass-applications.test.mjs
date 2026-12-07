@@ -10,7 +10,9 @@ import {
   PASSES_BINDING,
   PASS_APPLICATION_PREFIX,
   classifyPassApplications,
+  deletePassApplications,
   readPassApplicationInventory,
+  retiredPassApplications,
 } from './pass-applications.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -133,7 +135,18 @@ test('the prefix and binding name are the uploader\'s and the manifest\'s', () =
   assert.ok(manifest.includes(`export const PLATFORM_PASSES_BINDING = '${PASSES_BINDING}';`), 'PLATFORM_PASSES_BINDING moved');
 });
 
-test('cleanup-orphans --apply deletes no pass-box application and counts none, apparently orphaned or not', () => {
+/** A version recorded well past the age guard, and one inside it at `NOW`. */
+const NOW = Date.parse('2026-12-07T12:00:00Z');
+// Old against any clock this runs under: the tool reads the real one.
+const OLD = '2020-01-01T00:00:00.000Z';
+const NEW = new Date(NOW - 60_000).toISOString();
+
+/**
+ * Run tools/cleanup-orphans.mjs against a synthetic control plane and Cloudflare: `v-1` binds
+ * `ns-live` and is an old version's archive script no scope lives in, so it is retired; `ns-gone` is
+ * apparently orphaned; `stray` is a dispatch script with no recorded version.
+ */
+const runCleanup = (args) => {
   const dir = mkdtempSync(join(tmpdir(), 'pass-apps-'));
   const log = join(dir, 'requests.log');
   const scenario = {
@@ -141,12 +154,17 @@ test('cleanup-orphans --apply deletes no pass-box application and counts none, a
     'http://cp.test/api/scopes?limit=200': { entries: [], nextCursor: null },
     'http://cp.test/api/hostnames?limit=200': { entries: [], nextCursor: null },
     'http://cp.test/api/verticals?limit=200': { entries: [{ slug: 'v' }], nextCursor: null },
-    'http://cp.test/api/verticals/v/versions?limit=200': { entries: [{ deploymentRef: 'v-1' }, { deploymentRef: 'v-2' }], nextCursor: null },
+    'http://cp.test/api/verticals/v/versions?limit=200': {
+      entries: [{ id: 'ver-1', deploymentRef: 'v-1', createdAt: OLD }, { id: 'ver-2', deploymentRef: 'v-2', createdAt: OLD }],
+      nextCursor: null,
+    },
     ...Object.fromEntries(Object.entries(whole).map(([p, b]) => [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${p}`, b])),
     // One genuinely orphaned dispatch script, so --apply has something of its own to delete.
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}?per_page=1000`]: ok([{ id: 'v-1' }, { id: 'v-2' }, { id: 'stray' }]),
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}/stray/bindings`]: ok([]),
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}/stray?force=true`]: ok(null),
+    [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/containers/applications/app-ns-gone`]: ok(null),
+    [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/containers/applications/app-ns-live`]: ok(null),
   };
   const stub = join(dir, 'fetch-stub.mjs');
   writeFileSync(stub, `
@@ -158,12 +176,107 @@ globalThis.fetch = async (url, init = {}) => {
   return body === undefined ? new Response('not found', { status: 404 }) : Response.json(body);
 };
 `);
-  const out = execFileSync(process.execPath, ['--import', stub, join(root, 'tools/cleanup-orphans.mjs'), '--apply', '--pass-applications', '--cp', 'http://cp.test'], {
+  const out = execFileSync(process.execPath, ['--import', stub, join(root, 'tools/cleanup-orphans.mjs'), ...args, '--cp', 'http://cp.test'], {
     env: { PATH: process.env.PATH, HOME: dir, SUBSTRAT_SERVICE_TOKEN: 'svc', CLOUDFLARE_API_TOKEN: 'cf', CLOUDFLARE_ACCOUNT_ID: ACCOUNT },
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  assert.match(out, /apparently orphaned[^\n]*: 1\n {2}- substrat-passes-ns-gone/);
-  assert.match(out, /deleted script stray/);
   const writes = readFileSync(log, 'utf8').trim().split('\n').filter((l) => !l.startsWith('GET '));
-  assert.deepEqual(writes, [`DELETE https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}/stray?force=true`]);
+  return { out, writes };
+};
+const CF = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}`;
+const SCRIPT_DELETE = `DELETE ${CF}${BINDINGS}/stray?force=true`;
+
+test('cleanup-orphans --apply deletes no pass-box application and counts none, apparently orphaned, retired or not', () => {
+  const { out, writes } = runCleanup(['--apply', '--pass-applications']);
+  assert.match(out, /REPORT ONLY/);
+  assert.match(out, /apparently orphaned[^\n]*: 1\n {2}- substrat-passes-ns-gone/);
+  assert.match(out, /retired \(only retired version scripts bind it\): 1\n {2}- substrat-passes-ns-live/);
+  assert.match(out, /deleted script stray/);
+  assert.deepEqual(writes, [SCRIPT_DELETE]);
+});
+
+test('--reap-pass-applications lets --apply reap up to its level, and without --apply deletes nothing', () => {
+  assert.deepEqual(runCleanup(['--reap-pass-applications', 'retired']).writes, []);
+  assert.deepEqual(runCleanup(['--apply', '--reap-pass-applications', 'orphaned']).writes, [SCRIPT_DELETE, `DELETE ${CF}/containers/applications/app-ns-gone`]);
+  assert.deepEqual(runCleanup(['--apply', '--reap-pass-applications', 'retired']).writes, [
+    SCRIPT_DELETE,
+    `DELETE ${CF}/containers/applications/app-ns-gone`,
+    `DELETE ${CF}/containers/applications/app-ns-live`,
+  ]);
+  assert.throws(() => runCleanup(['--apply', '--reap-pass-applications', 'everything']), /takes one of orphaned, retired/);
+});
+
+test('an application is retired only when every script binding it is an old version archive script no scope lives in', () => {
+  const NS = 'substrat-verticals';
+  const active = (name, ...boundBy) => ({ name, id: `app-${name}`, namespaceId: `ns-${name}`, boundBy: boundBy.map((b) => (typeof b === 'string' ? { namespace: NS, script: b } : b)) });
+  const input = {
+    classified: {
+      complete: true,
+      active: [
+        active('old', 'v-old'),
+        active('reaped-only', 'v-reaped'),
+        active('preview', 'v-preview'),
+        active('served', 'v-served'),
+        active('young', 'v-young'),
+        active('undated', 'v-undated'),
+        active('stable', 'todo'),
+        active('major', 'todo_m2'),
+        active('unrecorded', 'stray'),
+        active('elsewhere', { namespace: 'other-env', script: 'v-old' }),
+        active('mixed', 'v-old', 'v-preview'),
+      ],
+    },
+    namespace: NS,
+    verticals: [{ slug: 'todo', servingRef: 'todo', earlierMajors: [{ ref: 'todo_m2' }] }],
+    versions: [
+      { id: 'ver-old', deploymentRef: 'v-old', createdAt: OLD },
+      { id: 'ver-reaped', deploymentRef: 'v-reaped', createdAt: OLD },
+      { id: 'ver-preview', deploymentRef: 'v-preview', createdAt: OLD },
+      { id: 'ver-served', deploymentRef: 'v-served', createdAt: OLD },
+      { id: 'ver-young', deploymentRef: 'v-young', createdAt: NEW },
+      { id: 'ver-undated', deploymentRef: 'v-undated', createdAt: 'not a time' },
+      { id: 'ver-todo', deploymentRef: 'todo', createdAt: OLD },
+    ],
+    scopes: [
+      { id: 's-reaped', status: 'reaped', servingRef: null, verticalVersionId: 'ver-reaped' },
+      { id: 's-preview', status: 'active', servingRef: null, verticalVersionId: 'ver-preview' },
+      { id: 's-served', status: 'archived', servingRef: 'v-served', verticalVersionId: 'ver-other' },
+      // Served in place: its bound version's archive script is not where it lives.
+      { id: 's-todo', status: 'active', servingRef: 'todo', verticalVersionId: 'ver-old' },
+    ],
+    now: NOW,
+  };
+  const r = retiredPassApplications(input);
+  assert.deepEqual(names(r.retired), ['old', 'reaped-only']);
+  const why = Object.fromEntries(r.kept.map((k) => [k.name, k.reason]));
+  assert.deepEqual(Object.keys(why), ['preview', 'served', 'young', 'undated', 'stable', 'major', 'unrecorded', 'elsewhere', 'mixed']);
+  assert.match(why.preview, /s-preview \(active\) runs its version ver-preview on per-version dispatch/);
+  assert.match(why.served, /s-served \(archived\) is served from it/);
+  assert.match(why.young, /recorded less than 168 h ago/);
+  assert.match(why.undated, /carries no time it was recorded/);
+  assert.match(why.stable, /is a serving script/);
+  assert.match(why.major, /is a serving script/);
+  assert.match(why.unrecorded, /no recorded version's archive script/);
+  assert.match(why.elsewhere, /'other-env' is not the dispatch namespace this directory describes/);
+  assert.match(why.mixed, /v-preview/);
+
+  // A partial inventory may have missed a live binder, so it retires nothing.
+  const partial = retiredPassApplications({ ...input, classified: { ...input.classified, complete: false } });
+  assert.deepEqual(partial.retired, []);
+  assert.match(partial.kept.find((k) => k.name === 'old').reason, /inventory is incomplete/);
+});
+
+test('the delete deletes exactly what it is handed, counts one already gone, and reports a refusal', async () => {
+  const cf = cloudflare({ '/containers/applications/a-1': ok(null), '/containers/applications/a-2': 404, '/containers/applications/a-3': 500 });
+  const r = await deletePassApplications({
+    fetch: cf.fetch,
+    account: ACCOUNT,
+    token: 't',
+    applications: [{ name: 'one', id: 'a-1' }, { name: 'two', id: 'a-2' }, { name: 'three', id: 'a-3' }, { name: 'four', id: null }],
+  });
+  assert.deepEqual(cf.calls, ['DELETE /containers/applications/a-1', 'DELETE /containers/applications/a-2', 'DELETE /containers/applications/a-3']);
+  assert.deepEqual(r.map((x) => [x.name, x.ok, x.gone ?? false]), [['one', true, false], ['two', true, true], ['three', false, false], ['four', false, false]]);
+  assert.match(r[2].error, /answered 500/);
+  assert.match(r[3].error, /no application id/);
 });
