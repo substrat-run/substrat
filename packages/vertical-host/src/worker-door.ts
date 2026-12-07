@@ -261,9 +261,9 @@ export interface WorkerDoorDeps<E extends object> {
    * platform switch can decide it. `'person'` makes it as `onBehalf: 'session'` would: the
    * signed-in person's own live token, which the router verifies and strips. It also keeps each
    * session's refresh token, as `refreshTokens` does, while it answers `'person'`, and logout deletes
-   * a kept one whatever it answers. A request with no session of its own here (a bearer client, or a
-   * session signed in before it answered `'person'`, which keeps no refresh token) makes the app's
-   * call, as before, and so does an instance that signs nobody in at an issuer. Absent, or
+   * a kept one whatever it answers. A request with no session of its own here (an API or MCP caller
+   * presenting a bearer, or a session signed in before it answered `'person'`, which keeps no refresh
+   * token) makes the app's call, as before, and so does an instance that signs nobody in at an issuer. Absent, or
    * `'app'`: the app's, as before. A generated entry writes it for an app that declares scope stores,
    * from the platform's `SUBSTRAT_STORE_CALL_PERSON`.
    */
