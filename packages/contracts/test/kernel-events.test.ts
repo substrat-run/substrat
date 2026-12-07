@@ -16,7 +16,7 @@ import {
 import { CAPABILITY_BECOME_MINTED, CAPABILITY_BIND_MINTED, CAPABILITY_EXERCISED, CAPABILITY_MINTED, CAPABILITY_REVOKED } from '../src/capability.js';
 import { EMAIL_DEAD_LETTERED, EMAIL_REFUSED, EMAIL_SENT } from '../src/email-intent.js';
 import { errorCodeOf } from '../src/errors.js';
-import { JOB_RUN_ENDED } from '../src/job-run.js';
+import { JOB_RUN_ENDED, JOB_STEP_RECORDED } from '../src/job-run.js';
 import {
   CONNECTION_BINDING_APPLIED,
   CONNECTION_BINDING_REFUSED,
@@ -51,7 +51,7 @@ const codeOf = (fn: () => void): string | undefined => {
 };
 
 describe('kernel-authored event types (#1864)', () => {
-  it('is exactly the thirty-two types the kernel writes', () => {
+  it('is exactly the thirty-three types the kernel writes', () => {
     expect([...KERNEL_AUTHORED_EVENT_TYPES].sort()).toEqual(
       [
         ATTACHMENT_ADDED,
@@ -97,6 +97,8 @@ describe('kernel-authored event types (#1864)', () => {
         ENTITY_HOLDER_UNBOUND,
         // D-85: a declared job run's end, written in the transaction of the write that ended it.
         JOB_RUN_ENDED,
+        // §6 row 30: a process step's record, as its run's end ships it: who acted, never a memo.
+        JOB_STEP_RECORDED,
       ].sort(),
     );
   });
@@ -134,7 +136,7 @@ describe('kernel-authored event types (#1864)', () => {
         // a frozen array throws in strict mode; either way, nothing may have changed
       }
     }
-    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(32);
+    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(33);
     for (const type of [ENTITY_RELINKED, ENTITY_LINKED, CAPABILITY_MINTED, ATTACHMENT_ADDED]) {
       expect(codeOf(() => assertModuleEmittableType(type))).toBe('validation_failed');
       expect(isKernelAuthoredEventType(type)).toBe(true);

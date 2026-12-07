@@ -65,7 +65,9 @@ import { ulid } from './ulid.js';
  * step rows are dropped: the next pass is new work, named by the new cursor, and a
  * ledger that accumulated across an hour-long walk would be the unbounded table this
  * design exists to avoid. The cursor carries progress BETWEEN passes; the ledger
- * carries it WITHIN one.
+ * carries it WITHIN one. A process run is the exception (§6 row 30): it never commits
+ * part-way, its one pass's ledger is the record of who acted in it, and it is kept when the run
+ * ends `done` as when it fails, and written to the outbox as `job.step-recorded` (`job-start.ts`).
  *
  * ## The determinism rule, and the half of it that is mechanical
  *
@@ -240,7 +242,11 @@ export const JOB_RUN_DDL = `
     -- process.ts: what a hold covers beyond its first entity, as JSON {also: [EntityRef], admits:
     -- [operation]}: the declaration's holds and the writes its lifecycle admits while it waits.
     -- NULL = the first entity only, admitting nothing.
-    hold_terms TEXT
+    hold_terms TEXT,
+    -- §6 row 30: the W3C trace id of the call that started the run (ctx.jobs.start). Stamped on the
+    -- events the run's end writes (job.run-ended, job.step-recorded), so a trace read follows the
+    -- call into the steps it set off. NULL = started outside a call, or before the column.
+    trace_id TEXT
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -261,7 +267,8 @@ export const JOB_RUN_DDL = `
   -- between "it got nowhere" and "it got three quarters of the way and then the
   -- provider went down", which the run row's single last_error cannot say. Still
   -- bounded -- one pass's worth per failed run -- because a restart is a NEW run
-  -- with a new id and therefore its own ledger.
+  -- with a new id and therefore its own ledger. An ended process run keeps its ledger too
+  -- (§6 row 30): one pass's worth per run, the record of who acted, and the outbox carries it out.
   CREATE TABLE IF NOT EXISTS _substrat_job_steps (
     run_id TEXT NOT NULL,
     step TEXT NOT NULL,
@@ -1005,6 +1012,8 @@ export interface JobRunRow {
   readonly hold_until?: string | null;
   /** What the hold covers beyond its first entity (`process.ts`'s `HoldTerms`). Optional for the same reason. */
   readonly hold_terms?: string | null;
+  /** §6 row 30: the trace of the call that started the run. Optional for the same reason. */
+  readonly trace_id?: string | null;
 }
 
 /**
@@ -1542,7 +1551,8 @@ export interface JobPassOutcome {
  * porting it:
  *
  * - A committed pass writes the new cursor and counters, clears `attempts` and
- *   `last_error`, and DROPS the step ledger — a new pass is new work.
+ *   `last_error`, and DROPS the step ledger — a new pass is new work. A process's
+ *   commit, which only ever ends it `done`, keeps it (`JOB_STEPS_DROP_SQL`, §6 row 30).
  * - A failed pass writes NOTHING the handler produced: the cursor and counters stay
  *   where the last commit left them, so a partially-walked chunk is never mistaken
  *   for a committed one. The step ledger SURVIVES, which is what stops the next pass

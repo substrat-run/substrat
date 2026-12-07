@@ -445,7 +445,10 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   // Process: the rows the kernel writes into a process's ledger name a person outright, with no
   // classified envelope for the read above to match — an approval's approver (`by`), a
   // compensation's starter (`onBehalfOf`). Tombstoned, and the run settled like any other a step
-  // reached: an erased approver's answer must not open their door for the approved step.
+  // reached: an erased approver's answer must not open their door for the approved step. An ended
+  // process keeps its ledger (§6 row 30), so this reaches a done run's rows as well as a failed one's;
+  // the copies its end wrote to the outbox (`job.step-recorded`) carry the person as their subject and
+  // are blanked by the outbox's own predicate, like any classified event.
   const reserved = sql(
     'SELECT run_id, step, result FROM _substrat_job_steps WHERE substr(step, 1, 1) = ? AND instr(result, ?) > 0',
     [PROCESS_LEDGER_PREFIX, needle],

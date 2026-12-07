@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from '@substrat-run/contracts';
-import { createJobVerbs, declaredJobsOf, jobRunEndedOutbox, type JobDeclarations } from '../src/job-start.js';
+import { createJobVerbs, declaredJobsOf, jobRunEndedOutbox, jobRunLedgerOutbox, type JobDeclarations } from '../src/job-start.js';
 import type { JobRunRow } from '../src/job-run.js';
 
 /**
@@ -101,5 +101,25 @@ describe('jobRunEndedOutbox (D-85)', () => {
       endedAt: '2026-12-02T10:00:00.000Z',
     });
   });
-});
 
+  // §6 row 30: the ledger's records ride out beside the end, for a process only.
+  it('carries out only the acts a process ledger records, and nothing for a run that is not one', () => {
+    const starter = '01KBZ0000000000000000STRT1';
+    const approver = '01KBZ0000000000000000APPR1';
+    const ledger = [
+      { step: ':compensations', result: '[]', attempts: 0, last_error: null, recorded_at: 'a' },
+      { step: ':approval:sign', result: JSON.stringify({ by: approver, approved: true, at: 'a' }), attempts: 0, last_error: null, recorded_at: 'b' },
+      { step: ':approval:other', result: '{"_substratRedacted":{}}', attempts: 0, last_error: null, recorded_at: 'c' },
+      { step: 'send', result: null, attempts: 1, last_error: ':abandoned', recorded_at: 'd' },
+    ];
+    const process = run({ started_by: starter, trace_id: 'a'.repeat(32) });
+    const written = jobRunLedgerOutbox(process, ledger, stamp);
+    expect(written.map((st) => JSON.parse(st.params.at(-1) as string) as { step: string; kind: string; outcome?: string })).toMatchObject([
+      { step: ':approval:sign', kind: 'approval' },
+      { step: 'send', kind: 'step', outcome: 'abandoned' },
+    ]);
+    expect(written.every((st) => st.sql.includes('trace_id') && st.params.includes('a'.repeat(32)))).toBe(true);
+    expect(jobRunLedgerOutbox(run({}), ledger, stamp)).toEqual([]);
+    expect(jobRunLedgerOutbox(run({ started_by: starter, status: 'running', ended_at: null }), ledger, stamp)).toEqual([]);
+  });
+});

@@ -43,6 +43,76 @@ export const jobRunEndedPayload = z.strictObject({
 });
 export type JobRunEndedPayload = z.infer<typeof jobRunEndedPayload>;
 
+/**
+ * §6 row 30: one record of a process run's step ledger, as the run's end ships it.
+ *
+ * A process run (Track C, the kernel's `process.ts`) keeps a step ledger in its scope: each step it
+ * took as the person who started it, each approval with the person who answered it, and each
+ * compensation with the person it acted for. When the run ends, the transaction that writes
+ * `job.run-ended` writes one of these per record, just before it, so the ledger is readable where
+ * the outbox goes (the lake, a trace read by the starting call's trace id) and not only in the scope.
+ *
+ * Who acted is in the envelope as well as here: the actor is the approver for an approval and the
+ * module's system principal for a compensation, so a reader that is handed envelopes only (the
+ * lake's) still sees it. A step's record is the kernel's: the step's own writes are already on the
+ * outbox under the person whose door made them. The payload is classified `pseudonymous` with the named
+ * person as the subject, so a subject erasure blanks it and the lake seals it under their key.
+ *
+ * Never the step's memo (what it returned), its error text, or a compensation's input: those are
+ * the app's data, and a record of who acted does not need them.
+ */
+export const JOB_STEP_RECORDED = 'job.step-recorded';
+
+const stepRecordBase = {
+  runId: z.string().min(1),
+  module: z.string().min(1),
+  job: z.string().min(1),
+  instance: z.string().min(1),
+  /** The ledger row: the step's own name, or the kernel's `:approval:<name>` / `:compensated:<step>`. */
+  step: z.string().min(1),
+  /** When the ledger row was last written. */
+  recordedAt: z.string().min(1),
+};
+
+export const jobStepRecordedPayload = z.discriminatedUnion('kind', [
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('step'),
+    /**
+     * The person who started the process. A step runs as them, or as the approver of the approval it
+     * waited on: the ledger does not say which, and the step's own writes name their actor.
+     */
+    startedBy: z.string().min(1),
+    /**
+     * `completed`; `failed` (it threw, out of retries); `unknown` (not safe to repeat, and the pass
+     * ended without knowing whether it took effect); `abandoned` (the starter said so).
+     */
+    outcome: z.enum(['completed', 'failed', 'unknown', 'abandoned']),
+    attempts: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('approval'),
+    /** The approval, as the process declares it. */
+    approval: z.string().min(1),
+    /** The person who answered: the principal the approved step ran as. */
+    by: z.string().min(1),
+    approved: z.boolean(),
+  }),
+  z.strictObject({
+    ...stepRecordBase,
+    kind: z.literal('compensation'),
+    /** The step it undid. */
+    of: z.string().min(1),
+    /** The operation it ran, as `system:<module>`. */
+    operation: z.string().min(1),
+    as: z.string().min(1),
+    /** The person it acted for: the process's starter. */
+    onBehalfOf: z.string().min(1),
+  }),
+]);
+export type JobStepRecordedPayload = z.infer<typeof jobStepRecordedPayload>;
+
 // ── D-85 (#3752): where a container-placed job's passes run ─────────────────────────────────
 // In contracts, not the kernel, because `substrat push` (Apache-2.0) reads the same declaration.
 

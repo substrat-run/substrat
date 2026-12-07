@@ -98,6 +98,14 @@ export function processContractSuite(
       call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
     const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
     const lastRun = async (s: ScopeId) => (await host.jobRuns(t, s))[0];
+    /** §6 row 30: what the outbox carries out of the scope about one run, as the drain reads it. */
+    const runEvents = async (s: ScopeId, runId: string) =>
+      (await host.admin.readUndrainedEvents(staff, t, s, 500)).filter(
+        (e) => e.entity.entityType === 'job-run' && e.entity.entityId === runId,
+      );
+    const kindOf = (e: { payload?: unknown }) => (e.payload as { kind?: string } | null | undefined)?.kind;
+    const ledger = async (s: ScopeId, runId: string) =>
+      ((await call(s, other, 'proc/ledger', { runId })) as { steps: { step: string; result: string | null }[] }).steps;
 
     beforeAll(async () => {
       fixture = await makeFixture();
@@ -319,6 +327,71 @@ export function processContractSuite(
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_APPROVAL_DENIED_NOTE) });
       expect(await title(s)).toBe('A');
       expect(await renamedBy(s)).toEqual([starter, { system: PROCESS_MODULE_ID }]);
+    });
+
+    it('keeps its step ledger once done, and sends who acted out of the scope under the starting call’s trace (§6 row 30)', async () => {
+      const s = await newScope();
+      const trace = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const { runId } = (await (await host.getScope(starter, t, s)).invoke(
+        'proc/start',
+        { job: 'proc-signed', instance: 'i1', docId: 'd1', title: 'B' },
+        { invocationId: ulid(), traceId: trace },
+      )) as JobStarted;
+      await host.runDueJobs(t, s);
+      await answer(s, signer, true);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+
+      // Kept in the scope, the kernel's bookkeeping with it.
+      expect((await ledger(s, runId)).map((r) => r.step)).toEqual([':approval:sign', ':compensations', 'draft', 'publish']);
+      // And on the outbox: one record per act, the run's end last, every one under the starting call's trace.
+      const events = await runEvents(s, runId);
+      expect(events.map((e) => e.type)).toEqual(['job.step-recorded', 'job.step-recorded', 'job.step-recorded', 'job.run-ended']);
+      expect(events.map((e) => e.traceId)).toEqual([trace, trace, trace, trace]);
+      const step = (name: string) => events.find((e) => (e.payload as { step?: string }).step === name);
+      // The answer is the approver's, in the envelope as well as the payload.
+      expect(step(':approval:sign')).toMatchObject({
+        actor: signer,
+        piiClass: 'pseudonymous',
+        subjectId: signer,
+        payload: { kind: 'approval', runId, approval: 'sign', by: signer, approved: true },
+      });
+      for (const name of ['draft', 'publish']) {
+        expect(step(name)).toMatchObject({
+          actor: { system: '@substrat-run/kernel' },
+          subjectId: starter,
+          payload: { kind: 'step', startedBy: starter, outcome: 'completed' },
+        });
+      }
+
+      // Erasing the approver blanks what was said about them, on the outbox and in the kept ledger.
+      await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(signer));
+      const after = await runEvents(s, runId);
+      expect(after.filter((e) => e.subjectId === signer).map((e) => e.payload ?? null)).toEqual([null]);
+      expect(after.filter((e) => e.subjectId === starter && e.payload != null)).toHaveLength(2);
+      expect((await ledger(s, runId)).find((r) => r.step === ':approval:sign')?.result).toContain('_substratRedacted');
+    });
+
+    it('records a compensation as the app acting for the starter, and erasing the starter blanks their records', async () => {
+      const s = await newScope();
+      const { runId } = await start(s, { job: 'proc-signed' });
+      await host.runDueJobs(t, s);
+      await answer(s, signer, false);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+
+      const events = await runEvents(s, runId);
+      expect(events.at(-1)?.type).toBe('job.run-ended');
+      expect(events.find((e) => kindOf(e) === 'approval')).toMatchObject({ actor: signer, payload: { by: signer, approved: false } });
+      expect(events.find((e) => kindOf(e) === 'compensation')).toMatchObject({
+        actor: { system: PROCESS_MODULE_ID },
+        subjectId: starter,
+        payload: { kind: 'compensation', of: 'draft', operation: 'proc/restore-doc', as: `system:${PROCESS_MODULE_ID}`, onBehalfOf: starter },
+      });
+      // A start that carried no trace claims none.
+      expect(events.every((e) => (e.traceId ?? null) === null)).toBe(true);
+
+      await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(starter));
+      expect((await runEvents(s, runId)).filter((e) => e.subjectId === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
+      expect((await ledger(s, runId)).find((r) => r.step === ':compensated:draft')?.result).toContain('_substratRedacted');
     });
 
     it('never runs an approved step after its signer loses the approval key', async () => {

@@ -68,7 +68,10 @@
  *    compensates what came before it).
  *
  * A process pass ends `done`, waiting, or failed: it never commits a cursor part-way, because a
- * commit drops the step ledger the approvals and the memos live in.
+ * commit would drop the step ledger the approvals and the memos live in. The commit that ends it
+ * `done` keeps it (§6 row 30): the ledger is the record of who acted, and the run's end writes each of
+ * its acts to the outbox as `job.step-recorded` (`jobRunLedgerOutbox`), with the trace of the call
+ * that started it, so it is read where the outbox goes and not only in the scope.
  *
  * Approve and resolve are refused (`process_busy`) while a pass holds the run's live lease: an
  * answer either lands before the pass that will read it is claimed, or after the pass that did not
@@ -277,8 +280,8 @@ export const processCompensatedStep = (step: string): string => `:compensated:${
 /**
  * The step ledger row that lists a process's compensations, in the order their steps completed:
  * `[{ step, operation, input }]`. Written as each compensatable step completes, BEFORE its result,
- * so what to undo never depends on the handler reaching the step again; dropped with the ledger
- * when the run ends `done`.
+ * so what to undo never depends on the handler reaching the step again; kept with the ledger
+ * when the run ends (§6 row 30), and never written to the outbox: it holds the app's inputs.
  */
 export const PROCESS_COMPENSATIONS_STEP = ':compensations';
 
