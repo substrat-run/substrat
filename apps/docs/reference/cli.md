@@ -168,7 +168,7 @@ written from the declarations the rest of the project is emitted from.
 | `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section |
 | `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
-| `people` | `{ "resolve": "<master>/resolve-person" }`, for a plugin that takes its people from another app |
+| `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
 | `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
 
