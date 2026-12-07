@@ -135,6 +135,7 @@ import {
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentPeerPairIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
   SWITCH_OWED_DDL,
@@ -398,7 +399,9 @@ import {
 } from './directory-tenant-connect-links.js';
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
-import { durableCutoverSender, registryStub, type DirectoryRegistryDO } from './directory-objects.js';
+import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type TenantDirectoryDO } from './directory-objects.js';
+// D-78: point-in-time restore of a directory object, the first recovery tool.
+import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -1970,6 +1973,7 @@ export const REPLIED_METHODS = [
   'setEnvironmentEffectsAndAudit',
   // D-83 (#3530): an environment's recording for an app with no pair, with its admin row.
   'setEnvironmentPeerRecordingAndAudit',
+  'setEnvironmentPeerPairAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -2339,6 +2343,64 @@ export class ControlPlaneDO extends DurableObject {
     // The data behind the flags: the frozen tables against the tenant's last comparison, from its receipt.
     const coverage = flag ? cutoverCoverageOf(flag.tables, this.directoryVerify?.receiptOf(tenantOwnerOf(tenantId)) ?? null) : null;
     return tenantCutoverParityOf(tenantId, known, flag, record, coverage);
+  }
+
+  // -- D-78: point-in-time restore of a directory object ----------------------------
+
+  /**
+   * The object a staff door names: `registry`, or a tenant's id (its object, addressed `global` as the
+   * split's other paths address it). Null with the reason where the split's objects are not bound or the
+   * tenant is not one this directory knows.
+   */
+  private directoryObjectOf(target: string):
+    | { stub: { bookmarks(): Promise<DirectoryObjectBookmarks>; rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> }; tenantId: string | null }
+    | { refused: string } {
+    const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
+    if (!registry || !tenants || typeof Reflect.get(registry, 'idFromName') !== 'function' || typeof Reflect.get(tenants, 'idFromName') !== 'function') {
+      return { refused: 'the split’s directory objects are not bound' };
+    }
+    if (target === 'registry') return { stub: registryStub(registry) as never, tenantId: null };
+    if (this.sql.exec('SELECT 1 FROM tenants WHERE tenant_id = ?', target).toArray().length === 0) return { refused: `unknown tenant ${target}` };
+    return { stub: tenantDirectoryStub(tenants, target, 'global') as never, tenantId: target };
+  }
+
+  /** Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. Reads only. */
+  async directoryObjectBookmarks(target: string): Promise<DirectoryObjectBookmarks | { refused: string }> {
+    const object = this.directoryObjectOf(target);
+    if ('refused' in object) return object;
+    return object.stub.bookmarks();
+  }
+
+  /**
+   * Staff: restore a directory object's whole storage to a point in time (D-78), on `rewindScope`'s rule
+   * (K-33). Audited FIRST, in this directory's admin log: a destructive rewind that fails half-way must
+   * still be on the record, so the row names the intent and the answer names the outcome. Without
+   * `force`, the target must be a bookmark the object recorded within 24 hours, and a tenant whose
+   * cut-over flag is not `off` is refused: its object holds writes the directory may not, and a rewind
+   * loses them. A refusal crosses the hop as data, as the cut-over's does.
+   */
+  async rewindDirectoryObject(target: string, input: DirectoryObjectRewindInput, actor: string): Promise<DirectoryObjectRewound | { refused: string }> {
+    const object = this.directoryObjectOf(target);
+    if ('refused' in object) return object;
+    if (object.tenantId !== null && !input.force) {
+      const flag = cutoverFlagIn(this.sql, object.tenantId);
+      if (flag && flag.state !== 'off') {
+        return { refused: `tenant ${object.tenantId} is cut over (${flag.state}): its object holds writes a rewind would lose; force if that loss is intended` };
+      }
+    }
+    this.recordAdmin({
+      id: ulid(), actor, action: 'rewindDirectoryObject', tenantId: object.tenantId, scopeId: null, vertical: null, before: null,
+      after: { object: object.tenantId === null ? 'registry' : 'tenant', bookmark: input.bookmark ?? null, at: input.at ?? null, force: input.force ?? false },
+      at: new Date().toISOString(),
+    });
+    try {
+      return await object.stub.rewind(input);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
+      throw err;
+    }
   }
 
   // -- the routing read model (#3395) -------------------------------------------
@@ -2971,6 +3033,9 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from
     // (`APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS`); NULL reads as none.
     this.addColumn('app_environments', 'peer_recordings TEXT');
+    // D-83 (#3530): the environment of each target app an environment is paired with in place of the one
+    // of its own name (`APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`); NULL reads as paired by name.
+    this.addColumn('app_environments', 'peer_pairs TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5179,6 +5244,29 @@ export class ControlPlaneDO extends DurableObject {
       after: { vertical: input.vertical, scopeId: out!.scopeId, target, recorded: recording !== null },
     }));
     return { changed: out!.changed, had: out!.had };
+  }
+
+  /**
+   * D-83 (#3530): pair a named environment with `target`'s environment `pair`, or by name again (kernel
+   * `setEnvironmentPeerPairIn`), with its admin row in the same transaction. No row when nothing changed.
+   */
+  setEnvironmentPeerPairAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    pair: string | null,
+    audit: AdminEntryInput,
+  ): { changed: boolean; before: string | null } {
+    let out: { changed: boolean; before: string | null; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentPeerPairIn(this.kernelSql, input, target, pair);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: { paired: out!.before !== null, pair: out!.before },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, target, paired: pair !== null, pair },
+    }));
+    return { changed: out!.changed, before: out!.before };
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
@@ -9070,6 +9158,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',
+  // D-78: a directory object's bookmarks and its rewind touch no route.
+  'directoryObjectBookmarks', 'rewindDirectoryObject',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;

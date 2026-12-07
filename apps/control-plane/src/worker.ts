@@ -825,6 +825,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * D-83 (#3530): `on` lets a person pair a named environment with an environment of another name of a
+   * target app (`environmentPeerPairs`). Unset, or anything else, refuses making one, so every environment
+   * stays paired by name. Set in no environment.
+   */
+  ENVIRONMENT_PAIRED_PEER_CALLS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
   /** The console SPA. Absent in the workerd test. */
@@ -4764,6 +4770,8 @@ interface DirectorySplitDirectory {
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
+  directoryObjectBookmarks(target: string): Promise<unknown>;
+  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -6465,6 +6473,43 @@ export default {
       return c.json(result.row);
     });
 
+    // D-78: point-in-time restore of a directory object (`registry`, or a tenant's id), the first
+    // recovery tool. Staff only: the read lists the bookmarks an object recorded before its schema
+    // changed and its storage's bookmark now; the rewind restores the object's whole storage, audited
+    // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
+    // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
+    // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
+    app.get('/api/directory-split/objects/:object/bookmarks', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'));
+      if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
+      return c.json(result);
+    });
+    app.post('/api/directory-split/objects/:object/rewind', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body: unknown = await c.req.json().catch(() => null);
+      const field = (key: string): unknown => (typeof body === 'object' && body !== null ? Reflect.get(body, key) : undefined);
+      const bookmark = field('bookmark');
+      const at = field('at');
+      const force = field('force');
+      if ((bookmark !== undefined && typeof bookmark !== 'string') || (at !== undefined && typeof at !== 'string') || (force !== undefined && typeof force !== 'boolean')) {
+        return refuse('validation_failed', 'the body is {"bookmark": string} or {"at": ISO time}, with an optional "force": boolean');
+      }
+      const target = c.req.param('object');
+      const result = await directorySplit(c.env).rewindDirectoryObject(
+        target,
+        { ...(typeof bookmark === 'string' ? { bookmark } : {}), ...(typeof at === 'string' ? { at } : {}), ...(typeof force === 'boolean' ? { force } : {}) },
+        actor,
+      );
+      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo }) }));
+      if ('refused' in result) return refuse('conflict', result.refused);
+      return c.json(result);
+    });
+
     // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on
     // this directory: whether the canary is there and opens, and if not, whether the oldest sealed secret
     // opens. Seeds nothing in any mode, and answers no secret, only whether each opened. Its one write
@@ -6551,6 +6596,7 @@ export default {
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

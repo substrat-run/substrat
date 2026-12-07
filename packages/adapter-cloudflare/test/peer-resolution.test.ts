@@ -209,6 +209,19 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   expect(await recorded(deskProd)).not.toHaveProperty('recorded');
   // Never published: the read model holds no environment's answer.
   expect(peerCallEntryOf(key(deskQa), { row: await recorded(deskQa), source })).toBeNull();
+
+  // D-83 (#3530): qa paired with crm's staging reaches staging, on staging's own script, and says which
+  // environment it reached; a paired call is never handed a recording. Paired by name again, it has no pair.
+  const qaInput = { tenantId: tenant, vertical: desk, name: 'qa' };
+  await host.admin.setEnvironmentPeerPair(actor, qaInput, crm, 'staging');
+  const pairedQa = await recorded(deskQa);
+  expect(pairedQa).toMatchObject({ caller: { state: 'ok', environment: 'qa', pair: 'staging' }, outcome: 'resolved' });
+  expect(pairedQa.target).toMatchObject({ scope_id: crmStaging, deployment_ref: stagingRef });
+  expect(pairedQa).not.toHaveProperty('recorded');
+  expect(peerCallEntryOf(key(deskQa), { row: pairedQa, source })).toBeNull();
+  await host.admin.setEnvironmentPeerPair(actor, qaInput, crm, null);
+  expect((await read(deskQa)).caller).not.toHaveProperty('pair');
+  expect(await read(deskQa)).toMatchObject({ outcome: 'not-installed', target: null });
   // A suspended environment's scope is inactive, not a preview.
   await host.admin.suspendScope(actor, tenant, deskStaging);
   expect((await read(deskStaging)).caller).toMatchObject({ state: 'inactive', environment: 'staging' });
