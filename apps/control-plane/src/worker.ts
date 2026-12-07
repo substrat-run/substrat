@@ -880,8 +880,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PAYLOAD_SEAL?: string;
   /**
    * Target architecture §11: `on` once the bound events stream was recreated from the schema that
-   * carries `trace_id`, so the drain writes the call's trace id into the lake. Unset, it writes the
-   * shape every earlier stream has (`eventRowShapeOf`).
+   * carries `trace_id`, so the drain writes the call's trace id into the lake, and a trace read finds
+   * a trace's events there by it (`traceEvents`). Unset, the drain writes the shape every earlier
+   * stream has (`eventRowShapeOf`) and the trace read finds the lake's events through its lines alone.
    */
   LAKE_EVENTS_TRACE_ID?: string;
   /**
@@ -6678,6 +6679,9 @@ export default {
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
+        // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
+        // drain writes only into a stream provisioned with the column: the same setting gates both.
+        traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
