@@ -5530,6 +5530,8 @@ export class ControlPlaneDO extends DurableObject {
         bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
         return;
       }
+      // The registry's own view, which a retry of a refused bind needs: this copy no longer names the old holder.
+      await this.directoryCutover!.settleReleaseOf(h.tenantId, h.hostname);
       const recorded = routeHostnameIn(this.sql, h.hostname, h.tenantId, new Date().toISOString());
       try {
         await this.hostnameFirst<null>(h.tenantId, { kind: 'bind', bind: h, audit: audit as unknown as HostnameAdminEntry });

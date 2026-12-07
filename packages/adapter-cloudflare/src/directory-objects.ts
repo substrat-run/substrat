@@ -599,6 +599,10 @@ export function durableCutoverSender(env: unknown): CutoverSender | null {
     owedAfter: async (owner, appliedSeq) => stubOf(owner).owedAfter(owner, 'global', appliedSeq),
     parked: async (owner) => (await stubOf(owner).mirrorStatus()).parked,
     record: async (row) => registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).recordTenantCutover(row),
+    readClaim: async (namespace, key) => {
+      const row = await registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>).readClaim(namespace, key);
+      return row ? { holder: row.holder } : null;
+    },
   };
 }
 
