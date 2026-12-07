@@ -53,9 +53,9 @@ retrofit brutality:
 6. The adapter seam for everything the kernel consumes (§5.7, D-18)
 7. i18n conventions (§6)
 
-**Non-goals for v0.1.** Engines (work orders, protocols — designed in their own docs when
+**Non-goals for v0.1.** Published modules (work orders, protocols — designed in their own docs when
 case 1 forces extraction); the integrations hub beyond its contract stub; billing rails;
-the AI gateway; spec-registry tooling (§5.6 defers it); anything only a second vertical
+the AI gateway; spec-registry tooling (§5.6 defers it); anything only a second app
 would consume.
 
 ### Retained kernel helpers (#1978)
@@ -93,14 +93,14 @@ flowchart TB
 
 Invariants this picture encodes (§4):
 
-- The **only** data path from vertical code to operational data is the scope stub. The
+- The **only** data path from app code to operational data is the scope stub. The
   stub is capability-scoped: holding it *is* the authorization to talk to that scope, and
   the scope DO still re-validates every call against its own ACL (§5.4).
 - The **only** analytical path is the query gateway; it injects tenant/scope predicates
-  before the query reaches the engine.
-- Events are emitted by kernel/engine code below the API surface. Vertical code cannot
+  before the query reaches the module.
+- Events are emitted by kernel/published module code below the API surface. App code cannot
   emit, suppress, or edit audit events.
-- Ambient tenancy (§7.8): vertical code never passes tenant/scope IDs after obtaining a
+- Ambient tenancy (§7.8): app code never passes tenant/scope IDs after obtaining a
   stub — context rides inside the stub.
 
 ## 3. Core data model: tenant, scope, directory
@@ -153,9 +153,9 @@ Decisions embedded here, open to challenge:
   is not; the permission model (§4 below) is written against a path, not a level count.
 - **ScopeId globally unique**, so a scope stub, an event, or an opaque ref never needs
   the tenant for disambiguation — but every kernel API still requires the pair
-  `(tenantId, scopeId)` and cross-checks it, so a confused-deputy bug in vertical code
+  `(tenantId, scopeId)` and cross-checks it, so a confused-deputy bug in app code
   fails closed instead of resolving to another tenant's scope.
-- **`kind` is vertical vocabulary, not kernel enum.** The kernel never branches on it.
+- **`kind` is app vocabulary, not kernel enum.** The kernel never branches on it.
 
 ### 3.2 Directory
 
@@ -178,10 +178,10 @@ sweeps, billing (active-scope meter, §9), and ops.
   missing from its tenant-root is *corruption* and pages someone.
 
 The directory is the spine of the **control plane** — the shared platform layer that the N
-per-vertical deployments of §5.5 all sit on. The tenant registry, entitlement store,
+per-app deployments of §5.5 all sit on. The tenant registry, entitlement store,
 hostname map, and admin audit log live here, and the admin's *effecting* surface (provision,
 suspend, entitlement flips, admin-query RPC) is out-of-band host code rather than module
-code, because K-8 leaves a vertical no addressable path to another vertical's scopes (K-20).
+code, because K-8 leaves an app no addressable path to another app's scopes (K-20).
 [control-plane.md](control-plane.md) is that design. Unlike the outbox, the admin log is
 **not** transactional with what it records: its row is a separate write, and for almost every
 verb it comes after the mutation commits, so a crash between the two leaves a mutation without
@@ -220,7 +220,7 @@ part of this document.
 
 ### 4.1 Authored surface: roles @ nodes + capability grants
 
-What humans and agents write. Verticals never see the evaluation machinery below.
+What humans and agents write. Apps never see the evaluation machinery below.
 
 ```ts
 // The tree of assignable nodes: tenant root, or any scope.
@@ -279,7 +279,7 @@ Rules unchanged by the evaluation choice:
 
 ### 4.2 Evaluation: a constrained relationship-tuple engine (K-12, plan D-23)
 
-The built-in evaluator is a deliberately small FGA/Zanzibar-shaped engine. Internal
+The built-in evaluator is a deliberately small FGA/Zanzibar-shaped published module. Internal
 representation: `(subject, relation, object)` triplets —
 `principal:… member org:…`, `org:… customer_of facility:…`,
 `workorder:10024 parent facility:X`, `principal:… role:staff scope:…` — stored
@@ -299,7 +299,7 @@ invalidated by assignment events.
    the shape's own grant on the record, or at the node (rules 1 and 2).
 4. Membership (principal → org/group).
 
-No negation, no intersections, no vertical-authored rewrites. Every future "can we just
+No negation, no intersections, no app-authored rewrites. Every future "can we just
 add…" against this list is a decision-log event, not a patch — the algebra's smallness
 is what keeps `explain` and the §4.5 diff tractable.
 
@@ -508,14 +508,14 @@ ops surface — **DO SQLite has no export, no import and no HTTP query API**, so
 export becomes a kernel contract exercised by the contract tests, and question 13's
 A→B hatch has no vendor-side support in either direction. If Shape A holds, Shape B does
 not ship at v1, which retires questions 7 and 10. This document treats shape choice as
-per-vertical configuration, which is why it lives on the `Scope` row.
+per-app configuration, which is why it lives on the `Scope` row.
 
 **Update (#301): per-tenant D1 returns as an opt-in *additional* store, not a replacement.**
 Shape B was rejected as the *primary scope store* — the reasoning above stands. But a distinct
-need surfaced: a vertical whose data model is genuinely one SQL database **per tenant** (a
+need surfaced: an app whose data model is genuinely one SQL database **per tenant** (a
 latency-sensitive multi-tenant auth/OIDC provider is the motivating case) wants strong per-tenant
 isolation, an independent migration journal, and a portable/independently-restorable tenant DB.
-That is offered as a **per-tenant relational store a vertical declares alongside its scope DO**
+That is offered as a **per-tenant relational store an app declares alongside its scope DO**
 (`tenantStoreNeed` in `runtimeNeeds.tenantStores`, self-serve-deploy.md §4), NOT as Shape A being
 swapped out: the scope DO remains the primary store and the spine; the per-tenant D1 is an extra
 own-store the platform provisions per tenant and hands over. Crucially the platform **mints and
@@ -524,13 +524,13 @@ adapter mimics it faithfully as a **separate `.sqlite` file per tenant** — the
 grain the scope DBs already use — so the whole path is exercised in dev/CI without Cloudflare.
 `storageShape` on the `Scope` row is the marker that a scope participates; the store lifecycle is
 the `provisionTenantStore`/`openTenantStore` seam on `ScopeHost`. On Cloudflare the path is live
-(#301 PR-2): the platform mints a real D1 per (tenant, vertical, binding), records it in the
-directory's `tenant_stores` ledger, and attaches it to the vertical's serving script as a `d1`
+(#301 PR-2): the platform mints a real D1 per (tenant, app, binding), records it in the
+directory's `tenant_stores` ledger, and attaches it to the app's serving script as a `d1`
 binding named `<BINDING>__<TENANTID>` — re-derived from the ledger on every in-place serving
 upload, so a re-deploy cannot drop it. The worker opens the binding directly (request-time);
 the control plane's `openTenantStore` uses the D1 HTTP API (out-of-band migrations, ops reads).
-A per-tenant store is per (tenant, vertical, binding), so no two verticals share one; a store
-shared across a tenant's verticals is §13 question 21.
+A per-tenant store is per (tenant, app, binding), so no two apps share one; a store
+shared across a tenant's apps is §13 question 21.
 
 ### 5.3 Migrations and version skew
 
@@ -540,7 +540,7 @@ shared across a tenant's verticals is §13 question 21.
   version and applies forward migrations before serving.
 - A **reconciliation sweep** walks the directory and wakes stragglers before a deadline.
 - Therefore: **schema version skew across live scopes is a normal state** (§5.2). Kernel
-  and engine code must tolerate a declared skew window; the manifest declares each
+  and published module code must tolerate a declared skew window; the manifest declares each
   migration's `compatibleFrom`, and CI fails a module whose code reads a column its own
   skew window says may not exist yet.
 - **Expand–contract is mandatory, CI-enforced.** A release may add (tables, nullable
@@ -630,10 +630,10 @@ shared across a tenant's verticals is §13 question 21.
   `discards` (with a required reason; also how a deliberate retype, a widening included, is
   declared — counts cannot tell `5 → 5.0` from `5 → 0.05`). A refusal fails the scope closed like any failed
   migration, with the data intact. `replayMigrations` (`migration-replay.ts`, #2321) applies a
-  vertical's modules against an in-memory scope populated before each authored migration,
+  app's modules against an in-memory scope populated before each authored migration,
   through the same function: `pnpm lint:migration-fence` runs it over every migration in the
   repo, so an in-repo refusal is red in its pull request first, and `substrat push` runs it
-  through the vertical's own kernel before upload, in a child process it kills when one migration
+  through the app's own kernel before upload, in a child process it kills when one migration
   runs past 30 s (no in-process SQLite call can be interrupted), and whose own watchdog thread
   kills it when the push is gone, however it died (on POSIX, where an orphan is re-parented; on
   Windows only the replay's own hard deadline stops it). The CLI supplies only the
@@ -692,19 +692,19 @@ shared across a tenant's verticals is §13 question 21.
 > app is served from one script per major
 > ([target §9](../target-architecture.md#9-versions-and-releases)).
 
-- **One kernel-runtime deployment per vertical** hosts that vertical's scope-DO class —
-  the scope schema is kernel + engines + the vertical's modules, and module code
-  (migrations, invariants) executes inside the scope DO, so all scopes of a vertical run
-  identical code and different verticals are separate deployments with separate DO
-  namespaces. Blast radius and versioning are per-vertical. Orchestrating N such
+- **One kernel-runtime deployment per app** hosts that app's scope-DO class —
+  the scope schema is kernel + published modules + the app's modules, and module code
+  (migrations, invariants) executes inside the scope DO, so all scopes of an app run
+  identical code and different apps are separate deployments with separate DO
+  namespaces. Blast radius and versioning are per-app. Orchestrating N such
   deployments is control-plane work (open question 9).
-- **Vertical app code deploys as WFP user workers** with exactly one privileged binding:
+- **App app code deploys as WFP user workers** with exactly one privileged binding:
   a service binding to the kernel entrypoint, which authenticates the request, derives
   the principal, and mints capability stubs (`getScope`). **Never a raw DO namespace
-  binding** (K-8): WFP supports attaching one, but a raw binding would let vertical code
+  binding** (K-8): WFP supports attaching one, but a raw binding would let app code
   address arbitrary scope IDs and assert principals; the DO's internal ACL check stays as
   defense in depth, not the first line.
-- **One router for the whole environment, not one per vertical or per region (K-26).**
+- **One router for the whole environment, not one per app or per region (K-26).**
   The hostname map gains a `surface` (a scope can front two apps — a storefront and a
   back office) and a `region`. Residency is *configuration*, not topology: Regional
   Services is set per hostname, and the DO jurisdiction is already fixed at
@@ -714,7 +714,7 @@ shared across a tenant's verticals is §13 question 21.
   worker resolves hostname → `(tenant, scope, vertical)` in the directory (the
   hostname→scope map is directory data; hostname provisioning — custom-hostnames API,
   DNS validation, cert lifecycle — is part of scope provisioning) and dispatches to the
-  vertical's user worker. Kernel-owned surfaces short-circuit at the router straight to
+  app's user worker. Kernel-owned surfaces short-circuit at the router straight to
   the scope DO: webhook ingress, auth callbacks, and WebSocket upgrades — realtime
   terminates on the scope DO, which is where the plan's "realtime nearly free" claim
   cashes out.
@@ -736,7 +736,7 @@ normalized tables don't serve cheaply (a dispatcher board joining jobs, customer
 and totals), a consumer maintains a **denormalized projection table in the same scope
 database**, updated in the same transaction as the write it derives from. There is no
 staleness, because there is no second store. §7.3's ownership rules apply unchanged: a
-vertical projecting engine data keeps its **own side table keyed by the engine's id**
+app projecting published module data keeps its **own side table keyed by the module's id**
 (plan decision 28) — the projection is a new use of the side-table pattern, not a new
 mechanism. Nearly all interactive reads belong here, and this path should be exhausted
 before either of the next two is considered.
@@ -814,7 +814,7 @@ absent when the allow resolved through a role bundle (whose terminal tuple's sub
 Non-negotiables:
 
 - Tenant/scope/actor are **stamped by the kernel** from the stub's ambient context —
-  a vertical cannot mislabel an event's origin.
+  an app cannot mislabel an event's origin.
 - `piiClass` and `subjectId` are required at the type level in the AsyncAPI spec: an
   event type that *could* carry PII cannot be declared without classification. This is
   the kernel convention that makes lake-side crypto-shredding (§5.3) total rather than
@@ -835,7 +835,7 @@ Non-negotiables:
 > message once the scope has handed it off: effectively once inside the platform, at least once
 > outward ([target §5](../target-architecture.md#5-delivery-the-broker)).
 
-Engines subscribe to event types (declared in their manifest), never to each other's
+Published modules subscribe to event types (declared in their manifest), never to each other's
 internals — the star topology (D-19). Delivery is at-least-once with the event `id` as
 idempotency key; consumers are required-idempotent, and the contract test suite includes
 a duplicate-delivery harness. Ordering is guaranteed only within (scope, module) —
@@ -850,7 +850,7 @@ never across modules or globally (§7.3, K-11).
 > dependency
 > ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
-The manifest is what makes an engine self-describing to agents and buyers (§5.6). One
+The manifest is what makes a published module self-describing to agents and buyers (§5.6). One
 file, spec-first, checked into the module package:
 
 ```ts
@@ -876,31 +876,31 @@ Loading rule: the kernel loads a module only if the tenant's entitlements includ
 precisely because they gate this loader (D-20).
 
 **Who may declare which key ([#2388](https://github.com/substrat-run/substrat/issues/2388)).**
-A key is one flat word, so a vertical declares only keys inside its own namespace: its bare
-slug (a workspace prefix is not part of the key) and the keys the platform publishes for engines
+A key is one flat word, so an app declares only keys inside its own namespace: its bare
+slug (a workspace prefix is not part of the key) and the keys the platform publishes for published modules
 (`ENGINE_ENTITLEMENT_KEYS`). A tenant-provisioner manager sells plan SKUs of the products it
-creates, so it may also declare any key that is not the bare slug of another registered vertical
+creates, so it may also declare any key that is not the bare slug of another registered app
 (a push declaring `provisions` is judged as a manager; the grant paths honour it only once staff
 grant the capability). A platform-granted key
 (`PLATFORM_ENTITLEMENT_KEYS`: the dashboard's, the builder studio's and the review runner's) is declarable by no
-vertical. A push declaring anything else is refused (422). Where an install or a grant derives
+app. A push declaring anything else is refused (422). Where an install or a grant derives
 keys from a registry row (the dashboard install, a manager's `provision-tenant` /
 `set-entitlements`, a confined credential's grant) the same predicate filters the row, so a
-vertical pushed before the rule grants nothing foreign; its published versions keep loading,
+app pushed before the rule grants nothing foreign; its published versions keep loading,
 since their own `entitlementKey` gate is untouched.
 
 **One exception: a module's own declared schedule, fired through the system door
-([#1654](https://github.com/substrat-run/substrat/issues/1654)).** A composed engine's
-schedule runs in the engine's name (meridian composes `engine-absence` by call, and
-`absence/expire-stale` is the engine's operation), but a standard install grants the
-*vertical's* keys, so the gate refused it on every install. For an invoke through
+([#1654](https://github.com/substrat-run/substrat/issues/1654)).** A composed published module's
+schedule runs in the module's name (meridian composes `engine-absence` by call, and
+`absence/expire-stale` is the module's operation), but a standard install grants the
+*app's* keys, so the gate refused it on every install. For an invoke through
 `getSystemScope` (#383) whose operation is bound by that same module *and* declared in its
 `schedules`, the gate asks for no SKU: the `system:<moduleId>` grant is the switch — seated
 only by provisioning a scope with the module registered, holding exactly the permissions the
 schedules declare, pulled by the kill switch (#1666). "The grant IS the switch" now holds for
 loading as it already did for permissions. Every door a request can reach — principal,
 connection, capability, peer, impersonation — still demands the operation's own key, so the
-engine's operations do not become invocable on an install that lacks its SKU; neither does a
+published module's operations do not become invocable on an install that lacks its SKU; neither does a
 system-door invoke of an operation the module does not declare as a schedule, nor another
 module's system door. The rule is one kernel predicate, `requiredEntitlementFor`, that every
 place the gate lives runs (the Cloudflare coordinator, the ScopeDO it hands the key to, the
@@ -935,9 +935,9 @@ opaque boundary — a module deleting an entity is responsible for emitting the 
 event; attachment GC is a spine consumer.
 
 **Document/comment/custom-field collections above remain a sketch; the *byte* half shipped
-first (#473).** A module's manifest `attachmentTargets` — declared by every engine, consumed
+first (#473).** A module's manifest `attachmentTargets` — declared by every published module, consumed
 by nothing until now — is the runtime input to `ScopeHost.attachments(principal, tenant,
-scope)`, the surface a vertical uses to attach file bytes to a declared entity (the signed
+scope)`, the surface an app uses to attach file bytes to a declared entity (the signed
 contract PDF, field photos). It sits deliberately OFF `ScopeStub`: bytes must never ride the
 structured-clone invoke pipe through the scope's strict serialization. Instead the metadata
 fact (`_substrat_attachments` — filename, content-type, size, SHA-256, visibility) lands
@@ -995,11 +995,11 @@ behaviour is in `apps/docs/concepts/attachments.md`.
 
 ### 7.3 Module storage model
 
-Engines own **tables and migrations, never databases**. The decisive reason is
+Published modules own **tables and migrations, never databases**. The decisive reason is
 transactional: the outbox pattern (K-4) requires a domain write and its event to commit
 in one transaction, and the scope is the consistency domain (D-4) — everything that must
 commit together lives in one database. One scope database, shared by every module active
-in that scope: kernel tables (`_substrat_*`), engine tables, vertical tables.
+in that scope: kernel tables (`_substrat_*`), published module tables, app tables.
 
 Ownership rules:
 
@@ -1008,22 +1008,22 @@ Ownership rules:
    encouraged.
 2. **Cross-module FKs are forbidden.** Cross-module references use the opaque
    `EntityRef` stored as plain columns — the star topology (D-19) applied to schema.
-   Engines version and license independently, which physical schema entanglement would
+   Published modules version and license independently, which physical schema entanglement would
    break. CI-lintable: parse migration SQL, reject `REFERENCES` across prefix
    boundaries.
 3. **Migrations are module-owned and module-journaled** (`_substrat_migrations` tracks
    `(module_id, version)` and the SQL's digest, §5.3); on wake, each active module's pending migrations apply
-   independently — kernel, then engines, then vertical. An engine upgrade never touches
+   independently — kernel, then published modules, then app. A published module upgrade never touches
    another module's tables.
-4. **Per-tenant flexibility never mutates engine schema.** Tenants get typed custom
+4. **Per-tenant flexibility never mutates published module schema.** Tenants get typed custom
    fields (registry-declared, D-6; queryability obligations in §7.5), not per-tenant
-   `ALTER TABLE`. Engine schema is identical in every scope at a given version — what
+   `ALTER TABLE`. Published module schema is identical in every scope at a given version — what
    keeps skew-window reasoning tractable.
 
 Honest limit: SQLite has no intra-database permissions, so within a scope, table
 ownership is convention + CI lint + the migration review checkpoint — not runtime
 enforcement. Correct trade: the boundary the product sells is the tenant/scope boundary
-(physical); modules within a scope are co-trusted because the vertical composed them and
+(physical); modules within a scope are co-trusted because the app composed them and
 a human reviewed the composition.
 
 **The 10 GB question.** 10 GB caps *operational truth only* (blobs → R2, history →
@@ -1031,18 +1031,18 @@ Tier 2, archived scopes export out) — roughly 5–10M live work orders per sco
 driver. Pressure valves, in order, before intra-scope sharding: (1) **retention into
 Tier 2** — closed items keep events in Iceberg, drop operational rows; (2) **split along
 the tree** — a 10 GB scope is often two consistency domains wearing one name
-(`parentScopeId` is ready); (3) **per-engine databases** — available precisely because
+(`parentScopeId` is ready); (3) **per-module databases** — available precisely because
 rule 2 forbids cross-module FKs; each shard carries its own outbox. Never shard by user:
 B2B data is queried scope-wide and users cross-cut scopes — the consistency domain is
 the business unit, never the person.
 
-Shape note: in Shape A, per-engine sharding would mean per-engine DOs and lose
-cross-engine serialization; in Shape B one control-plane DO fronts N databases and keeps
+Shape note: in Shape A, per-module sharding would mean per-module DOs and lose
+cross-module serialization; in Shape B one control-plane DO fronts N databases and keeps
 a single serialization point while shedding the storage cap. **"Scope outgrew 10 GB" →
 that scope migrates to Shape B (or splits), not "shard the DO"** — retroactive
 justification for `storageShape` being a per-scope field.
 
-Semantic commitments pinned now — free today, breaking changes once verticals exist
+Semantic commitments pinned now — free today, breaking changes once apps exist
 (K-11):
 
 1. **Event ordering is guaranteed only within (scope, module)** — never across modules,
@@ -1056,7 +1056,7 @@ tenancy and a scope-bound `ctx.sql` (§5.1), with no tenant-wide relational stor
 surface. Other capabilities, including events, permissions and attachments, remain
 available on the context. There is no cross-scope table a module can reach: the
 tenant-root DO exists (§3.2), but it is *"lightweight by rule — it holds control-plane
-state only,"* not a place a vertical's own tables live. So a per-user fact that is not
+state only,"* not a place an app's own tables live. So a per-user fact that is not
 per-scope — a preference, an app password, an installed connector, a notification setting
 — has no single scope to belong to. Two ways of making scope tables its authoritative
 home are wrong in a way that only shows up later:
@@ -1076,16 +1076,16 @@ Derived scope-local projections are a different choice: they can be useful when 
 consumers accept eventual consistency. They cannot supply a tenant-wide read-your-writes
 or revocation guarantee.
 
-**A vertical can own tenant-level storage outside module code.** It declares
+**An app can own tenant-level storage outside module code.** It declares
 `runtimeNeeds.tenantStores`; the platform mints an isolated store per tenant, and host
 code opens it through `openTenantStore` (or the injected D1 binding on Cloudflare's
 request path). See §5.2 and [self-serve-deploy.md](self-serve-deploy.md) §4. This is a
-vertical-owned store, not the tenant-root directory and not a new surface on `ctx.sql`.
+app-owned store, not the tenant-root directory and not a new surface on `ctx.sql`.
 Its writes do not share the scope transaction or automatically acquire the scope outbox
-and the `HostAdmin` audit trail; the vertical must design those semantics explicitly.
+and the `HostAdmin` audit trail; the app must design those semantics explicitly.
 
 K-22 settles the membership case: the tenant-wide fact lives in the directory, and module
-code reaches it through an executor, never directly. The engine emits a fat event inside
+code reaches it through an executor, never directly. The module emits a fat event inside
 its scope transaction, and a privileged executor outside module code effects the change
 through `HostAdmin.addMember` ([membership.md](membership.md) §4.2). A rollback leaves no
 event and no membership change; after commit, the executor applies the effect at-least-once,
@@ -1094,8 +1094,8 @@ exposes `addMember`/`removeMember` for org membership and `assignRole`/`unassign
 role assignments. It has no general `revoke` method.
 
 That outbox/executor pattern also applies when a module operation must cause a change to
-a vertical's own tenant-wide fact. The destination can be its tenant store; it does not
-follow that arbitrary vertical tables belong in the directory. The vertical needs an
+an app's own tenant-wide fact. The destination can be its tenant store; it does not
+follow that arbitrary app tables belong in the directory. The app needs an
 explicit host-side seam with retry/idempotency and audit semantics for that effect, rather
 than a scope table pretending to be tenant-wide storage.
 
@@ -1106,10 +1106,10 @@ choice of where a preference table lives changes that answer.
 
 ### 7.4 UI composition model (K-15)
 
-**Microfrontend outcomes, monolithic build mechanics.** Each vertical is one React app,
+**Microfrontend outcomes, monolithic build mechanics.** Each app is one React app,
 composed **at build time** from manifest-declared UI contributions. Runtime federation
 (module federation / single-spa) is rejected: it solves independently-deploying teams —
-a problem we don't have (one user worker per vertical, engines versioned via npm) — and
+a problem we don't have (one user worker per app, published modules versioned via npm) — and
 costs duplicated framework instances, theming fragmentation, cross-bundle routing/state,
 and a larger hallucination surface. One React tree, one router, one design-system
 instance; version conflicts caught by the compiler via semver + `kernelContract` ranges.
@@ -1126,21 +1126,21 @@ ui?: {
 }
 ```
 
-The kernel-owned shell reads contributions at the vertical's build, wires routing, and
+The kernel-owned shell reads contributions at the app's build, wires routing, and
 renders nav/routes **permission-aware from the proof-path checker** — which is also what
 makes "view as user" (§7.8 of the plan) a shell feature rather than per-screen
 discipline.
 
 **The entity-view registry is the star topology in the UI layer.** A screen showing a
 provenance ref `EntityRef{workorder, 10024}` never imports workorder UI — it asks the
-registry "who renders `workorder`?" Cross-engine UI composition through opaque refs,
-zero imports between engine UI packages: the same rule as the data layer (D-19),
+registry "who renders `workorder`?" Cross-module UI composition through opaque refs,
+zero imports between published module UI packages: the same rule as the data layer (D-19),
 falling out of the attachment contracts.
 
-**Engine UI packages are headless-first.** Hooks/data layer (`useWorkOrders()`, state
+**Published module UI packages are headless-first.** Hooks/data layer (`useWorkOrders()`, state
 machines, SDK permission checks) separate from the presentation components. Three
-override levels for a vertical: (1) theme tokens; (2) **copy-and-own** — engine screens
-are generated *into* the vertical shadcn-style, so agents edit concrete files rather
+override levels for an app: (1) theme tokens; (2) **copy-and-own** — published module screens
+are generated *into* the app shadcn-style, so agents edit concrete files rather
 than fighting an abstraction (the §7.8 generation-time-governance lesson); (3) replace
 entirely, keeping the headless layer.
 
@@ -1160,35 +1160,35 @@ entirely, keeping the headless layer.
   (one-handed capture flows: accept job, checklist + photo, time, signature — a
   separate lightweight shell), **customer portal** (consumer-grade, per-tenant
   brandable, tiny surface). Specialized components (dispatch board, planning calendar,
-  map) are buy/adopt decisions deferred to the engines that need them (one-step-ahead).
+  map) are buy/adopt decisions deferred to the published modules that need them (one-step-ahead).
 
 **Escape hatch, not foundation:** a future `slot` contribution type accepting a web
 component gives isolated islands in other frameworks (one legacy widget, not a polyglot
 architecture). Additive — designed for, not built.
 
-K-15 governs how the platform composes a vertical's own UI at build time; a runtime-installed,
-sandboxed extension that a vertical's *end users* install is outside that scope, and its wire
-protocol (the message bridge to the vertical's page) is the vertical's own business. Its
-**authority** is not (K-56): an extension acts only as an `act` capability the vertical mints
+K-15 governs how the platform composes an app's own UI at build time; a runtime-installed,
+sandboxed extension that an app's *end users* install is outside that scope, and its wire
+protocol (the message bridge to the app's page) is the app's own business. Its
+**authority** is not (K-56): an extension acts only as an `act` capability the app mints
 for it (`ctx.capabilities.mint`, #1672), narrowed to the entity subtree, keys and operations it
 needs, and it never receives or proxies the user's session. Browser-side egress from such an
-extension's sandboxed iframe is a CSP concern for the vertical, sitting outside D-40/D-46. A
-kernel-owned bridge contract is built when a second vertical needs user-installable extensions,
+extension's sandboxed iframe is a CSP concern for the app, sitting outside D-40/D-46. A
+kernel-owned bridge contract is built when a second app needs user-installable extensions,
 when the platform's own MCP or assistant surface renders third-party UI, or when a review finds
 a bridge that passes the session; it follows MCP Apps' host bridge, and is tracked on #1671.
 
-### 7.5 Engine extension model (K-17, K-18; plan decision 26)
+### 7.5 Published module extension model (K-17, K-18; plan decision 26)
 
-The plan promises verticals "vocabulary, extra states, form fields" (§3) while engines
+The plan promises apps "vocabulary, extra states, form fields" (§3) while published modules
 own their state machines and schema as invariants. Two mechanisms make both true at
 once. Both are pinned now because they are contract surface: cheap to specify before
-the first engine ships, breaking changes after — and without a kernel-level convention,
-every engine improvises its own extension style, which is the per-engine snowflake
-problem the manifest exists to prevent. "If a vertical needs to fork an engine, the
-engine drew its line wrong" (§3) is a discipline statement; this section is its
+the first published module ships, breaking changes after — and without a kernel-level convention,
+every published module improvises its own extension style, which is the per-module snowflake
+problem the manifest exists to prevent. "If an app needs to fork a published module, the
+published module drew its line wrong" (§3) is a discipline statement; this section is its
 mechanism.
 
-**Substates (K-17).** Engine states are a coarse invariant lattice; verticals refine
+**Substates (K-17).** Published module states are a coarse invariant lattice; apps refine
 them, never bypass them:
 
 ```ts
@@ -1200,19 +1200,19 @@ substates?: [{
 }]
 ```
 
-- The engine's state-machine declaration marks which states admit substates
+- The module's state-machine declaration marks which states admit substates
   (`extensibleStates`); invariant-bearing states (a signed protocol) mark none.
-- The kernel stores the current substate alongside the engine state and validates
+- The kernel stores the current substate alongside the module state and validates
   writes against the manifest declaration; substate changes emit spine events like any
   mutation, so timelines and Tier 2 see them.
-- Transitions **within** an engine state are vertical-owned (any declared substate to
-  any other of the same engine state); transitions **between** engine states remain
-  engine operations only — no substate path can skip `completed`. Making a substate
-  *block* an engine transition ("obligatorisk för status") is open question 11's
+- Transitions **within** a published module state are app-owned (any declared substate to
+  any other of the same module state); transitions **between** published module states remain
+  published module operations only — no substate path can skip `completed`. Making a substate
+  *block* a published module transition ("obligatorisk för status") is open question 11's
   manifest-declared guard, not substate semantics.
 
 This is where the FSM incumbents' value concentrates (status-flow nuance:
-`awaiting_parts`, `pending_customer_approval`), so it is exactly where "vertical not
+`awaiting_parts`, `pending_customer_approval`), so it is exactly where "app not
 powerful enough" would otherwise materialize first.
 
 **Queryable custom fields (K-18).** D-6's field-definition registry is not just write
@@ -1225,18 +1225,18 @@ obligations attach to it:
    indexes at registration. Types make comparison and sort semantics correct (the
    `'9' > '10'` bug class); declarations make indexing possible at all — freeform JSON
    can index nothing.
-2. **Engine list APIs accept registry-declared predicates.** Every engine list/query
+2. **Published module list APIs accept registry-declared predicates.** Every published module list/query
    operation takes custom-field filter predicates and sort keys, with correct pagination
-   and counts; kernel query machinery composes the join between engine tables and the
-   custom-field index inside the scope DB. The vertical never writes SQL — the same
+   and counts; kernel query machinery composes the join between published module tables and the
+   custom-field index inside the scope DB. The app never writes SQL — the same
    posture as the Tier 2 gateway, and consistent with §7.3: the ban is on *modules*
    entangling with each other's tables, not on the kernel mediating a declared, typed
    query path. Contract-tested: the module suite includes a filtered/sorted/paginated
    list over a custom field, on both adapters.
 
-Why this cannot wait: the everyday screen of every vertical is a filtered list over
-vertical-specific fields ("open orders where `district = 'Uppsala'`, sorted by contract
-priority, page 3"). Without obligation 2, verticals fetch-all-and-filter in application
+Why this cannot wait: the everyday screen of every app is a filtered list over
+app-specific fields ("open orders where `district = 'Uppsala'`, sorted by contract
+priority, page 3"). Without obligation 2, apps fetch-all-and-filter in application
 code — pagination and counts break silently — and the workaround screens ship before any
 retrofit does. Salesforce indexes declared custom fields for precisely this reason;
 SharePoint list views collapsing past a few thousand items is the counterexample.
@@ -1254,7 +1254,7 @@ Every row: pure TypeScript interface; two adapters minimum; contract tests pass 
 | ScopeHost | Durable Object | in-process actor + SQLite file per scope | ✅ |
 | Directory index | D1 | SQLite | ✅ |
 | Event transport | Pipelines → Iceberg/R2 | append to local Iceberg (or JSONL→DuckDB) | ✅ |
-| Query gateway engine | R2 SQL | DuckDB over same Iceberg | ✅ |
+| Query gateway published module | R2 SQL | DuckDB over same Iceberg | ✅ |
 | Jobs/cron/workflow state | Queues, Cron, Workflows | SQLite job table + poller | ✅ |
 | Identity | — (adapter is the auth platform, default) | same, or stub issuer for tests | ✅ |
 | Permission evaluation | built-in default | same code (it's pure); OpenFGA later | ✅ |
@@ -1276,7 +1276,7 @@ remember. Two consequences worth carrying:
 
 - **The semantic half is not built, and its place is decided (K-57).** Durable Object SQLite
   permits `fts5`/`fts5vocab` virtual tables and rejects `vec0`, which rules out one
-  implementation, not an in-scope index. When a vertical needs meaning-matching, the kernel
+  implementation, not an in-scope index. When an app needs meaning-matching, the kernel
   owns a scope-local, dump-excluded vector table filled asynchronously through a host-supplied
   embedder seam (K-43's pattern; model calls under D-59's rows and the scope's jurisdiction).
   A scope that outgrows it moves to a scope-store driver (K-49, D-63), never to a shared
@@ -1346,7 +1346,7 @@ demos/*                    — demo verticals (private, never published): demos/
 ```
 
 Lint/CI guardrails shipped from day one (§5.6): ESLint rules banning raw `fetch`, raw DB
-drivers, and `Date`-based ID generation in vertical code; contract tests as the module
+drivers, and `Date`-based ID generation in app code; contract tests as the module
 admission gate; both adapters green as a merge requirement.
 
 ## 10. Enforcement model — mechanism per guarantee
@@ -1356,9 +1356,9 @@ isolation test suite and the 15-minute demo's failure moment:
 
 | Generated code cannot… | Mechanism | Test |
 |---|---|---|
-| read another tenant's data | data only reachable via `ScopeStub`; DO revalidates caller ACL on every call; `(tenantId, scopeId)` cross-check fails closed | adversarial vertical attempts stub forgery, ID swap, direct DO addressing |
-| leak tenants in reporting | gateway injects tenant/scope predicates; verticals hold no lake credentials | query with missing/foreign predicate → rejected, audited |
-| call third-party APIs raw | credentials live in the hub; lint bans `fetch`; egress policy on user workers (WFP) | vertical with hand-rolled fetch fails CI *and* runtime egress |
+| read another tenant's data | data only reachable via `ScopeStub`; DO revalidates caller ACL on every call; `(tenantId, scopeId)` cross-check fails closed | adversarial app attempts stub forgery, ID swap, direct DO addressing |
+| leak tenants in reporting | gateway injects tenant/scope predicates; apps hold no lake credentials | query with missing/foreign predicate → rejected, audited |
+| call third-party APIs raw | credentials live in the hub; lint bans `fetch`; egress policy on user workers (WFP) | app with hand-rolled fetch fails CI *and* runtime egress |
 | skip or forge audit | envelope stamped kernel-side; emission transactional via outbox | write-without-event harness; origin-spoof attempt |
 | mislabel PII | `piiClass` required by event-type schema; emit validates against generated schema | unclassified event type fails spec build |
 | self-approve schema/permission changes | migrations + permission definitions only apply via reviewed path; agents get dry-run only | `substrat migrate` without approval token is inert |
@@ -1384,12 +1384,12 @@ isolation test suite and the 15-minute demo's failure moment:
 What must exist, and nothing more (§13.4): directory + provisioning for two tenants ×
 two scopes · permission model with `check`/`explain` · scope stub on the **pure-SQLite
 adapter only** (Cloudflare adapter may lag — the demo is about contracts, not hosting) ·
-event envelope + local spine · module manifest loading a toy engine · `substrat dev` +
+event envelope + local spine · module manifest loading a toy published module · `substrat dev` +
 scaffold + specs enough for the agent loop · the isolation suite's tenant-boundary test,
 shown **failing the attack live**.
 
 Explicitly deferred past milestone 1: Tier 2 gateway (log events locally, query later),
-documents service, integrations hub, notifications (since built as an engine, not kernel —
+documents service, integrations hub, notifications (since built as a published module, not kernel —
 K-47), search, i18n *content* (the string externalization convention is day one;
 translations are not).
 
@@ -1409,7 +1409,7 @@ translations are not).
 5. ~~Tenant-root DO scope: is entitlement checking on its hot path (every module load) or
    cached in scope DOs with event invalidation?~~ **Answered (#304): cached in scope DOs
    with event invalidation** — entitlements are **projected** into each scope alongside
-   roles/tuples (scope-local-permissions.md), so a hosted vertical reads plan/quota/expiry
+   roles/tuples (scope-local-permissions.md), so a hosted app reads plan/quota/expiry
    locally (`ctx.entitlement`) and the per-operation gate fails closed against the projection;
    a grant/revoke fans out to invalidate. This is the SAME answer K-26/K-30 defer the routing
    cache to — one mechanism (project-on-write), settled once for both, per control-plane.md
@@ -1425,29 +1425,29 @@ translations are not).
    jurisdiction at creation, never via a hint.
 8. Latency budgets for the storage-shape benchmark (§5.2): set p50/p95 budgets *before*
    running it — e.g. a portal page and a work-order mutation, EU user → router →
-   vertical worker → kernel → scope, warm and cold, DO-primary vs D1-primary.
-9. Per-vertical kernel deployments (§5.5): how does the control plane orchestrate N
-   deployments' versions, and where does a shared-engine upgrade roll first?
+   app worker → kernel → scope, warm and cold, DO-primary vs D1-primary.
+9. Per-app kernel deployments (§5.5): how does the control plane orchestrate N
+   deployments' versions, and where does a shared-module upgrade roll first?
 10. Shape B physical layout: one D1 per tenant (scope isolation via adapter-injected
     `scope_id` predicates — weaker physical story) or one D1 per scope (~50k databases
     per account allowed — keeps §7.3's model identical across shapes)? Decide in the
     storage-shape benchmark.
-11. ~~Cross-engine transition guards~~ **Answered (K-38): both poles ship, chosen per case** —
-    manifest-declared where the guard must survive review, vertical-composed where the policy
-    depends on vertical vocabulary the kernel must never learn (engine-protocol.md §6).
+11. ~~Cross-module transition guards~~ **Answered (K-38): both poles ship, chosen per case** —
+    manifest-declared where the guard must survive review, app-composed where the policy
+    depends on app vocabulary the kernel must never learn (engine-protocol.md §6).
     Original question: (FSM survey §8: "obligatorisk för status" —
-    checklist completion blocks order status transitions): vertical-owned orchestration
+    checklist completion blocks order status transitions): app-owned orchestration
     (visible glue, but droppable by AI edits — weak for compliance-grade gates) vs a
     manifest-declared guard the kernel evaluates before the transition (all modules
-    share the scope DB, so it's cheap). Decide when the protocol engine lands; the
+    share the scope DB, so it's cheap). Decide when the protocol module lands; the
     manifest change is additive.
-12. Engine upgrades × extension surface (§7.5): when an engine release changes its state
-    machine or fields, what happens to vertical manifests declaring substates within a
+12. Published module upgrades × extension surface (§7.5): when a published module release changes its state
+    machine or fields, what happens to app manifests declaring substates within a
     changed state, or custom fields feeding its list APIs? Needs a manifest revalidation
     step in the upgrade pipeline — dangling declarations fail the *upgrade*, not runtime —
-    and an owner for fleet-wide execution across per-vertical deployments (couples with
+    and an owner for fleet-wide execution across per-app deployments (couples with
     question 9). §5.3 covers scope-level mechanics; this is the layer above: who initiates
-    an engine version rollout across verticals, including engines licensed to strangers.
+    a published module version rollout across apps, including published modules licensed to strangers.
     Field evidence brackets the design space: Salesforce 2GP push upgrades (vendor executes
     centrally) vs Odoo/OCA OpenUpgrade (scripts mailed to the community, upgrades lag by a
     year) — plan §7.8.
@@ -1474,10 +1474,10 @@ translations are not).
     can never be re-parented.** `OperationContext` exposes `link(child, parent)` and no
     `unlink`; there is none anywhere in the kernel or either adapter. Links are
     `INSERT OR IGNORE` into `_substrat_tuples`, which module code is forbidden to write
-    (boundary-lint R4), so there is no workaround at the vertical layer either. The
+    (boundary-lint R4), so there is no workaround at the app layer either. The
     checker's walk expands **every** `relation = 'parent'` tuple at each frontier, so
     linking a new parent does not replace the old one — it **adds** a second path.
-    Consequence: a vertical that "moves" an entity leaves it reachable from where it used
+    Consequence: an app that "moves" an entity leaves it reachable from where it used
     to be, forever, with no remedy at any layer. This is not a Canopy quirk (agent-loop-007
     found it asking a filing product's most basic question, "can I move a document to the
     right matter?"). Every declared edge in the tree has a routine business event that
@@ -1492,7 +1492,7 @@ translations are not).
     candidates are a tombstone/`revoked_at` tuple the walk skips (keeps history, costs a
     predicate on the hot path), a kernel-mediated `relink` operation that emits a spine
     event (auditable, but must define what happens to proofs already issued), or accepting
-    permanence and requiring verticals to model movable containment as vertical data rather
+    permanence and requiring apps to model movable containment as app data rather
     than as a parent edge (cheapest, but it silently removes entity-narrowed grants from
     every domain whose containment changes — which is most of them). Decide before PropCo
     accumulates a year of links; retrofitting revocation onto edges already in production
@@ -1527,14 +1527,14 @@ translations are not).
     was true when it was emitted — historical evidence, which is what that field is for.
 
     **The excluded option is not a pure loss, and that is the trade to argue when this
-    closes.** This question prices *"model movable containment as vertical data"* as the
+    closes.** This question prices *"model movable containment as app data"* as the
     silent loss of entity-narrowed grants, and for a compliance domain, where K-21 took it
-    off the table, that price is right. A vertical whose containment is a path it owns and
+    off the table, that price is right. An app whose containment is a path it owns and
     rewrites on a move sees the opposite: its folder grants follow the move for free,
     because they were never edges. Adopting the option there means its reorganisations are
     invisible to the permission model and to the audit property K-4 rests on — a
     re-parenting no `explain` will ever show. Whichever answer lands, it should be argued
-    against a vertical whose containment really is movable data, not only against the
+    against an app whose containment really is movable data, not only against the
     ones the tombstone is designed for.
 
 16. **Consumer dispatch routes on event *type* alone, so D-28's dual-emit deprecation
@@ -1558,18 +1558,18 @@ translations are not).
     dispatch honours `(type, schemaVersion)` and D-28 works as written, or D-28's dual-emit
     clause is struck and every payload change is a replace with a loud-failure contract.
     The current state — a decision the platform cannot execute — is the one option that
-    should not survive review. Decide before a third party consumes an engine event; after
+    should not survive review. Decide before a third party consumes a published module event; after
     that, the choice is someone else's outage.
 
     **Deadline passed; the clause is narrowed and the fix deliberately postponed (K-39).**
-    All seven engines are live on public npm, so the condition above is met. Rather than
+    All seven published modules are live on public npm, so the condition above is met. Rather than
     leave a rule the platform cannot execute, D-28's dual-emit option is withdrawn: until
     dispatch routes on `(type, schemaVersion)`, a payload change is a **loud-failure
     replace**. This question stays open — the fix is wanted, and its scope lives in
     [#128](https://github.com/substrat-run/substrat/issues/128). What K-39 buys is a
     governed interval, not more runway.
 
-17. ~~**Is vertical-owned PII inside the erasure guarantee, or outside it?**~~
+17. ~~**Is app-owned PII inside the erasure guarantee, or outside it?**~~
     **Answered (#37, #2068): inside, by declaration.** The erasure mechanism is
     `shredSubject` (§13.1 below). It reaches every event the kernel classified, in the live
     scope and in its backups and stored dumps (in the Tier-2 lake only for rows the drain
@@ -1587,7 +1587,7 @@ translations are not).
     model cannot carry read-your-writes across the boundary, Tier 2 is *"never a UI list
     view"*, and *"fleet questions never fan out."* Yet a "shared with me" screen is
     cross-scope by construction, and it is the FIRST screen of any product whose unit of
-    sharing is the scope. A vertical can of course fan out from its own worker — N stub
+    sharing is the scope. An app can of course fan out from its own worker — N stub
     calls merged in the host — and that is what every such screen will do. Nothing names
     it as a sanctioned pattern, gives it a page contract, bounds the fan-out, or says what
     happens when one scope in the set is suspended, mid-migration or cold. Each of those
@@ -1601,13 +1601,13 @@ translations are not).
     may read, rather than one the caller filters after the fact. Second, **there is no subscribe
     surface at all**: no WebSocket, no `text/event-stream` and no push anywhere in
     `packages/kernel`, `packages/adapter-cloudflare` or `packages/vertical-host`. The
-    ScopeDO could hold hibernatable WebSockets and a vertical cannot reach the namespace
+    ScopeDO could hold hibernatable WebSockets and an app cannot reach the namespace
     to use them (K-8), so the honest options are polling or a second DO class beside the
-    scope — a vertical building its own coordination plane, which is the shape the kernel
-    exists to prevent. Any vertical whose unit of sharing is the scope has it: a
-    document-spaces vertical's sidebar, its search and an offline delta feed are all this
+    scope — an app building its own coordination plane, which is the shape the kernel
+    exists to prevent. Any app whose unit of sharing is the scope has it: a
+    document-spaces app's sidebar, its search and an offline delta feed are all this
     question. `demos/todo`'s shared lists avoid it only because every list lives in one
-    scope. Decide before the second vertical invents its own answer. *Proposed answer for
+    scope. Decide before the second app invents its own answer. *Proposed answer for
     the read half:* [rfc/cross-scope-read.md](../rfc/cross-scope-read.md) (#1581) — a
     declared read that `vertical-host` fans out over a bounded scope set, checked by every
     scope it touches; the scope-set source and its audit are left open there.
@@ -1623,9 +1623,9 @@ translations are not).
     gets that same answer, is remodelled as an org (K-22's `OrgId`), or is refused outright
     is decided nowhere. The proof-path guarantee is what makes it non-trivial: a chain that
     crosses a scope boundary must be assembled from two stores, and a revocation on one
-    side must be visible to the other's next operation. It arises for any vertical whose
+    side must be visible to the other's next operation. It arises for any app whose
     access control nests its units of sharing recursively — a space of spaces. Couples
-    with question 15: such a vertical also lets a group leave a group, and the kernel has
+    with question 15: such an app also lets a group leave a group, and the kernel has
     no edge revocation of any kind.
 20. **Content-addressed dedup does not survive scope isolation, and the trade has never
     been written down.** `attachmentBlobKey` is `scope/<scopeId>/<attachmentId>` with a
@@ -1642,13 +1642,13 @@ translations are not).
     counter-design. Decide with the documents service (does the dedup boundary become the
     per-tenant blob store, and does that make cross-tenant dedup a thing we deliberately
     refuse?), not before — but decide it there rather than discovering it.
-21. **No store is shared by the verticals of one tenant.** Every store the platform runs or
-    mints is per vertical. A scope store is per (tenant, vertical, scope, binding) (K-49).
-    `tenantStores` and `blobStores` are per (tenant, vertical, binding) (§5.2). A connection
-    is per (tenant, vertical, provider, account). A data layer that several verticals of one
+21. **No store is shared by the apps of one tenant.** Every store the platform runs or
+    mints is per app. A scope store is per (tenant, app, scope, binding) (K-49).
+    `tenantStores` and `blobStores` are per (tenant, app, binding) (§5.2). A connection
+    is per (tenant, app, provider, account). A data layer that several apps of one
     tenant read and write, and that no other tenant reaches, has no shape. *Decided, not
     built:* K-53 ([rfc/store-instances.md](../rfc/store-instances.md)) — a named tenant-level
-    instance that a tenant admin connects verticals to, with platform-addressed partitions,
+    instance that a tenant admin connects apps to, with platform-addressed partitions,
     opt-in reads and one store script per (driver, tenant). Open there: the background-write
     record, the quota numbers, and the isolation requirements before a driver written outside
     this repo.
@@ -1802,7 +1802,7 @@ twelfth once a module's own tables were, #2068):
    reached when its entity declares `erasure` (K-46). One with `erasable` fields and no
    `erasure` is named in every receipt's `unreachedEntities` and warned on by `lint:model`,
    but nothing in it is erased. A module whose manifest is written by hand rather than
-   derived by `manifestEntities()` (today, the engines) has no `erasure` block, so its
+   derived by `manifestEntities()` (today, the published modules) has no `erasure` block, so its
    erasable fields are not even named on the receipt; `lint:model` still warns on them.
    Ticket0's public signup has no verified contact or principal id. Its own row id is
    an erasure subject: a signup-id shred deletes that row, while a contact-id or

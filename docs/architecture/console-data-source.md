@@ -10,14 +10,14 @@ The sidekick that `substrat dev` serves (#2361) and the observability console (#
 same views: the request list with its facets, one request's waterfall, the process map, the
 permission surface. The data behind them lives in three places. Locally it is the working tree
 and the local trace buffer (#2358). In production it is the request record (#1746), Analytics
-Engine and the lake. For a brownfield app it is an external tool. Writing the views once per
+Published module and the lake. For a brownfield app it is an external tool. Writing the views once per
 place means writing everything three times. So the views read one contract,
 `ConsoleDataSource` in `packages/console-data`, and each place is a source behind it (#2360).
 
 ## Query-first
 
 Every read is a bounded question: the requests in a window, their facet counts, one request's
-trace, the vertical's artifacts. Local can also tail and production cannot. A contract that
+trace, the app's artifacts. Local can also tail and production cannot. A contract that
 promised tailing would build views that work under `substrat dev` and show nothing in
 production. Tailing is therefore an optional method a source declares (`capabilities.tail`).
 A view that uses it must still draw from a query alone.

@@ -8,7 +8,7 @@ description: One error model — RFC 9457 problem+json, a closed code taxonomy, 
 
 Status: **built** (v0.4 — phases 1–4 shipped: the registry, `SubstratError` and `toProblem`
 live in `@substrat-run/contracts` `errors.ts`, failures cross the ScopeDO hop as a value, and
-every vertical serves `application/problem+json`; phase 5's pattern half is done — the control
+every app serves `application/problem+json`; phase 5's pattern half is done — the control
 plane matches no message; phase 6 is under way — `control-plane-api` answers every refusal a
 route makes itself as a problem document, and the other surfaces listed in §5 item 6 follow —
 and the `error` duplicate and `SlotUnavailable` are what remains after it)
@@ -24,7 +24,7 @@ and the `error` duplicate and `SlotUnavailable` are what remains after it)
 
 Substrat had no error model. It had seven copies of one, none of them typed.
 
-Every vertical hand-rolled the same `onError` handler, matching on **error message text** to
+Every app hand-rolled the same `onError` handler, matching on **error message text** to
 choose a status code:
 
 - `callout/routes.ts:23-31` (that demo has since been removed)
@@ -92,11 +92,11 @@ per entry, not free-form.
 **Added in v0.4, because phase 4 could not be written without it.** Two shapes of failure
 reach a transport that the taxonomy cannot name:
 
-- **A throw nobody typed.** Every vertical answers one with the caller's 400 and relays
+- **A throw nobody typed.** Every app answers one with the caller's 400 and relays
   the message, deliberately (#559: an unrecognised throw must not claim to be the
   platform's fault, because the control plane relays the status and retries 5xx). That
   status is a decision about *blame*; it is not a claim about what went wrong.
-- **A status raised somewhere else.** A downstream vertical's own refusal relayed by the
+- **A status raised somewhere else.** A downstream app's own refusal relayed by the
   control plane, a Durable Object fault the runtime named (502 — a status the catalog does
   not have and should not grow).
 
@@ -139,10 +139,10 @@ Two rules that are not negotiable:
 - **`internal` never carries `detail`.** The existing posture is correct and survives
   verbatim: an unrecognised throw is by definition one whose message nobody reviewed for
   what it discloses, and this surface has cross-tenant reach.
-- **`reason` is module-owned, `code` is platform-owned.** An engine may not invent a code;
+- **`reason` is module-owned, `code` is platform-owned.** A published module may not invent a code;
   it may narrow one with a `reason` slug it owns (`conflict` + `reason: "already_exported"`).
-  This is the star topology applied to failure: a vertical can branch on the engine's reason
-  without importing the engine's types.
+  This is the star topology applied to failure: an app can branch on the module's reason
+  without importing the module's types.
 
 ## 3. Surviving the RPC hop — measured, and it changed the answer
 
@@ -194,7 +194,7 @@ returns a `DoReply` (`replyOf` DO-side, `unwrapReply` in the coordinator): the c
 `introspectTableReply` / `introspectQueryReply`, and the attachment verbs `attachmentAddReply`,
 `attachmentListReply`, `attachmentAuthorizeReply`, `attachmentRemoveReply` and
 `systemAttachmentAuthorizeReply`. Before the attachment verbs moved, a gate refusal reached a
-vertical on Cloudflare as a bare `Error`. "permission denied: …" was then 403 only because
+app on Cloudflare as a bare `Error`. "permission denied: …" was then 403 only because
 `vertical-host` read the sentence, while a delivery-admitted read's refusal, whose sentence
 names no permission, answered 400. On the pure adapter both were thrown in-process with their
 code. `attachmentRefusalContractSuite` now holds the two adapters to the same answer.
@@ -223,8 +223,8 @@ already answer their expected refusal as a value.
   { schema } }`, generated from the same Zod object that validates it. D-22 cashed in a
   third time — the document cannot drift from the enforcement because they are the same
   object.
-- **The scaffold template** adopts it in the same PR as the verticals. Otherwise the
-  replicator keeps running and the next generated vertical needs migrating on the day it
+- **The scaffold template** adopts it in the same PR as the apps. Otherwise the
+  replicator keeps running and the next generated app needs migrating on the day it
   is born.
 
 ## 5. Rollout — six phases, no flag day
@@ -250,14 +250,14 @@ already answer their expected refusal as a value.
      production is the worst of the two available failures, so `toWireFailure` maps them
      onto the declared `errors` extension and `inputParseContractSuite` asserts it on
      both adapters.
-4. **Transports — built.** `mapError` and every vertical `onError` read `code` first, and
+4. **Transports — built.** `mapError` and every app `onError` read `code` first, and
    the bodies are problem documents served as `application/problem+json`, still carrying
    `error` (§1) so no client broke. Three things this phase turned out to be, none of them
    in the sentence it started as:
    - **The patterns did not survive as a fallback so much as get deleted.** A regex table
      kept beside typed throws is a table nobody maintains, so the throw sites were typed
-     instead: 73 raw `new Error(...)` across the six verticals became `substratError`, and
-     the two platform refusals every vertical had independently hand-matched — `unknown
+     instead: 73 raw `new Error(...)` across the six apps became `substratError`, and
+     the two platform refusals every app had independently hand-matched — `unknown
      operation`, `operation not entitled` — were typed in the adapters and the kernel
      where they are raised. Seven hand-rolled `onError` handlers are now one line each.
      What is left of the control plane's table is 23 patterns over untyped `HostAdmin`
@@ -267,7 +267,7 @@ already answer their expected refusal as a value.
      `classifyError` still read "permission denied", "not found|unknown scope" and
      "invalid transition|immutable" off a throw that declared nothing. Every platform
      producer of those sentences is typed, and so are the scaffold template's two and the
-     control-plane client's unknown-scope gate. What is left is a vertical's own untyped
+     control-plane client's unknown-scope gate. What is left is an app's own untyped
      throw, whose status would move silently to 400, so the patterns stay one release and
      each match logs `vertical-host.untyped-refusal`, naming the code to declare: once
      per code and first 120 characters of the sentence (logged cut to those 120), and at
@@ -277,11 +277,11 @@ already answer their expected refusal as a value.
      have had to fabricate a code.
    - **One refusal is deliberately still hand-answered.** `engine-booking` publishes
      `SlotUnavailable` with its own `code = 'SLOT_UNAVAILABLE'`, which the racket-club
-     demo's two clients switched on. An engine surface evolves additively only, so retyping
+     demo's two clients switched on. A published module surface evolves additively only, so retyping
      it is a dual-emit through a deprecation window, not a line in a transport change; that
      demo's `routes.ts` answered it by hand and said why. The demo is gone (2026-09), so no
-     in-repo route answers it today — the next vertical composing `booking` inherits the
-     same hand-answer until the engine retypes it.
+     in-repo route answers it today — the next app composing `booking` inherits the
+     same hand-answer until the module retypes it.
 5. **Cleanup — the patterns are gone; the rest is open.** Every `HostAdmin` refusal the
    control plane used to match by message is typed where it is thrown, on both adapters, and
    the contract suite asserts its code; `mapError` has no table left, so an untyped throw is
@@ -293,10 +293,10 @@ already answer their expected refusal as a value.
    unknown org, …), are typed the same way. A genuine internal failure stays untyped: a
    store write that did not land, attachment bytes missing from the blob store, and a failed
    migration, whose message carries the migration's own error text.
-   The scope gate's refusals reached a vertical's own surface untyped, where the vertical
+   The scope gate's refusals reached an app's own surface untyped, where the app
    answered the caller's 400. They now carry a `reason` (`SCOPE_GATE_REASONS`). The control
    plane answers them as themselves: `409` naming the status for a non-active tenant or
-   scope, `404` for a scope with no tenant record. A vertical answers them exactly as the
+   scope, `404` for a scope with no tenant record. An app answers them exactly as the
    router answers a hostname with no serving scope: `404 not_found` with
    `NO_APPLICATION_DETAIL`, whatever a mapper decided, so a request that raced a suspension
    reads as one the router refused. An unknown table is `404` on both surfaces.

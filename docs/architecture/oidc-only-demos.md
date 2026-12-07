@@ -1,12 +1,12 @@
 ---
 status: built
 layer: plan
-description: Remove the credential store from the verticals.
+description: Remove the credential store from the apps.
 ---
 
-# OIDC-only demos: remove the credential store from the verticals
+# OIDC-only demos: remove the credential store from the apps
 
-**Status:** **built** — every demo vertical is OIDC-only
+**Status:** **built** — every demo app is OIDC-only
 **Scope:** `demos/meridian`, `demos/manyfold`, `demos/callout`; later `demos/todo`,
 `demos/ticket0`, `demos/shop`, `demos/handlebar`, `demos/rally` (callout and rally have since
 been removed from the repo)
@@ -14,7 +14,7 @@ been removed from the repo)
 
 ## Motivation
 
-Verticals should not run their own credential store. Three demos each carry a per-tenant
+Apps should not run their own credential store. Three demos each carry a per-tenant
 `IdentityDO` running **Better Auth** (signup, password, reset) over its own SQLite, plus a
 builtin/oidc `auth-mode` split and email/password UI. That's auth we build and maintain
 inside every app. Credentials belong to the issuer — **`demos/auth-server`** (a Better
@@ -70,11 +70,11 @@ three demos above.
 
 **An anonymous principal is not a credential store.** The storefront must answer "what may
 someone who has not signed in see", and it answers with `publicAuth` — a browse-only
-principal that survives this change untouched. The rule is about credentials the vertical
+principal that survives this change untouched. The rule is about credentials the app
 would otherwise own, not about unauthenticated access.
 
 **Self-service signup becomes TOFU at the seam.** Shop is the one demo where a stranger
-creates their own account. Sign-up moves to the issuer; the vertical keeps the *binding*
+creates their own account. Sign-up moves to the issuer; the app keeps the *binding*
 half — first arrival of an unknown `sub` mints a principal, creates its customer, grants
 entity-narrowed `order:read` on that customer, and links the identity. `dev|nykund` is in
 the cast and deliberately absent from `PERSONA_PRINCIPALS`, so picking it exercises that
@@ -124,7 +124,7 @@ Driving handlebar's HTTP path — which the migration requires and the scenario 
 do — turned up `GET /api/customers` answering **400 `NotListable`** on every call. The Kunder
 screen has never worked. `bike-shop/list-customers` declares `paged.over`, but the manifest
 never called `listsDeclaredBy()`, so nothing carried that declaration to the kernel and the
-declaration was decorative. Every other vertical and engine in the workspace already had the
+declaration was decorative. Every other app and published module in the workspace already had the
 line. Fixed here, because a migration that leaves a main screen broken has not been verified.
 
 **Callout had the same gap** and was not fixed here (the demo has since been removed).
@@ -148,7 +148,7 @@ LOGIN that is optional here, not the member.
 
 **Resolution is per venue, and that is rally's whole shape.** Clubs are tenants, the pool is
 central, and one login is legitimately a different principal — and a different member — at
-each club. So this vertical uses `login.subject` plus its own
+each club. So this app uses `login.subject` plus its own
 `resolveIdentity(venue.tenantId, …)`, never `login.caller`, which answers "which tenant is
 this login in" by taking the first. Two routes had to learn the same lesson: `/api/my-venues`
 resolved once and probed every club with that one principal, which the `x-principal` header
@@ -171,14 +171,14 @@ requires only a valid session.
 ## `packages/vertical-auth`
 
 **No package changes required.** `IdentityDO` (owner-claim/invites) is retained as-is;
-`oidcRpAuthProvider` already exists. The **live pushed verticals** depend on
+`oidcRpAuthProvider` already exists. The **live pushed apps** depend on
 this package and are unaffected — this change only rewires the three demos.
 
 ## Local dev
 
 OIDC-only means dev needs an issuer. The first pass kept an `x-principal` persona picker in
 each demo's dev server instead — cheaper, and wrong in a way worth recording: it left every
-vertical carrying an impersonation header, a persona table, and an SPA that branched on
+app carrying an impersonation header, a persona table, and an SPA that branched on
 which backend answered, so the login a developer exercised all day was the one no deployment
 ran.
 
@@ -190,7 +190,7 @@ cookie, which is why the picker appears on every `/authorize` and switching user
 click). Its signing key is checked in and public, which is exactly why it must never be
 deployed and why nothing but a loopback relying party may trust it.
 
-What that buys, beyond ergonomics: the vertical holds ONE auth path. `demos/auth-server`
+What that buys, beyond ergonomics: the app holds ONE auth path. `demos/auth-server`
 remains the full Better Auth issuer for exercising real accounts, sign-up and password
 reset; the dev issuer is for the other 95% of local work.
 
@@ -200,7 +200,7 @@ too — its worker now ships no caller resolution at all rather than a header-ga
 scaffolded project has nothing to forget to turn off.
 
 **Rally and handlebar did not, and the reason is worth recording.** Their persona cast was
-not only an auth shortcut: it was also the answer to domain questions neither vertical can
+not only an auth shortcut: it was also the answer to domain questions neither app can
 answer yet.
 
   - Handlebar's mechanic picker and Callout's technician picker were both filled from the
@@ -208,11 +208,11 @@ answer yet.
     operation, so even the staff-vs-portal chrome had nowhere else to come from.
   - Rally's player app centres on `memberId`, which the cast supplied per venue.
     `rally_members.party_ref` is a `dataSubjectId`, not a principal, so there is no
-    principal → member seam in the vertical's own data; `rally/list-members` needs
+    principal → member seam in the app's own data; `rally/list-members` needs
     `manageMembers`, which a player deliberately does not hold.
 
 Removing the cast from those two therefore means designing a "who am I here" operation
-first — new surface, and a permission-diff checkpoint with it. That is a vertical-design
+first — new surface, and a permission-diff checkpoint with it. That is an app-design
 change wearing an auth change's clothes, and it belongs in its own PR.
 
 ## What gets deleted
