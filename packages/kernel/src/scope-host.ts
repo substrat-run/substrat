@@ -3068,15 +3068,17 @@ export interface HostAdmin {
   ): Promise<void>;
 
   /**
-   * K-67: hold the scope for one delivery of `substrat:auth`, so two deliveries cannot record out
-   * of the order the instance applied them. Taken before the delivery and released by its
-   * `recordScopeSignIn`; it lapses on its own after a minute. Null while another delivery holds
-   * the scope. `not_found` for a scope the tenant does not hold, or one reaped.
+   * K-67: hold the scope for one delivery of `substrat:auth` naming `signIn`, so two deliveries
+   * cannot record out of the order the instance applied them. Taken before the delivery and released
+   * by its `recordScopeSignIn`; it lapses on its own after a minute. A delivery that changes what is
+   * recorded clears the record here first (audited), so a record that then fails leaves none. Null
+   * while another delivery holds the scope. `not_found` for a scope the tenant does not hold, or one
+   * reaped. After a hold left unreleased, every delivery for ten minutes records null.
    *
    * Optional, with `abandonScopeSignIn`: a host that records sign-ins and has no hold records them
    * in the order they arrive.
    */
-  beginScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
+  beginScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, signIn: ScopeSignIn | null): Promise<string | null>;
 
   /**
    * K-67: the delivery under `hold` failed. The hold lapses at once; the next delivery may start,

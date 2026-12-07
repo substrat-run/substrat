@@ -1808,7 +1808,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         try {
           const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
           await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, tenantId, scopeId, entries,
-            () => vertical.configureInstance({ tenantId, scopeId, entries }));
+            (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries }, { deadlineMs }));
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
           // the same tolerance the settings route extends. Anything else is transient.
@@ -1901,7 +1901,7 @@ async function registerManagedSignIn(
   ];
   try {
     await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, app.tenantId, app.scopeId, delivered,
-      () => app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }));
+      (deadlineMs) => app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs }));
   } catch (e) {
     // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
     // settles failed. The client just ensured would then be listed by nothing and removed by

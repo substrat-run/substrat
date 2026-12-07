@@ -1215,14 +1215,17 @@ const DIRECTORY_DDL = `
   );
   CREATE INDEX IF NOT EXISTS scope_script_copies_state ON scope_script_copies (state, scope_id);
   -- K-67: one sign-in delivery at a time per scope (beginScopeSignIn). Held from before the
-  -- delivery until its record (recordScopeSignIn), at most SIGN_IN_HOLD_MS. A row left past its
-  -- until (a delivery that failed or never recorded) is taken tainted, and that taker records null.
+  -- delivery until its record (recordScopeSignIn), at most SIGN_IN_HOLD_MS. A hold left past its
+  -- until unreleased (a delivery that failed or never recorded) opens a window, to taint_until
+  -- (SIGN_IN_TAINT_MS), in which every delivery is tainted and records null; a released row
+  -- (token '') stays only while that window is open.
   CREATE TABLE IF NOT EXISTS scope_sign_in_holds (
     scope_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
     token TEXT NOT NULL,
     until TEXT NOT NULL,
-    tainted INTEGER NOT NULL DEFAULT 0
+    tainted INTEGER NOT NULL DEFAULT 0,
+    taint_until TEXT
   );
   ${PEER_BINDINGS_DDL}
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
@@ -1888,6 +1891,12 @@ const BACKFILL_BACKOFF_MAX_MS = 60 * 60 * 1000;
  * with its retries takes; a hold past it is taken by the next delivery, which records null.
  */
 export const SIGN_IN_HOLD_MS = 60_000;
+/**
+ * K-67: how long after a hold was left unreleased (`SIGN_IN_HOLD_MS` passed, or the delivery
+ * abandoned) every delivery records null: that delivery may still land at the instance. The sign-in
+ * delivery's own deadline (45 s) bounds the request; this bounds an instance that applies it late.
+ */
+export const SIGN_IN_TAINT_MS = 10 * 60_000;
 
 /**
  * The actor a directory's own ops-failure rows carry: the directory DO acting for itself, with
@@ -5930,6 +5939,12 @@ export class ControlPlaneDO extends DurableObject {
    * K-67: record the sign-in a scope's instance was delivered, or clear it (`null`). False for a
    * scope the tenant does not hold, or one reaped. The route read model's trigger re-publishes the
    * scope's routes in the same write.
+   *
+   * With the hold `beginScopeSignIn` gave: judged, released and written in this one call, so no
+   * other delivery's record lands between. A hold another delivery took after this one's lapsed, or
+   * one this delivery took tainted, records null: what the instance holds is then not known. Without
+   * a hold (recording off), the delivery may have replaced what a held one in flight delivered, so
+   * every hold of the scope is tainted, and that one records null too.
    */
   recordScopeSignIn(
     tenantId: string,
@@ -5938,70 +5953,105 @@ export class ControlPlaneDO extends DurableObject {
     audit: AdminEntryInput,
     hold?: string,
   ): boolean {
-    const write = (next: { issuer: string; clientId: string } | null) => this.sql.exec(
-      "UPDATE scopes SET sign_in_issuer = ?, sign_in_client_id = ? WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
-      next?.issuer ?? null, next?.clientId ?? null, scopeId, tenantId,
-    ).rowsWritten > 0;
-    // With the hold `beginScopeSignIn` gave: judged, released and written in this one call, so no
-    // other delivery's record lands between. A hold another delivery took after this one's lapsed,
-    // or one this delivery took tainted, records null: what the instance holds is then not known.
-    // Without a hold (recording off): the delivery may have replaced what a held one in flight
-    // delivered, so every live hold of the scope is tainted, and that one records null too.
     const held = hold === undefined ? undefined : this.sql.exec('SELECT token, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
       .toArray()[0] as { token: string; tainted: number } | undefined;
     const next = hold === undefined || (held?.token === hold && held.tainted === 0) ? signIn : null;
-    const settle = () => void (hold === undefined
-      ? this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
-      : this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold));
-    const scope = this.sql.exec(
-      "SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
-      scopeId, tenantId,
-    ).toArray()[0] as { issuer: string | null; clientId: string | null } | undefined;
-    if (!scope) {
+    const settle = () => {
+      if (hold === undefined) {
+        this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
+        return;
+      }
+      // Released. Inside a taint window the row stays, released (`token` empty) and lapsed, so the
+      // deliveries after it record null until the window ends; otherwise it goes.
+      const at = new Date().toISOString();
+      this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE scope_id = ? AND token = ? AND taint_until > ?", at, scopeId, hold, at);
+      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
+    };
+    const before = this.recordedSignIn(tenantId, scopeId);
+    if (before === undefined) {
       settle();
       return false;
     }
-    const before = scope.issuer && scope.clientId ? { issuer: scope.issuer, clientId: scope.clientId } : null;
     // Recording what is recorded writes nothing, and leaves no admin row.
-    if (before?.issuer === next?.issuer && before?.clientId === next?.clientId) {
+    if (sameSignIn(before, next)) {
       settle();
       return true;
     }
     return this.writeAndAudit(() => {
       settle();
-      return write(next);
+      return this.writeSignIn(tenantId, scopeId, next);
     }, { ...audit, before: { signIn: before }, after: { signIn: next } });
   }
 
   /**
-   * K-67: hold the scope for one sign-in delivery, until its `recordScopeSignIn` or
-   * `SIGN_IN_HOLD_MS`. `busy` while another delivery's hold is live. A hold left past its time (a
-   * delivery abandoned, or one that never recorded) is taken tainted: that delivery may still land
-   * at the instance, so the taker records null rather than what it delivered.
+   * K-67: hold the scope for one delivery of `signIn`, until its `recordScopeSignIn` or
+   * `SIGN_IN_HOLD_MS`. `busy` while another delivery's hold is live.
+   *
+   * A delivery that changes what is recorded clears the record first, in this call (audited), so a
+   * delivery whose record then fails leaves null rather than the sign-in it replaced.
+   *
+   * A hold left past its time without being released (a delivery abandoned, or one that never
+   * recorded) may still land at the instance. Taking it over opens a window of `SIGN_IN_TAINT_MS`
+   * in which every delivery is taken tainted and records null.
    */
-  beginScopeSignIn(tenantId: string, scopeId: string): { hold: string } | { refused: 'busy' | 'not_found' } {
-    const scope = this.sql.exec("SELECT 1 FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'", scopeId, tenantId).toArray();
-    if (scope.length === 0) return { refused: 'not_found' };
+  beginScopeSignIn(
+    tenantId: string,
+    scopeId: string,
+    signIn: { issuer: string; clientId: string } | null,
+    audit: AdminEntryInput,
+  ): { hold: string } | { refused: 'busy' | 'not_found' } {
+    const before = this.recordedSignIn(tenantId, scopeId);
+    if (before === undefined) return { refused: 'not_found' };
     const now = new Date();
-    const held = this.sql.exec('SELECT until FROM scope_sign_in_holds WHERE scope_id = ?', scopeId).toArray()[0] as { until: string } | undefined;
-    if (held && held.until > now.toISOString()) return { refused: 'busy' };
+    const at = now.toISOString();
+    const row = this.sql.exec('SELECT token, until, taint_until FROM scope_sign_in_holds WHERE scope_id = ?', scopeId)
+      .toArray()[0] as { token: string; until: string; taint_until: string | null } | undefined;
+    if (row && row.token !== '' && row.until > at) return { refused: 'busy' };
+    const opened = row && row.token !== '' ? new Date(now.getTime() + SIGN_IN_TAINT_MS).toISOString() : null;
+    const taintUntil = [opened, row?.taint_until ?? null].filter((t): t is string => t !== null).sort().at(-1) ?? null;
     const hold = ulid();
-    this.sql.exec(
-      `INSERT INTO scope_sign_in_holds (scope_id, tenant_id, token, until, tainted) VALUES (?, ?, ?, ?, ?)
+    const take = () => void this.sql.exec(
+      `INSERT INTO scope_sign_in_holds (scope_id, tenant_id, token, until, tainted, taint_until) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, token = excluded.token,
-           until = excluded.until, tainted = excluded.tainted`,
-      scopeId, tenantId, hold, new Date(now.getTime() + SIGN_IN_HOLD_MS).toISOString(), held ? 1 : 0,
+           until = excluded.until, tainted = excluded.tainted, taint_until = excluded.taint_until`,
+      scopeId, tenantId, hold, new Date(now.getTime() + SIGN_IN_HOLD_MS).toISOString(), taintUntil !== null && taintUntil > at ? 1 : 0, taintUntil,
     );
+    if (before === null || sameSignIn(before, signIn)) {
+      take();
+      return { hold };
+    }
+    this.writeAndAudit(() => {
+      take();
+      return this.writeSignIn(tenantId, scopeId, null);
+    }, { ...audit, before: { signIn: before }, after: { signIn: null } });
     return { hold };
   }
 
   /**
    * K-67: a delivery under `hold` failed. The hold lapses now and its row stays, so the next
-   * delivery may start at once and, since this one may still land at the instance, records null.
+   * delivery may start at once and, since this one may still land at the instance, opens a taint
+   * window.
    */
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void {
     this.sql.exec('UPDATE scope_sign_in_holds SET until = ? WHERE scope_id = ? AND tenant_id = ? AND token = ?',
       new Date(0).toISOString(), scopeId, tenantId, hold);
+  }
+
+  /** K-67: the sign-in recorded for a scope the tenant holds and has not reaped: null for none, undefined for no such scope. */
+  private recordedSignIn(tenantId: string, scopeId: string): { issuer: string; clientId: string } | null | undefined {
+    const scope = this.sql.exec(
+      "SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+      scopeId, tenantId,
+    ).toArray()[0] as { issuer: string | null; clientId: string | null } | undefined;
+    if (!scope) return undefined;
+    return scope.issuer && scope.clientId ? { issuer: scope.issuer, clientId: scope.clientId } : null;
+  }
+
+  private writeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null): boolean {
+    return this.sql.exec(
+      "UPDATE scopes SET sign_in_issuer = ?, sign_in_client_id = ? WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+      signIn?.issuer ?? null, signIn?.clientId ?? null, scopeId, tenantId,
+    ).rowsWritten > 0;
   }
 
   /**
@@ -9367,4 +9417,9 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
       return out;
     },
   });
+}
+
+/** K-67: two recorded sign-ins (or none) are the same. */
+function sameSignIn(a: { issuer: string; clientId: string } | null, b: { issuer: string; clientId: string } | null): boolean {
+  return a?.issuer === b?.issuer && a?.clientId === b?.clientId;
 }

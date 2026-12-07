@@ -77,6 +77,9 @@ export interface SignInRecordDeps {
 /** The 409's detail while another delivery holds the scope. */
 export const SIGN_IN_BUSY = 'a sign-in change for this scope is in progress, try again';
 
+/** How long a held sign-in delivery may take before it is aborted: inside the directory's 60 s hold. */
+export const SIGN_IN_DELIVERY_DEADLINE_MS = 45_000;
+
 /**
  * Deliver `entries` to the scope's instance (`deliver`), then record the sign-in they delivered,
  * if they deliver `substrat:auth`: the sign-in with recording on, and a clear with it off, so a
@@ -86,16 +89,18 @@ export const SIGN_IN_BUSY = 'a sign-in change for this scope is in progress, try
  * With recording on, the delivery and its record run under the scope's hold
  * (`HostAdmin.beginScopeSignIn`), so two deliveries cannot record out of the order the instance
  * applied them: while one holds the scope, another is refused with a 409 (`SIGN_IN_BUSY`) before it
- * delivers anything. A delivery that fails abandons its hold, and one whose hold lapsed or was taken
- * over records null, since what the instance holds is then not known. With recording off no hold is
- * taken, and nothing is refused.
+ * delivers anything. A delivery that changes the record clears it as the hold is taken, and is
+ * aborted after `SIGN_IN_DELIVERY_DEADLINE_MS` (handed to `deliver`). A delivery that fails abandons
+ * its hold, and one whose hold lapsed or was taken over records null, since what the instance holds
+ * is then not known; so does every delivery for ten minutes after a hold left unreleased. With
+ * recording off no hold is taken, no deadline set, and nothing is refused.
  */
 export async function deliverSignIn(
   deps: SignInRecordDeps,
   tenantId: TenantId,
   scopeId: ScopeId,
   entries: readonly { key: string; value: string }[],
-  deliver: () => Promise<unknown>,
+  deliver: (deadlineMs?: number) => Promise<unknown>,
 ): Promise<void> {
   const { admin, actor } = deps;
   const signIn = admin.recordScopeSignIn ? deliveredSignIn(entries) : undefined;
@@ -110,10 +115,10 @@ export async function deliverSignIn(
     await admin.recordScopeSignIn(actor, tenantId, scopeId, deps.enabled === true ? signIn : null);
     return;
   }
-  const hold = await admin.beginScopeSignIn(actor, tenantId, scopeId);
+  const hold = await admin.beginScopeSignIn(actor, tenantId, scopeId, signIn);
   if (hold === null) throw substratError('conflict', SIGN_IN_BUSY);
   try {
-    await deliver();
+    await deliver(SIGN_IN_DELIVERY_DEADLINE_MS);
   } catch (e) {
     // Best effort: a hold not abandoned lapses on its own, and the next delivery records null.
     await admin.abandonScopeSignIn?.(actor, tenantId, scopeId, hold).catch(() => undefined);

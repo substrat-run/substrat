@@ -275,28 +275,30 @@ describe('#3395: the routing read model', () => {
     });
   });
 
-  it('records one sign-in delivery at a time, and null for one whose hold lapsed, was taken over, was abandoned or was overtaken by an unheld clear (K-67)', async () => {
+  it('records one sign-in delivery at a time, clears a changing one as it begins, and records null after a hold lapsed, was taken over, was abandoned or was overtaken by an unheld clear (K-67)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       type SignIn = { issuer: string; clientId: string };
       const dir = instance as unknown as Directory & {
         recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string): boolean;
-        beginScopeSignIn(tenantId: string, scopeId: string): { hold: string } | { refused: 'busy' | 'not_found' };
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown): { hold: string } | { refused: 'busy' | 'not_found' };
         abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
       };
       const sql = state.storage.sql;
       const w = seed(sql);
       const A = { issuer: 'https://a.example.com', clientId: 'a' };
       const B = { issuer: 'https://b.example.com', clientId: 'b' };
-      const audit = (signIn: SignIn) => ({
+      const audit = (signIn: SignIn | null) => ({
         id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
         vertical: null, before: null, after: { signIn }, at: AT,
       });
-      const begin = () => {
-        const begun = dir.beginScopeSignIn(w.tenant, w.scope);
+      const tryBegin = (signIn: SignIn) => dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(null));
+      const begin = (signIn: SignIn) => {
+        const begun = tryBegin(signIn);
         if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
         return begun.hold;
       };
       const record = (signIn: SignIn, hold: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold);
+      const deliver = (signIn: SignIn) => record(signIn, begin(signIn));
       const recorded = () => {
         const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
         return row['issuer'] === null ? null : row;
@@ -306,50 +308,69 @@ describe('#3395: the routing read model', () => {
         const last = rows.at(-1)!;
         return { count: rows.length, before: JSON.parse(String(last['before'])), after: JSON.parse(String(last['after'])) };
       };
+      // The hold's minute, and the taint window's ten, passed.
+      const lapse = () => sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      const windowEnds = () => sql.exec(`UPDATE scope_sign_in_holds SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
 
-      expect(dir.beginScopeSignIn(ulid(), w.scope), 'another tenant').toEqual({ refused: 'not_found' });
+      expect(dir.beginScopeSignIn(ulid(), w.scope, A, audit(null)), 'another tenant').toEqual({ refused: 'not_found' });
       // A holds the scope: B is refused until A's record, which releases it.
-      const a = begin();
-      expect(dir.beginScopeSignIn(w.tenant, w.scope)).toEqual({ refused: 'busy' });
+      const a = begin(A);
+      expect(tryBegin(B)).toEqual({ refused: 'busy' });
       expect(record(A, a)).toBe(true);
       expect(recorded()).toEqual(A);
-      expect(record(B, begin())).toBe(true);
+      // B changes it: cleared as it begins (audited), recorded once delivered. The same again writes nothing.
+      const b = begin(B);
+      expect(recorded()).toBeNull();
+      expect(lastAudit()).toEqual({ count: 2, before: { signIn: A }, after: { signIn: null } });
+      expect(record(B, b)).toBe(true);
       expect(recorded()).toEqual(B);
-      expect(lastAudit()).toEqual({ count: 2, before: { signIn: A }, after: { signIn: B } });
+      expect(deliver(B)).toBe(true);
+      expect(lastAudit()).toEqual({ count: 3, before: { signIn: null }, after: { signIn: B } });
+
+      // A changing delivery whose record never comes leaves null, not the sign-in it replaced. Its
+      // hold lapses unreleased, so for the window every delivery records null; then one records.
+      begin(A);
+      expect(recorded()).toBeNull();
+      lapse();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds`).one()['n']).toBe(0);
 
       // A's hold lapses and B takes it over: either may land at the instance last, so neither is recorded.
-      const a2 = begin();
-      sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
-      const b2 = begin();
+      const a2 = begin(A);
+      lapse();
+      const b2 = begin(B);
       expect(record(A, a2)).toBe(true);
-      expect(recorded()).toBeNull();
-      expect(lastAudit()).toEqual({ count: 3, before: { signIn: B }, after: { signIn: null } });
       expect(record(B, b2)).toBe(true);
       expect(recorded()).toBeNull();
-      expect(lastAudit().count).toBe(3);
+      windowEnds();
 
-      // An abandoned delivery frees the scope at once; the next one records null, the one after records.
-      expect(record(B, begin())).toBe(true);
-      const c = begin();
-      dir.abandonScopeSignIn(w.tenant, w.scope, c);
-      expect(record(A, begin())).toBe(true);
+      // An abandoned delivery frees the scope at once, and opens the window.
+      dir.abandonScopeSignIn(w.tenant, w.scope, begin(A));
+      expect(deliver(A)).toBe(true);
       expect(recorded()).toBeNull();
-      expect(record(A, begin())).toBe(true);
+      windowEnds();
+      expect(deliver(A)).toBe(true);
       expect(recorded()).toEqual(A);
 
       // A delivery made with recording off, while a held one is in flight, clears the record and
       // taints the hold, so the held one records null too; with nothing recorded, the clear writes
       // nothing and still taints.
-      const unheldClear = () => dir.recordScopeSignIn(w.tenant, w.scope, null, audit(A));
-      const d = begin();
+      const unheldClear = () => dir.recordScopeSignIn(w.tenant, w.scope, null, audit(null));
+      const d = begin(A);
       expect(unheldClear()).toBe(true);
       expect(record(A, d)).toBe(true);
       expect(recorded()).toBeNull();
-      const e = begin();
+      const e = begin(A);
       expect(unheldClear()).toBe(true);
       expect(record(A, e)).toBe(true);
       expect(recorded()).toBeNull();
-      expect(record(A, begin())).toBe(true);
+      expect(deliver(A)).toBe(true);
       expect(recorded()).toEqual(A);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds`).one()['n']).toBe(0);
       await dir.settleRouteReadModel();

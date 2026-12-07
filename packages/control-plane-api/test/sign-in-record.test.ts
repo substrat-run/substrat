@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { deliveredSignIn, SIGN_IN_BUSY } from '../src/sign-in-record.js';
+import { deliveredSignIn, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE_MS } from '../src/sign-in-record.js';
 
 /**
  * K-67: a delivery of `substrat:auth` records the sign-in it names in the directory, which the
@@ -42,6 +42,7 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
   let host: SqliteScopeHost;
   let failDelivery = false;
   let delivered = 0;
+  const deadlines: (number | undefined)[] = [];
   const recorded: [string, string, ScopeSignIn | null][] = [];
   // The hold the stand-in host gives: one at a time, and what became of each.
   let held: string | null = null;
@@ -72,8 +73,9 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
       },
     });
     const vertical = {
-      configureInstance: async () => {
+      configureInstance: async (_input: unknown, options?: { deadlineMs?: number }) => {
         delivered++;
+        deadlines.push(options?.deadlineMs);
         if (failDelivery) throw new Error('the instance did not take it');
       },
     } as unknown as VerticalClient;
@@ -124,8 +126,11 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
   it('holds the scope for one delivery with the setting on: another is refused with a 409 and delivers nothing; off, none is held', async () => {
     recorded.length = 0;
     holds.length = 0;
+    deadlines.length = 0;
     expect((await configure('on', [oidc()])).status).toBe(200);
     expect(holds).toEqual(['begun', 'recorded true']);
+    // A held delivery is aborted inside its hold.
+    expect(deadlines).toEqual([SIGN_IN_DELIVERY_DEADLINE_MS]);
 
     held = 'another delivery';
     delivered = 0;
@@ -138,6 +143,7 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
       // Off, nothing is held, so nothing is refused.
       expect((await configure('off', [oidc()])).status).toBe(200);
       expect(delivered).toBe(1);
+      expect(deadlines).toEqual([SIGN_IN_DELIVERY_DEADLINE_MS, undefined]);
     } finally {
       held = null;
     }

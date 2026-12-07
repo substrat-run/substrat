@@ -8521,7 +8521,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries,
-        () => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }));
+        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -16238,7 +16238,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
         await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
-          () => retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries })));
+          (deadlineMs) => retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })));
       }
     };
 
@@ -16262,7 +16262,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
             await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
-              () => retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries })));
+              (deadlineMs) => retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })));
           },
         });
       } catch (e) {
@@ -16312,7 +16312,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
       await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth,
-        () => retryTransient(() => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth })));
+        (deadlineMs) => retryTransient(() => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })));
       const offered = personas.filter((p) => p.sub);
       return {
         status: 'personas',
