@@ -558,7 +558,7 @@ export {
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event
 // transport. Which one a deployment binds is its choice; the drain never learns.
-export { createPipelinesEventSink } from './pipelines-sink.js';
+export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.js';
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,

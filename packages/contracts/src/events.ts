@@ -679,6 +679,23 @@ export const drainedEvent = domainEventShape
      * and never which request did it.
      */
     invocationId: z.string().nullable(),
+    /**
+     * The W3C trace id (`traceparent`'s 32 lowercase hex) of the call this event was emitted
+     * during, or null: the request's trace, which the router starts or continues and every hop
+     * after it carries. What `invocationId` cannot give: the invocation names one call in one
+     * scope, while a trace crosses the router, calls between apps and the broker, so it is the
+     * key a reader follows from one app's events to another's. Carried into the lake so a trace
+     * is followed past Workers Logs' retention.
+     *
+     * Null is three facts: the call carried no trace (a seed, a test, an internal call, an
+     * alarm-driven drain), or the row predates the column. Optional, unlike the columns above,
+     * because a control plane reads drained events from a deployed app that may predate it.
+     */
+    traceId: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/)
+      .nullable()
+      .optional(),
   })
   .superRefine(piiInvariant);
 export type DrainedEvent = z.infer<typeof drainedEvent>;

@@ -861,6 +861,7 @@ export {
   BROKER_TELEMETRY_BINDING,
   BrokerTelemetry,
   brokerDataPoint,
+  callTraceIdOf,
   handoffOutcome,
   reportHandoff,
   traceIdOf,

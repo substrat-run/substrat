@@ -724,6 +724,7 @@ import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, 
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
+import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
@@ -8579,6 +8580,11 @@ export class CloudflareScopeHost implements ScopeHost {
         // K-42: resolved per invoke, so expiry and `endImpersonation` both bite.
         const session =
           sessionId === undefined ? undefined : await this.resolveImpersonation(sessionId, tenantId, scopeId);
+        // §11: the call's trace, read HERE, where the request's async context still holds it.
+        // The object runs the call outside that context, so it reads the trace it is carried and
+        // stamps it on every event the call emits.
+        const traceId = callTraceIdOf(invokeOptions?.traceId);
+        const carried: InvokeOptions | undefined = traceId === null ? invokeOptions : { ...invokeOptions, traceId };
         const send = (systemDoorInstance?: string) =>
           stub.invoke(
             operation,
@@ -8590,7 +8596,7 @@ export class CloudflareScopeHost implements ScopeHost {
             requiredKey,
             systemModuleId,
             true,
-            invokeOptions,
+            carried,
             session,
             capabilitySession,
             verticalCaller,

@@ -1076,6 +1076,18 @@ export interface InvokeOptions {
    */
   readonly invocationId?: string;
   /**
+   * The W3C trace id this call runs under (`traceparent`'s 32 lowercase hex), stamped onto
+   * every event the call emits beside `invocationId` (target architecture §11), so the lake
+   * holds the key a trace is followed by.
+   *
+   * Carried here because the ambient trace (`currentTraceparent`) lives in the request's async
+   * context, which a Durable Object call does not cross: a host that runs the scope elsewhere
+   * fills it from that context before it hands the call on. Absent, a host reads the ambient
+   * trace itself, and a call with neither records none. A value that is not a trace id is
+   * recorded as none, never refused: like `invocationId` it is advisory, never a permission.
+   */
+  readonly traceId?: string;
+  /**
    * Called after the operation COMMITS, with the events it emitted itself (#1746).
    *
    * This is the per-request record's "what did it touch" half: the invocation log line
