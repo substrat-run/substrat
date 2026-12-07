@@ -365,9 +365,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   operation writes after its own check (`requestConnectionBind`, `requestConnectionUnbind`,
   `requestConnectLinkRevoke`, `requestMailInAddressChange`). The drain runs the same core as the
   route, for the scope it read the row from and the principal the kernel stamped on it, and writes
-  the outcome back as an event (platform-intents.md §3f). This upsert and the connect-link mint
-  stay relays: one carries the credential itself, the other answers a bearer URL, and neither may
-  rest in a scope's journal.
+  the outcome back as an event (platform-intents.md §3f). This upsert stays a relay: it carries
+  the credential itself, which may not rest in a scope's journal.
+- **A mailed connect link is minted and mailed by the platform** (decision (b)). Its URL is a
+  bearer capability, so no answer may carry it into the scope. An operation writes a
+  `connect-link-send` intent (`requestConnectLink`) naming whom to mail and what to say; the
+  drain mints the link with the relay's core, mails it through the platform's sender, and writes
+  back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Off unless
+  the control plane's `CONNECT_LINK_SEND` is `on`; the mint relay stays accepted until step 7.
 - **Upsert keyed (tenant, app, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The
@@ -673,6 +678,10 @@ carries the tenant, the scope (half its key: another scope's link reads as absen
 app as the directory had it at mint, the provider, a status (`outstanding` / `used` /
 `revoked`), the authorizing principal, the app's opaque `subjectRef`, the return URL,
 the expiry, and what the consent attached once it is spent.
+
+An app asks for a link by writing a `connect-link-send` intent, and the platform mints it
+and mails it itself, so the URL never reaches the app (#3374 (b), platform-intents.md §3g).
+The relays below are the older door, kept until K-58 step 7 for versions not rebuilt.
 
 The relays are `/internal/connections/connect-links` (mint → URL), `…/list` and `…/revoke`,
 under the same platform-secret gate and the same derivation as `connect-url`: the app is

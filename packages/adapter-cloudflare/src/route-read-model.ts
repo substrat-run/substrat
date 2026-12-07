@@ -58,6 +58,12 @@ export interface PolicyFields {
   outbound_json: string | null;
   calls_json: string | null;
   scope_stores_json: string | null;
+  /**
+   * D-86: the version's public read as JSON text. Present only when the version declares one, so an
+   * entry for a version without one (and every entry published before the field) is the same JSON it
+   * always was, and nothing republishes for it. Absent reads as none.
+   */
+  public_read_json?: string;
 }
 
 /** `v/<slug>`: what the vertical's stable serving script runs. */
@@ -74,6 +80,10 @@ export interface ServingPolicyEntry extends PolicyFields {
   earlier?: ({ serving_ref: string } & PolicyFields)[];
 }
 
+/** A policy's public read, as the member it rides in (D-86): left out when there is none. */
+export const publicReadOf = (p: { public_read_json?: string | null }): { public_read_json?: string } =>
+  typeof p.public_read_json === 'string' ? { public_read_json: p.public_read_json } : {};
+
 /**
  * The policy a dispatch to `ref` runs under, from its vertical's serving policy (K-65): the current
  * major's on its own script, an earlier major's on that major's script, and on any other script
@@ -81,11 +91,12 @@ export interface ServingPolicyEntry extends PolicyFields {
  */
 export function servingPolicyFor(serving: ServingPolicyEntry, ref: string): PolicyFields {
   if (ref === serving.serving_ref) {
-    return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: serving.scope_stores_json };
+    return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: serving.scope_stores_json, ...publicReadOf(serving) };
   }
   const earlier = serving.earlier?.find((m) => m.serving_ref === ref);
-  if (earlier) return { outbound_json: earlier.outbound_json, calls_json: earlier.calls_json, scope_stores_json: earlier.scope_stores_json };
-  return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: null };
+  if (earlier) return { outbound_json: earlier.outbound_json, calls_json: earlier.calls_json, scope_stores_json: earlier.scope_stores_json, ...publicReadOf(earlier) };
+  // A fork kept on its copy's script runs the current version, as its outbound hosts say (D-86).
+  return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: null, ...publicReadOf(serving) };
 }
 
 /**
@@ -180,7 +191,7 @@ export function assembleRouteRow(
     }
   } else if (d.kind === 'version') {
     deployment_ref = d.ref;
-    policy = { outbound_json: d.outbound_json, calls_json: d.calls_json, scope_stores_json: d.scope_stores_json };
+    policy = { outbound_json: d.outbound_json, calls_json: d.calls_json, scope_stores_json: d.scope_stores_json, ...publicReadOf(d) };
   } else {
     deployment_ref = null;
     policy = NULL_POLICY;
