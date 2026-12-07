@@ -244,8 +244,9 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   upload only for an app the control plane's `VERTICAL_STORE_CALL_PERSON` names (exact app IDs,
   none by default, never fleet-wide, since the router takes a person for one selected store script
   alone): unbound, the app's call; on, the signed-in person's, as `onBehalf: 'session'` makes it, with sessions keeping their refresh
-  token while it is on. `onBehalf: 'app'` is the app's call either way, and so is a call from an
-  instance that signs nobody in at an issuer. A door module may not set it. `packages/adapter-cloudflare/store-entry` holds the whole
+  token while it is on (logout deletes a kept one either way). `onBehalf: 'app'` is the app's call
+  either way, and so is a call from an instance that signs nobody in at an issuer or a request with
+  no session that keeps a token (a bearer client, a session from before). A door module may not set it. `packages/adapter-cloudflare/store-entry` holds the whole
   path in workerd: a fixture's entry, rendered by the current `renderEntry` and run as the uploader
   ships it, mints, spends and records a call on the platform's hop, and shows neither the proof nor
   the mint's input.

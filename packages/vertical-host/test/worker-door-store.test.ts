@@ -24,8 +24,8 @@ import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 let subject: AuthSubject | null = null;
 /** The instance's sign-in: none, unless a case signs people in at an issuer (K-67's `onBehalf: 'session'`). */
 let identity: { mode: 'oidc'; issuer: string; clientId: string; clientSecret: string } | null = null;
-/** Whether each sign-in wiring kept the session's refresh token (`refreshStore`), in order. */
-const keptRefresh: boolean[] = [];
+/** Each sign-in wiring: whether a refresh store is wired (logout can forget), and whether sign-in keeps one. */
+const keptRefresh: { wired: boolean; keeps: boolean }[] = [];
 
 vi.mock('@substrat-run/vertical-auth', async () => {
   const provider = await vi.importActual<typeof import('@substrat-run/vertical-auth/oidc-rp-provider')>(
@@ -35,8 +35,8 @@ vi.mock('@substrat-run/vertical-auth', async () => {
     AuthConfigError: class extends Error {},
     IdentityDO: class {},
     authorizationServersOf: () => [],
-    instanceAuthFor: async (options: { refreshStore?: unknown }) => {
-      keptRefresh.push(options.refreshStore !== undefined);
+    instanceAuthFor: async (options: { refreshStore?: unknown; keepRefreshTokens?: false }) => {
+      keptRefresh.push({ wired: options.refreshStore !== undefined, keeps: options.refreshStore !== undefined && options.keepRefreshTokens !== false });
       return {
         identity,
         settings: {},
@@ -267,17 +267,20 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       }
     });
 
-    it.each<[string, Parameters<typeof request>[0], { issuer: boolean; person: boolean }]>([
+    it.each<[string, Parameters<typeof request>[0], { issuer: boolean; person: boolean; bearer?: boolean }]>([
       ['the door asks for the person and the route names nobody', { operation: 'read', storeCalls: 'person' }, { issuer: true, person: true }],
       ['the route asks for the app over the door', { operation: 'read', storeCalls: 'person', asApp: true }, { issuer: true, person: false }],
       ['an instance that signs nobody in at an issuer', { operation: 'read', storeCalls: 'person' }, { issuer: false, person: false }],
       ['the door asks for the app', { operation: 'read', storeCalls: 'app' }, { issuer: true, person: false }],
-    ])("the door's storeCalls decides a call naming no onBehalf (K-67): %s", async (_name, call, { issuer, person }) => {
+      ['a request with no session here (a bearer client)', { operation: 'read', storeCalls: 'person' }, { issuer: true, person: false, bearer: true }],
+    ])("the door's storeCalls decides a call naming no onBehalf (K-67): %s", async (_name, call, { issuer, person, bearer }: { issuer: boolean; person: boolean; bearer?: boolean }) => {
       if (!issuer) identity = null;
+      if (bearer) subject = { ...subject!, sid: undefined };
       const store = vi.spyOn(host, 'getScopeStore');
       const res = await request(call);
-      // Sign-in keeps the session's refresh token exactly while the door's answer is the person.
-      expect(keptRefresh.every((k) => k === (call.storeCalls === 'person'))).toBe(true);
+      // The store is wired either way, so logout forgets a kept token; sign-in keeps one only while the answer is the person.
+      expect(keptRefresh.length).toBeGreaterThan(0);
+      expect(keptRefresh.every((k) => k.wired && k.keeps === (call.storeCalls === 'person'))).toBe(true);
       if (person) {
         // Not declared `refreshTokens`: the person's default keeps what the call needs on its own.
         expect(grants).toEqual(['refresh_token']);

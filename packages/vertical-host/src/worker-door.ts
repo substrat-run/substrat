@@ -260,9 +260,10 @@ export interface WorkerDoorDeps<E extends object> {
    * K-67 (#3567): who a `storeCall` naming no `onBehalf` is made for, asked per request so a
    * platform switch can decide it. `'person'` makes it as `onBehalf: 'session'` would: the
    * signed-in person's own live token, which the router verifies and strips. It also keeps each
-   * session's refresh token, as `refreshTokens` does, while it answers `'person'`: a session signed
-   * in before then keeps none, so its person's call is 401 until they sign in again. An instance
-   * that signs nobody in at an issuer has no person to name, and its call stays the app's. Absent, or
+   * session's refresh token, as `refreshTokens` does, while it answers `'person'`, and logout deletes
+   * a kept one whatever it answers. A request with no session of its own here (a bearer client, or a
+   * session signed in before it answered `'person'`, which keeps no refresh token) makes the app's
+   * call, as before, and so does an instance that signs nobody in at an issuer. Absent, or
    * `'app'`: the app's, as before. A generated entry writes it for an app that declares scope stores,
    * from the platform's `SUBSTRAT_STORE_CALL_PERSON`.
    */
@@ -702,7 +703,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       scopeId: node.scopeId,
       envSpec: deps.envSpec,
       env: env as unknown as Record<string, unknown>,
-      ...(keepsRefresh(env) ? { refreshStore: identityRefreshStore(directory) } : {}),
+      // Wired whenever this door may have kept a token, so logout deletes it even once the switch is
+      // off (K-67); whether sign-in keeps a new one is the switch's.
+      ...(deps.refreshTokens || deps.storeCalls ? { refreshStore: identityRefreshStore(directory) } : {}),
+      ...(deps.refreshTokens || !deps.storeCalls || keepsRefresh(env) ? {} : { keepRefreshTokens: false as const }),
       ...(delegation ? { delegation } : {}),
     });
   };
@@ -973,9 +977,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // One resolution: the mint and the call are made as this principal, on this scope.
     const { node, subject, principal, instance, scope } = await signedIn(c);
     await arrive(c.env, node, principal, subject, scope);
-    // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides,
-    // and an instance with no issuer of its own has no person to name, so its call stays the app's.
-    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && clientOf(instance) ? 'session' : 'app');
+    // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
+    // A request with no session here (a bearer, or a session from before) or an instance with no issuer
+    // of its own has no person the door can name, so its call stays the app's, as before.
+    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && clientOf(instance) && subject.sid ? 'session' : 'app');
     // The person's own token first, so a session that must sign in again mints nothing.
     const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
     // Check and mint: the vertical's operation, in a transaction of its own that commits first.
