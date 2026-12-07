@@ -887,9 +887,9 @@ still needs is kept, and the answer says so. Without `--delete-data`, an environ
 its own script keeps its name.
 
 `effects` gives the environment connections of its own (a provider's sandbox account) or takes that
-back; it never uses production's. `record <name> <app> <file>|--remove` and `pair <name> <app>
-<env>|--remove` decide what the environment's calls to another app reach when that app has no
-environment of the same name; both are answered only once the platform switches them on. Every
+back; it never uses production's. `record <name> <app> <file>|--remove` and
+`pair <name> <app> <env>|--remove` decide what the environment's calls to another app reach when
+that app has no environment of the same name; both are answered only once the platform switches them on. Every
 subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &
 previews](/guide/environments-and-previews#named-environments).
 
