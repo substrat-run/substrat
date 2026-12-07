@@ -1239,6 +1239,13 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
       failure: { code: 'conflict', message: expect.stringMatching(/slug 'alpha' already taken/) },
     });
     expect(await scopeRoutes(directory)).toEqual([]);
+    // An id another tenant holds is that tenant's: nothing is written, and its row stays its own.
+    const theirs = ulid();
+    await runInDurableObject(directory, (_i, state) => insertOf(state.storage.sql, 'scopes', { scope_id: theirs, tenant_id: world.other, status: 'active' }));
+    expect(await directory.provisionScope(t, theirs, scopeRecord('theirs'), NOW)).toBe(false);
+    const theirRow = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM scopes WHERE scope_id = ?`, theirs).toArray());
+    expect(theirRow).toEqual([{ tenant_id: world.other }]);
+    expect((await scopesIn(tenantObject(t), t)).map((s) => s['scope_id'])).not.toContain(theirs);
 
     // Its migration state, a transition judged in the object (refused as data), its deadline with its admin row, its receipt.
     await directory.setMigrationState(a, 'v0', { version: 'v1', error: 'boom' });
