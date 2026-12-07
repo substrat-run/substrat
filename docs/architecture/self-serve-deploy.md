@@ -117,7 +117,7 @@ named, accountable builder, WfP isolation alone is not a trust model.
 
 Whatever the model, the upload checks declared bindings and WfP dispatch isolates the
 running script. Those are narrower guarantees than containment of uncooperative bundle
-code; see [the current trust boundary](../strategy/hosting-and-certification.md#pushed-vertical-code-the-current-boundary).
+code; see [the current trust boundary](../strategy/hosting-and-certification.md#pushed-app-code-the-current-boundary).
 
 - **Declared resources.** A customer vertical declares its *own* DO classes
   (`defineScopeDO` — the vertical IS a DO) and data stores. The upload rejects a declared

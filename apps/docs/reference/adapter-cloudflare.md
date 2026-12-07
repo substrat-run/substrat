@@ -69,8 +69,8 @@ pnpm add @substrat-run/adapter-cloudflare
 - **`defineKickCoalescerDO`** — the bound on the router's cross-app kick: one object per
   producer scope, so a burst of kicks costs the pass that started it plus one trailing pass at
   the window's end (`CROSS_VERTICAL_KICK_WINDOW_MS`, 5 s), fleet-wide rather than per isolate.
-- **`analyticsEngineConnectorCallRecorder`** — the hosted recorder that writes one Analytics
-  Published module point per connector call, in its own dataset. The kernel keeps the record and a no-op
+- **`analyticsEngineConnectorCallRecorder`** — the hosted recorder that writes one Analytics Engine
+  point per connector call, in its own dataset. The kernel keeps the record and a no-op
   default for self-host.
 - **Per-tenant stores** — `createD1TenantStores` and `createR2BlobStores`, the platform's
   reach into a minted D1 database or R2 bucket. Worth understanding for what they are *not*:
