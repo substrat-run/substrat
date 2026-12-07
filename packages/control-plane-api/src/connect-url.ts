@@ -215,7 +215,7 @@ export async function mintConnectRound(
   // the signed state, so neither hop trusts the other's word for it.
   const rec = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!rec?.vertical) {
-    throw new ConnectUrlRelayError('scope has no vertical bound', 404);
+    throw new ConnectUrlRelayError('scope has no app bound', 404);
   }
   // #2005: no URL is minted for a preview or a fork — the round would end in a write to the
   // tenant's connection, which the store refuses for such a scope anyway (connection-relay.ts).

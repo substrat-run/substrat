@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
 import { entityRef } from './events.js';
 import { dataSubjectId, platformRequestId } from './ids.js';
+import { connectLinkSendOutcomeEvent } from './connect-intent.js';
 import { relayWriteOutcomeEvent } from './relay-intents.js';
 
 /**
@@ -153,5 +154,7 @@ export const platformOutcomeEvent = z.union([
     .strict(),
   // K-58 step 6 (#3374 (d)(1)): what became of a relay write a vertical asked for by writing.
   relayWriteOutcomeEvent,
+  // K-58 step 6 (#3374 (b)): what became of a mailed connect link a vertical asked for by writing.
+  connectLinkSendOutcomeEvent,
 ]);
 export type PlatformOutcomeEvent = z.infer<typeof platformOutcomeEvent>;

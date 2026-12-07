@@ -38,10 +38,15 @@
  *   reads) is answered there. They are addressed by connection id: the directory routes an id to its
  *   tenant from its own copy (a connection's tenant never changes), or, for one the object created whose
  *   fallback has not landed, from the route it recorded before asking (`directory_mirror_cutover_connections`).
- *   The fleet's `listConnections` (the sweep) still reads the directory's copy, the fallback. A connection's
- *   grants (`_substrat_connection_grants`) are not moved: the table has no primary key, so its rows are
- *   keyed by rowid, which two stores cannot both assign. They stay the directory's, and a revocation's
- *   cascade to them rides the object's write (`CarriedWrite`).
+ *   The fleet's `listConnections` (the sweep) still reads the directory's copy, the fallback;
+ * - a connection's grants (`_substrat_connection_grants`, `directory-tenant-connections.ts`): `grantConnectionInDirectory`,
+ *   `revokeConnectionGrantInDirectory` and a revocation's cascade judge and write them first in the object,
+ *   and `listConnectionGrants` (the provision gather) reads them there. The table declares no primary key,
+ *   so the dual-write keyed it by rowid, which two stores cannot both assign; it is keyed instead by what a
+ *   row holds, (connection, permission, target) with `''` for a tenant-wide target (`MIRROR_DECLARED_KEYS`),
+ *   the key its unique index already holds in both. A scope node's scope is still the directory's: it is
+ *   read there and handed in, in one exclusive step. For a tenant flipped before this family the grants
+ *   stay the directory's, and a revocation's cascade to them rides the object's write (`CarriedWrite`).
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -109,7 +114,7 @@
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { substratError, type RoleDefinition } from '@substrat-run/contracts';
-import { MIRRORED_TABLES, mirrorOwnerRowsSql, quoteIdent, takeMirrorVersion, type DirectoryMirror, type MirrorChange } from './directory-mirror.js';
+import { MIRRORED_TABLES, mirrorKeyWhereSql, mirrorOwnerRowsSql, quoteIdent, takeMirrorVersion, type DirectoryMirror, type MirrorChange } from './directory-mirror.js';
 import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
@@ -120,7 +125,7 @@ import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuple
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
  * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
- * connector state. A flip on freezes the list as it stands into the
+ * connector state, then a connection's grants. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -136,6 +141,7 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_connection_secrets',
   '_substrat_connection_keys',
   '_substrat_connector_state',
+  '_substrat_connection_grants',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
@@ -172,9 +178,10 @@ export interface CutoverAdminEntry {
 
 /**
  * A write the directory still owns that rides a first write to it, applied by the drain in the same
- * transaction as the write's rows: a tenant-level connection grant's record (`_substrat_connection_grants`,
- * a connection's table, not cut over) beside the tuple the object wrote first, or a revoked connection's
- * grant records tombstoned beside the revocation the object made first.
+ * transaction as the write's rows: for a tenant flipped before its connection grants were cut over (the
+ * eighth family), a tenant-level connection grant's record (`_substrat_connection_grants`) beside the
+ * tuple the object wrote first, or a revoked connection's grant records tombstoned beside the revocation
+ * the object made first.
  */
 export type CarriedWrite =
   | {
@@ -305,7 +312,7 @@ export function owedKeysIn(sql: SqlStorage, table: string, keys: readonly string
 
 /** A cut-over table's row as it stands, as a mirror change keyed like the triggers key it. */
 export function rowChangeOf(sql: SqlStorage, table: string, keyColumns: readonly string[], keyValues: readonly (string | number)[]): MirrorChange {
-  const where = keyColumns.map((k) => `${quoteIdent(k)} = ?`).join(' AND ');
+  const where = mirrorKeyWhereSql(keyColumns, null);
   const row = (sql.exec(`SELECT * FROM ${quoteIdent(table)} WHERE ${where}`, ...keyValues).toArray()[0] as Record<string, string | number | null> | undefined) ?? null;
   return { table, key: JSON.stringify(keyValues), row };
 }

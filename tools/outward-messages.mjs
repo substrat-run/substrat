@@ -178,9 +178,9 @@ export function messagesIn(source, path = 'source.ts') {
 export const PENDING = [
   // The kernel, its contracts and both adapters. The adapters' HostAdmin sentences are one
   // contract the shared suites hold on both, so they move together.
-  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 10 },
+  { path: 'packages/adapter-cloudflare/src/control-plane-do.ts', literals: 9 },
   { path: 'packages/adapter-cloudflare/src/directory-copy-reference.ts', literals: 1 },
-  { path: 'packages/adapter-cloudflare/src/directory-tenant-connections.ts', literals: 2 },
+  { path: 'packages/adapter-cloudflare/src/directory-tenant-connections.ts', literals: 3 },
   { path: 'packages/adapter-cloudflare/src/directory-split-inventory.ts', literals: 2 },
   { path: 'packages/adapter-cloudflare/src/host.ts', literals: 43 },
   { path: 'packages/adapter-cloudflare/src/route-resolver.ts', literals: 4 },
@@ -222,34 +222,6 @@ export const PENDING = [
   { path: 'packages/kernel/src/system-switch-record.ts', literals: 1 },
   { path: 'packages/kernel/src/vertical-events.ts', literals: 4 },
   { path: 'packages/kernel/src/vertical-scope-stores.ts', literals: 1 },
-
-  // The control plane: its worker and the API it serves.
-  { path: 'apps/control-plane/src/connector-scripts.ts', literals: 1 },
-  { path: 'apps/control-plane/src/connectors.ts', literals: 1 },
-  { path: 'apps/control-plane/src/relay-caller.ts', literals: 1 },
-  { path: 'apps/control-plane/src/reviews.ts', literals: 2 },
-  { path: 'apps/control-plane/src/worker.ts', literals: 23 },
-  { path: 'packages/control-plane-api/src/api.ts', literals: 44 },
-  { path: 'packages/control-plane-api/src/attachment-sweep.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/connect-links.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/connect-url.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/connection-binding-relay.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/connection-choice.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/connection-relay.ts', literals: 4 },
-  { path: 'packages/control-plane-api/src/cross-vertical.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/deploy.ts', literals: 6 },
-  { path: 'packages/control-plane-api/src/directory-lake-reads.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/email-intent.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/keyed-connector-calls.ts', literals: 2 },
-  { path: 'packages/control-plane-api/src/lake-gateway.ts', literals: 2 },
-  { path: 'packages/control-plane-api/src/platform-drain.ts', literals: 8 },
-  { path: 'packages/control-plane-api/src/platform-entry.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/provision-reconcile-intent.ts', literals: 1 },
-  { path: 'packages/control-plane-api/src/scope-copy-backfill.ts', literals: 3 },
-  { path: 'packages/control-plane-api/src/store-releases.ts', literals: 6 },
-  { path: 'packages/control-plane-api/src/vertical-client.ts', literals: 42 },
-  { path: 'packages/control-plane-api/src/vertical-connectors.ts', literals: 12 },
-  { path: 'packages/control-plane-api/src/wire-upload.ts', literals: 2 },
 ];
 
 /** Judge `files` (`{ path, source }`) against the ledger. */
