@@ -136,6 +136,7 @@ import {
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
   setEnvironmentPeerPairIn,
+  scrubbedPeerRecordingOf,
   connectionReachIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
@@ -5124,14 +5125,16 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * D-83 (#3530): give a named environment a recording for `target`, or take it away (kernel
    * `setEnvironmentPeerRecordingIn`), with its admin row in the same transaction. No row when nothing
-   * changed. The row names the target and whether a recording is held, never the recording.
+   * changed. The row names the target and whether a recording is held, never the recording. The
+   * recording is scrubbed here, whatever its mark says (`scrubbedPeerRecordingOf`), before the transaction.
    */
-  setEnvironmentPeerRecordingAndAudit(
+  async setEnvironmentPeerRecordingAndAudit(
     input: { tenantId: TenantId; vertical: string; name: string },
     target: string,
-    recording: PeerRecording | null,
+    raw: PeerRecording | null,
     audit: AdminEntryInput,
-  ): { changed: boolean; had: boolean } {
+  ): Promise<{ changed: boolean; had: boolean }> {
+    const recording = await scrubbedPeerRecordingOf(raw);
     let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
     this.writeAndAudit(() => {
       out = setEnvironmentPeerRecordingIn(this.kernelSql, input, target, recording);
