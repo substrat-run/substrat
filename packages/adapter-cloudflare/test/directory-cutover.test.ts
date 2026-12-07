@@ -1515,4 +1515,30 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     await directory.settleDirectoryMirror();
     expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
   });
+
+  it('a bind retried after the old holder\'s release missed the registry settles that release first, though this copy no longer names the old holder', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: other });
+    await flip(directory, t, 'on');
+    const otherOn = await flip(directory, other, 'on');
+    // Where a refused first attempt leaves it: the old holder removed the name in its object and in this copy,
+    // and its release is still waiting in its object; the new holder has older claim work due.
+    await tenantObject(other).tupleFirst(`tenant:${other}`, 'global', {
+      version: otherOn.sinceVersion + 1, tenantId: other,
+      op: { kind: 'hostname', op: { kind: 'delete', hostname: released, owner: { tenantId: other, scopeId: archived }, audit: null } },
+    });
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM hostnames WHERE hostname = ?`, released));
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT OR REPLACE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, tenantOwnerOf(t), '2000-01-01T00:00:00.000Z'));
+
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
+  });
 });

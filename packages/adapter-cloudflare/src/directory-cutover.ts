@@ -283,6 +283,8 @@ export interface CutoverSender {
   /** Changes the object holds parked (3b): a tenant with any is not flipped. */
   parked(owner: string): Promise<number>;
   record(row: CutoverRecord): Promise<void>;
+  /** The registry's claim of a name, or null: who it holds it for, as far as the registry knows. */
+  readClaim?(namespace: 'hostname', key: string): Promise<{ holder: string } | null>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1230,6 +1232,20 @@ export class DirectoryCutover {
     if (await mirror.settleClaimsOf(tenantOwnerOf(tenantId)).catch(() => false)) return;
     await this.armDrain();
     throw substratError('unavailable', `tenant ${tenantId}'s release of a name has not reached the registry yet; try again`);
+  }
+
+  /**
+   * Before a claim of `hostname` for `tenantId` is made: the registry may still hold it for another tenant
+   * whose release of it has not been settled there (a bind refused after that tenant's removal landed here
+   * leaves this copy naming no one, so a retry cannot know it from the copy). That tenant's claim work is
+   * settled first, and the bind refused, to be tried again, when it cannot be. A claim that stands after it
+   * is left to the claim's own refusal, as before.
+   */
+  async settleReleaseOf(tenantId: string, hostname: string): Promise<void> {
+    const read = this.options.sender.readClaim;
+    if (!read || !this.options.mirror) return;
+    const held = await read('hostname', hostname);
+    if (held && held.holder !== tenantId) await this.settleClaimsOf(held.holder);
   }
 
   /** Arm the alarm to drain what the objects owe, soon. */
