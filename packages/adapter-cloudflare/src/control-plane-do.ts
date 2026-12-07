@@ -2499,7 +2499,7 @@ export class ControlPlaneDO extends DurableObject {
     try {
       // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
       // registry can schedule the restore, and reconciles with the registry's view once it has landed.
-      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input);
+      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input, { sql: this.sql, transaction: (fn) => this.ctx.storage.transactionSync(fn) });
       return await object.stub.rewind(input);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

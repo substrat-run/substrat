@@ -961,6 +961,53 @@ export function cutoverLive(sql: SqlStorage): boolean {
   return has && sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
 }
 
+/** Whether this directory ever built the registry's walk: it held a cut-over, whose verdicts a rewind must still fence. */
+function hasWalkIn(sql: SqlStorage): boolean {
+  return sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, WALK).toArray().length > 0;
+}
+
+/** The walk's row as `sql` holds it: the registry's epoch as this directory knows it, the fence, the cursor. */
+function walkIn(sql: SqlStorage): Walk {
+  return (sql.exec(`SELECT epoch, fenced, rewinding, wanted_at, tenant_id FROM ${WALK} WHERE id = 1`).toArray()[0] as Walk | undefined) ?? {
+    epoch: 0,
+    fenced: null,
+    rewinding: null,
+    wanted_at: null,
+    tenant_id: null,
+  };
+}
+
+function setWalkIn(sql: SqlStorage, walk: Walk): void {
+  sql.exec(
+    `INSERT INTO ${WALK} (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, rewinding = excluded.rewinding,
+       wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
+    walk.epoch, walk.fenced, walk.rewinding, walk.wanted_at, walk.tenant_id,
+  );
+}
+
+/**
+ * The walk's half of a registry rewind ({@link DirectoryCutover.registryRewound}), in the caller's
+ * transaction: the epoch moves on, `session` is fenced and claimed as the rewind in progress, and the walk
+ * starts from the oldest want. Returns the fence it replaced.
+ */
+function rewindWalkIn(sql: SqlStorage, session?: string): string | null {
+  const walk = walkIn(sql);
+  // One rewind at a time: a rewind of this very instance in progress (not refused, and no new instance
+  // has answered since, which a rewind of a new id shows) refuses the second, durably across restarts.
+  if (session !== undefined && walk.rewinding === session) {
+    throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}a registry rewind is already in progress; ask again once it has been refused or the registry has restarted`);
+  }
+  setWalkIn(sql, { ...walk, epoch: walk.epoch + 1, fenced: session ?? walk.fenced, rewinding: session ?? walk.rewinding, wanted_at: null, tenant_id: null });
+  return walk.fenced;
+}
+
+/** {@link DirectoryCutover.registryRewindNotScheduled}'s write, in the caller's transaction. */
+function rewindNotScheduledIn(sql: SqlStorage, session: string, prior: string | null): void {
+  const walk = walkIn(sql);
+  if (walk.rewinding === session) setWalkIn(sql, { ...walk, fenced: walk.fenced === session ? prior : walk.fenced, rewinding: null });
+}
+
 /**
  * The directory's flags with a tenant id after `after`, in id order, at most `limit`, whatever the
  * switch: a flag flipped off stays a row, and the registry holds a record of it. Read-only; none when
@@ -1349,22 +1396,11 @@ export class DirectoryCutover {
 
   /** The walk's row: the registry's epoch as this directory knows it, the instance a rewind fenced, the cursor. */
   private walk(): Walk {
-    return (this.sql.exec(`SELECT epoch, fenced, rewinding, wanted_at, tenant_id FROM ${WALK} WHERE id = 1`).toArray()[0] as Walk | undefined) ?? {
-      epoch: 0,
-      fenced: null,
-      rewinding: null,
-      wanted_at: null,
-      tenant_id: null,
-    };
+    return walkIn(this.sql);
   }
 
   private setWalk(walk: Walk): void {
-    this.sql.exec(
-      `INSERT INTO directory_mirror_cutover_walk (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, rewinding = excluded.rewinding,
-         wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
-      walk.epoch, walk.fenced, walk.rewinding, walk.wanted_at, walk.tenant_id,
-    );
+    setWalkIn(this.sql, walk);
   }
 
   /**
@@ -1490,17 +1526,7 @@ export class DirectoryCutover {
     // since the registry is then never asked, and a fence nothing schedules a restore for has no way out.
     await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
     this.newestWant.clear();
-    const prior = this.options.transaction(() => {
-      const walk = this.walk();
-      // One rewind at a time: a rewind of this very instance in progress (not refused, and no new instance
-      // has answered since, which a rewind of a new id shows) refuses the second, durably across restarts.
-      if (session !== undefined && walk.rewinding === session) {
-        throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}a registry rewind is already in progress; ask again once it has been refused or the registry has restarted`);
-      }
-      this.setWalk({ ...walk, epoch: walk.epoch + 1, fenced: session ?? walk.fenced, rewinding: session ?? walk.rewinding, wanted_at: null, tenant_id: null });
-      return walk.fenced;
-    });
-    return prior;
+    return this.options.transaction(() => rewindWalkIn(this.sql, session));
   }
 
   /**
@@ -1508,10 +1534,7 @@ export class DirectoryCutover {
    * through the pass once more.
    */
   registryRewindNotScheduled(session: string, prior: string | null): void {
-    this.options.transaction(() => {
-      const walk = this.walk();
-      if (walk.rewinding === session) this.setWalk({ ...walk, fenced: walk.fenced === session ? prior : walk.fenced, rewinding: null });
-    });
+    this.options.transaction(() => rewindNotScheduledIn(this.sql, session, prior));
   }
 
 
@@ -2041,14 +2064,27 @@ export async function rewindRegistryFenced(
   registry: RewindableRegistry,
   cutover: DirectoryCutover | null,
   input: DirectoryObjectRewindInput,
+  storage: Pick<DirectoryCutoverOptions, 'sql' | 'transaction'>,
 ): Promise<DirectoryObjectRewound> {
-  if (!cutover) return registry.rewind(input);
+  // #4126: with no cut-over built (the switch off, no tenant on), a directory that held one keeps its
+  // walk and its recorded verdicts. The rewind still moves the epoch and fences, here in its storage, or a
+  // verdict recorded before it would outrank the want the rewind restored once the switch is on again,
+  // leaving that want pending for good. A directory that never held one has nothing to fence.
+  const fence = cutover
+    ? { rewound: (session: string) => cutover.registryRewound(session), notScheduled: (session: string, prior: string | null) => cutover.registryRewindNotScheduled(session, prior) }
+    : hasWalkIn(storage.sql)
+      ? {
+          rewound: async (session: string) => storage.transaction(() => rewindWalkIn(storage.sql, session)),
+          notScheduled: (session: string, prior: string | null) => storage.transaction(() => rewindNotScheduledIn(storage.sql, session, prior)),
+        }
+      : null;
+  if (!fence) return registry.rewind(input);
   const { session } = await registry.rewindState();
-  const prior = await cutover.registryRewound(session);
+  const prior = await fence.rewound(session);
   try {
     return await registry.rewind(input, session);
   } catch (err) {
-    if ((err instanceof Error ? err.message : String(err)).includes(DIRECTORY_OBJECT_REWIND_REFUSED)) cutover.registryRewindNotScheduled(session, prior);
+    if ((err instanceof Error ? err.message : String(err)).includes(DIRECTORY_OBJECT_REWIND_REFUSED)) fence.notScheduled(session, prior);
     throw err;
   }
 }
