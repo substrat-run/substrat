@@ -56,6 +56,7 @@ import {
   type CredentialResolution,
   type CredentialResolver,
   CONNECT_PROVIDER_KIND,
+  CONNECT_LINK_SEND_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
@@ -63,6 +64,7 @@ import {
   type ConnectionReach,
   STORE_DRIVERS,
   scopeStorePublicKeysFrom,
+  storeActorKeysFrom,
   type ReservedStoreOperation,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
@@ -117,6 +119,7 @@ import {
   type DirectoryLakeDataset,
   type DirectoryLakeSweepReport,
   PURGE_DUE_BY_EVENT,
+  PASS_RECORDS_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -262,8 +265,12 @@ import {
   relayConnectUrl,
   redeemConnectRequest,
   connectRequestDrainHandler,
+  connectLinkSendHandler,
+  connectLinkUrlOf,
+  mintConnectLinkUrl,
   relayWriteIntentHandlers,
   type RelayWriteIntentDeps,
+  type ConnectLinkSendDeps,
   relayConnectLinkMint,
   relayConnectLinkList,
   relayConnectLinkRevoke,
@@ -430,6 +437,7 @@ export const ScopeDO = defineScopeDO([], {});
  */
 export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
   run: (env, producer) => runCrossVerticalPass(env, producer),
+  // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
   onError: (err) => console.error('cross-vertical kick: the pass failed; the sweep is the backstop', err),
 });
 
@@ -764,6 +772,7 @@ async function runCrossVerticalPass(env: Env, producer: { tenantId: TenantId; sc
     producer,
   );
   await Promise.allSettled(recorded);
+  // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
   if (out.errors.length > 0) console.log('cross-vertical kick', { scopeId: producer.scopeId, errors: out.errors });
 }
 
@@ -792,6 +801,7 @@ export async function kickCrossVertical(
     const stub = ns.get(ns.idFromName(kickCoalescerName(producer.tenantId, producer.scopeId))) as unknown as KickCoalescerDo;
     return await stub.kick(producer.tenantId, producer.scopeId);
   } catch (err) {
+    // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
     console.warn('cross-vertical kick lost; the sweep is the backstop', { scopeId: producer.scopeId, err });
     return 'lost';
   }
@@ -823,6 +833,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * D-83 (#3530): `on` lets a person pair a named environment with an environment of another name of a
+   * target app (`environmentPeerPairs`). Unset, or anything else, refuses making one, so every environment
+   * stays paired by name. Set in no environment.
+   */
+  ENVIRONMENT_PAIRED_PEER_CALLS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
   /** The console SPA. Absent in the workerd test. */
@@ -866,15 +882,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUBSTRAT_OUTBOX_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
   /**
-   * #3464: `on` seals each drained event's personal data under its subject's own key before it
+   * #3464: seals each drained event's personal data under its subject's own key before it
    * reaches `SUBSTRAT_OUTBOX_STREAM`, so an erasure reaches the lake copy (`lake-seal.ts`). Unset,
-   * the default, ships payloads as before. Read by the pass and by a scope's kicked drain.
+   * the default, seals; `off` ships payloads in the clear as before. With no wrapping key a batch
+   * carrying personal data ships nothing, rather than clear. Read by the pass and by a scope's
+   * kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
   /**
    * Target architecture §11: `on` once the bound events stream was recreated from the schema that
-   * carries `trace_id`, so the drain writes the call's trace id into the lake. Unset, it writes the
-   * shape every earlier stream has (`eventRowShapeOf`).
+   * carries `trace_id`, so the drain writes the call's trace id into the lake, and a trace read finds
+   * a trace's events there by it (`traceEvents`). Unset, the drain writes the shape every earlier
+   * stream has (`eventRowShapeOf`) and the trace read finds the lake's events through its lines alone.
    */
   LAKE_EVENTS_TRACE_ID?: string;
   /**
@@ -988,6 +1007,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * scope (`environmentRelayMail`).
    */
   ENVIRONMENT_OWN_MAIL?: string;
+  /**
+   * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
+   * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
+   * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
+   */
+  CONNECT_LINK_SEND?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -1495,6 +1520,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PURGE_DUE?: string;
   /**
+   * D-85: `on` makes every pushed vertical's scopes record each container pass
+   * (`SUBSTRAT_PASS_RECORDS`, bound at upload), read back per scope with `jobPasses`. Unset ⇒ no pass
+   * is recorded. Takes effect for a script at its next upload or serve.
+   */
+  VERTICAL_PASS_RECORDS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1592,6 +1623,21 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   STORE_PLATFORM_KEY?: string;
   /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
   STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
+  /**
+   * K-67: the exact store script whose upload refuses a version 1 envelope. Setting it moves the
+   * store rebuild's fingerprint, so the walk re-uploads that script. Unset (the default), every
+   * store admits both versions. Set only once both signers have sent that script only version 2
+   * for a week.
+   */
+  STORE_ENVELOPE_MIN_SCRIPT?: string;
+  /**
+   * K-67: the store actor keys, base64url, comma-separated, newest first: the router's key, and every
+   * older one a session may still be bound under. A subject erasure that names the person's sign-ins
+   * finds their actor under each and asks every store to erase it. A secret, never a binding a
+   * vertical sees. Unset (the default): an erasure naming a sign-in is refused before anything is
+   * erased, and every other erasure is unchanged.
+   */
+  STORE_ACTOR_KEYS?: string;
   /**
    * The control plane's `sign` flag (RFC wire-signing §5, step 2): `on` puts a `call` envelope
    * beside the legacy header on every call this worker makes to a deployment
@@ -1731,6 +1777,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
     ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    // D-85: off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -1803,6 +1851,11 @@ function ensureScopeStoresFor(env: Env) {
     createScopeStoreEnsurer({ ...(await options()), loadRelease: input.loadRelease, approvals: input.approvals })(input);
 }
 
+/** K-67: the store actor keys, newest first, read when an erasure asks; none when unset. Throws on a list it cannot use. */
+function storeActorKeysFor(env: Env): () => Promise<readonly string[] | undefined> {
+  return async () => (env.STORE_ACTOR_KEYS?.trim() ? storeActorKeysFrom(env.STORE_ACTOR_KEYS) : undefined);
+}
+
 /** What every store script upload is built with, the key lists read when an upload runs. */
 function storeEnsurerOptionsOf(env: Env) {
   const accountId = env.CF_ACCOUNT_ID;
@@ -1818,7 +1871,15 @@ function storeEnsurerOptionsOf(env: Env) {
     } catch (e) {
       throw new ControlPlaneError(503, `a scope store is declared and the store public keys are not usable: ${(e as Error).message}`);
     }
-    return { accountId, namespace: dispatchNamespaceOf(env), apiToken, callerPublicKeys: keys.caller, platformPublicKeys: keys.platform };
+    const envelopeMinScript = env.STORE_ENVELOPE_MIN_SCRIPT?.trim() || undefined;
+    return {
+      accountId,
+      namespace: dispatchNamespaceOf(env),
+      apiToken,
+      callerPublicKeys: keys.caller,
+      platformPublicKeys: keys.platform,
+      ...(envelopeMinScript ? { envelopeMinScript } : {}),
+    };
   };
 }
 
@@ -2339,6 +2400,34 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     currentMailIn: ({ tenantId, scopeId }) => mailInAddressOf(mailInAddressBook(host, tenantId), scopeId),
   };
 }
+/**
+ * The mint, the re-sign and the mail the drain's `connect-link-send` handler runs (#3374 (b)). The
+ * mint is the relay's own core under the relay's actor, so the admin log reads the same either way;
+ * the mail is the `send-email` handler's platform sender and capability check.
+ */
+function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLinkSendDeps {
+  const options = {
+    ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+    connectState: connectStateKeysOf(env),
+    flows: connectFlowsFor(),
+  };
+  const mail = sendEmailDepsOf({
+    host,
+    actor: SWEEP_ACTOR,
+    transport: transportFor(env),
+    platformFrom: (name) => senderFor(env, name),
+    senders: mailSendersFor(env),
+  });
+  return {
+    enabled: env.CONNECT_LINK_SEND === 'on',
+    mint: (input) => mintConnectLinkUrl(host, CONNECTION_RELAY_ACTOR, input, options),
+    resign: (key) => connectLinkUrlOf(host, CONNECTION_RELAY_ACTOR, key, options),
+    revoke: (key) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, key),
+    mayEmail: mail.mayEmail,
+    sendAsPlatform: mail.sendAsPlatform,
+  };
+}
+
 // The actor review intake reads a builder tenant's entitlements as: a subject for the access log,
 // not the builder's audited actor.
 const REVIEW_ENTITLEMENT_READER = platformActorId.parse('01JZ00000000000000000000RV');
@@ -2460,12 +2549,12 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
     const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
     if (!rec?.vertical) {
-      throw new Error(`scope ${scopeId} has no vertical — cannot delegate a connector call`);
+      throw new Error(`scope ${scopeId} has no app — cannot delegate a connector call`);
     }
     const client = await resolveVerticalForScopeFor(env)(rec);
     if (!client) {
       throw new Error(
-        `no deployment serving scope ${scopeId} (vertical '${rec.vertical}') — cannot deliver the connector call`,
+        `no deployment serving scope ${scopeId} (app '${rec.vertical}') — cannot deliver the connector call`,
       );
     }
     return client;
@@ -2579,7 +2668,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot switch its schedules ${a.to}`,
         );
       }
@@ -2591,7 +2680,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot read its schedule switches`,
         );
       }
@@ -2611,7 +2700,7 @@ async function switchFenceOf(env: Env, a: { tenantId: TenantId; scopeId: ScopeId
   const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
   if (!client) {
     throw new Error(
-      `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — cannot switch ${what}`,
+      `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — cannot switch ${what}`,
     );
   }
   return client.switchFence({ scopeId: a.scopeId });
@@ -2649,7 +2738,7 @@ export function lifecycleDelegationOver(
       const client = rec?.vertical ? await clientFor(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot deliver its lifecycle`,
         );
       }
@@ -2677,7 +2766,7 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot switch peer '${a.vertical}' ${a.to}`,
         );
       }
@@ -2689,7 +2778,7 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `cannot read which peers may call it`,
         );
       }
@@ -2714,7 +2803,7 @@ function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
         throw new Error(
-          `no deployment serving scope ${a.scopeId} (vertical '${rec?.vertical ?? 'none'}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${rec?.vertical ?? 'none'}') — ` +
             `the watermark was not moved`,
         );
       }
@@ -2897,7 +2986,7 @@ export function capabilityDelegationOver(
       if (!client) {
         throw new ControlPlaneError(
           501,
-          `no deployment serving scope ${a.scopeId} (vertical '${a.served.vertical}') — ` +
+          `no deployment serving scope ${a.scopeId} (app '${a.served.vertical}') — ` +
             `capability ${a.capabilityId} was not revoked`,
         );
       }
@@ -2934,7 +3023,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
     const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
     const client = rec ? await resolveVerticalForScopeFor(env)(rec) : undefined;
     if (!rec || !client) {
-      throw new Error(`no deployment serving scope ${scopeId} (vertical '${vertical}') — cannot drain its events`);
+      throw new Error(`no deployment serving scope ${scopeId} (app '${vertical}') — cannot drain its events`);
     }
     return { client, rec };
   };
@@ -3269,7 +3358,7 @@ function deploymentSizeReaderFor<C>(
   return async (scope) => {
     if (!scope.vertical) return null;
     const client = await resolve(scope);
-    if (!client) throw new Error(`no deployment resolves for vertical '${scope.vertical}'`);
+    if (!client) throw new Error(`no deployment resolves for app '${scope.vertical}'`);
     try {
       return await read(client, scope.id);
     } catch (err) {
@@ -3278,7 +3367,7 @@ function deploymentSizeReaderFor<C>(
       // or a ROUTE MISS (no route at all). Standing until it is redeployed, so not a digest
       // entry. Any other 404 is a real failure that reaches the digest.
       if (err instanceof ControlPlaneError && (err.status === 501 || isRouteMiss(err))) {
-        throw new StorageReadUnsupported(`vertical '${scope.vertical}' cannot read ${what} (${err.status}); redeploy it`);
+        throw new StorageReadUnsupported(`app '${scope.vertical}' cannot read ${what} (${err.status}); redeploy it`);
       }
       throw err;
     }
@@ -3301,7 +3390,7 @@ export function storeStorageReaderFor(
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 501 || isRouteMiss(err))) {
         throw new StorageReadUnsupported(
-          `vertical '${scope.vertical}' cannot read scope store sizes (${err.status}); redeploy it`,
+          `app '${scope.vertical}' cannot read scope store sizes (${err.status}); redeploy it`,
         );
       }
       throw err;
@@ -4005,10 +4094,10 @@ async function reconcileOneScope(
    * cannot serve a request either), so saying so once per pass is a diagnosis rather
    * than noise.
    */
-  if (!rec?.vertical) throw new Error(`scope ${s} is bound to no vertical — nothing to reconcile`);
+  if (!rec?.vertical) throw new Error(`scope ${s} is bound to no app — nothing to reconcile`);
   const reached = await deploymentForScopeFor(env)(rec);
   if (!reached) {
-    throw new Error(`no deployment is bound for vertical '${rec.vertical}' — cannot reconcile`);
+    throw new Error(`no deployment is bound for app '${rec.vertical}' — cannot reconcile`);
   }
   // #1653: the sweep records `expected` when this resolves, so it must be the version of
   // the deployment actually reached — refused BEFORE the call, so the wrong code's hook
@@ -4650,6 +4739,9 @@ async function drainOneScope(
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
+      // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
+      // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
+      [CONNECT_LINK_SEND_KIND]: connectLinkSendHandler(connectLinkSendDepsFor(env, host)),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -4782,6 +4874,8 @@ interface DirectorySplitDirectory {
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
+  directoryObjectBookmarks(target: string): Promise<unknown>;
+  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -5904,7 +5998,7 @@ export default {
       }
       const host = hostFor(c.env);
       const rec = await host.admin.getScopeRecord(SWEEP_ACTOR, t, s);
-      if (!rec?.vertical) return refuse('not_found', 'scope has no vertical bound');
+      if (!rec?.vertical) return refuse('not_found', 'scope has no app bound');
       // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent. The one
       // exception (#3530 step 6): with `ENVIRONMENT_OWN_MAIL` on, a named environment given connections of
       // its own sends, on a call proven to come from its own scope, through a mail connection it owns.
@@ -5926,7 +6020,7 @@ export default {
       if (!registered?.emailSender) {
         return refuse(
           'forbidden',
-          `vertical '${rec.vertical}' does not hold the email-sender capability — enable it in the owning team’s dashboard under Settings → Permissions`,
+          `app '${rec.vertical}' does not hold the email-sender capability — enable it in the owning team’s dashboard under Settings → Permissions`,
         );
       }
       if (!from) {
@@ -5945,7 +6039,7 @@ export default {
       if (!caller.proven) {
         return refuse(
           'forbidden',
-          'sending as a tenant address needs a proven caller — call the relay from the vertical\'s worker, not from inside a Durable Object',
+          'sending as a tenant address needs a proven caller — call the relay from the app\'s worker, not from inside a Durable Object',
         );
       }
       try {
@@ -6288,7 +6382,7 @@ export default {
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
-        return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the vertical's worker, not from inside a Durable Object");
+        return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
       }
       const parsed = mailInRelayRequest.safeParse(body);
       if (!parsed.success) {
@@ -6485,6 +6579,43 @@ export default {
       return c.json(result.row);
     });
 
+    // D-78: point-in-time restore of a directory object (`registry`, or a tenant's id), the first
+    // recovery tool. Staff only: the read lists the bookmarks an object recorded before its schema
+    // changed and its storage's bookmark now; the rewind restores the object's whole storage, audited
+    // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
+    // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
+    // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
+    app.get('/api/directory-split/objects/:object/bookmarks', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'));
+      if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
+      return c.json(result);
+    });
+    app.post('/api/directory-split/objects/:object/rewind', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body: unknown = await c.req.json().catch(() => null);
+      const field = (key: string): unknown => (typeof body === 'object' && body !== null ? Reflect.get(body, key) : undefined);
+      const bookmark = field('bookmark');
+      const at = field('at');
+      const force = field('force');
+      if ((bookmark !== undefined && typeof bookmark !== 'string') || (at !== undefined && typeof at !== 'string') || (force !== undefined && typeof force !== 'boolean')) {
+        return refuse('validation_failed', 'the body is {"bookmark": string} or {"at": ISO time}, with an optional "force": boolean');
+      }
+      const target = c.req.param('object');
+      const result = await directorySplit(c.env).rewindDirectoryObject(
+        target,
+        { ...(typeof bookmark === 'string' ? { bookmark } : {}), ...(typeof at === 'string' ? { at } : {}), ...(typeof force === 'boolean' ? { force } : {}) },
+        actor,
+      );
+      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo }) }));
+      if ('refused' in result) return refuse('conflict', result.refused);
+      return c.json(result);
+    });
+
     // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on
     // this directory: whether the canary is there and opens, and if not, whether the oldest sealed secret
     // opens. Seeds nothing in any mode, and answers no secret, only whether each opened. Its one write
@@ -6571,6 +6702,7 @@ export default {
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {
@@ -6592,6 +6724,7 @@ export default {
           return readGithubChanges(cfg, { owner, repo, installationId });
         },
         // RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment's verifier.
+        storeActorKeys: storeActorKeysFor(env),
         wireUpload: {
           rollout: env.WIRE_KEYS_ROLLOUT,
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
@@ -6617,6 +6750,9 @@ export default {
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
+        // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
+        // drain writes only into a stream provisioned with the column: the same setting gates both.
+        traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The

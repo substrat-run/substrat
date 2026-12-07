@@ -73,7 +73,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerRecording } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -441,6 +441,10 @@ Usage:
                                               recording while <app> has no environment <name>;
                                               scrubbed before it is sent. Answered only while the
                                               router is switched to (D-83)
+  substrat environment pair <name> <app> <env>|--remove [--slug <s>]
+                                              send the environment's calls to <app> to <app>'s
+                                              environment <env> in place of the one named <name>,
+                                              or pair it by name again. Never production (D-83)
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -810,6 +814,7 @@ async function cmdPush(): Promise<void> {
     usesModels: meta.usesModels,
     surfaces: meta.surfaces,
     outbound: meta.outbound,
+    publicRead: meta.publicRead,
     calls: meta.calls,
     people: meta.people,
     issuerScopes: meta.issuerScopes,
@@ -1565,6 +1570,7 @@ async function cmdPreview(): Promise<void> {
         usesModels: meta.usesModels,
         surfaces: meta.surfaces,
         outbound: meta.outbound,
+        publicRead: meta.publicRead,
         calls: meta.calls,
         people: meta.people,
         issuerScopes: meta.issuerScopes,
@@ -1640,15 +1646,17 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
-    '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]';
+    '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
+    '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
   const isServe = sub === 'serve';
   const isEffects = sub === 'effects';
   const isRecord = sub === 'record';
+  const isPair = sub === 'pair';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isPair) {
     console.error(usage);
     process.exit(1);
   }
@@ -1714,6 +1722,27 @@ async function cmdEnvironment(): Promise<void> {
           ? `✓ '${name}''s calls to '${target}' are no longer answered from a recording`
           : `✓ '${name}''s calls to '${target}' are answered from ${recording!.calls.length} recorded call(s) while '${target}' has no ` +
             `environment '${name}'. The scrub removed credentials and e-mail addresses only: read what you recorded.`,
+    );
+    return;
+  }
+  if (isPair) {
+    // D-83 (#3530): a pairing a person makes per environment; never production at either end.
+    const target = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const remove = argv.includes('--remove');
+    const pair = argv[4] && !argv[4].startsWith('--') ? argv[4] : undefined;
+    if (!target || (remove ? pair !== undefined : pair === undefined)) {
+      console.error(usage);
+      process.exit(1);
+    }
+    const r = await setEnvironmentPeerPair({ controlPlaneUrl, header, slug, name, target, pair: pair ?? null });
+    console.log(
+      !r.changed
+        ? remove
+          ? `'${name}' was already paired with '${target}' by name`
+          : `'${name}' was already paired with '${target}''s environment '${pair}'`
+        : remove
+          ? `✓ '${name}''s calls to '${target}' reach its environment '${name}' again`
+          : `✓ '${name}''s calls to '${target}' reach its environment '${pair}', and never its environment '${name}'`,
     );
     return;
   }

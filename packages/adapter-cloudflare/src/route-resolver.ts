@@ -4,6 +4,7 @@ import {
   PEER_CALL_DEPTH_MAX,
   peerRecording,
   previewCallerMessage,
+  publicReadOfJson,
   routeTarget,
   undeclaredCallMessage,
   type PeerCaller,
@@ -89,6 +90,8 @@ export interface RouteRowLike {
   calls_json?: string | null;
   /** `scopeStores` from the same manifest. Absent on a resolver that predates it. */
   scope_stores_json?: string | null;
+  /** `publicRead` from the same manifest (D-86). Absent on a resolver that predates it: none. */
+  public_read_json?: string | null;
   /** Whether the scope is the real install (#2005), decided by the control-plane DO. Absent
    *  from one that predates the field, which resolves `primary: true` — the skew window
    *  `routeTarget` documents. */
@@ -164,6 +167,8 @@ export function toRouteTarget(row: RouteRowLike | undefined): RouteTarget | unde
     surface: row.surface,
     region: row.region,
     outboundHosts,
+    // D-86: malformed or absent reads as none, so an undeclared host stays refused.
+    publicRead: publicReadOfJson(row.public_read_json),
     calls,
     scopeStores: scopeStoresOf(row.scope_stores_json),
     // #2005: absent only from a control-plane DO that predates the field, which the schema
@@ -350,6 +355,8 @@ export interface PeerCallTargetRowLike {
     status: string | null;
     tenantSlug?: string | null;
     environment?: string;
+    /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
+    pair?: string;
   };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   count: number;
@@ -397,11 +404,18 @@ export type PeerCallDecision =
       calls: string[] | null;
       depth: number;
       /**
-       * D-83 (#3530 step 5): the named environment both ends are in, or null for production's install
-       * calling production's. A target in a named environment is not an install, so its dispatch is
+       * D-83 (#3530 step 5): the named environment the caller is in, or null for production's install
+       * calling production's. Its target is that environment's pair, of the same name or the one a person
+       * paired it with. A target in a named environment is not an install, so its dispatch is
        * `primary: false` (#2005): it causes no outbound effects, as every preview does.
        */
       environment: string | null;
+      /**
+       * D-83 (#3530): the named environment the TARGET is the scope of: the caller's own name, or the
+       * one a person paired it with. Absent exactly when `environment` is null, so production's decision
+       * is the one it always was, in a log line and a read-model comparison alike.
+       */
+      targetEnvironment?: string;
     }
   | {
       /**
@@ -411,6 +425,8 @@ export type PeerCallDecision =
        */
       outcome: 'recorded';
       environment: string;
+      /** The environment of the target app the caller's is paired with: its own name, unless a person paired it with another. */
+      pair: string;
       /** The target app, as the call names it. */
       vertical: string;
       recording: PeerRecording;
@@ -668,23 +684,30 @@ function peerCallRead(
  */
 export function createRelaySubscribersReader(
   controlPlane: DurableObjectNamespace,
+  opts?: { environments?: boolean },
 ): (tenantId: string, callerScopeId: string, callerVertical: string, type: string) => Promise<RelaySubscribersRow> {
   return async (tenantId, callerScopeId, callerVertical, type) => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as RelaySubscribersReader;
-    return cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
+    // D-83 (#3530): a named environment's caller is answered only for a router switched to relay between environments.
+    return opts?.environments === true
+      ? cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type, { environments: true })
+      : cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
   };
 }
 
 /**
- * The refusal a named environment earns when the target app has no environment of its name (D-83's
+ * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
- * its place. Names the way to give the call a pair.
+ * its place. `pair` is the environment of the target app it is paired with: its own name, unless a person
+ * paired it with another (`substrat environment pair`). Names the way to give the call a pair.
  */
-export const unpairedEnvironmentMessage = (caller: string, target: string, environment: string): string =>
+export const unpairedEnvironmentMessage = (caller: string, target: string, environment: string, pair: string = environment): string =>
   `'${caller}' is calling from its environment '${environment}', and '${target}' has no environment ` +
-  `'${environment}' in this tenant to answer it. An edge between two apps is bound per environment, ` +
+  `'${pair}' in this tenant to answer it. An edge between two apps is bound per environment, ` +
   `and nothing but production calls production (D-83): name a pinned preview of '${target}' tagged ` +
-  `'${environment}' as an environment (substrat environment add ${environment}), or call from production.`;
+  `'${pair}' as an environment (substrat environment add ${pair}), ` +
+  (pair === environment ? '' : `pair '${environment}' with another of its environments (substrat environment pair), `) +
+  `or call from production.`;
 
 /** The directory's recording, parsed; null for none or one this code cannot read, which is refused as no pair. */
 function recordingOf(raw: string | undefined): PeerRecording | null {
@@ -741,10 +764,10 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   // it. A directory hands one only to a resolver that asked, so this is reached only while switched on.
   const recording = environment !== null && row.outcome === 'not-installed' ? recordingOf(row.recorded) : null;
   if (environment !== null && recording !== null) {
-    return { outcome: 'recorded', environment, vertical: target, recording };
+    return { outcome: 'recorded', environment, pair: row.caller.pair ?? environment, vertical: target, recording };
   }
   if (environment !== null && (row.outcome !== 'resolved' || !row.target)) {
-    return { outcome: 'refused', code: 'not_found', message: unpairedEnvironmentMessage(caller.vertical, target, environment) };
+    return { outcome: 'refused', code: 'not_found', message: unpairedEnvironmentMessage(caller.vertical, target, environment, row.caller.pair ?? environment) };
   }
   if (row.outcome === 'not-installed' || !row.target) {
     return {
@@ -775,6 +798,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     calls: jsonList(row.target.calls_json),
     depth: caller.depth + 1,
     environment,
+    ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
   };
 }
 

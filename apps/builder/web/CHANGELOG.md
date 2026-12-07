@@ -1,5 +1,12 @@
 # @substrat-run/builder-web
 
+## 0.5.44
+
+### Patch Changes
+
+- Updated dependencies [fa4b20b]
+  - @substrat-run/model-view@0.10.0
+
 ## 0.5.43
 
 ### Patch Changes

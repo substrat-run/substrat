@@ -110,6 +110,12 @@ export interface Env {
    */
   ENVIRONMENT_RECORDED_PEER_CALLS?: string;
   /**
+   * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
+   * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
+   * else, refuses it, as every scope that is not an install was refused before. Set in no environment.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
+  /**
    * Shared secret presented to every vertical as `x-substrat-router`.
    *
    * The real trust boundary is that vertical workers have no public route (K-26).
@@ -241,6 +247,13 @@ interface OutboundPolicy {
   tenant: string;
   hosts: string[] | null;
   /**
+   * D-86: the public read the dispatched version declares, from the same resolve as `hosts` — the
+   * most bytes one read may carry. The egress worker admits a request to a host `hosts` does not
+   * name as a public read only with it. Set on a dispatch resolved from a hostname; left out of a
+   * peer, connector or relay dispatch, whose undeclared hosts stay refused.
+   */
+  publicRead?: { maxBytes: number } | null;
+  /**
    * #1706: the SCOPE this dispatch serves, the declared outgoing peer calls of the code it
    * runs, and how deep a chain of peer calls this dispatch already sits in. Together with
    * `slug` and `tenant` they are the caller's whole identity on a peer call — set here, by
@@ -296,6 +309,7 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       slug: target.verticalSlug,
       tenant: target.tenantId,
       hosts: target.outboundHosts,
+      publicRead: target.publicRead,
       scope: target.scopeId,
       calls: target.calls,
       stores: target.scopeStores,
@@ -783,6 +797,7 @@ async function dispatch(
       // simply not there. Bounded, so a real misconfiguration fails fast instead
       // of hanging — 502, the same answer as a vertical with no binding.
       console.error(
+        // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
         `router: vertical '${target.verticalSlug}' not found on retry for ` +
           `hostname ${hostname} (scope ${target.scopeId})`,
       );
@@ -971,7 +986,7 @@ async function answerRecordedPeerCall(
       ok: false, status: 404, code: 'not_found',
       message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
         `from a recording, and the recording holds no call to '${request.operation}' with this input. Nothing was sent to ` +
-        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.environment}'.`,
+        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.pair}'.`,
     };
   }
   return { ok: true, result: answer.result };
@@ -1130,7 +1145,7 @@ export async function handlePeerCall(
         status: 503,
         code: 'unavailable',
         message:
-          `vertical '${decision.vertical}' is installed in this tenant but its deployment did not ` +
+          `app '${decision.vertical}' is installed in this tenant but its deployment did not ` +
           `answer — this is usually a deploy still propagating. Nothing ran; retry.`,
       };
     }
@@ -1226,16 +1241,22 @@ export async function carryRelay(
     if (decision.code === 'unavailable') return { ok: false, status: 503, message: decision.message };
     return refusedRelay(decision.message);
   }
-  // D-83 (#3530 step 5) pairs a named environment's synchronous peer call alone. A relay between two
-  // environments' brokers is not built, so an environment's scope is refused here as every scope that
-  // is not an install was before: its broker relays to no other app. A recording answers calls, never
-  // a relayed message.
-  if (decision.outcome === 'recorded' || decision.environment !== null) return refusedRelay(previewCallerMessage(caller.vertical));
+  // A recording answers calls, never a relayed message.
+  if (decision.outcome === 'recorded') return refusedRelay(previewCallerMessage(caller.vertical));
+  // D-83 (#3530): a named environment's broker relays to the broker of its pair, by the peer call's one
+  // rule, only while this router is switched to (`ENVIRONMENT_BROKER_RELAY`). Off, it is refused as every
+  // scope that is not an install was before: its broker relays to no other app.
+  if (decision.environment !== null && env.ENVIRONMENT_BROKER_RELAY !== 'on') return refusedRelay(previewCallerMessage(caller.vertical));
   if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
   const envelope = relayEnvelope.parse({
     tenantId: decision.tenantId,
     caller: { app: caller.vertical, scopeId: handoff.message.scopeId, actor: 'app' },
-    target: { app: decision.vertical, scopeId: decision.scopeId },
+    target: {
+      app: decision.vertical,
+      scopeId: decision.scopeId,
+      // The pair's environment, so the receiving deployment hands it to that environment's broker.
+      ...(decision.targetEnvironment !== undefined ? { environment: decision.targetEnvironment } : {}),
+    },
     message: handoff.message,
   });
   const policy: OutboundPolicy = {
@@ -1246,7 +1267,8 @@ export async function carryRelay(
     calls: decision.calls,
     stores: null,
     depth: decision.depth,
-    primary: true,
+    // A pair in a named environment is no install (#2005): what it does in turn causes no outside effects.
+    primary: decision.environment === null,
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(envelope);
@@ -1529,7 +1551,7 @@ function incoherenceOf(
 ): string | null {
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
-    if (request.connection.vertical !== target.slug) return 'the connection belongs to another vertical than the target';
+    if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.

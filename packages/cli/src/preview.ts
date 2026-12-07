@@ -601,6 +601,30 @@ export async function setEnvironmentPeerRecording(opts: {
   );
 }
 
+/**
+ * Pair the environment's calls to `target` with `target`'s environment `pair`, whatever its name, or by
+ * name again with `null` (D-83, #3530). Making one is refused by a control plane not switched to.
+ */
+export async function setEnvironmentPeerPair(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  target: string;
+  pair: string | null;
+}): Promise<{ name: string; target: string; pair: string | null; changed: boolean; before: string | null }> {
+  // The target may be `<tenant>/<app>`: its slash stays a path separator, which the route takes whole.
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/peer-pairs/` +
+    opts.target.split('/').map(encodeURIComponent).join('/');
+  return request<{ name: string; target: string; pair: string | null; changed: boolean; before: string | null }>(
+    'environment pair failed',
+    previewPlane(opts),
+    path,
+    opts.pair === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ environment: opts.pair }) },
+    { retry: 'idempotent' },
+  );
+}
+
 /** Render environments as an aligned table (the `substrat environment ls` output). Production first. */
 export function formatEnvironments(rows: AppEnvironmentView[]): string {
   const width = Math.max(...rows.map((r) => r.name.length), 4);
@@ -613,7 +637,8 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
           : r.scopeIds.length === 0
             ? '(its preview is being replaced)'
             : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}` +
-              `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}`,
+              `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}` +
+              `${r.peerPairs && Object.keys(r.peerPairs).length ? `  paired: ${Object.entries(r.peerPairs).map(([app, env]) => `${app}→${env}`).join(', ')}` : ''}`,
       ].join('  '),
     )
     .join('\n');

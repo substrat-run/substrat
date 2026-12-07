@@ -155,6 +155,7 @@ export const adminAction = z.enum([
   'importScope', // preview-and-snapshots.md §3 — provision a scope + load a dump (fork)
   'restoreScope', // §8's write half — load a dump into an EXISTING scope in place (backup restore / backout)
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
+  'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2
@@ -333,6 +334,9 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment given a recording to answer its calls to an app with no pair, or that
   // taken away. Names the app, the preview's scope and the target app; never the recording, which holds its data.
   'setEnvironmentPeerRecording',
+  // D-83 (#3530): a named environment paired with an environment of another name of a target app, or
+  // paired by name again. Names the app, the preview's scope, the target app and the pair.
+  'setEnvironmentPeerPair',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,

@@ -22,6 +22,8 @@ import { SP_CALL, STORE_PROOF_HOST, storeProofMod } from '@substrat-run/contract
 import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 
 let subject: AuthSubject | null = null;
+/** The instance's sign-in: none, unless a case signs people in at an issuer (K-67's `onBehalf: 'session'`). */
+let identity: { mode: 'oidc'; issuer: string; clientId: string; clientSecret: string } | null = null;
 
 vi.mock('@substrat-run/vertical-auth', async () => {
   const provider = await vi.importActual<typeof import('@substrat-run/vertical-auth/oidc-rp-provider')>(
@@ -32,7 +34,7 @@ vi.mock('@substrat-run/vertical-auth', async () => {
     IdentityDO: class {},
     authorizationServersOf: () => [],
     instanceAuthFor: async () => ({
-      identity: null,
+      identity,
       settings: {},
       provider: () => ({ resolve: async () => subject, handle: async () => new Response('login') }),
     }),
@@ -110,6 +112,8 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    identity = null;
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -122,9 +126,16 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
    * answers a problem. The mint, the binding and the operation are the route's own, as route code
    * writes them; the request names none of them.
    */
-  const request = async (call: { operation: string; mintFor?: string; token?: string }) => {
+  const request = async (call: { operation: string; mintFor?: string; token?: string; session?: { refreshTokens: boolean } }) => {
     const door = workerDoor<Env>({
-      directory: () => ({ resolvePrincipal: async () => ada }) as never,
+      directory: () =>
+        ({
+          resolvePrincipal: async () => ada,
+          sessionRefresh: async () => ({ sub: 'ada-sub', refreshToken: 'rt-1' }),
+          putSessionRefresh: async () => {},
+          deleteSessionRefresh: async () => {},
+        }) as never,
+      ...(call.session?.refreshTokens ? { refreshTokens: true as const } : {}),
       nodeFor: () => node,
       // The real host's two doors. Arriving seats a person's self shapes, which only the Durable
       // Object host does locally (`grantSelfShapesLocal`); nothing here declares one, so it seats none.
@@ -147,7 +158,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
           binding: 'GRAPH',
           operation: call.operation,
           input: { at: 'node-1' },
-          ...(call.token ? { onBehalf: { token: call.token } } : {}),
+          ...(call.token ? { onBehalf: { token: call.token } } : call.session ? { onBehalf: 'session' as const } : {}),
         })) as object,
       ),
     );
@@ -195,6 +206,59 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
     expect(res.body).not.toContain('a.person.token');
     expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH', { onBehalf: { token: 'a.person.token' } }]]);
     expect(reached).toEqual([]);
+  });
+
+  describe("with `onBehalf: 'session'`, the door obtains the person's own live token itself (K-67)", () => {
+    const ISSUER = 'https://issuer.example.test';
+    const TOKEN_ENDPOINT = `${ISSUER}/oauth2/token`;
+    const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+    let grants: string[];
+    let refresh: { status: number; body: unknown };
+    let idToken: string;
+    beforeEach(() => {
+      identity = { mode: 'oidc', issuer: ISSUER, clientId: 'docs-client', clientSecret: 'docs-secret' };
+      // A session of its own per case: the session token is kept per (issuer, client, sid) in the isolate.
+      subject = { sub: 'ada-sub', email: 'ada@example.com', name: 'Ada', emailVerified: true, sid: `sid-${ulid()}` };
+      grants = [];
+      idToken = `${b64({ alg: 'RS256' })}.${b64({ iss: ISSUER, sub: 'ada-sub', aud: 'docs-client', exp: Math.floor(Date.now() / 1000) + 300 })}.sig`;
+      refresh = { status: 200, body: { id_token: idToken, refresh_token: 'rt-2' } };
+      vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === `${ISSUER}/.well-known/openid-configuration`) return Response.json({ issuer: ISSUER, token_endpoint: TOKEN_ENDPOINT, jwks_uri: `${ISSUER}/jwks` });
+        if (url !== TOKEN_ENDPOINT) throw new Error(`unexpected fetch: ${url}`);
+        grants.push(new URLSearchParams(String(init?.body)).get('grant_type') ?? '');
+        return Response.json(refresh.body, { status: refresh.status });
+      }) as typeof fetch);
+    });
+
+    it("refreshes the session and hands the store door the session's own id_token, never answering or printing it", async () => {
+      const store = vi.spyOn(host, 'getScopeStore');
+      const res = await request({ operation: 'read', session: { refreshTokens: true } });
+      expect(grants).toEqual(['refresh_token']);
+      expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH', { onBehalf: { token: idToken } }]]);
+      // This host has no router to verify a person, so it refuses, unreached, as for a route's own token.
+      expect(res.status).toBe(403);
+      expect(reached).toEqual([]);
+      for (const leak of [idToken, 'rt-1', 'rt-2']) {
+        expect(res.body).not.toContain(leak);
+        expect(printed.join('\n')).not.toContain(leak);
+      }
+    });
+
+    it.each<[string, () => void, boolean, number]>([
+      ['a session that keeps no refresh token (no sid)', () => void (subject = { ...subject!, sid: undefined }), true, 401],
+      ['an issuer that refuses the refresh token', () => void (refresh = { status: 400, body: { error: 'invalid_grant' } }), true, 401],
+      ['an issuer that cannot answer', () => void (refresh = { status: 503, body: {} }), true, 503],
+      ['a door that keeps no refresh tokens', () => {}, false, 500],
+    ])('refuses %s before anything is minted', async (_name, arrange, refreshTokens, status) => {
+      arrange();
+      const store = vi.spyOn(host, 'getScopeStore');
+      const res = await request({ operation: 'read', session: { refreshTokens } });
+      expect(res.status).toBe(status);
+      expect(minted).toEqual([]);
+      expect(store).not.toHaveBeenCalled();
+      expect(reached).toEqual([]);
+    });
   });
 
   it('a caller without the key is refused at the mint, and the store is never reached', async () => {

@@ -1,6 +1,6 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -213,7 +213,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -397,6 +397,31 @@ function problem(c: Context, answer: ApiError, carried?: Readonly<Record<string,
     'content-type': PROBLEM_CONTENT_TYPE,
   });
 }
+
+/** The most sign-ins one subject erasure may name (K-67): each is one actor per held key, in every store. */
+const SUBJECT_SIGN_INS_MAX = 8;
+
+/**
+ * A subject erasure's optional body (K-67): the person's sign-ins, each the issuer and the `sub` the
+ * person signs in with at the app, so the stores can be asked to erase the actor the router signed
+ * for them. No body, or one naming none, is the erasure as it was.
+ */
+const subjectErasureBody = z
+  .object({
+    signIns: z
+      .array(
+        z
+          .object({
+            issuer: z.string().url().max(2048).refine((issuer) => !issuer.includes('\n')),
+            sub: z.string().min(1).max(1024),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(SUBJECT_SIGN_INS_MAX)
+      .optional(),
+  })
+  .strict();
 
 /** A refusal this route decided, by its code (#113): the status follows from the catalog. */
 function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<Record<string, unknown>>): Response {
@@ -781,6 +806,14 @@ export interface ControlPlaneApiOptions {
    */
   storeDrivers?: readonly StoreDriverRegistration[];
   /**
+   * K-67: the store actor keys this control plane holds, newest first (`storeActorKeysFrom`), so a
+   * subject erasure that names the person's sign-ins (`signIns`) finds the actor each key made of them
+   * and hands it to every store's `substrat.erase`. Undefined, or answering none, when it holds none:
+   * an erasure naming a sign-in is then refused (503) before anything is erased, and one naming none
+   * is unchanged. It throws on a key list it cannot use, which refuses the same way.
+   */
+  storeActorKeys?: () => Promise<readonly string[] | undefined>;
+  /**
    * #3476 M2: every upload this plane makes (a push's version script, a channel's serving script on
    * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
    * uploaded version's declared outbound hosts from its stored manifest, beside
@@ -858,6 +891,13 @@ export interface ControlPlaneApiOptions {
    * accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * D-83 (#3530): let a person pair a named environment with an environment of another name of a target
+   * app (`PUT /verticals/:slug/environments/:name/peer-pairs/:target`). Absent ⇒ off: the `PUT` is
+   * refused and every environment stays paired by name. Taking a pairing away (`DELETE`) is never refused,
+   * so one made while it was on can always be undone.
+   */
+  environmentPeerPairs?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
@@ -1094,6 +1134,14 @@ export interface ControlPlaneApiOptions {
    * lake's events and is not a builder credential.
    */
   traceDeliveries?: 'lake';
+  /**
+   * Target architecture §11: `'lake'` has a trace read take the trace's events from the lake by the
+   * `trace_id` each carries (`sources.lake`), beside the invocations its log lines name, and without
+   * them where they are gone or were not read. Only against an events table provisioned with that
+   * column, so the control plane sets it with `LAKE_EVENTS_TRACE_ID=on`, the setting that has the
+   * drain write the column. Off, the lake is read through the lines' invocations alone, as before.
+   */
+  traceEvents?: 'lake';
   /**
    * Per-provider connection **inspectors** (#605), keyed by provider slug — what makes
    * an integration something an operator can interrogate rather than trust.
@@ -2720,7 +2768,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     stores: readonly { binding: string; driver: string }[],
   ): Promise<void> => {
     if (stores.length === 0) return;
-    if (!scope.vertical) throw new ControlPlaneError(422, 'restore refused: the dump names stores and the scope names no vertical');
+    if (!scope.vertical) throw new ControlPlaneError(422, 'restore refused: the dump names stores and the scope names no app');
     // The destination's running version only (L8): a binding only an earlier version declared
     // would be imported into an object nothing in the code the scope runs reads.
     const declared = new Map((await runningVersionStoresOf(c.var.admin, c.get('actor'), scope, options.storeDrivers))
@@ -3778,7 +3826,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', 'a tenant credential grants entitlements without plan fields');
       }
       if (!(await tenantGrantable(p, key))) {
-        return refuse(c, 'forbidden', `entitlement '${key}' is not declared by a vertical this tenant can install`);
+        return refuse(c, 'forbidden', `entitlement '${key}' is not declared by an app this tenant can install`);
       }
     }
     await c.var.admin.grantEntitlement(c.get('actor'), tenantId, key, plan);
@@ -3873,7 +3921,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no active install of ${q.vertical}`);
     }
     const vertical = await verticalForScope(c, at);
-    if (!vertical) throw new ControlPlaneError(502, `no deployment resolves for vertical ${q.vertical}`);
+    if (!vertical) throw new ControlPlaneError(502, `no deployment resolves for app ${q.vertical}`);
     const filter = { ...(q.scopeId !== undefined ? { scopeId: q.scopeId } : {}), ...(since !== undefined ? { since } : {}) };
     return c.json(await vertical.deliveryComparison(q.tenantId, q.cursor, named, filter));
   });
@@ -3928,7 +3976,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               return 0;
             }
           }
-          if (delegatesToVerticals) throw new Error(`no deployment resolves for vertical ${scope.vertical}`);
+          if (delegatesToVerticals) throw new Error(`no deployment resolves for app ${scope.vertical}`);
           return c.var.admin.scopeDatabaseSize(actor, q.tenantId, scope.id);
         },
       }),
@@ -4829,7 +4877,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!target) return refuse(c, 'not_found', 'unknown scope');
     if (!isPrimaryScope(target)) return refuseStatus(c, 403, PREVIEW_CONNECTIONS_REFUSAL);
     if (target.status !== 'active' || !target.vertical || target.vertical !== row.vertical) {
-      return refuseStatus(c, 409, 'connection and target must share an active vertical scope');
+      return refuseStatus(c, 409, 'connection and target must share an active app scope');
     }
     const schema = connectionBindingOptions(row.provider).extend({
       operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/),
@@ -5408,30 +5456,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     scope: { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<string> => {
     const slug = scope.vertical;
-    if (!slug) return 'scope has no vertical bound — nothing to deliver to';
+    if (!slug) return 'scope has no app bound — nothing to deliver to';
     const versions = await admin.listVersions(actor, slug).catch(() => []);
     const boundId = scope.verticalVersionId;
     if (boundId && !versions.some((v) => v.id === boundId)) {
       return (
-        `scope is bound to version '${boundId}', which is not among vertical '${slug}'’s ${versions.length} ` +
+        `scope is bound to version '${boundId}', which is not among app '${slug}'’s ${versions.length} ` +
         `pushed version(s) — its versions were most likely pushed under a DIFFERENT slug (a lineage fork). ` +
-        `Check the vertical's package.json \`name\` vs \`substrat.slug\`, and compare ` +
+        `Check the app's package.json \`name\` vs \`substrat.slug\`, and compare ` +
         `\`substrat versions ${slug}\` against \`substrat hostnames ${slug}\`.`
       );
     }
     if (versions.length === 0) {
       return (
-        `vertical '${slug}' has no pushed versions, yet a scope is installed under it — the installs and the ` +
+        `app '${slug}' has no pushed versions, yet a scope is installed under it — the installs and the ` +
         `pushes are on different slugs (a lineage fork). Push under '${slug}' by setting \`substrat.slug\`, ` +
         `or rebind the install to the slug the versions live under.`
       );
     }
     const serving = await admin.verticalServing(actor, slug).catch(() => null);
     if (!serving) {
-      return `vertical '${slug}' has ${versions.length} version(s) but none is promoted to a serving channel — promote one to prod.`;
+      return `app '${slug}' has ${versions.length} version(s) but none is promoted to a serving channel — promote one to prod.`;
     }
     return (
-      `no deployment is bound for vertical '${slug}': the scope is not on the serving script and its bound ` +
+      `no deployment is bound for app '${slug}': the scope is not on the serving script and its bound ` +
       `version did not resolve. Promote a version to prod, then adopt the scope onto the serving script.`
     );
   };
@@ -5538,13 +5586,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return { servingRef: scope.servingRef, alreadyAdopted: true };
     }
     if (!scope.vertical) {
-      throw new ControlPlaneError(409, 'scope has no vertical — nothing to adopt onto');
+      throw new ControlPlaneError(409, 'scope has no app — nothing to adopt onto');
     }
     const serving = await c.var.admin.verticalServing(actor, scope.vertical);
     if (!serving) {
       throw new ControlPlaneError(
         409,
-        `vertical '${scope.vertical}' has no serving script yet — promote a version to prod first`,
+        `app '${scope.vertical}' has no serving script yet — promote a version to prod first`,
       );
     }
     // #1756: onto the serving script, the scope runs the served version from the moment routing
@@ -5641,13 +5689,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ControlPlaneError(409, `scope ${scopeId} is a preview or a fork: only the install it copies moves between majors`);
     }
     if (scope.status !== 'active') throw new ControlPlaneError(409, `scope ${scopeId} is ${scope.status}: only an active install moves between majors`);
-    if (!scope.vertical) throw new ControlPlaneError(409, 'scope has no vertical — nothing to move');
+    if (!scope.vertical) throw new ControlPlaneError(409, 'scope has no app — nothing to move');
     const slug = scope.vertical;
     const served = await majorsServedOf(c, slug);
     const current = served.current;
     const newest = current ? majorOf(current.version) : null;
     if (!current || newest === null) {
-      throw new ControlPlaneError(409, `vertical '${slug}' serves no major in place that can be named — nothing to move to`);
+      throw new ControlPlaneError(409, `app '${slug}' serves no major in place that can be named — nothing to move to`);
     }
     if (opts.major !== newest) {
       throw new MajorMoveRefused(
@@ -5838,7 +5886,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       scope.vertical && scope.verticalVersionId ? side(scope.vertical, scope.verticalVersionId) : null,
       side(target, servingVersionId),
     ]);
-    if (!incoming) throw substratError('not_found', `unknown serving version for vertical '${target}'`);
+    if (!incoming) throw substratError('not_found', `unknown serving version for app '${target}'`);
     return { base, target: incoming };
   };
 
@@ -5880,13 +5928,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ControlPlaneError(409, 'a fork cannot be rebound — reap it and re-preview against the target lineage');
     }
     if (!scope.vertical) {
-      throw new ControlPlaneError(409, 'scope has no vertical — nothing to rebind');
+      throw new ControlPlaneError(409, 'scope has no app — nothing to rebind');
     }
     const serving = await c.var.admin.verticalServing(actor, target);
     if (!serving) {
       throw new ControlPlaneError(
         409,
-        `vertical '${target}' has no serving script yet — promote a version to prod first`,
+        `app '${target}' has no serving script yet — promote a version to prod first`,
       );
     }
     if (scope.vertical === target && scope.servingRef === serving.ref) {
@@ -5952,7 +6000,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref);
     if (!source || !dest) {
-      throw new ControlPlaneError(501, 'rebind-vertical needs dispatch resolution for both ends');
+      throw new ControlPlaneError(501, '`rebind-vertical` needs dispatch resolution for both ends');
     }
     // #1742, as adopt. Data landed on the target script — only then do routing flip and the
     // pointer cross. `bindScopeVersion` rewrites `scopes.vertical` from the version row, audited.
@@ -6401,7 +6449,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // BEFORE the copy. Otherwise unreviewed code would receive the scope's data through its
     // own restore handler, only for the bind to refuse afterwards.
     if (!incoming) {
-      throw new ControlPlaneError(404, `unknown version ${versionId} for vertical '${scope.vertical}'`);
+      throw new ControlPlaneError(404, `unknown version ${versionId} for app '${scope.vertical}'`);
     }
     if (incoming.admission !== 'admitted' && scope.kind !== 'preview') {
       throw new ControlPlaneError(409, `version ${versionId} is not admitted`);
@@ -8399,7 +8447,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           if (failure) {
             const error =
               `${action} refused: this copy could not be marked as one (${failure.error}); ` +
-              'redeploy the vertical so it can mark it, then retry — the scope stays as it was';
+              'redeploy the app so it can mark it, then retry — the scope stays as it was';
             recordFailure(
               {
                 actor: c.get('actor'),
@@ -8912,7 +8960,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const viaDeployment = async (): Promise<boolean> => {
       const stranded = await deleteScopeStorageOrStrand(c, await verticalForScope(c, scope), scope);
       if (stranded) {
-        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, `the deployment its vertical '${scope.vertical}' resolves to`);
+        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, `the deployment its app '${scope.vertical}' resolves to`);
       }
       return stranded;
     };
@@ -9239,6 +9287,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // K-67: the person's sign-ins, when the request names them, become the actor each held key makes
+    // of them, and every store is asked to erase those beside the subject. Worked out before anything
+    // is erased, so a control plane that holds no usable key refuses with the subject key kept.
+    // Only a zero-length body is "no body" (`readJsonBody`): one that does not parse, a sign-in list
+    // cut short on the wire among them, is refused rather than read as an erasure naming no sign-in.
+    let named: z.output<typeof subjectErasureBody>;
+    try {
+      named = await readJsonBody(c, subjectErasureBody);
+    } catch (err) {
+      if (!(err instanceof ControlPlaneError) && !(err instanceof z.ZodError)) throw err;
+      return refuse(c, 'validation_failed', `an erasure takes { signIns?: [{ issuer, sub }] }, at most ${SUBJECT_SIGN_INS_MAX} sign-ins`);
+    }
+    let actors: string[] | undefined;
+    if (named.signIns) {
+      const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
+      if (keys === null) return refuse(c, 'unavailable', 'the store actor keys this control plane holds are not usable; nothing was erased');
+      if (!keys || keys.length === 0) {
+        return refuse(c, 'unavailable', 'this control plane holds no store actor key, so it cannot find the person in a scope store; nothing was erased');
+      }
+      actors = [...new Set((await Promise.all(named.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
+    }
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
@@ -9307,7 +9376,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Not asked is `undefined`, not `[]` (#2242): with no platform path the host's own stores
     // (the pure adapter's co-located runners) are erased in its shred or its finalize.
     const eraseStores = async (): Promise<StoreErasure[] | undefined> =>
-      reach ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores }) : undefined;
+      reach
+        ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores, ...(actors ? { actors } : {}) })
+        : undefined;
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
       const storeErasures = await eraseStores();
@@ -9668,7 +9739,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const markScopeIfCopy = async (c: ReqCtx, scope: Scope): Promise<CopyMarkStep> => {
     const actor = c.get('actor');
     if (isPrimaryScope(scope)) return { skip: 'primary: an install is never marked' };
-    if (!scope.vertical) return { skip: 'bound to no vertical: no module code runs, so nothing reads the marker' };
+    if (!scope.vertical) return { skip: 'bound to no app: no module code runs, so nothing reads the marker' };
     const vertical = await verticalForScope(c, scope);
     if (!vertical) {
       const hosted =
@@ -10451,7 +10522,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               staged = await retryTransient(() => vertical.stageScopeChanges(scopeId, stageId, index, tables));
             }
             if (staged === 'predates') {
-              throw new ControlPlaneError(409, `backup ${capturedAt} is stored in ${held.entries} parts, and the deployment scope ${scopeId} runs cannot load one in parts; push a newer version of the vertical and restore again`);
+              throw new ControlPlaneError(409, `backup ${capturedAt} is stored in ${held.entries} parts, and the deployment scope ${scopeId} runs cannot load one in parts; push a newer version of the app and restore again`);
             }
           }
         } catch (e) {
@@ -10797,9 +10868,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!v || v.ownerTenant !== adoptPin) return refuse(c, 'forbidden', 'forbidden');
     }
     const v = await verticalOf(c.var.admin, actor, slug);
-    if (!v) return refuse(c, 'not_found', `unknown vertical '${slug}'`);
+    if (!v) return refuse(c, 'not_found', `unknown app '${slug}'`);
     if (v.ownerTenant === null) {
-      return refuse(c, 'conflict', 'adopt-serving is a private-vertical operation');
+      return refuse(c, 'conflict', 'adopt-serving is a private-app operation');
     }
     const owned = (
       await c.var.admin.listScopes(actor, { tenantId: v.ownerTenant, vertical: slug })
@@ -10882,7 +10953,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     });
     if (serving === undefined) return crossingNotFound(c);
     if (serving === null) {
-      return refuseStatus(c, 409, `vertical '${target}' has no serving script yet — promote a version to prod first`);
+      return refuseStatus(c, 409, `app '${target}' has no serving script yet — promote a version to prod first`);
     }
     const { base, target: incoming } = await rebindSidesOf(c, scope, target, serving.versionId);
     const p = c.get('principal');
@@ -11341,14 +11412,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // uniform whether or not anything is deployed. Existing scopes keep serving.
     const registered = (await c.var.admin.listVerticals(c.get('actor'))).find((v) => v.slug === slug);
     if (registered?.installsBlocked) {
-      return refuse(c, 'forbidden', `new installs of vertical '${slug}' are blocked`);
+      return refuse(c, 'forbidden', `new installs of app '${slug}' are blocked`);
     }
     // Static binding first (milestone-one shape), then the dispatch resolver for a
     // pushed vertical — the provisioning mirror of the router's verticalFor.
     const vertical =
       options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor')));
     if (!vertical) {
-      return refuseStatus(c, 501, `no deployment is bound for vertical '${slug}'`);
+      return refuseStatus(c, 501, `no deployment is bound for app '${slug}'`);
     }
     const input = provisionInstanceBody.parse(await c.req.json());
     // #310: the platform is the authoritative source of the tenant's entitlements — it
@@ -11573,7 +11644,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         !ENGINE_ENTITLEMENT_KEYS.includes(name) &&
         v.entitlements?.includes(name),
     )
-      ? `'${bareSlug(slug)}' is not available as a vertical name`
+      ? `'${bareSlug(slug)}' is not available as an app name`
       : undefined;
   };
 
@@ -11756,7 +11827,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (pin === null) return null;
     const refs = await tenantServiceRefs(adminFor(p), actor, pin);
     if (refs.verticalsTruncated) {
-      throw new ControlPlaneError(503, 'service map truncated: too many verticals to resolve in one answer');
+      throw new ControlPlaneError(503, 'service map truncated: too many apps to resolve in one answer');
     }
     return new Set(refs.entries.map((e) => e.service));
   };
@@ -11840,7 +11911,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const revision = buildRevision.safeParse(c.req.param('revision'));
     if (!revision.success) return refuse(c, 'validation_failed', 'revision: a 40-character git commit');
     const version = await versionBuiltFrom(c.var.admin, c.get('actor'), slug, revision.data);
-    return version ? c.json(version) : refuse(c, 'not_found', 'no recent version of this vertical was built from that revision');
+    return version ? c.json(version) : refuse(c, 'not_found', 'no recent version of this app was built from that revision');
   });
 
   app.post('/verticals/:slug/versions', async (c) => {
@@ -11971,7 +12042,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const migrationsOf = (id: string) => c.var.admin.versionMigrations(c.get('actor'), slug, id);
     const versionOf = async (id: string) => {
       const v = await c.var.admin.getVersion(c.get('actor'), id, slug);
-      if (!v) throw substratError('not_found', `unknown version ${id} for vertical '${slug}'`);
+      if (!v) throw substratError('not_found', `unknown version ${id} for app '${slug}'`);
       return v;
     };
     const base = c.req.query('base');
@@ -12201,7 +12272,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const slug = c.req.param('slug');
     if (await notOwned(c.get('principal'), slug)) return refuse(c, 'forbidden', 'forbidden');
     const vertical = await verticalOf(c.var.admin, c.get('actor'), slug);
-    if (!vertical) return refuse(c, 'not_found', 'vertical not found');
+    if (!vertical) return refuse(c, 'not_found', 'app not found');
     return c.json({ slug, emailSender: !!vertical.emailSender });
   });
   app.post('/verticals/:slug/email-sender', async (c) => {
@@ -12237,7 +12308,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const slug = c.req.param('slug');
     if (await notOwned(c.get('principal'), slug)) return refuse(c, 'forbidden', 'forbidden');
     const vertical = await verticalOf(c.var.admin, c.get('actor'), slug);
-    if (!vertical) return refuse(c, 'not_found', 'vertical not found');
+    if (!vertical) return refuse(c, 'not_found', 'app not found');
     return c.json(traceSamplingOf(vertical));
   });
   app.post('/verticals/:slug/trace-sampling', async (c) => {
@@ -12367,7 +12438,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     for (const store of stores) {
       const registration = (options.storeDrivers ?? STORE_DRIVERS).find((k) => k.driver === store.driver);
       if (registration && !storeDriverServesVertical(registration, slug)) {
-        throw new ControlPlaneError(403, `${operation} refused: scope store driver '${store.driver}' does not serve vertical '${slug}'`);
+        throw new ControlPlaneError(403, `${operation} refused: scope store driver '${store.driver}' does not serve app '${slug}'`);
       }
     }
     const holder = ulid();
@@ -12992,7 +13063,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         'push it once as a preview (substrat preview create) to move it back onto its version, then serve the environment');
     }
     const version = await admin.getVersion(actor, versionId, slug);
-    if (!version) throw new ControlPlaneError(404, `unknown version ${versionId} for vertical '${slug}'`);
+    if (!version) throw new ControlPlaneError(404, `unknown version ${versionId} for app '${slug}'`);
     if (!version.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no archive script to serve from`);
     // #3638 (D-83): the two checkpoints, judged against what THIS environment serves (its own script's
     // version, or before its first serve its preview's), under the lease and before anything is
@@ -13794,7 +13865,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const slug = verticalSlug.parse(c.req.param('slug'));
     const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
     if (owner === undefined ? !slug.startsWith(`${team.slug}/`) : owner !== tenantId) {
-      return refuse(c, 'forbidden', `'${slug}' is not this team's vertical`);
+      return refuse(c, 'forbidden', `'${slug}' is not this team's app`);
     }
     const repository = options.sourceBuilds?.repository?.bind(options.sourceBuilds);
     if (!repository) return refuseStatus(c, 501, 'source builds are not configured');
@@ -13980,7 +14051,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       slug = bare.startsWith(`${workspace.slug}/`) || bareOwner === workspace.id ? bare : `${workspace.slug}/${bare}`;
       const existingOwner = slug === bare ? bareOwner : await ownerOf(c.var.admin, c.get('actor'), slug);
       if (existingOwner !== undefined && existingOwner !== workspace.id) {
-        return refuse(c, 'forbidden', `vertical '${slug}' is not owned by workspace '${pin}'`);
+        return refuse(c, 'forbidden', `app '${slug}' is not owned by workspace '${pin}'`);
       }
       ownerTenant = workspace.id;
     } else {
@@ -14702,9 +14773,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // own; a read that never reached the lake records nothing.
   //
   // The lake read follows `caused_by` from the invocations' own events (`queryLakeTraceEvents`),
-  // which reaches a consumer's emission in another of the tenant's apps that no line names. It is
-  // seeded by the lines, so a trace whose window is past Workers Logs' retention says `expired` for
-  // both rather than reading as a trace with nothing in it.
+  // which reaches a consumer's emission in another of the tenant's apps that no line names. Without
+  // `traceEvents: 'lake'` it is seeded by the lines alone, so a trace whose window is past Workers
+  // Logs' retention says `expired` for both rather than reading as a trace with nothing in it. With
+  // it (target §11), the events carrying the trace id are read too, so the lake answers a trace whose
+  // lines are gone, and says which events that cannot find.
   app.get('/observability/trace', async (c) => {
     const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
     if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
@@ -14752,28 +14825,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
 
     let lakeEvents: LakeEvent[] | null = null;
+    const byTraceId = options.traceEvents === 'lake';
     let lake: TraceSource = !options.lakeQuery
       ? { state: 'not-configured', detail: 'the lake is not queryable on this control plane' }
       : input.events !== 'lake' || c.get('principal').kind === 'builder'
         ? { state: 'not-permitted', detail: 'the lake\'s events were not asked for, or this credential may not read them' }
+        : byTraceId
+          ? {
+              state: 'read',
+              detail:
+                lines === null
+                  ? 'found by the trace id each event carries; an event recorded before the lake carried trace ids is found only through a log line, and none were read'
+                  : null,
+            }
         : logs.state === 'expired'
           ? { state: 'expired', detail: 'the lake keeps the events, but finds them through the invocations the log lines name, and those lines are gone' }
           : lines === null
             ? { state: 'failed', detail: 'the lake is read by the invocations the log lines name, and those were not read' }
             : { state: 'read', detail: null };
     let scopeApps: Map<string, string> | undefined;
-    if (lake.state === 'read' && lines !== null) {
-      const ids = invocationIdsOf(lines);
+    if (lake.state === 'read' && (lines !== null || byTraceId)) {
+      const ids = lines === null ? [] : invocationIdsOf(lines);
       try {
-        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window);
-        if (read.caused > 0) {
-          // An event reached through `caused_by` may be in a scope no line named: its app is the
-          // tenant's own scope's, never a name the lake row could supply.
+        const read = await queryLakeTraceEvents(options.lakeQuery!, input.tenantId, ids, window, byTraceId ? { traceId: input.traceId } : {});
+        if (read.caused > 0 || read.byTrace > 0) {
+          // An event reached through `caused_by` or its trace id may be in a scope no line named: its
+          // app is the tenant's own scope's, never a name the lake row could supply.
           scopeApps = new Map((await tenantScopes()).flatMap((s) => (s.vertical ? [[s.id, s.vertical] as [string, string]] : [])));
         }
         lakeEvents = read.events;
         if (read.more) linesIncomplete = true;
-        if (ids.length > 0) {
+        if (ids.length > 0 || byTraceId) {
           await c.var.admin.recordDelegatedRead(c.get('actor'), {
             method: 'lakeEvents',
             tenantId: input.tenantId,
@@ -15805,7 +15887,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const forkJob = existing?.status === 'provisioning' ? await readCopyJob(copyJobId('fork', existing.id)) : null;
     // #2450: where this push stands against another's, on a host that runs copies as jobs.
     const incoming = options.copyJobs ? await c.var.admin.getVersion(actor, opts.versionId, slug) : undefined;
-    if (options.copyJobs && !incoming) throw new ControlPlaneError(404, `unknown version ${opts.versionId} for vertical '${slug}'`);
+    if (options.copyJobs && !incoming) throw new ControlPlaneError(404, `unknown version ${opts.versionId} for app '${slug}'`);
     // Compared only where a job is found, which is only on such a host, where it was read.
     const mine = { versionId: opts.versionId, order: incoming ? versionOrderOf(incoming) : '' };
     // Every call marks its push the newest of this preview's, for as long as a create's request can
@@ -16643,11 +16725,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const p = c.get('principal');
     const slug = await resolveVerticalId(c, c.req.param('slug')!);
     const v = await verticalOf(c.var.admin, c.get('actor'), slug);
-    if (!v) return { refused: 'not_found', error: `unknown vertical '${slug}'` };
+    if (!v) return { refused: 'not_found', error: `unknown app '${slug}'` };
     if (confinedTenant(p) !== null && v.ownerTenant !== confinedTenant(p)) {
       return { refused: 'forbidden', error: 'forbidden' };
     }
-    if (v.ownerTenant === null) return { refused: 'conflict', error: `vertical '${slug}' has no owner tenant` };
+    if (v.ownerTenant === null) return { refused: 'conflict', error: `app '${slug}' has no owner tenant` };
     return { tenantId: v.ownerTenant, slug };
   };
 
@@ -17095,6 +17177,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const target = c.req.param('target');
     const out = await c.var.admin.setEnvironmentPeerRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
     return c.json({ name, target, recorded: false, changed: out.changed });
+  });
+
+  // D-83 (#3530): pair a named environment's calls to `target` with `target`'s environment of another
+  // name, or by name again. A choice the app's owner makes per environment, audited
+  // (`setEnvironmentPeerPair`), and every peer resolution applies it at once. Never production at either
+  // end. Making one is off unless this control plane is switched on (`environmentPeerPairs`); taking one
+  // away is not.
+  app.put('/verticals/:slug/environments/:name/peer-pairs/:target{.+}', async (c) => {
+    if (options.environmentPeerPairs !== true) {
+      return refuseStatus(c, 422, 'this control plane does not pair environments of different names yet: an environment is paired by its name');
+    }
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentPeerPairBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerPair(
+      c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, parsed.data.environment);
+    return c.json({ name, target, pair: parsed.data.environment, changed: out.changed, before: out.before });
+  });
+  app.delete('/verticals/:slug/environments/:name/peer-pairs/:target{.+}', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const target = c.req.param('target');
+    const out = await c.var.admin.setEnvironmentPeerPair(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
+    return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
@@ -18051,7 +18161,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // `/store-drivers/:driver` below is the driver's release state and stays as it was.
   app.get('/store-drivers', async (c) => {
     const parsed = verticalSlug.safeParse(c.req.query('vertical'));
-    if (!parsed.success) return refuse(c, 'validation_failed', 'vertical is required: the slug the push deploys as');
+    if (!parsed.success) return refuse(c, 'validation_failed', '`vertical` is required: the slug of the app the push deploys as');
     const vertical = parsed.data;
     const p = c.get('principal');
     const pin = c.req.header(TENANT_HEADER)?.trim();
@@ -18341,7 +18451,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ControlPlaneError(501, 'applying the re-wrap is off on this control plane (VERSION_REWRAP); a dry run is not');
     }
     const app = await verticalOf(admin, actor, slug);
-    if (!app) throw new ControlPlaneError(404, `unknown vertical '${slug}'`);
+    if (!app) throw new ControlPlaneError(404, `unknown app '${slug}'`);
     const serving = await admin.verticalServing(actor, slug);
     const targets: { ref: string; versionId: string; earlierMajor?: number }[] = [
       ...(serving ? [{ ref: serving.ref, versionId: serving.versionId }] : []),

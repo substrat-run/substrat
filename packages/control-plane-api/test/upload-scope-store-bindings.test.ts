@@ -445,7 +445,7 @@ describe('a vertical upload carries no scope-store binding, and its store script
       try {
         const [res, slug] = await send();
         expect(res.status, await res.clone().text()).toBe(201);
-        expect(inGap).toMatchObject({ status: 409, message: expect.stringMatching(/is being rolled out or a vertical declaring it is being pushed/) });
+        expect(inGap).toMatchObject({ status: 409, message: expect.stringMatching(/is being rolled out or an app declaring it is being pushed/) });
         expect((await host.admin.storeDriverState(staff, 'graph')).rollouts).toHaveLength(rollouts);
         // The push let its hold go, and the next rollout's walk names the vertical.
         const page = await host.admin.storeDriverRolloutPending(staff, { driver: 'graph', sha256: releaseSha, action: 'rollout', limit: 300 });
@@ -492,7 +492,7 @@ describe('a vertical upload carries no scope-store binding, and its store script
     const slug = await tenant('store-unnamed');
     const res = await push(slug, asReviewed);
     expect(res.status).toBe(403);
-    expect(await res.text()).toMatch(/driver 'graph' does not serve vertical 'store-unnamed\/crm'/);
+    expect(await res.text()).toMatch(/driver 'graph' does not serve app 'store-unnamed\/crm'/);
     expect(puts.length).toBe(before);
     expect(await host.admin.listVersions(staff, `${slug}/crm`)).toEqual([]);
   });

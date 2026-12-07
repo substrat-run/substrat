@@ -58,6 +58,7 @@
  */
 import {
   ENVIRONMENT_CHECKPOINT_REASON,
+  PEER_PAIRS_PER_ENVIRONMENT_MAX,
   PEER_RECORDINGS_PER_ENVIRONMENT_MAX,
   PRODUCTION_ENVIRONMENT,
   canonicalJson,
@@ -140,6 +141,24 @@ export const APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS = ['peer_recordings TEXT'] 
 const peerRecordingsOfColumn = (v: string | null | undefined): Record<string, PeerRecording> =>
   v ? (JSON.parse(v) as Record<string, PeerRecording>) : {};
 
+/**
+ * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
+ * one of its own name, a JSON object from the target app's name to that environment's name, ALTERed onto
+ * `app_environments` by both adapters (and copied into the K-68 objects' column list). NULL on every row
+ * from before it, which reads as none: the environment is paired by name, as it was.
+ */
+export const APP_ENVIRONMENT_PEER_PAIRS_COLUMNS = ['peer_pairs TEXT'] as const;
+
+const peerPairsOfColumn = (v: string | null | undefined): Record<string, string> =>
+  v ? (JSON.parse(v) as Record<string, string>) : {};
+
+/** The entry of `all` for the target app `vertical`: the exact name first, then a spelling of it (#2252). */
+function byPeerName<T>(all: Record<string, T>, vertical: string, tenantSlug: string | null): T | null {
+  if (Object.hasOwn(all, vertical)) return all[vertical]!;
+  const spelled = Object.keys(all).sort().find((k) => samePeerVertical(k, vertical, tenantSlug) || samePeerVertical(vertical, k, tenantSlug));
+  return spelled === undefined ? null : all[spelled]!;
+}
+
 const earlierMajorsOfColumn = (v: string | null | undefined): EnvironmentEarlierMajor[] =>
   v ? (JSON.parse(v) as EnvironmentEarlierMajor[]) : [];
 
@@ -218,11 +237,12 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
   };
   const rows = sql.all(
     `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors,
-            peer_recordings
+            peer_recordings, peer_pairs
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
   ) as unknown as ({
     name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null; peer_recordings: string | null;
+    peer_pairs: string | null;
   } & ServingRow)[];
   return [
     production,
@@ -230,6 +250,8 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
       const preview = previewOf(scopes, vertical, r.name);
       // Only when there is one, so an environment given none reads as it did before.
       const recorded = Object.keys(peerRecordingsOfColumn(r.peer_recordings)).sort();
+      const pairs = peerPairsOfColumn(r.peer_pairs);
+      const paired = Object.keys(pairs).sort();
       return {
         tenantId, vertical, name: r.name, production: false,
         scopeIds: preview ? [preview.scope_id as ScopeId] : [],
@@ -238,6 +260,7 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
         effects: effectsOfColumn(r.effects),
         earlierMajors: earlierMajorsOfColumn(r.earlier_majors),
         ...(recorded.length > 0 ? { peerRecordings: recorded } : {}),
+        ...(paired.length > 0 ? { peerPairs: Object.fromEntries(paired.map((k) => [k, pairs[k]!])) } : {}),
       };
     }),
   ];
@@ -744,9 +767,11 @@ export function namedEnvironmentScopeIn(
  *
  * - `null` when the caller is an install, or is not a scope of the tenant on record: production's
  *   rule (`resolvePeerInstanceFrom`) answers, unchanged.
- * - `resolved` to the SAME environment of the target app when the caller is a named environment's
- *   scope (`namedEnvironmentScopeIn`) and the target app has an environment of that name in the
- *   tenant whose scope may act as it. Registered under a spelling of the peer name
+ * - `resolved` to the environment of the target app the caller is paired with when the caller is a
+ *   named environment's scope (`namedEnvironmentScopeIn`) and the target app has that environment in
+ *   the tenant whose scope may act as it. The pair is the environment of the SAME name, unless a person
+ *   paired the caller's environment with another of the target app (`setEnvironmentPeerPairIn`): then
+ *   that one, and never the same-named one in its place. Registered under a spelling of the peer name
  *   (`peerVerticalSpellings`, #2252), the exact spelling first, as production's rule picks.
  * - `not-installed` for every other caller that is not an install: a named environment whose pair the
  *   target app does not have (never production's install in its place: such a call is answered from
@@ -768,10 +793,12 @@ export function environmentPeerResolutionIn(
   const notInstalled: PeerInstanceResolution = { outcome: 'not-installed', tenantId: tenant.id, vertical };
   const environment = namedEnvironmentScopeIn(sql, tenant.id, callerScopeId);
   if (environment === null) return notInstalled;
+  // The environment of the target app it reaches: the one a person paired it with, else its own name.
+  const pairName = environmentPeerPairIn(sql, tenant, environment, vertical) ?? environment.name;
   for (const spelling of peerVerticalSpellings(vertical, tenant.slug)) {
-    if (!isEnvironmentTag(sql, tenant.id, spelling, environment.name)) continue;
-    const pair = previewOf(liveScopesOf(sql, tenant.id, spelling), spelling, environment.name);
-    if (pair && pair.scope_id !== callerScopeId && namedEnvironmentScopeIn(sql, tenant.id, pair.scope_id)?.name === environment.name) {
+    if (!isEnvironmentTag(sql, tenant.id, spelling, pairName)) continue;
+    const pair = previewOf(liveScopesOf(sql, tenant.id, spelling), spelling, pairName);
+    if (pair && pair.scope_id !== callerScopeId && namedEnvironmentScopeIn(sql, tenant.id, pair.scope_id)?.name === pairName) {
       return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: pair.scope_id as ScopeId, vertical } };
     }
   }
@@ -880,11 +907,77 @@ export function environmentPeerRecordingIn(
     'SELECT peer_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
     tenant.id, environment.vertical, environment.name,
   )[0] as { peer_recordings: string | null } | undefined;
-  const all = peerRecordingsOfColumn(row?.peer_recordings);
-  const exact = all[vertical];
-  if (exact) return exact;
-  const spelled = Object.keys(all).sort().find((k) => samePeerVertical(k, vertical, tenant.slug) || samePeerVertical(vertical, k, tenant.slug));
-  return spelled === undefined ? null : all[spelled]!;
+  return byPeerName(peerRecordingsOfColumn(row?.peer_recordings), vertical, tenant.slug);
+}
+
+/**
+ * The name of the environment of `vertical` that the named environment `environment` was paired with
+ * (D-83, #3530), or null when it is paired by name: under the name the call uses or a spelling of it
+ * (`samePeerVertical`, #2252), the exact name first.
+ */
+export function environmentPeerPairIn(
+  sql: SwitchSql,
+  tenant: PeerTenant,
+  environment: { vertical: string; name: string },
+  vertical: string,
+): string | null {
+  const row = sql.all(
+    'SELECT peer_pairs FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    tenant.id, environment.vertical, environment.name,
+  )[0] as { peer_pairs: string | null } | undefined;
+  return byPeerName(peerPairsOfColumn(row?.peer_pairs), vertical, tenant.slug);
+}
+
+/**
+ * Pair a named environment with `target`'s environment `pair`, whatever its name, or pair it by name
+ * again (`pair: null`), in the caller's one directory transaction with its admin row (D-83, #3530). A
+ * choice a person makes per environment. Never production at either end: naming production as the
+ * environment is `not_found`, as is a name that is no environment, and `prod` as the pair is
+ * `validation_failed`, since nothing but production calls production. The pair need not exist yet: until
+ * `target` has an environment of that name the environment's calls to it have no pair, and are answered
+ * as such. A seventeenth-plus target is refused (`conflict`). `changed: false`, with nothing written, when
+ * the row already pairs `target` with `pair`, or there is no pairing to take away.
+ */
+export function setEnvironmentPeerPairIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  target: string,
+  pair: string | null,
+): { changed: boolean; before: string | null; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const parsedTarget = verticalSlug.safeParse(target);
+  if (!parsedTarget.success) {
+    throw substratError('validation_failed', `'${target}' is not an app name: ${parsedTarget.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  let next: string | null = null;
+  if (pair !== null) {
+    const parsed = environmentName.safeParse(pair);
+    if (!parsed.success) {
+      throw substratError('validation_failed', `'${pair}' is not an environment to pair with: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+    }
+    next = parsed.data;
+  }
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT peer_pairs FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { peer_pairs: string | null }
+    | undefined;
+  const all = peerPairsOfColumn(row?.peer_pairs);
+  const before = Object.hasOwn(all, parsedTarget.data) ? all[parsedTarget.data]! : null;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  if (before === next) return { changed: false, before, scopeId };
+  if (next === null) delete all[parsedTarget.data];
+  else {
+    if (before === null && Object.keys(all).length >= PEER_PAIRS_PER_ENVIRONMENT_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' is already paired for ${PEER_PAIRS_PER_ENVIRONMENT_MAX} apps, the most it may: take one away first`);
+    }
+    all[parsedTarget.data] = next;
+  }
+  sql.run(
+    'UPDATE app_environments SET peer_pairs = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, before, scopeId };
 }
 
 /**

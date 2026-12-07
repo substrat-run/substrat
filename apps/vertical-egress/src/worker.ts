@@ -47,6 +47,14 @@
  *    by reference has it resolved, checked against its binding and added here, and nowhere else.
  *    Off by default, and off means the reference header is never read (`credential-injection.ts`).
  *
+ * 4. **Is it a public read?** (D-86) Only with `PUBLIC_READ=on`: a request to a host the version did
+ *    not declare is admitted when the version declares a public read (package.json
+ *    `substrat.publicRead`, carried on `OUTBOUND_POLICY`) and the request is one: `GET` or `HEAD`, no
+ *    body, a public host by name (contracts' `publicReadRefusal`). Its credentials are dropped both
+ *    ways, its body cut off at the version's maximum and its time at the platform's, and it is
+ *    metered as `public-read` with its bytes. Off by default, and off means every undeclared host is
+ *    refused as before, whatever the version declares (`publicReadAsked`).
+ *
  * Deliberately transparent on the allowed path: verticals need no SDK, no special
  * client, no code change — a plain `fetch('https://api.example.com/…')` just works once
  * declared.
@@ -87,6 +95,11 @@ import {
   PROBLEM_CATALOG,
   PROBLEM_CONTENT_TYPE,
   problemForStatus,
+  PUBLIC_READ_DROPPED_REQUEST_HEADERS,
+  PUBLIC_READ_DROPPED_RESPONSE_HEADERS,
+  PUBLIC_READ_MAX_BYTES_CEILING,
+  PUBLIC_READ_TIMEOUT_MS,
+  publicReadRefusal,
   RELAY_CALLER_HEADER,
   substratError,
   toProblem,
@@ -105,6 +118,12 @@ export interface OutboundPolicy {
   /** The declared outbound surface of the version the script serves. `null` = a
    *  pre-#303 manifest: unenforced (metered only) until the vertical's next push. */
   hosts: string[] | null;
+  /**
+   * D-86: the public read the version declares — the most bytes one read may carry. Absent or null
+   * (a router that predates it, a peer or connector dispatch, a version that declares none): a host
+   * `hosts` does not name is refused, as before.
+   */
+  publicRead?: { maxBytes: number } | null;
   /**
    * #1706: the rest of the caller's identity on a peer call — the scope this dispatch
    * serves, the peer calls its code declared (`substrat.calls`; `null` = a version pushed
@@ -200,6 +219,12 @@ export interface Env extends InjectionEnv {
    * the platform's own plumbing and closed only on what a builder actually declared.
    */
   OUTBOUND_POLICY?: OutboundPolicy;
+  /**
+   * D-86: `on` admits a public read for a version that declares one. Anything else, or absent: off,
+   * and a host the version did not declare is refused whatever it declares. Off in every environment
+   * until the daily budget per (tenant, app) lands, which the decision ships the worker's half with.
+   */
+  PUBLIC_READ?: string;
   /**
    * Per-subrequest egress metering (D-30: meter, don't bill): one datapoint per decision,
    * index = vertical slug. This is the observability that makes the unenforced tail
@@ -380,7 +405,7 @@ function outboundRefused(
  *  call refused for carrying no caller identity — already metered as `peer`, so not again). */
 function logRefusal(
   env: Env,
-  verdict: 'refused' | 'inert' | 'peer' | 'credential',
+  verdict: 'refused' | 'inert' | 'peer' | 'credential' | 'capped',
   hostname: string,
   slug: string | null,
 ): void {
@@ -418,6 +443,112 @@ async function injectAndSend(request: Request, hostname: string, reference: stri
   return passThrough((r) => fetch(r), injected.request, hostname, env);
 }
 
+/** Whether this request is to be judged as a public read (D-86): the switch on, and the version declares one. */
+function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPolicy & { publicRead: { maxBytes: number } } {
+  return env.PUBLIC_READ === 'on' && typeof policy.publicRead?.maxBytes === 'number';
+}
+
+/**
+ * A public read (D-86): a request to a host the version did not declare, admitted only as a read
+ * that cannot act as the tenant. Judged by contracts' `publicReadRefusal` against the platform's own
+ * domains and the relay's host, so a public read never reaches the platform. Sent without the
+ * credentials a header carries and without following a redirect, so each hop comes back here and
+ * is judged on its own, as every request is (`passThrough`). The response loses its cookies, its
+ * body is cut off at the version's maximum (at most the platform's) and the whole read at the
+ * platform's time limit. One `public-read` datapoint per read carries its bytes, written when the
+ * body ends, is cut off (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
+ *
+ * Not here yet: the daily budget per (tenant, app), and the five-hop count over a redirect chain,
+ * which waits on a contract naming the hops of one chain (D-86, as ratified).
+ */
+async function publicRead(
+  request: Request,
+  hostname: string,
+  policy: OutboundPolicy & { publicRead: { maxBytes: number } },
+  env: Env,
+): Promise<Response> {
+  const own = relayHost(env);
+  const why = publicReadRefusal(
+    { method: request.method, url: request.url, hasBody: request.body !== null },
+    [...baseDomains(env), ...(own ? [own] : [])],
+  );
+  if (why !== null) {
+    return outboundRefused(
+      env,
+      'refused',
+      hostname,
+      policy.slug,
+      `'${hostname}' is not in this app's declared outbound surface, and this is not a public ` +
+        `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
+    );
+  }
+  const max = Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING);
+  const headers = new Headers(request.headers);
+  for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
+  const upstream = await fetch(request.url, {
+    method: request.method,
+    headers,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS),
+  });
+  const location = upstream.status >= 300 && upstream.status < 400 ? upstream.headers.get('location') : null;
+  if (location !== null) meter(env, hostname, 'redirect', locationHost(location, request.url));
+  const out = new Headers(upstream.headers);
+  for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
+  out.delete(EGRESS_HEADER);
+  // A HEAD, a 1xx, a 204 or a 304 carries no body whatever its content-length says (a HEAD
+  // repeats the length the GET would carry), so only a response that can have one is capped.
+  const bodiless =
+    request.method.toUpperCase() === 'HEAD' ||
+    upstream.body === null ||
+    upstream.status < 200 ||
+    upstream.status === 204 ||
+    upstream.status === 304;
+  const declared = Number(upstream.headers.get('content-length') ?? NaN);
+  if (!bodiless && Number.isFinite(declared) && declared > max) {
+    await upstream.body?.cancel();
+    meter(env, hostname, 'capped', undefined, 0);
+    logRefusal(env, 'capped', hostname, policy.slug);
+    return problemResponse(
+      problemForStatus(413, `'${hostname}' answered with ${declared} bytes, past the ${max} this version's public read may carry (D-86)`),
+      { [EGRESS_HEADER]: 'refused' },
+      { error: 'outbound refused', host: hostname, vertical: policy.slug },
+    );
+  }
+  let bytes = 0;
+  let metered = false;
+  const done = (verdict: 'public-read' | 'capped'): void => {
+    if (metered) return;
+    metered = true;
+    meter(env, hostname, verdict, undefined, bytes);
+  };
+  if (bodiless || upstream.body === null) {
+    await upstream.body?.cancel();
+    done('public-read');
+    return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers: out });
+  }
+  const capped = upstream.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > max) {
+          done('capped');
+          controller.error(new Error(`the public read passed its ${max}-byte maximum (D-86)`));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush() {
+        done('public-read');
+      },
+      cancel() {
+        done('public-read');
+      },
+    }),
+  );
+  return new Response(capped, { status: upstream.status, statusText: upstream.statusText, headers: out });
+}
+
 /** What the router's peer entrypoint answers. */
 type PeerCallOutcome = { ok: true; result: unknown } | { ok: false; status: number; code: string; message: string };
 
@@ -433,18 +564,20 @@ type StoreCallOutcome =
  *  subrequest refused because the scope is not primary (#2005). `injected` is a declared host's
  *  request sent with a credential the fence added, and `credential` one that asked for a credential
  *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential';
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
  *  BESIDE the one that let a request out, when the destination answered 3xx (#2011), with a
  *  fourth blob: the host it pointed at. */
-function meter(env: Env, hostname: string, verdict: Verdict | 'redirect', to?: string): void {
+function meter(env: Env, hostname: string, verdict: Verdict | 'redirect', to?: string, bytes?: number): void {
   try {
     const blobs = [hostname, verdict, env.OUTBOUND_POLICY?.tenant ?? ''];
     env.ANALYTICS?.writeDataPoint({
       indexes: [env.OUTBOUND_POLICY?.slug ?? ''],
       blobs: to === undefined ? blobs : [...blobs, to],
+      // D-86: a public read's datapoint carries the bytes its body carried, as its one double.
+      ...(bytes === undefined ? {} : { doubles: [bytes] }),
     });
   } catch {
     // Metering must never fail a request.
@@ -482,14 +615,14 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
     return refuse(
       'forbidden',
       'peer call refused: this call carries no caller identity. A peer call is made from a ' +
-        "vertical's request handler, through the platform — not from inside a Durable Object, " +
+        "app's request handler, through the platform — not from inside a Durable Object, " +
         'and not from a script the router did not dispatch (#1706).',
       { [EGRESS_HEADER]: 'refused' },
     );
   }
   const parsed = peerCallRequest.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return refuse('validation_failed', 'peer call refused: the body names a target vertical and an operation (#1706)');
+    return refuse('validation_failed', 'peer call refused: the body names the target app in `vertical` and the `operation` to call (#1706)');
   }
   // #2192: the calling request's id, so the target's line can name it as its parent. The
   // caller's claim, never part of WHO is calling: passed beside the caller, and only as one ULID.
@@ -693,12 +826,24 @@ export default {
       meter(env, hostname, 'allowed');
       return passThrough((r) => fetch(r), request, hostname, env);
     }
+    if (publicReadAsked(env, policy)) {
+      // D-86: no credential binding names a public read, so a request asking for one is refused here
+      // rather than sent bare or sent with it.
+      if (reference !== null) {
+        return credentialRefused(
+          env,
+          hostname,
+          byCode('forbidden', `a credential is injected only into a call to a host the version declares, and '${hostname}' is reached only as a public read, which carries none (D-86)`),
+        );
+      }
+      return publicRead(request, hostname, policy, env);
+    }
     return outboundRefused(
       env,
       'refused',
       hostname,
       policy.slug,
-      `'${hostname}' is not in this vertical's declared outbound surface. ` +
+      `'${hostname}' is not in this app's declared outbound surface. ` +
         `Add it to package.json substrat.outbound (e.g. ["${hostname}"]) and push a new ` +
         'version — the declaration is reviewed at the admit checkpoint ' +
         '(self-serve-deploy.md §4.2, #303).',

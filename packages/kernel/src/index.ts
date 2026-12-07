@@ -193,7 +193,7 @@ export {
 } from './email-intent.js';
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, never by calling up.
-export { requestConnect } from './connect-intent.js';
+export { requestConnect, requestConnectLink } from './connect-intent.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing.
 export {
   requestConnectLinkRevoke,
@@ -1162,6 +1162,7 @@ export {
 export {
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
+  APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
   APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENTS_DDL,
@@ -1177,6 +1178,7 @@ export {
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
   environmentOfScopeIn,
+  environmentPeerPairIn,
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
@@ -1187,6 +1189,7 @@ export {
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
+  setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
   scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
@@ -1319,8 +1322,22 @@ export {
   runDueJobRuns,
   runJobPass,
   startJobRun,
+  // D-85: the pass record.
+  PASS_RECORDS_BINDING,
+  PASS_RECORDS_ON,
+  JOB_PASS_OPEN_SQL,
+  JOB_PASS_STAMP_SQL,
+  JOB_PASS_CLOSE_SQL,
+  JOB_PASS_LIST_SQL,
+  jobPassOf,
+  jobPassPageArgs,
 } from './job-run.js';
 export type {
+  JobPass,
+  JobPassEnd,
+  JobPassOpen,
+  JobPassPage,
+  JobPassRow,
   JobDueKey,
   JobDriveReport,
   JobHandler,
@@ -1356,6 +1373,7 @@ export type {
 export {
   ENTITY_HELD,
   PROCESS_APPROVAL_DENIED_NOTE,
+  PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_HOLD_MAX_MS,
@@ -1367,6 +1385,7 @@ export {
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
   admittedIn,
+  assertProcessApproval,
   holdTermsOf,
   holdingRunOf,
   processPassHolds,

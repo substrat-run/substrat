@@ -55,3 +55,45 @@ export function publicReadRefusal(
   }
   return null;
 }
+
+/** A declared public read, normalised: the most bytes one read's body may carry. */
+export interface PublicReadDeclaration {
+  readonly maxBytes: number;
+}
+
+/**
+ * A public read as a package declares it, for an app's worker (`substrat.publicRead`) or a job's
+ * container pass (`publicRead` on its placement): `true` for the default maximum, `{ maxBytes }` for
+ * another one, `false` or absent for none. Throws a message that starts with `where` on anything else.
+ */
+export function publicReadDeclarationOf(raw: unknown, where: string): PublicReadDeclaration | undefined {
+  if (raw === undefined || raw === false) return undefined;
+  if (raw === true) return { maxBytes: PUBLIC_READ_MAX_BYTES_DEFAULT };
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const max = (raw as { maxBytes?: unknown }).maxBytes ?? PUBLIC_READ_MAX_BYTES_DEFAULT;
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 1 || max > PUBLIC_READ_MAX_BYTES_CEILING) {
+      throw new Error(`${where}: publicRead.maxBytes is a whole number of bytes, at most ${PUBLIC_READ_MAX_BYTES_CEILING}`);
+    }
+    return { maxBytes: max };
+  }
+  throw new Error(`${where}: publicRead is true, false or { maxBytes }`);
+}
+
+/**
+ * The public read a STORED manifest declares, from its `publicRead` as JSON text (what the directory's
+ * route read lifts). Null when it declares none, and for anything malformed: a declaration that cannot
+ * be read admits nothing, so the dispatch's undeclared hosts stay refused.
+ */
+export function publicReadOfJson(text: string | null | undefined): PublicReadDeclaration | null {
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const max = (parsed as { maxBytes?: unknown }).maxBytes;
+    return typeof max === 'number' && Number.isSafeInteger(max) && max >= 1 && max <= PUBLIC_READ_MAX_BYTES_CEILING
+      ? { maxBytes: max }
+      : null;
+  } catch {
+    return null;
+  }
+}

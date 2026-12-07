@@ -3,6 +3,7 @@ import {
   connectionId as connectionIdSchema,
   connectorCallStateWrites,
   connectorScriptCallRequest,
+  type ConnectorCallState,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   verticalConnectorBinding,
@@ -30,6 +31,7 @@ import {
   type ScopeHost,
   type ScopeStub,
 } from '@substrat-run/kernel';
+import { withCarriedState, type CarriedStateSelection } from './carried-connector-state.js';
 import { ConnectorCallFailed } from './failure-attribution.js';
 import { openKeyedConnection, recordingFetch, type CredentialGuard } from './keyed-connector-calls.js';
 
@@ -55,6 +57,11 @@ import { openKeyedConnection, recordingFetch, type CredentialGuard } from './key
 export type FirstPartyConnectionState = ConnectionContext['state'] & {
   /** Write `value` only while the row holds `expected` (`undefined` for no row, `null` for a tombstone). */
   swap(key: string, expected: unknown, value: unknown): Promise<boolean>;
+  /**
+   * Write a batch only while one other row, the fence, still holds `fence.expected`, in one transaction
+   * (`putConnectorStateFenced`): a call's answered writes, fenced on the lease it held (#3377).
+   */
+  putFenced(fence: { key: string; expected: unknown }, writes: readonly { key: string; value: unknown }[]): Promise<boolean>;
 };
 
 /** A connection's own state rows, and nobody else's: the connector names keys, never the connection. */
@@ -64,6 +71,7 @@ export function connectionStateOf(admin: HostAdmin, id: ConnectionId): FirstPart
     put: (key, value) => admin.putConnectorState(id, key, value),
     list: (prefix) => admin.listConnectorState(id, prefix),
     swap: (key, expected, value) => admin.swapConnectorState(id, key, expected, value),
+    putFenced: (fence, writes) => admin.putConnectorStateFenced(id, fence, writes),
   };
 }
 
@@ -672,6 +680,12 @@ export interface FirstPartyReturnIo {
 }
 
 /**
+ * {@link FirstPartyReturnIo} for a call that carries the state it needs (`carriedState`): no live state is
+ * handed beside it, and the connector answers its writes for the platform to apply.
+ */
+export type FirstPartyCarriedReturnIo = Omit<FirstPartyReturnIo, 'state'> & { state?: undefined };
+
+/**
  * The return path of a first-party connector whose own records say where an answer lands (#3377, Scrive
  * first): the connection's state, which reads without opening anything, and `reconcile`, which is one call
  * of the contract's `reconcile` role per record. The connector reads its records and names each target;
@@ -684,6 +698,11 @@ export interface FirstPartyReturnIo {
  * connector throws reaches the caller as it was thrown; an answer with state writes is refused, since a
  * connector served in process writes through the live state it was handed. `result` is the connector's
  * own and is handed on unparsed.
+ *
+ * A connector that names what each call carries (`carriedState`) is handed no live state: the call
+ * carries the record's rows, and the platform applies the writes it answers, fenced on a lease the
+ * calls on that record share (`withCarriedState`). That is the state half of a hop; the scope's doors
+ * are still handed beside the call, in process only.
  */
 export function firstPartyReturnDoor<R = unknown>(
   door: { connectionId: ConnectionId; state: FirstPartyConnectionState; open(at: { tenantId: string; vertical: string; scopeId?: string }): Promise<FirstPartyConnection> },
@@ -691,7 +710,12 @@ export function firstPartyReturnDoor<R = unknown>(
   connector: {
     /** The deployment's configuration, carried in the call. Read per call, so a missing setting fails that call alone. */
     config(): Record<string, string>;
-    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse>;
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
+    /**
+     * Present, each call carries the state the connector names for it and answers its writes, which the
+     * platform applies (`withCarriedState`), instead of being handed the state live. A hop's way.
+     */
+    carriedState?(call: { role: 'reconcile'; record: string }): CarriedStateSelection;
   },
 ): { connectionId: ConnectionId; state: FirstPartyConnectionState; reconcile(target: FirstPartyReturnTarget): Promise<R> } {
   return {
@@ -711,29 +735,31 @@ async function reconcileOver<R>(
   conn: FirstPartyConnection,
   connectionId: ConnectionId,
   provider: string,
-  connector: { serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo): Promise<ConnectorCallResponse> },
+  connector: {
+    serve(request: ConnectorScriptCallRequest, io: FirstPartyReturnIo | FirstPartyCarriedReturnIo): Promise<ConnectorCallResponse>;
+    carriedState?(call: { role: 'reconcile'; record: string }): CarriedStateSelection;
+  },
   record: string,
   scope: ScopeId,
   config: Record<string, string>,
 ): Promise<R> {
   const secret = callSecretOf(connectionId, conn.secret);
   // Parsed here, so a record or a configuration past the contract's bounds is the platform's failure, before the connector runs.
-  const request = connectorScriptCallRequest.parse({
-    role: 'reconcile',
-    provider,
-    connection: { ...conn.connection, secret },
-    scopeId: scope,
-    record,
-    state: [],
-    ...(Object.keys(config).length > 0 ? { config } : {}),
-  });
-  const response = await connector.serve(request, {
-    fetch: conn.fetch,
-    state: conn.state,
-    scope: () => conn.scope(scope),
-    attachments: () => conn.attachments(scope),
-    rethrow: true,
-  });
+  const requestWith = (state: ConnectorCallState) =>
+    connectorScriptCallRequest.parse({
+      role: 'reconcile',
+      provider,
+      connection: { ...conn.connection, secret },
+      scopeId: scope,
+      record,
+      state,
+      ...(Object.keys(config).length > 0 ? { config } : {}),
+    });
+  const doors = { fetch: conn.fetch, scope: () => conn.scope(scope), attachments: () => conn.attachments(scope), rethrow: true as const };
+  const selection = connector.carriedState?.({ role: 'reconcile', record });
+  const response = selection
+    ? await withCarriedState(conn.state, selection, (carried) => connector.serve(requestWith(carried), doors))
+    : await connector.serve(requestWith([]), { ...doors, state: conn.state });
   if (!response.ok) throw new ConnectorCallFailed(response);
   if (response.state.length > 0) throw new Error(`the ${provider} connector wrote connector state, which no first-party call carries yet`);
   return response.result as R;

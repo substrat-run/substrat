@@ -7688,7 +7688,8 @@ export function scopeHostContractSuite(
         id: serving, verticalSlug: slug, version: '2.0.0',
         manifestDigest: 'm2', permissionDigest: 'p2', migrationDigest: 'g2',
         deploymentRef: 'serving-script',
-        manifestJson: JSON.stringify({ outbound: ['api.serving.example', '*.cdn.example'] }),
+        // D-86: the public read rides with the outbound hosts, from the same version.
+        manifestJson: JSON.stringify({ outbound: ['api.serving.example', '*.cdn.example'], publicRead: { maxBytes: 2048 } }),
       });
       await host.admin.setVerticalServing(staff, slug, {
         ref: 'serving-script', versionId: serving, doClasses: [], migrationTag: 'g1',
@@ -7704,10 +7705,10 @@ export function scopeHostContractSuite(
         hostname: 'egress-install.example.com', tenantId: t1, scopeId: install, surface: 'app', region: null, canonical: true,
       });
       await host.admin.setHostnameStatus(staff, 'egress-install.example.com', 'active');
-      expect((await host.admin.resolveHostname('egress-install.example.com'))?.outboundHosts).toEqual([
-        'api.serving.example',
-        '*.cdn.example',
-      ]);
+      expect(await host.admin.resolveHostname('egress-install.example.com')).toMatchObject({
+        outboundHosts: ['api.serving.example', '*.cdn.example'],
+        publicRead: { maxBytes: 2048 },
+      });
 
       // The preview runs the bound version's own script, so it gets that version's list.
       const preview = scopeId.parse(ulid());
@@ -7721,9 +7722,10 @@ export function scopeHostContractSuite(
         hostname: 'egress-preview.example.com', tenantId: t1, scopeId: preview, surface: 'app', region: null, canonical: true,
       });
       await host.admin.setHostnameStatus(staff, 'egress-preview.example.com', 'active');
-      expect((await host.admin.resolveHostname('egress-preview.example.com'))?.outboundHosts).toEqual([
-        'api.bound.example',
-      ]);
+      expect(await host.admin.resolveHostname('egress-preview.example.com')).toMatchObject({
+        outboundHosts: ['api.bound.example'],
+        publicRead: null,
+      });
     });
 
     it('resolves outboundHosts = null for a version pushed before the declaration existed (#303)', async () => {

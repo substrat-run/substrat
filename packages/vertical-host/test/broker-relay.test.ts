@@ -23,7 +23,7 @@ const envelope = (): RelayEnvelope => ({
 });
 
 const mounted = (broker: { acceptRelayed(e: RelayEnvelope): Promise<unknown> } | null) => {
-  const taken: { tenant: string; envelope: RelayEnvelope }[] = [];
+  const taken: { tenant: string; envelope: RelayEnvelope; environment?: string }[] = [];
   const app = new Hono<{ Bindings: Env }>();
   mountPlatformSurface<Env>(app, {
     platformSecret: (env) => env.PLATFORM_SECRET,
@@ -32,9 +32,9 @@ const mounted = (broker: { acceptRelayed(e: RelayEnvelope): Promise<unknown> } |
     ownerRoleKey: 'admin',
     ...(broker
       ? {
-          deliveryBroker: (_env: Env, tenant: string) => ({
+          deliveryBroker: (_env: Env, tenant: string, environment?: string) => ({
             acceptRelayed: async (e: RelayEnvelope) => {
-              taken.push({ tenant, envelope: e });
+              taken.push({ tenant, envelope: e, ...(environment === undefined ? {} : { environment }) });
               return broker.acceptRelayed(e) as never;
             },
           }),
@@ -63,6 +63,17 @@ describe('/internal/broker-relay (K-74, #3469)', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ outcome: 'accepted', duplicate: true });
     expect(taken).toEqual([{ tenant: e.tenantId, envelope: e }]);
+  });
+
+  it("hands a relay between two environments' brokers to the receiving environment's broker (D-83, #3530)", async () => {
+    const { send, taken } = mounted({ acceptRelayed: async () => ({ outcome: 'accepted', duplicate: false }) });
+    const e = envelope();
+    const paired = { ...e, target: { ...e.target, environment: 'staging' } };
+    expect((await send(paired)).status).toBe(200);
+    expect(taken).toEqual([{ tenant: e.tenantId, envelope: paired, environment: 'staging' }]);
+    // Production is never named: it is the envelope that names no environment.
+    expect((await send({ ...e, target: { ...e.target, environment: 'prod' } })).status).toBe(400);
+    expect(taken).toHaveLength(1);
   });
 
   it('answers 404 with no broker, so the router reads the mixed fleet as no-broker', async () => {

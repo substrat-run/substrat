@@ -517,6 +517,7 @@ import {
   type FreshnessRegistration,
   type FreshnessReport,
   jobRunOf,
+  jobPassOf,
   assertLeaseMs,
   runDueJobRuns,
   SYSTEM_DOOR_WAIT,
@@ -552,6 +553,10 @@ import {
   type JobRegistration,
   type JobRunClaim,
   type JobRunFilter,
+  type JobPass,
+  type JobPassOpen,
+  type JobPassPage,
+  type JobPassRow,
   type JobRunPatch,
   type JobRunScope,
   type JobRunRow,
@@ -1156,6 +1161,10 @@ export interface ControlPlaneStub {
   setEnvironmentPeerRecordingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, recording: PeerRecording | null, audit: AdminEntry,
   ): Promise<{ changed: boolean; had: boolean }>;
+  /** D-83 (#3530): an environment paired with an environment of another name of a target app; called through `reply`. */
+  setEnvironmentPeerPairAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, target: string, pair: string | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; before: string | null }>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -1807,6 +1816,17 @@ interface ScopeStubRpc {
   enqueueSweepRuns(payload: string, requestedBy: string): Promise<PlatformRequestId | null>;
   /** The migration that failed on this instance, read on `migrate()`'s reject path. */
   migrationFailure(): Promise<{ version: string; error: string; applied: number } | null>;
+  /** Approved steps use an RPC unavailable on scope objects from before the approval re-check. */
+  invokeApprovedProcess(
+    operation: string,
+    input: unknown,
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    approvalPass: ProcessPass & { approval: string },
+    requiredEntitlement?: string,
+    options?: InvokeOptions,
+  ): ReturnType<ScopeStubRpc['invoke']>;
   invoke(
     operation: string,
     input: unknown,
@@ -2163,6 +2183,9 @@ interface ScopeStubRpc {
   jobRunPatch(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean>;
   jobCommitPass(id: string, patch: JobRunPatch, owner?: string, scope?: JobRunScope): Promise<boolean>;
   jobStepBegin(runId: string, step: string, owner: string, leaseMs: number): Promise<{ held: boolean; row: JobStepRow | null }>;
+  /** D-85: the pass record — opened by the scope's own switch, and read a page at a time. */
+  jobPassOpen(open: JobPassOpen): Promise<boolean>;
+  jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
   jobStepRecord(
     runId: string,
     step: string,
@@ -4462,6 +4485,9 @@ export class CloudflareScopeHost implements ScopeHost {
       beginStep: (runId, name, owner, leaseMs) => stub.jobStepBegin(runId, name, owner, leaseMs),
       recordStep: (runId, name, result, attempts, lastError, at, owner, leaseMs) =>
         stub.jobStepRecord(runId, name, result, attempts, lastError, at, owner, leaseMs),
+      // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
+      openPass: (open) => stub.jobPassOpen(open),
+      listPasses: (page) => stub.jobPassList(page),
     };
   }
 
@@ -4510,11 +4536,11 @@ export class CloudflareScopeHost implements ScopeHost {
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
    * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId): ScopeStub {
+  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): ScopeStub {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
     return this.buildStub(
       tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
-      undefined, undefined, { runId: run.id, owner: run.lease_owner },
+      undefined, undefined, { runId: run.id, owner: run.lease_owner, approval },
     );
   }
 
@@ -4531,7 +4557,7 @@ export class CloudflareScopeHost implements ScopeHost {
   ): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
-      openAs: async (principal) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId),
+      openAs: async (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async (pass) => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
         return this.buildStub(
@@ -4589,6 +4615,7 @@ export class CloudflareScopeHost implements ScopeHost {
         containerPassRegistration(this.containerPasses ?? registeredContainerPasses(), run, {
           tenantId,
           scopeId,
+          record: this.jobStore(tenantId, scopeId),
           door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
@@ -4650,6 +4677,12 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.validateScopeAccess(tenantId, scopeId, 'jobRuns');
     await this.migrateAndRecord(scopeId);
     return (await this.jobStore(tenantId, scopeId).list(filter ?? {})).map(jobRunOf);
+  }
+
+  async jobPasses(tenantId: TenantId, scopeId: ScopeId, page?: JobPassPage): Promise<JobPass[]> {
+    await this.validateScopeAccess(tenantId, scopeId, 'jobPasses');
+    await this.migrateAndRecord(scopeId);
+    return (await this.jobStore(tenantId, scopeId).listPasses!(page ?? {})).map(jobPassOf);
   }
 
   async dispatchConnector(
@@ -8591,8 +8624,15 @@ export class CloudflareScopeHost implements ScopeHost {
         // stamps it on every event the call emits.
         const traceId = callTraceIdOf(invokeOptions?.traceId);
         const carried: InvokeOptions | undefined = traceId === null ? invokeOptions : { ...invokeOptions, traceId };
-        const send = (systemDoorInstance?: string) =>
-          stub.invoke(
+        const send = (systemDoorInstance?: string) => {
+          if (processPass?.approval !== undefined) {
+            // An older scope object cannot silently drop the check and commit the step.
+            return stub.invokeApprovedProcess(
+              operation, input, asPrincipalId, tenantId, scopeId,
+              { ...processPass, approval: processPass.approval }, requiredKey, carried,
+            );
+          }
+          return stub.invoke(
             operation,
             input,
             asPrincipalId,
@@ -8612,6 +8652,7 @@ export class CloudflareScopeHost implements ScopeHost {
             signedPeer,
             processPass,
           );
+        };
         // #1834: through the door (a module's, or #2029 a peer's), pinned to the instance its gate
         // read. A missed pin comes back as an answer, which `through` re-gates on.
         const envelope = door
@@ -10191,6 +10232,14 @@ export class CloudflareScopeHost implements ScopeHost {
         // Judged in the directory's write (kernel `setEnvironmentPeerRecordingIn`), in the pure host's words.
         return this.directory('setEnvironmentPeerRecordingAndAudit', { ...input, vertical }, target, recording,
           this.adminEntry(actor, 'setEnvironmentPeerRecording', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      // D-83 (#3530): an environment paired with an environment of another name of a target app.
+      setEnvironmentPeerPair: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        target: string, pair: string | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Judged in the directory's write (kernel `setEnvironmentPeerPairIn`), in the pure host's words.
+        return this.directory('setEnvironmentPeerPairAndAudit', { ...input, vertical }, target, pair,
+          this.adminEntry(actor, 'setEnvironmentPeerPair', { tenantId: input.tenantId, vertical }, null, null));
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
