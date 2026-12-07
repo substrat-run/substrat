@@ -114,7 +114,7 @@ const STATE_DDL = [
     last_error      TEXT,
     trigger_tables  TEXT
   )`,
-  `INSERT OR IGNORE INTO ${STATE_TABLE} (id) VALUES (1)`,
+  `INSERT OR IGNORE INTO _substrat_directory_export (id) VALUES (1)`,
 ];
 
 /** What an object knows about its own exports. */
