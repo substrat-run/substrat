@@ -18,6 +18,10 @@
  * ways where its apex is a name too. An address is matched as the URL spells its hostname, an IPv6
  * one in brackets.
  *
+ * It denies names, not addresses: an address literal outside the metadata ones listed, and a name
+ * that resolves to a private address, get past it. Refusing those needs a rule in the gate itself,
+ * as a public read refuses every address literal; a list of strings cannot hold it.
+ *
  * Imports nothing, so a gate can bundle it without the rest of contracts
  * (`@substrat-run/contracts/egress-deny`). Fed to nothing yet: the gate (`defineEgressGate`) is bound
  * nowhere, and takes its list from whoever defines it.
@@ -57,10 +61,14 @@ export const PLATFORM_EGRESS_DENY: readonly string[] = [...PRIVATE_NAMES, ...MET
 
 /**
  * The deny list a gate is given: {@link PLATFORM_EGRESS_DENY}, then each of the platform's own base
- * domains and every name under it. A domain is trimmed and lowercased, and an empty one (a trailing
- * comma in a configured list) is skipped.
+ * domains and every name under it. A domain is trimmed and lowercased, a leading `*.` or `.` and a
+ * trailing dot are dropped (so `.example.net` or `*.example.net` still denies the domain rather than
+ * making an entry that matches nothing), and an empty one (a trailing comma in a configured list) is
+ * skipped.
  */
 export function platformEgressDeny(platformDomains: readonly string[]): string[] {
-  const own = platformDomains.map((d) => d.trim().toLowerCase().replace(/\.$/, '')).filter((d) => d.length > 0);
+  const own = platformDomains
+    .map((d) => d.trim().toLowerCase().replace(/^\*?\./, '').replace(/\.$/, ''))
+    .filter((d) => d.length > 0);
   return [...PLATFORM_EGRESS_DENY, ...own.flatMap((d) => [d, `*.${d}`])];
 }
