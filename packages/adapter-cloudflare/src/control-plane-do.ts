@@ -357,6 +357,8 @@ import {
   scopeRefusalError,
   setMigrationStateIn,
   setScopeExpiresAtIn,
+  setScopeSignInIn,
+  signInOfRow,
   transitionScopeIn,
   type FamilyArchiveOutcome,
   type ReapClaim,
@@ -365,10 +367,11 @@ import {
   type ScopeOp,
   type ScopeOpResult,
   type ScopeRead,
+  type ScopeSignIn,
   type ScopeStore,
   type TransitionOutcome,
 } from './directory-tenant-scopes.js';
-import { connectionTenantIn, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -2250,9 +2253,9 @@ export class ControlPlaneDO extends DurableObject {
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
     this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits());
+    this.directoryCutoverStorage = { sql: this.sql, transaction: (fn) => ctx.storage.transactionSync(fn) };
     this.directoryCutover = directoryCutoverFor(env, durableCutoverSender(env), {
-      sql: this.sql,
-      transaction: (fn) => ctx.storage.transactionSync(fn),
+      ...this.directoryCutoverStorage,
       mirror: this.directoryMirror,
       verify: this.directoryVerify,
       recordAdmin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
@@ -2274,6 +2277,11 @@ export class ControlPlaneDO extends DurableObject {
       if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
+      } else if (this.directoryCutover?.readsWants()) {
+        // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
+        const current = await ctx.storage.getAlarm();
+        const at = Date.now() + CUTOVER_RETRY_MS;
         if (current === null || current > at) await ctx.storage.setAlarm(at);
       }
     });
@@ -2344,6 +2352,8 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Set where `DIRECTORY_CUTOVER` is on, or a tenant is not off yet; null otherwise. */
   private readonly directoryCutover: DirectoryCutover | null;
+  /** The cut-over's storage and transaction, which the registry's rewind fences in when no cut-over is built (#4126). */
+  private readonly directoryCutoverStorage: { sql: SqlStorage; transaction: <T>(fn: () => T) => T };
 
   /** The cut-over's comparison age limit: the production default, other in a test directory. */
   protected directoryCutoverOptions(): { verifyMaxAgeMs?: number } {
@@ -2354,7 +2364,9 @@ export class ControlPlaneDO extends DurableObject {
    * Flip a tenant's directory reads (and first writes) of the cut-over tables to its own object, or
    * back. On is gated in code (`DirectoryCutover.refusal`): the dual-write on, the tenant's last
    * comparison clean, nothing in flight. Off drains every write the object made first into this
-   * directory before reads return here. Staff only (the worker's route).
+   * directory before reads return here. Staff only (the worker's route). With
+   * `DIRECTORY_CUTOVER_AUTHORITY=registry` the flip is asked of the registry first and adopted here,
+   * its refusal settled back in the registry (`DirectoryCutover.cutOver`).
    */
   async cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: CutoverRow } | { refused: string }> {
     if (!this.directoryCutover) return { refused: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
@@ -2441,7 +2453,14 @@ export class ControlPlaneDO extends DurableObject {
    * tenant is not one this directory knows.
    */
   private directoryObjectOf(target: string):
-    | { stub: { bookmarks(): Promise<DirectoryObjectBookmarks>; rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> }; tenantId: string | null }
+    | {
+        stub: {
+          bookmarks(): Promise<DirectoryObjectBookmarks>;
+          rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+          rewindState(): Promise<{ session: string }>;
+        };
+        tenantId: string | null;
+      }
     | { refused: string } {
     const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
     const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
@@ -2483,6 +2502,9 @@ export class ControlPlaneDO extends DurableObject {
       at: new Date().toISOString(),
     });
     try {
+      // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
+      // registry can schedule the restore, and reconciles with the registry's view once it has landed.
+      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage);
       return await object.stub.rewind(input);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -6052,35 +6074,48 @@ export class ControlPlaneDO extends DurableObject {
    * it would have. Without
    * a hold (recording off), the delivery may have replaced what a held one in flight delivered, so
    * every hold of the scope is tainted, and that one records null too.
+   *
+   * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the row is written in its own object
+   * first (`setScopeSignInIn`, through `scopeFirst`), in one scope step with the hold's judgement here.
+   * The hold is settled only once the object has written: a write that fails lapses the hold instead
+   * (`abandonScopeSignIn`), so the next delivery opens a taint window and records null, since this one
+   * may have reached the instance. A write without a hold taints every hold first, before anything that
+   * can fail (the step's catch-up, the object's read), whatever comes of it: that delivery has already
+   * replaced what a held one in flight delivered.
    */
   recordScopeSignIn(
     tenantId: string,
     scopeId: string,
-    signIn: { issuer: string; clientId: string } | null,
+    signIn: ScopeSignIn | null,
     audit: AdminEntryInput,
     hold?: string,
-  ): boolean {
-    const now = new Date();
-    const at = now.toISOString();
-    const held = hold === undefined ? undefined : this.sql.exec('SELECT token, until, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
-      .toArray()[0] as { token: string; until: string; tainted: number } | undefined;
-    const next = hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0) ? signIn : null;
-    const settle = () => {
-      if (hold === undefined) {
-        this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
-        return;
-      }
-      // Released past its time: the window opens, as a takeover would have opened it.
-      this.sql.exec(
-        `UPDATE scope_sign_in_holds SET token = '', until = ?, tainted = 1, taint_until = MAX(COALESCE(taint_until, ''), ?)
-          WHERE scope_id = ? AND token = ? AND until <= ?`,
-        at, new Date(now.getTime() + SIGN_IN_TAINT_MS).toISOString(), scopeId, hold, at,
-      );
-      // Released. Inside a taint window the row stays, released (`token` empty) and lapsed, so the
-      // deliveries after it record null until the window ends; otherwise it goes.
-      this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE scope_id = ? AND token = ? AND taint_until > ?", at, scopeId, hold, at);
-      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
-    };
+  ): boolean | Promise<boolean> {
+    if (this.scopesCutOver(tenantId)) {
+      if (hold === undefined) this.taintSignInHolds(tenantId, scopeId);
+      return this.scopeStep(tenantId, async () => {
+        const { next, settle } = this.signInRecordOf(tenantId, scopeId, signIn, hold);
+        const before = await this.recordedSignInFirst(tenantId, scopeId);
+        if (before === undefined || sameSignIn(before, next)) {
+          settle();
+          return before !== undefined;
+        }
+        // Unheld: tainted once more, as the delivery's record is made, for a hold taken since the first.
+        if (hold === undefined) settle();
+        let written: boolean;
+        try {
+          written = await this.scopeFirst<boolean>(tenantId, {
+            kind: 'signIn', scopeId, signIn: next,
+            audit: { ...audit, before: { signIn: before }, after: { signIn: next } } as unknown as ScopeAdminEntry,
+          });
+        } catch (err) {
+          if (hold !== undefined) this.abandonScopeSignIn(tenantId, scopeId, hold);
+          throw err;
+        }
+        if (hold !== undefined) settle();
+        return written;
+      });
+    }
+    const { next, settle } = this.signInRecordOf(tenantId, scopeId, signIn, hold);
     const before = this.recordedSignIn(tenantId, scopeId);
     if (before === undefined) {
       settle();
@@ -6098,6 +6133,45 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * K-67: what a delivery under `hold` records (`signIn`, or null when the hold is not live and
+   * untainted), and the hold's settlement: released, or every hold tainted for a delivery made without one.
+   */
+  private signInRecordOf(
+    tenantId: string,
+    scopeId: string,
+    signIn: ScopeSignIn | null,
+    hold: string | undefined,
+  ): { next: ScopeSignIn | null; settle: () => void } {
+    const now = new Date();
+    const at = now.toISOString();
+    const held = hold === undefined ? undefined : this.sql.exec('SELECT token, until, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
+      .toArray()[0] as { token: string; until: string; tainted: number } | undefined;
+    const next = hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0) ? signIn : null;
+    const settle = () => {
+      if (hold === undefined) {
+        this.taintSignInHolds(tenantId, scopeId);
+        return;
+      }
+      // Released past its time: the window opens, as a takeover would have opened it.
+      this.sql.exec(
+        `UPDATE scope_sign_in_holds SET token = '', until = ?, tainted = 1, taint_until = MAX(COALESCE(taint_until, ''), ?)
+          WHERE scope_id = ? AND token = ? AND until <= ?`,
+        at, new Date(now.getTime() + SIGN_IN_TAINT_MS).toISOString(), scopeId, hold, at,
+      );
+      // Released. Inside a taint window the row stays, released (`token` empty) and lapsed, so the
+      // deliveries after it record null until the window ends; otherwise it goes.
+      this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE scope_id = ? AND token = ? AND taint_until > ?", at, scopeId, hold, at);
+      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
+    };
+    return { next, settle };
+  }
+
+  /** K-67: a delivery made without a hold may have replaced what any held one delivered: every hold of the scope is tainted. */
+  private taintSignInHolds(tenantId: string, scopeId: string): void {
+    this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
+  }
+
+  /**
    * K-67: hold the scope for one delivery of `signIn`, until its `recordScopeSignIn` or
    * `SIGN_IN_HOLD_MS`. `busy` while another delivery's hold is live.
    *
@@ -6107,15 +6181,50 @@ export class ControlPlaneDO extends DurableObject {
    * A hold left past its time without being released (a delivery abandoned, or one that never
    * recorded) may still land at the instance. Taking it over opens a window of `SIGN_IN_TAINT_MS`
    * in which every delivery is taken tainted and records null.
+   *
+   * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the record is cleared in its own
+   * object first, in one scope step with the hold's judgement here, and the hold is taken only once
+   * it is: a clear that fails takes no hold, and the delivery is not made.
    */
   beginScopeSignIn(
     tenantId: string,
     scopeId: string,
-    signIn: { issuer: string; clientId: string } | null,
+    signIn: ScopeSignIn | null,
     audit: AdminEntryInput,
-  ): { hold: string } | { refused: 'busy' | 'not_found' } {
+  ): SignInBegun | Promise<SignInBegun> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async (): Promise<SignInBegun> => {
+        const before = await this.recordedSignInFirst(tenantId, scopeId);
+        if (before === undefined) return { refused: 'not_found' };
+        const taken = this.signInHoldOf(tenantId, scopeId);
+        if ('refused' in taken) return taken;
+        if (before !== null && !sameSignIn(before, signIn)) {
+          await this.scopeFirst<boolean>(tenantId, {
+            kind: 'signIn', scopeId, signIn: null,
+            audit: { ...audit, before: { signIn: before }, after: { signIn: null } } as unknown as ScopeAdminEntry,
+          });
+        }
+        taken.take();
+        return { hold: taken.hold };
+      });
+    }
     const before = this.recordedSignIn(tenantId, scopeId);
     if (before === undefined) return { refused: 'not_found' };
+    const taken = this.signInHoldOf(tenantId, scopeId);
+    if ('refused' in taken) return taken;
+    if (before === null || sameSignIn(before, signIn)) {
+      taken.take();
+      return { hold: taken.hold };
+    }
+    this.writeAndAudit(() => {
+      taken.take();
+      return this.writeSignIn(tenantId, scopeId, null);
+    }, { ...audit, before: { signIn: before }, after: { signIn: null } });
+    return { hold: taken.hold };
+  }
+
+  /** K-67: a new hold on the scope's sign-in, and its write; `busy` while another delivery's hold is live. */
+  private signInHoldOf(tenantId: string, scopeId: string): { refused: 'busy' } | { hold: string; take: () => void } {
     const now = new Date();
     const at = now.toISOString();
     const row = this.sql.exec('SELECT token, until, taint_until FROM scope_sign_in_holds WHERE scope_id = ?', scopeId)
@@ -6130,15 +6239,7 @@ export class ControlPlaneDO extends DurableObject {
            until = excluded.until, tainted = excluded.tainted, taint_until = excluded.taint_until`,
       scopeId, tenantId, hold, new Date(now.getTime() + SIGN_IN_HOLD_MS).toISOString(), taintUntil !== null && taintUntil > at ? 1 : 0, taintUntil,
     );
-    if (before === null || sameSignIn(before, signIn)) {
-      take();
-      return { hold };
-    }
-    this.writeAndAudit(() => {
-      take();
-      return this.writeSignIn(tenantId, scopeId, null);
-    }, { ...audit, before: { signIn: before }, after: { signIn: null } });
-    return { hold };
+    return { hold, take };
   }
 
   /**
@@ -6152,20 +6253,22 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** K-67: the sign-in recorded for a scope the tenant holds and has not reaped: null for none, undefined for no such scope. */
-  private recordedSignIn(tenantId: string, scopeId: string): { issuer: string; clientId: string } | null | undefined {
+  private recordedSignIn(tenantId: string, scopeId: string): ScopeSignIn | null | undefined {
     const scope = this.sql.exec(
-      "SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+      "SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
       scopeId, tenantId,
-    ).toArray()[0] as { issuer: string | null; clientId: string | null } | undefined;
-    if (!scope) return undefined;
-    return scope.issuer && scope.clientId ? { issuer: scope.issuer, clientId: scope.clientId } : null;
+    ).toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id'> | undefined;
+    return scope ? signInOfRow(scope) : undefined;
   }
 
-  private writeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null): boolean {
-    return this.sql.exec(
-      "UPDATE scopes SET sign_in_issuer = ?, sign_in_client_id = ? WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
-      signIn?.issuer ?? null, signIn?.clientId ?? null, scopeId, tenantId,
-    ).rowsWritten > 0;
+  /** {@link recordedSignIn} for a cut-over tenant, read from its own object. */
+  private async recordedSignInFirst(tenantId: string, scopeId: string): Promise<ScopeSignIn | null | undefined> {
+    const row = await this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId });
+    return row && row.status !== 'reaped' ? signInOfRow(row) : undefined;
+  }
+
+  private writeSignIn(tenantId: string, scopeId: string, signIn: ScopeSignIn | null): boolean {
+    return setScopeSignInIn(this.scopeStore(), tenantId, scopeId, signIn, null);
   }
 
   /**
@@ -9567,6 +9670,9 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
 }
 
 /** K-67: two recorded sign-ins (or none) are the same. */
-function sameSignIn(a: { issuer: string; clientId: string } | null, b: { issuer: string; clientId: string } | null): boolean {
+/** K-67: a sign-in delivery's hold, or why none was taken. */
+type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' };
+
+function sameSignIn(a: ScopeSignIn | null, b: ScopeSignIn | null): boolean {
   return a?.issuer === b?.issuer && a?.clientId === b?.clientId;
 }

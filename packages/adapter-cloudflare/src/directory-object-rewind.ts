@@ -139,6 +139,11 @@ export interface DirectoryObjectRewound {
   rewindingTo: string;
   /** The storage just before the restore: a forced rewind to it undoes this one. */
   undo: string;
+  /**
+   * The object's instance that answered (a random id it took when it started): the restore lands when
+   * it restarts, so an answer carrying this id came from the storage as it was before the restore.
+   */
+  session?: string;
 }
 
 function refuse(why: string): never {

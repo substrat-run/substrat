@@ -1024,6 +1024,12 @@ export class BackfillControlPlaneDO extends ControlPlaneDO {
     return { pageRows: 2, pagesPerPass: 5, pauseMs: 0, intervalMs: 3_600_000 };
   }
 }
+/** K-68 step 3e: the backfill directory above, with the registry deciding each flip (directory-cutover-authority.test.ts). */
+export class RegistryCutoverControlPlaneDO extends BackfillControlPlaneDO {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    super(ctx, { ...env, DIRECTORY_CUTOVER_AUTHORITY: 'registry' });
+  }
+}
 
 // -- the platform-sweep trigger (platform-sweeper.test.ts) --------------------
 

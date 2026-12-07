@@ -334,6 +334,33 @@ export function setScopeExpiresAtIn(store: ScopeStore, scopeId: string, expiresA
   return written;
 }
 
+/** K-67: what a scope's instance was delivered to sign people in with, as the directory records it. */
+export interface ScopeSignIn {
+  issuer: string;
+  clientId: string;
+}
+
+/** K-67: the sign-in recorded in `row`, null when none is. */
+export const signInOfRow = (row: Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id'>): ScopeSignIn | null =>
+  row.sign_in_issuer && row.sign_in_client_id ? { issuer: row.sign_in_issuer, clientId: row.sign_in_client_id } : null;
+
+/**
+ * K-67: record the sign-in a scope's instance was delivered, or clear it (`null`); false for a scope the
+ * tenant does not hold, or one reaped. The delivery's hold (`scope_sign_in_holds`) is the directory's, judged
+ * and settled there: this is only the row's write, with its admin row.
+ */
+export function setScopeSignInIn(store: ScopeStore, tenantId: string, scopeId: string, signIn: ScopeSignIn | null, audit: ScopeAdminEntry | null): boolean {
+  const written = store.sql.exec(
+    "UPDATE scopes SET sign_in_issuer = ?, sign_in_client_id = ? WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+    signIn?.issuer ?? null, signIn?.clientId ?? null, scopeId, tenantId,
+  ).rowsWritten > 0;
+  if (written) {
+    touchedScope(store, scopeId);
+    if (audit) store.admin(audit);
+  }
+  return written;
+}
+
 /**
  * A preview poll's deadline compare-and-set, on the scope's own columns (`PENDING_COPY_KEEP_ALIVE_SQL`
  * less its copy predicate): the caller judged the copy move live, in the same exclusive step.
@@ -567,6 +594,7 @@ export type ScopeOp =
   | { kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string }
   | { kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string }
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null }
+  | { kind: 'signIn'; scopeId: string; signIn: ScopeSignIn | null; audit: ScopeAdminEntry | null }
   | { kind: 'keepAlive'; scopeId: string; status: string; expectedExpiresAt: string | null; expiresAt: string | null; audit: ScopeAdminEntry | null }
   | {
       kind: 'move';
@@ -613,6 +641,8 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       return archiveScopeFamilyIn(store, tenantId, op.scopeId, op.from, op.action, op.at);
     case 'expiresAt':
       return setScopeExpiresAtIn(store, op.scopeId, op.expiresAt, op.audit);
+    case 'signIn':
+      return setScopeSignInIn(store, tenantId, op.scopeId, op.signIn, op.audit);
     case 'keepAlive':
       return keepAliveScopeIn(store, tenantId, op.scopeId, op.status, op.expectedExpiresAt, op.expiresAt, op.audit);
     case 'move':
