@@ -398,7 +398,9 @@ import {
 } from './directory-tenant-connect-links.js';
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
-import { durableCutoverSender, registryStub, type DirectoryRegistryDO } from './directory-objects.js';
+import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type TenantDirectoryDO } from './directory-objects.js';
+// D-78: point-in-time restore of a directory object, the first recovery tool.
+import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -2339,6 +2341,64 @@ export class ControlPlaneDO extends DurableObject {
     // The data behind the flags: the frozen tables against the tenant's last comparison, from its receipt.
     const coverage = flag ? cutoverCoverageOf(flag.tables, this.directoryVerify?.receiptOf(tenantOwnerOf(tenantId)) ?? null) : null;
     return tenantCutoverParityOf(tenantId, known, flag, record, coverage);
+  }
+
+  // -- D-78: point-in-time restore of a directory object ----------------------------
+
+  /**
+   * The object a staff door names: `registry`, or a tenant's id (its object, addressed `global` as the
+   * split's other paths address it). Null with the reason where the split's objects are not bound or the
+   * tenant is not one this directory knows.
+   */
+  private directoryObjectOf(target: string):
+    | { stub: { bookmarks(): Promise<DirectoryObjectBookmarks>; rewind(input: DirectoryObjectRewindInput): Promise<DirectoryObjectRewound> }; tenantId: string | null }
+    | { refused: string } {
+    const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
+    if (!registry || !tenants || typeof Reflect.get(registry, 'idFromName') !== 'function' || typeof Reflect.get(tenants, 'idFromName') !== 'function') {
+      return { refused: 'the split’s directory objects are not bound' };
+    }
+    if (target === 'registry') return { stub: registryStub(registry) as never, tenantId: null };
+    if (this.sql.exec('SELECT 1 FROM tenants WHERE tenant_id = ?', target).toArray().length === 0) return { refused: `unknown tenant ${target}` };
+    return { stub: tenantDirectoryStub(tenants, target, 'global') as never, tenantId: target };
+  }
+
+  /** Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. Reads only. */
+  async directoryObjectBookmarks(target: string): Promise<DirectoryObjectBookmarks | { refused: string }> {
+    const object = this.directoryObjectOf(target);
+    if ('refused' in object) return object;
+    return object.stub.bookmarks();
+  }
+
+  /**
+   * Staff: restore a directory object's whole storage to a point in time (D-78), on `rewindScope`'s rule
+   * (K-33). Audited FIRST, in this directory's admin log: a destructive rewind that fails half-way must
+   * still be on the record, so the row names the intent and the answer names the outcome. Without
+   * `force`, the target must be a bookmark the object recorded within 24 hours, and a tenant whose
+   * cut-over flag is not `off` is refused: its object holds writes the directory may not, and a rewind
+   * loses them. A refusal crosses the hop as data, as the cut-over's does.
+   */
+  async rewindDirectoryObject(target: string, input: DirectoryObjectRewindInput, actor: string): Promise<DirectoryObjectRewound | { refused: string }> {
+    const object = this.directoryObjectOf(target);
+    if ('refused' in object) return object;
+    if (object.tenantId !== null && !input.force) {
+      const flag = cutoverFlagIn(this.sql, object.tenantId);
+      if (flag && flag.state !== 'off') {
+        return { refused: `tenant ${object.tenantId} is cut over (${flag.state}): its object holds writes a rewind would lose; force if that loss is intended` };
+      }
+    }
+    this.recordAdmin({
+      id: ulid(), actor, action: 'rewindDirectoryObject', tenantId: object.tenantId, scopeId: null, vertical: null, before: null,
+      after: { object: object.tenantId === null ? 'registry' : 'tenant', bookmark: input.bookmark ?? null, at: input.at ?? null, force: input.force ?? false },
+      at: new Date().toISOString(),
+    });
+    try {
+      return await object.stub.rewind(input);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
+      throw err;
+    }
   }
 
   // -- the routing read model (#3395) -------------------------------------------
@@ -9070,6 +9130,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',
+  // D-78: a directory object's bookmarks and its rewind touch no route.
+  'directoryObjectBookmarks', 'rewindDirectoryObject',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;
