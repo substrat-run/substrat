@@ -20,9 +20,10 @@
  * - **SQL.** A literal holding an upper-case SQL keyword, a `?` placeholder or nothing but a
  *   column list is a statement or a piece of one, and its `vertical` is a column
  *   (`SELECT vertical FROM scopes`). Column names keep the code's words, as the code does.
- * - **A name, not a word.** `substrat.vertical`, `/verticals/`, `--vertical`, `vertical=`,
- *   `x-substrat-vertical`, `{ vertical, scope }`: a field, a path, a flag, a parameter, a
- *   header, a shape.
+ * - **A name, not a word.** `substrat.vertical`, `/verticals/:slug`, `--vertical`,
+ *   `?vertical=`, `x-substrat-vertical`, `{ vertical, scope }`: a field, a path, a flag, a
+ *   parameter, a header, a shape. A joiner counts only when a name follows it, so a sentence
+ *   that ends on the word (`redeploy the vertical.`) is still read.
  * - **Not text at all.** An import source, an object key, a type, a tagged template, and a
  *   literal with no whitespace (an identifier, an event type, a slug).
  *
@@ -84,6 +85,7 @@ const NAMES = [
   /[\w$@]+(?:[./:=#?&]+[\w$@-]*)*[./:=#?&]+(?:verticals?|engines?)\b[\w$./:=#?&-]*/gi,
   /(?<![\w-])(?:--?)?(?:verticals?|engines?)(?:[./=#:](?=[\w$/]))[\w$./:=#-]*/gi,
   /--(?:verticals?|engines?)\b/gi,
+  /(?<![\w])\/[\w$:{}<>.*-]+(?:\/[\w$:{}<>.*-]*)*/g,
   /\bx-[\w-]*(?:verticals?|engines?)[\w-]*/gi,
   /\$\{[^}]*\}/g,
 ];
@@ -227,7 +229,7 @@ export const PENDING = [
   { path: 'apps/control-plane/src/relay-caller.ts', literals: 1 },
   { path: 'apps/control-plane/src/reviews.ts', literals: 2 },
   { path: 'apps/control-plane/src/worker.ts', literals: 23 },
-  { path: 'packages/control-plane-api/src/api.ts', literals: 45 },
+  { path: 'packages/control-plane-api/src/api.ts', literals: 44 },
   { path: 'packages/control-plane-api/src/attachment-sweep.ts', literals: 1 },
   { path: 'packages/control-plane-api/src/connect-links.ts', literals: 1 },
   { path: 'packages/control-plane-api/src/connect-url.ts', literals: 1 },
