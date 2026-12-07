@@ -1,10 +1,10 @@
 ---
 status: built
 layer: plan
-description: Portal-driven vertical deploy. Superseded in part by D-37/K-33.
+description: Portal-driven app deploy. Superseded in part by D-37/K-33.
 ---
 
-# Portal-driven vertical deploy — the orchestration layer
+# Portal-driven app deploy — the orchestration layer
 
 > **Target architecture — this document describes today's shape.** The target changes how many
 > serving scripts an app has ([target §9](../target-architecture.md#9-versions-and-releases)) and
@@ -29,7 +29,7 @@ next step after).
 dispatch namespaces**, not the ordinary-upload-plus-static-binding path. D-34 said "build
 against the ordinary Workers upload API first". That is right for proving *upload* works,
 but the ordinary path leaves the router's *reach* on static service bindings — so adding a
-vertical would rewrite and redeploy the router and the control plane on every push, which
+app would rewrite and redeploy the router and the control plane on every push, which
 is exactly the churn a portal-driven deploy exists to remove. WfP makes `verticalFor` a
 one-line `env.DISPATCH.get(name)` (K-28) and makes reach dynamic. WfP is a paid add-on
 (`code: 10121`, D-35); enabling it is a prerequisite of this layer, not a later swap.
@@ -38,8 +38,8 @@ one-line `env.DISPATCH.get(name)` (K-28) and makes reach dynamic. WfP is a paid 
 
 ## 1. The goal, as one testable sentence
 
-> A vertical's built worker is handed to the platform (portal button or CLI). The platform
-> uploads it into the dispatch namespace **with its own credentials** — the vertical author
+> An app's built worker is handed to the platform (portal button or CLI). The platform
+> uploads it into the dispatch namespace **with its own credentials** — the app author
 > never holds a Cloudflare token — records a `verticalVersion` (pending) with its digests,
 > a human admits it at the permission and migration checkpoints, a readiness probe confirms
 > the uploaded script is dispatchable, the `prod` channel is promoted to it, and a scope
@@ -66,12 +66,12 @@ tables (`vertical_versions`, `vertical_channels`), in the `ControlPlaneDO` metho
   `bindScopeVersion` (refuses a non-`admitted` version). Each writes an admin-log entry.
 - **The scope pointer:** `scopes.vertical_version_id` and `scopes.schema_version` already
   exist; `bindScopeVersion` sets them.
-- **`VerticalClient.provisionInstance`** + the vertical's `/internal/provision` +
+- **`VerticalClient.provisionInstance`** + the app's `/internal/provision` +
   `POST /verticals/:slug/instances`, all behind `PLATFORM_SECRET` (K-31), already work.
 - **The router's readiness retry** for `Worker not found.` is written but "armed, not
   active" (K-29) — it only fires on a dispatch-namespace error, i.e. once *this* layer
   lands.
-- **`defineScopeDO(MODULES)`** already makes a vertical *be* a SQLite Durable Object, and
+- **`defineScopeDO(MODULES)`** already makes an app *be* a SQLite Durable Object, and
   `wrangler deploy` already uploads exactly the DO-migration metadata
   (`new_sqlite_classes`) a programmatic upload must reproduce.
 
@@ -83,18 +83,18 @@ actuator.
 
 ## 3. The shape: dispatch namespaces
 
-A single **dispatch namespace** (say `substrat-verticals`) holds every vertical's uploaded
+A single **dispatch namespace** (say `substrat-verticals`) holds every app's uploaded
 worker as a user script. Two platform workers gain a `dispatch_namespaces` binding
 `DISPATCH` to it:
 
 - **Router** — `verticalFor` swaps `env["VERTICAL_" + SLUG]` for `env.DISPATCH.get(name)`.
   Same `Fetcher` type, one function (K-28). Then the router's static `VERTICAL_*` service
-  bindings disappear, and adding a vertical never touches the router again.
+  bindings disappear, and adding an app never touches the router again.
 - **Control plane** — `verticalsFor` does the same, so provisioning
-  (`VerticalClient.provisionInstance`) also reaches dynamically-uploaded verticals with no
+  (`VerticalClient.provisionInstance`) also reaches dynamically-uploaded apps with no
   redeploy.
 
-**Why this and not ordinary scripts (D-30 holds either way):** each vertical is a separate
+**Why this and not ordinary scripts (D-30 holds either way):** each app is a separate
 script with its own DO classes — D-30's no-lockstep-upgrades property — under both models.
 Dispatch adds the one thing ordinary scripts cannot: *the router reaches a script that did
 not exist when the router was deployed.* That is the whole of "portal-driven".
@@ -111,7 +111,7 @@ build ──▶ publish ──▶ admit ──▶ deploy ──▶ readiness ─
 
 | Step | What happens | Where it lands |
 |---|---|---|
-| **build** | vertical source → worker bundle + DO-migration metadata + the three digests | outside the Worker (§5.1) — CI or `wrangler --dry-run --outdir` |
+| **build** | app source → worker bundle + DO-migration metadata + the three digests | outside the Worker (§5.1) — CI or `wrangler --dry-run --outdir` |
 | **publish** | record a `verticalVersion` **pending** with digests; `deploymentRef` null | `publishVersion` (built) + a new HTTP route |
 | **admit** | a human reviews the permission-diff and migration-diff (the two D-22/D-29/§4 checkpoints), `admitVersion` | `admitVersion` (built) + route + console |
 | **deploy** | upload the bundle into the dispatch namespace under `deploymentRef`; set `deploymentRef` on the version | **new uploader** (§5.2) |
@@ -129,8 +129,8 @@ is not ready-to-serve.
 ### 5.1 Build — source to bundle (outside the Worker)
 
 A `workerd` runtime cannot run esbuild, so the **bundle step cannot live in the control-plane
-Worker.** It runs where node does: the vertical's own CI (the eventual customer path) or, for
-our platform-owned verticals, a repo build. Concretely: `wrangler deploy --dry-run --outdir`
+Worker.** It runs where node does: the app's own CI (the eventual customer path) or, for
+our platform-owned apps, a repo build. Concretely: `wrangler deploy --dry-run --outdir`
 already emits the bundled module(s) and the resolved migration metadata; the uploader
 consumes that artifact rather than re-implementing the bundler. **Decision:** build and
 upload are separate steps with a defined artifact between them (bundle + `new_sqlite_classes`
@@ -142,13 +142,13 @@ The uploader is the one piece the K-28 spike (`368b340`, since removed) proved a
 resurrects properly: a multipart `PUT` to
 `…/accounts/{acc}/workers/dispatch/namespaces/{ns}/scripts/{deploymentRef}` with metadata
 `{ main_module, migrations: { new_tag, new_sqlite_classes: [...] } }`. It runs with a
-**platform-held, WfP-scoped API token** — the vertical author never holds a Cloudflare
+**platform-held, WfP-scoped API token** — the app author never holds a Cloudflare
 credential (D-34, "the whole of *we host it*"). On success it sets `deploymentRef` on the
 version. The uploader can run from the control-plane Worker (it is just an authenticated
 HTTP call) or from the same node context as the build — see the open decision in §8 about
 where the artifact lives between publish and deploy.
 
-### 5.3 `deploymentRef` and naming — archive scripts per version, ONE serving script per vertical
+### 5.3 `deploymentRef` and naming — archive scripts per version, ONE serving script per app
 
 > **Target architecture — the target amends this again.** One serving script per major, with a
 > breaking change served beside the old major
@@ -169,7 +169,7 @@ where the artifact lives between publish and deploy.
 
 **Decision (revised):** per-version scripts survive as the **push archive** —
 `deploymentRefFor(slug, versionId)`, where a push uploads, admission reviews, and the
-bundle bytes live — but serving happens from **one stable script per vertical**
+bundle bytes live — but serving happens from **one stable script per app**
 (`stableDeploymentRefFor(slug)`). A prod promote re-uploads the promoted version's
 bundle onto that unchanged name (modules read back from the archive script; metadata
 rebuilt from the version's retained manifest), so every scope's Durable Objects — and
@@ -188,7 +188,7 @@ which derives where each scope lived from its own rows in the never-swept admin 
 binds while unpinned, the `prod` version its slug was born into, a fork's source route), reports
 what it cannot derive as a failure, and never wipes), and `readHostname` resolves `COALESCE(serving_ref, bound
 version's ref)`. What is conceded is per-scope staged rollout across versions —
-which one shared namespace never truly offered — so blast radius stays per-vertical,
+which one shared namespace never truly offered — so blast radius stays per-app,
 the boundary D-30 drew. The safety net replacing it (#286): versions are badged
 **code-only vs schema-change** at publish (a migration-digest diff against the
 predecessor — the same signal promote's acknowledgement gate reads); the scope DO
@@ -204,7 +204,7 @@ reference them, as before.
 `name` is.** The router resolves a hostname to a `RouteTarget` that today carries
 `verticalSlug` but **not** a version. Two options:
 
-- **(a) dispatch on slug** → every scope of a vertical runs whatever the `prod` channel
+- **(a) dispatch on slug** → every scope of an app runs whatever the `prod` channel
   points at. Simple, but forecloses per-scope pinning and staged rollout that the registry
   model already supports.
 - **(b) dispatch on the scope's bound version's `deploymentRef`** → honours
@@ -252,7 +252,7 @@ as verbs.
 
 ### 5.7 Console — the surface staff drive
 
-A new **Verticals** section: list verticals; per vertical, a versions table (version,
+A new **Apps** section: list apps; per app, a versions table (version,
 digests summarised as "permissions changed / migrations changed" badges, admission state,
 `deploymentStatus`); admit/reject actions gated so admit surfaces the permission-diff and
 migration-diff for the human to read; a channels row with promote actions that route through
@@ -263,9 +263,9 @@ things a person clicks through, not CI output.
 ## 6. Trust and the two human checkpoints
 
 - **Platform holds the Cloudflare credential, the author never does** (D-34). The WfP-scoped
-  token lives as a control-plane secret. A vertical author hands over *code*, not *access*.
+  token lives as a control-plane secret. An app author hands over *code*, not *access*.
 - **Dispatch isolation** (K-28): a user script in the namespace defines its own DO classes;
-  D-30's no-lockstep property holds by construction. A vertical cannot reach another's DO.
+  D-30's no-lockstep property holds by construction. An app cannot reach another's DO.
 - **Admission is the gate, digests are the evidence.** `publishVersion` records
   `permissionDigest` and `migrationDigest`; `promoteVersion` refuses to cross a changed one
   without an explicit `promotionAcknowledgement`. This is the mechanical home of the two
@@ -273,7 +273,7 @@ things a person clicks through, not CI output.
   migration-diff) — now enforced at the moment a version would start serving, not only at
   merge. **CI going red and a human reading a diff both remain; this makes the reading
   unskippable at deploy, not a substitute for it.**
-- **Untrusted authors are still out of scope** (generated-verticals §1): this layer is the
+- **Untrusted authors are still out of scope** (generated-apps §1): this layer is the
   *trusted-author, platform-owned-deploy* path. An untrusted zip/CLI path is a separate,
   later, harder decision.
 
@@ -315,7 +315,7 @@ relax it — it makes the digest that proves it a promotion gate.
    cache decision when that lands.
 3. **Dispatch name scheme (§5.3):** `<slug>@<version>` vs `<slug>-<versionId>`. Cosmetic but
    stable-forever once a scope pins it; pick before the first upload.
-4. **One namespace or per-jurisdiction namespaces?** K-30 deploys verticals per jurisdiction.
+4. **One namespace or per-jurisdiction namespaces?** K-30 deploys apps per jurisdiction.
    A dispatch namespace is account-global; residency may want `substrat-verticals-eu` etc.
    Tied to when eu/us jurisdictions actually open (K-32) and Regional Services is bought —
    defer with them, but do not name the namespace in a way that forecloses it.
@@ -324,8 +324,8 @@ relax it — it makes the digest that proves it a promotion gate.
 
 ## 9. Non-goals (explicitly deferred)
 
-- **Untrusted-author deploy** (generated-verticals §1) — trusted, platform-owned only. The
-  self-serve extension (a builder deploying their own vertical via `substrat push`) is designed
+- **Untrusted-author deploy** (generated-apps §1) — trusted, platform-owned only. The
+  self-serve extension (a builder deploying their own app via `substrat push`) is designed
   separately in [self-serve-deploy](self-serve-deploy.md); its foundation is this layer's Phase 2.
 - **The trigger ergonomics** — a git-hook or a `substrat push` CLI are sugar over the
   `deploy` route; this layer builds the route, not the ergonomics.
@@ -338,7 +338,7 @@ relax it — it makes the digest that proves it a promotion gate.
 
 1. **Registry surface (fork-agnostic, unblocked).** §5.6 HTTP routes + §5.7 console view over
    the already-built `HostAdmin` methods. No Cloudflare API, no WfP. **DoD:** a staff user can
-   register a vertical, publish a version (pending), admit it, and promote a channel from the
+   register an app, publish a version (pending), admit it, and promote a channel from the
    console; `deploymentRef` stays null and nothing serves yet.
 2. **Upload orchestration (needs WfP enabled).** §5.1 build artifact + §5.2 uploader + the
    `deploy` route + §5.3 naming. **DoD:** `POST …/deploy` uploads `substrat-fsm` into the

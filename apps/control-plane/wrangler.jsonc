@@ -121,6 +121,10 @@
 		// connector point in the router's dataset would count as tenant traffic. Stated per
 		// env and defaulted nowhere, like the router's. Unset ⇒ the connector-calls read 501s.
 		"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls",
+		// D-86: the egress worker's dataset (apps/vertical-egress), for a team's public reads per app
+		// and host. Empty here, which is off: the read 501s and the dashboard shows no public reads
+		// until the worker's public reads are switched on. TEST names its own below.
+		"EGRESS_ANALYTICS_DATASET": "",
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
@@ -459,6 +463,8 @@
 				"SCOPE_WORK_DATASET": "substrat_scope_work_test", // differs: test counts stay out of prod's
 				// #1691: TEST's own connector-call dataset — see the prod entry.
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
+				// D-86: see the prod entry. On for TEST, over TEST's own egress dataset.
+				"EGRESS_ANALYTICS_DATASET": "substrat_egress_test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// #3540: see the prod entry.

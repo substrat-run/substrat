@@ -2318,6 +2318,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/connection-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/calls$/, pin: 'path' },
+  // D-86: the team's public reads per app and host, from the egress meter.
+  { method: 'GET', re: /\/tenants\/[^/]+\/public-reads$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/connections$/, pin: 'path' },
   // #3410: the end of a scope's own consent round; the signed state must name the path's tenant too.
   { method: 'POST', re: /\/tenants\/[^/]+\/connections\/consented$/, pin: 'path' },
@@ -4581,6 +4583,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const buckets = await options.observability.connectorCallsSeries(input);
     return c.json({ hours: input.hours, buckets });
+  });
+
+  // D-86: one tenant's public reads per app and host, read from the egress worker's meter with the
+  // path tenant as the reader's predicate. No fleet-wide sibling: nobody asked for one.
+  app.get('/tenants/:tenantId/public-reads', async (c) => {
+    if (!options.observability?.publicReads) {
+      return refuseStatus(c, 501, 'public-read analytics are not configured on this control plane');
+    }
+    const input = z.object({
+      tenantId: tenantIdSchema,
+      hours: z.coerce.number().int().min(1).max(168).default(24),
+      since: z.string().datetime({ offset: true }).optional(),
+      until: z.string().datetime({ offset: true }).optional(),
+    }).parse({
+      tenantId: c.req.param('tenantId'),
+      hours: c.req.query('hours'),
+      since: c.req.query('since'),
+      until: c.req.query('until'),
+    });
+    try { resolveObservabilityWindow(input); } catch (e) { throw new ControlPlaneError(400, (e as Error).message); }
+    if (input.since !== undefined && !options.observability.absoluteTenantWindows) {
+      throw new ControlPlaneError(501, 'absolute tenant telemetry windows are not supported by this backend');
+    }
+    return c.json({ hours: input.hours, rows: await options.observability.publicReads(input) });
   });
 
   // -- platform-request backlog, fleet-wide (#1690 §2) -----------------------

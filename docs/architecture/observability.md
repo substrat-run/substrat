@@ -25,9 +25,9 @@ a data source), [builder-plane.md](./builder/plane.md) (script → ownerTenant m
 
 Three audiences want request-level operational data, and none of them have it in-product:
 
-- **Staff** have no fleet view — "is the router healthy, which vertical is erroring, who's
+- **Staff** have no fleet view — "is the router healthy, which app is erroring, who's
   burning CPU" — short of logging into the Cloudflare dashboard.
-- **Builders** who `substrat push` a vertical have *no* path to its logs or metrics at all:
+- **Builders** who `substrat push` an app have *no* path to its logs or metrics at all:
   the platform holds the Cloudflare credential (D-34), the builder never does, and there is
   no proxied read surface.
 - **Tenant admins** saw the dashboard's Analytics screen, which was demo constants marked
@@ -68,7 +68,7 @@ not tenant count (one job / one consumer for all producers). Deferred; see §6.
 
 ## 3. The grain decision: script first, tenant only when forced
 
-> **Post-#286 caveat.** "A script is a vertical" is no longer one-to-one. A vertical now
+> **Post-#286 caveat.** "A script is an app" is no longer one-to-one. An app now
 > owns *two* script schemes: per-version **archive** scripts (`<slug>-<ulid>`) that admit
 > and probe a push but never serve, and one **stable serving** script (`<slug>`) that
 > carries all production traffic and holds the scopes' DOs (routing dispatches on
@@ -76,31 +76,31 @@ not tenant count (one job / one consumer for all producers). Deferred; see §6.
 > per-version ref — so the builder owner-narrowing must map the serving ref too, or the
 > per-version view reads empty. See `apps/dashboard/src/authority.ts` `ownedServiceRefs`.
 
-A script is a **vertical**, and one vertical's worker serves every tenant that installed
+A script is a **app**, and one app's worker serves every tenant that installed
 it. That makes script-grain data safe for exactly two audiences and dangerous for a third:
 
 - **Staff**: script grain is the fleet view. Free via GraphQL.
 - **Builders**: script grain *is* their product's health, and the registry's
   `ownerTenant` is the access-control mapping. Free via GraphQL + telemetry query.
-- **Tenant admins**: showing an installer script-level numbers for a shared vertical
+- **Tenant admins**: showing an installer script-level numbers for a shared app
   **leaks other tenants' traffic volume**. Tenant-facing means tenant-keyed data, always.
-  (A private pushed vertical with one installer is script ≈ tenant, but that's a
+  (A private pushed app with one installer is script ≈ tenant, but that's a
   coincidence, not a design.)
 
 Tenant grain was deferred until one of three triggers fired: (1) a real tenant-facing
 analytics page, (2) usage-based billing or quotas (the §9 meter), (3) a per-tenant support
 filter. **Trigger (1) fired**, from the plainest possible direction: a team opened the
 Observability tab of an app they had installed and found a sentence explaining that the
-logs belonged to the vertical's builder. That is true at script grain and is not an answer
+logs belonged to the app's builder. That is true at script grain and is not an answer
 to "how is my app doing", which is a question about the installation rather than the code.
 
 So the tenant grain is now **built**, and it is a genuinely separate path rather than a
 filter over the reads above — see §4.5. It is also what the dashboard's Observability page
 reads, in both its modes: one line per installed app across the team, or one app's traffic,
-logs, events and schedules. A vertical's publisher gets the same tenant grain there, and
-the page links up to the Vertical for the fleet answer, so the two questions each have one
+logs, events and schedules. An app's publisher gets the same tenant grain there, and
+the page links up to the App for the fleet answer, so the two questions each have one
 home. What a tenant admin wants from an "analytics" screen is still **business activity**
-(jobs created, invoices sent), which is engine events / Tier 2 (master-plan §5.3) and
+(jobs created, invoices sent), which is published module events / Tier 2 (master-plan §5.3) and
 remains out of scope here; this is the ops half.
 
 ## 4. Design
@@ -119,7 +119,7 @@ narrowing lives in the proxy, same posture as `TenantNarrowedControlPlane` — n
 client, never in the token.
 
 The log read narrows to a **set** of services, not one: a builder's unit of interest is a
-vertical, which serves from several deployed units at once (the stable serving script plus
+app, which serves from several deployed units at once (the stable serving script plus
 per-version archives), so the dashboard's "all versions" asks for them together and the
 seam answers one stream merged newest-first, capped at `limit` overall. Unowned refs are
 dropped by the narrowing before the plane is asked, so a mixed set is a request, never a
@@ -127,12 +127,12 @@ claim — asking for someone else's service alongside your own simply omits it.
 
 **4.2 Stamp the tenant dimension at the router — write now, read later.** The one fact
 Cloudflare structurally cannot record is which *tenant* a request belonged to. The router
-computes it on every request at hostname-resolve time, so the router writes one Analytics
-Engine datapoint per dispatched request:
+computes it on every request at hostname-resolve time, so the router writes one Analytics Engine
+datapoint per dispatched request:
 
 - **index**: `tenantId` (AE samples fairly per index value; dashboard queries are always
   tenant-scoped, so this is the pruning key)
-- **blobs**: vertical slug, scope, surface, status class, ray id
+- **blobs**: app slug, scope, surface, status class, ray id
 - **doubles**: duration ms, status code, response bytes, response size code
 
 The last two are #3709's, and say how many bytes of body the router handed back, when it
@@ -144,13 +144,13 @@ does not count a stream by passing it through a counter: that costs CPU on every
 response, and was left out on purpose. The code is `RESPONSE_SIZE` in contracts: `known`,
 `unknown`, and `unrecorded`, which is 0 because Analytics Engine reads a double nobody wrote as
 0 — so every datapoint from before the change reads as `unrecorded`, and none of the history is
-counted as a known size of 0. The figure is the body as the vertical answered it, before
+counted as a known size of 0. The figure is the body as the app answered it, before
 Cloudflare's edge may compress it for the client.
 
 Unknown is not rare. workerd does not put a length it computed on a response's headers, across
-a service binding or anywhere else: a vertical's `new Response(json)` reaches the router with
+a service binding or anywhere else: an app's `new Response(json)` reaches the router with
 no `Content-Length`, and even a `FixedLengthStream` body shows none. What arrives with one is
-what set it explicitly, which is what a vertical serving files does — an object from R2 with its
+what set it explicitly, which is what an app serving files does — an object from R2 with its
 size written out, and every range answer, whose `Content-Range` always names its span. So the
 measured bytes cover media well and JSON APIs poorly, and the read says how much of the traffic
 it covers rather than guessing at the rest. The router's own refusals (its 404, 429, 502) write
@@ -165,7 +165,7 @@ had been filling for months, and answered its first query about the past rather 
 starting a clock.
 
 **4.3 Structured-log convention.** The router logs one JSON line per request carrying
-`tenantId`, vertical, scope, and ray id. The telemetry query API filters on structured
+`tenantId`, app, scope, and ray id. The telemetry query API filters on structured
 fields, so this is what makes a future tenant-scoped *log* view possible (proxy injects
 `tenantId = <session tenant>`; lines without the field are never shown to tenants). This
 refines — does not replace — the master-plan convention "tenant/scope IDs on every trace
@@ -186,7 +186,7 @@ charting production's traffic as a tenant's own, with a successful query and no 
 notice (the same silent inheritance as #962's dispatch namespace). It is a checked-in
 `vars` entry on the control plane, `ROUTER_ANALYTICS_DATASET`; unset ⇒ the reader carries
 no `tenantMetrics` and the route 501s. The read is `WHERE index1 = <tenant>`, optionally
-narrowed by `blob2` (scope) and `blob1` (vertical), grouped by scope and surface. Beside the
+narrowed by `blob2` (scope) and `blob1` (app), grouped by scope and surface. Beside the
 counts it sums the known response bytes and counts the requests whose size was known and
 unknown (`responseBytes`, `sizedRequests`, `unsizedRequests`, #3709), each read only where the
 size code says so; what `requests` holds beyond the two was routed before sizes were measured.
@@ -216,19 +216,19 @@ on it produces a per-tenant number.
 *Logs* are the telemetry query API in **two phases**, and the reason is the finding below.
 
 > **A trace does not cross the dispatch hop.** The obvious design is to join the router's
-> tenant-stamped line to the vertical's own lines by `traceId`, needing no code in a
-> vertical at all. It does not work, and it fails in the direction that looks like success:
+> tenant-stamped line to the app's own lines by `traceId`, needing no code in a
+> app at all. It does not work, and it fails in the direction that looks like success:
 > a router line's trace reaches `substrat-control-plane` (a service binding, so the trace
-> propagates) and never the dispatched vertical, while every vertical event is a trace of
+> propagates) and never the dispatched app, while every app event is a trace of
 > exactly **one** event. Verified from both directions against production before any code
-> was written. So each vertical stamps its own line — `invocationLog()` from
+> was written. So each app stamps its own line — `invocationLog()` from
 > `@substrat-run/vertical-host`, mounted first, enforced by `pnpm lint:invocation-log`.
 
 **The stamp is a verified assertion, not a header.** The middleware writes the line from
 `readRoutedNode`'s answer, given the same `ROUTER_SECRET` and the same `ALLOW_DEV_NODE`
-opt-out the vertical's own `nodeFor` uses, and writes nothing when verification fails.
+opt-out the app's own `nodeFor` uses, and writes nothing when verification fails.
 Reading `x-substrat-tenant` directly would have been the #966 hole again: K-26's boundary
-is that a vertical's script has no public route, which is a *deployment* fact with
+is that an app's script has no public route, which is a *deployment* fact with
 `workers.dev` on by default, so an unsigned header is a claim. It matters more here than
 almost anywhere, because the read path below treats a stamped line as PROOF that an
 invocation belonged to a tenant and admits that invocation's other lines — which carry no
@@ -238,7 +238,7 @@ that passes no `routerSecret`, since that one verifies nothing and so logs nothi
 failing closed, and indistinguishable from the forgotten mount the gate already caught.
 
 Phase one filters on `tenantId` to find the stamped lines. Phase two fetches everything
-sharing their `$metadata.requestId`, which is what attributes a vertical's *own* output —
+sharing their `$metadata.requestId`, which is what attributes an app's *own* output —
 an exception, a `console.log` inside a handler — to the tenant whose request produced it,
 since those lines carry no tenant of their own. The walk is capped (40 invocations × 20
 lines): under-reporting a very busy window is survivable, a page that times out is not.
@@ -257,7 +257,7 @@ one filter spans them:
 
 The first two are the tenant's by construction. The third cannot be: an error-level line
 carries no tenant, so its invocation is admitted only once phase two produces a stamped
-line naming *this* tenant (and scope, and vertical, when the caller narrowed by them).
+line naming *this* tenant (and scope, and app, when the caller narrowed by them).
 No stamped line, or somebody else's, and the whole invocation is dropped — the
 conservative direction is the only allowed one here, since a line shown to the wrong
 tenant is exactly what the grain decision exists to prevent. The trusted invocations also
@@ -271,8 +271,8 @@ Two details that are easy to get wrong and fail silently:
   A filter on a key that does not exist returns `success: true` with zero events, which is
   indistinguishable from a tenant with no traffic. Same class of trap as the `otel` dataset
   name in `observedEgress`.
-- A vertical's **successful** request emitted no log event at all before §4.2's line: the
-  host logs only on a platform fault and the scope host logs nothing. A vertical's entire
+- An app's **successful** request emitted no log event at all before §4.2's line: the
+  host logs only on a platform fault and the scope host logs nothing. An app's entire
   log presence was its crashes. The stamped line is therefore not only the correlation key,
   it is what gives the view any rows.
 
@@ -282,7 +282,7 @@ spelling in the seam — so a fleet-wide read is not one forgotten parameter awa
 
 **Rollout is not retroactive.** The stamped line exists only in versions pushed after it
 shipped, so an app keeps showing metrics (which come from the router and have months of
-history) and no logs until its vertical is re-pushed. The empty state says so rather than
+history) and no logs until its app is re-pushed. The empty state says so rather than
 implying silence.
 
 **4.6 The per-request record (#1746).** The stamped line is also where a request's
@@ -293,8 +293,8 @@ It carries them as additive top-level fields, which Workers Logs indexes like `t
 |---|---|---|
 | `level` | derived: 5xx or an escaped throw is `error`; a 4xx, or a 200 carrying a problem code (an MCP tool error answers in-band), is `warn`; else `info` | never null |
 | `operation` | `mountOperations` and the MCP mount, from the name they dispatch to | a custom route, not a mounted operation |
-| `problemCode` | the same mounts, `errorCodeOf` on the throw, before the vertical's own mapping | the call succeeded, or failed with nothing the kernel vocabulary names |
-| `principalKind` | `ScopeStub.subjectKind`, decided by the door that minted the stub: `principal`, `connection`, `system`, `capability`, `vertical` | the stub is the vertical's own and does not say |
+| `problemCode` | the same mounts, `errorCodeOf` on the throw, before the app's own mapping | the call succeeded, or failed with nothing the kernel vocabulary names |
+| `principalKind` | `ScopeStub.subjectKind`, decided by the door that minted the stub: `principal`, `connection`, `system`, `capability`, `vertical` | the stub is the app's own and does not say |
 | `eventCount`, `eventTypes`, `entities` | `InvokeOptions.onEmitted`: the rows the operation added to the outbox, read after its commit and **before** the consumer drain | not recorded. `0` and `[]` are a fact: the call emitted nothing |
 | `logLines` | `InvokeOptions.onLogLines` (#2762): ctx.log lines under the request's id, including the inline consumer tail; not console.log. Reported on a failed or rolled-back call too, and summed across an MCP batch's tool calls. The Requests view's **Lines** column; the line only, not a cube dimension or a router blob | not recorded: a route that is not an operation, an async line, a scope host that predates it. `0` is a fact |
 | `transitions` | `InvokeOptions.onEmitted`'s `transitions` (#2762): the lifecycle moves the operation made, each `{ entity, from, to }`, at most 8 entities, first state left to last state reached. Noted where the move is decided: `assertTransition` handed the operation's `ctx` calls `ctx.noteTransition`, and a module notes a create itself (`from: null`). Dropped with a rolled-back `ctx.atomic`, never reported for a rolled-back call. Names only: a note whose type or states are not shaped like names is dropped. The line and the request read only, not a cube dimension or a router blob; its `processStates` is (the `state` facet) | not recorded: nothing was noted (the call moved nothing, or its module does not hand `assertTransition` its context, which cannot be told apart), a route that is not an operation, an async line, a scope host that predates it. `[]` only when every noted entity came back to where it started |
@@ -306,7 +306,7 @@ It carries them as additive top-level fields, which Workers Logs indexes like `t
 deploy manifest. The walk costs O(declared fields), never O(response): it asks the result
 about each declared name and never enumerates the result's keys. It reads the top level only,
 takes the first entry of a list or paged read, and stops at 200 names, the declared half's own
-cap. It runs on the operation's result before `respond`, so a vertical that owns its envelope
+cap. It runs on the operation's result before `respond`, so an app that owns its envelope
 is observed too. It records names from the declaration only, never a value and never a
 response key the declaration does not name, since a key can be data. It reads property
 descriptors rather than values, so no ordinary getter and no Proxy `get` trap runs. A Proxy's
@@ -368,7 +368,7 @@ line grows by at most a few kilobytes; no new store, event or dataset is added.
 Not covered: a `fetch` made inside a Durable Object (a consumer, a schedule, the drain — no
 request is current there, the same place the egress worker does not reach); a `fetch` still
 running when the line is written (`waitUntil` work); and a reference to `fetch` that a bundle
-captured while its modules were evaluated, because the vertical's import is evaluated before
+captured while its modules were evaluated, because the app's import is evaluated before
 the entry's own code runs. A call is attributed to the request whose `AsyncLocalStorage`
 context it runs in, the same property store calls have: a call that one request started and
 another request's code continues (a promise shared across requests in module state) lands on
@@ -377,7 +377,7 @@ the line of the request it ran under. Bare `fetch(…)`, `globalThis.fetch(…)`
 proposed is not built.
 
 **Arming (#1923).** The walk is armed per request by the router, never by a binding: a
-binding changes only on a push, so turning it off would mean re-pushing every vertical. The
+binding changes only on a push, so turning it off would mean re-pushing every app. The
 router reads `FIELD_COVERAGE_SAMPLE_RATE` (a decimal in `(0, 1]`; absent, unparseable,
 negative or above one is off). On a request inside the sample it mints a dispatch id (a
 ULID), sends it as `x-substrat-field-coverage: <id>` beside its assertion, and writes the same
@@ -392,32 +392,32 @@ header read. A version skew in either direction reads as off. The walk only read
 response has the same status, headers and body as an unarmed one, and a walk that throws
 leaves the response unobserved, never failed.
 
-**Reading it (#1923).** The report is vertical-asserted, like `operation`. A vertical can
+**Reading it (#1923).** The report is app-asserted, like `operation`. An app can
 mislabel its own responses, and its code can log a line shaped like the platform's naming any
 tenant. So the one sanctioned reading is `tallyFieldCoverage` (`control-plane-api`), and it
-attributes a report by the ROUTER's line, never by the vertical's:
+attributes a report by the ROUTER's line, never by the app's:
 
 - one tenant, the caller's, and one app, with no every-tenant spelling;
 - a report counts only when its `fieldCoverageId` matches a router request line, read from the
   router's own scripts only (`ROUTER_SCRIPT_NAMES`, by `$metadata.service`), that names this
   tenant and this app; each id counts once. Workers Logs name a line's writer by script name
   alone, with nothing that tells a dispatch-namespace script from a top-level worker, so the
-  platform's script names (`PLATFORM_SCRIPT_NAMES`, in contracts) are reserved: a vertical slug
+  platform's script names (`PLATFORM_SCRIPT_NAMES`, in contracts) are reserved: an app slug
   that would deploy under one is refused at registration and at deploy, and the tally refuses
   an app whose own scripts would be named like the router's;
-- vertical lines from the app's own script family only;
+- app lines from the app's own script family only;
 - reports refused whole when malformed, duplicated, past the declared half's 200-name cap, or
   (given the declaration) naming a field or operation it lacks;
 - counts per (operation, field) with the number of responses behind them, never a path,
   scope, id or time.
 
-The residual is narrow: a vertical can mislabel the report of a response it actually served for
+The residual is narrow: an app can mislabel the report of a response it actually served for
 that tenant. Every per-event read (tenant logs, service logs, request records) withholds
 `outputFields` and `fieldCoverageId`, so the report is never readable beside one request.
 The field-count view (the app page's Data → Schema, beside Field coverage) reads the existing
 Workers Logs lines through the tenant-scoped tally, narrowed to the one installed app by the
 `scopeId` on the router's own line and grouped by the sampling rate on that same line. It labels every count
-**vertical-asserted** and shows the window and rate (or “rate unknown” for older router
+**app-asserted** and shows the window and rate (or “rate unknown” for older router
 lines). A zero is “not observed returned in the sample,” never proof of no use. An
 Analytics Engine store for longer retention is follow-up work; it needs a platform-owned
 dataset and a trusted attribution path before the view can read it.
@@ -441,7 +441,7 @@ remain for a source that can support them:
   generic operation log would not identify a response that returned the field.
   Add links when an exemplar contract preserves that relationship.
 - Consumer read counts need an explicit consumer-side observation point. The current
-  walk records fields returned by the vertical before serialization, which cannot
+  walk records fields returned by the app before serialization, which cannot
   tell whether a caller used them. Rename or extend the measure if consumer read
   telemetry is introduced.
 
@@ -500,12 +500,12 @@ demo volume, the grouped time series timed out after 30 s (a gateway 504), and a
 account-wide quota. So the reads are now computed from **cubes**, behind the unchanged routes:
 
 - **Every read is scoped to the app's script family** (`$metadata.service`), resolved by the
-  route from the directory: the vertical's stem, which covers its serving script (#286), every
+  route from the directory: the app's stem, which covers its serving script (#286), every
   per-version script (`<stem>-<ulid>`) and a jurisdictional one (`<stem>-eu`). A family rather
   than today's script, because a scope moves between them — a preview onto each push's script,
   a legacy scope on a rebind, any scope on `adopt-serving` — and a read of today's script alone
   would draw silence before the move. That is the scan boundary, and a trust boundary: a line
-  counts only if one of the vertical's own scripts wrote it.
+  counts only if one of the app's own scripts wrote it.
 - An `AggregateSource` (`aggregate-source.ts`) answers **counts for one script and one span,
   grouped by tenant and every facet, cut into a grain** (10 s, 1 min, 5 min or 1 h, following the
   window). The histogram, the facets and the patterns are computed from those cubes by
@@ -534,11 +534,11 @@ dataset, behind the same seam:
   `principalKind` back on `x-substrat-invocation-record` — only on a request the router vouched
   for. The router writes them as blobs 6–8, files its own `level` (blob 9, from the status and
   that problem code) and strips the header before the response leaves. The index stays the
-  tenant the router resolved, so a vertical can at most mislabel its own operations.
+  tenant the router resolved, so an app can at most mislabel its own operations.
 - The source reads one tenant (`index1`), grouped by every facet and the grain, weighted by
   `_sample_interval`. Analytics Engine samples per index, so a quiet tenant's counts are exact
   and a busy one's are estimates, flagged `estimated`. A family is `stableDeploymentRefFor` of
-  the vertical slug (blob 1), so no new field names it. A query that names no tenant is
+  the app slug (blob 1), so no new field names it. A query that names no tenant is
   refused, and so is an answer that saturates the row limit rather than shown as a prefix.
 - Only datapoints written after the router change carry blobs 6–9, so the control plane's
   `REQUESTS_FROM_ROUTER_SINCE` names the instant it was deployed. `cutOverSource` reads a
@@ -555,7 +555,7 @@ is counted under **each** of its types, so the facet's counts may add up to more
 Ticking two types still counts a request that touched both once, since the filter is per row.
 The list read matches a type as a whole member of the set, escaped, then re-checks each record.
 Datapoints from before the router change have an empty blob 10, and lines from before a
-vertical's re-push carry no `entityTypes`; both are counted, under no entity type. Adding the
+app's re-push carry no `entityTypes`; both are counted, under no entity type. Adding the
 dimension bumped `REQUEST_CUBE_SHAPE`, which moves the cached request blocks to new keys. A
 block stored before the bump has no entity dimension, so it is recounted once, never served. A
 new request dimension does the same: a field on the row, a group key in both sources, a bump.
@@ -574,7 +574,7 @@ What the facet does not see:
   telemetry read still splits a full span.
 
 **The `path` facet (#2762).** A request that reached no operation (a 404 probe, a discovery
-document, a vertical's own handler) has no `operation`, so no other facet can select it. The raw
+document, an app's own handler) has no `operation`, so no other facet can select it. The raw
 path cannot be a cube dimension: it has no bound. So the line carries `route`: the method and the
 pattern the answering route was registered under (`GET /api/lists/:id`), never what was called.
 Its values are the app's route table times a fixed set of methods: `GET`, `HEAD`, `POST`, `PUT`,
@@ -608,7 +608,7 @@ Result column shows the whole move from the line, and the facet answers "which r
 something to this state". Written on an async line too, where the moves themselves are not, since a
 type and a state are declared names. It rides the header as `processStates`, capped at 128
 characters between two moves, and becomes blob 12; the read refuses a value that is not one
-`<type>:<state>`. A line or datapoint from before a vertical's re-push carries none and is counted
+`<type>:<state>`. A line or datapoint from before an app's re-push carries none and is counted
 under no state. It bumped `REQUEST_CUBE_SHAPE` to 4. As with `entity`, the line's value is not
 capped while the header and blob 12 are, so past 128 characters the Analytics Engine facet and
 histogram drop the trailing moves while the request list still matches them; a single move longer
@@ -618,7 +618,7 @@ than 128 characters is left out of the line's value too, since no read could tak
 ("Who") and `level` facets, from `/observability/tenant-log-volume` and `/observability/tenant-log-facets`.
 They count the lines that carry their tenant: each request's own line (the request cube, one row
 per request) and every `ctx.log` line (the pattern cube). Both carry all three fields, and their
-levels together are `debug`, `info`, `warn`, `error` and `unrecorded`. A vertical's `console.log`
+levels together are `debug`, `info`, `warn`, `error` and `unrecorded`. An app's `console.log`
 and the runtime's lines carry no tenant. The list reaches them through their request, but no
 count can, so they are listed and never counted, and the page says so. A `template` narrows the
 counts to that pattern's `ctx.log` lines. `search` and `invocationId` narrow the list to a
@@ -677,10 +677,10 @@ for a scope it was asked about by tenant (`async-invocation-log.ts`):
   in the query by what every request line carries and no async line does — a `method` — and
   narrows before its limit, so a window full of consumer lines still pages its requests.
 - **Entities.** An async line counts what a run emitted (`eventCount`, the declared
-  `eventTypes`) and never names the entities: an entity id is the vertical's data. Its
+  `eventTypes`) and never names the entities: an entity id is the app's data. Its
   `entities` is always `[]`.
-- **Ships with the vertical, not the platform.** This is scope-host code, which a vertical
-  bundles. A vertical writes these lines from the release of its adapter that has them, on
+- **Ships with the app, not the platform.** This is scope-host code, which an app
+  bundles. An app writes these lines from the release of its adapter that has them, on
   its next push after upgrading — unlike the request line, which the platform's entry adds
   at upload (#1893).
 
@@ -690,7 +690,7 @@ scope, operation, invocation id and subject kind, and carrying the template it w
 from. The tenant-log read takes these lines **directly** — they carry their own tenant, so
 there is nothing to correlate — with every filter in the query, and folds them into the same
 page as the stamped lines by event id. A `template` filter answers one pattern's lines. A read
-narrowed by vertical alone leaves them out: they carry no vertical to match.
+narrowed by app alone leaves them out: they carry no app to match.
 
 `/observability/tenant-log-patterns` groups the same lines by template, from the pattern cube
 (template, level and operation per grain, the same source and cache as the request counts),
@@ -713,7 +713,7 @@ The remaining evidence work is **not-now**, with these triggers:
 
 - **Baseline-based Drift detection.** The router's Analytics Engine datapoints live for about
   three months. The daily request rollup (#2501) now keeps request totals and status-class
-  counts per tenant, vertical and scope, but no operation or problem-code history and no
+  counts per tenant, app and scope, but no operation or problem-code history and no
   sub-day onset. Its retention is currently unset (no pruning); the rollup only runs where
   its dataset and reader are configured, and a newly enabled store cannot be assumed to
   contain a baseline. Revisit a daily 5xx-rate detector after complete, settled days have
@@ -789,18 +789,18 @@ rollup (#3316) also reads each closed day the telemetry still holds whole (7 day
   in bytes", so volume is **measured in bytes**, not estimated from counts. Both figures are
   weighted by the sample interval, as the API weights them; Workers Logs run at 100%.
 - **Spans**: the same read of `otel`, grouped by script alone.
-- **Attribution**: the stamped request line names its tenant and scope (§4.3), so a vertical's
+- **Attribution**: the stamped request line names its tenant and scope (§4.3), so an app's
   line is that installation's (`line`) when it names a scope the directory holds and that scope's
-  own tenant. Both are fields of the line, so neither is believed alone, and a vertical's own line
+  own tenant. Both are fields of the line, so neither is believed alone, and an app's own line
   cannot charge a tenant by naming it. Every other line, and every span, is the script's (`script`:
-  the vertical's owner on the day), as CPU is; the platform's own scripts stay `platform`.
+  the app's owner on the day), as CPU is; the platform's own scripts stay `platform`.
 - **A day is whole or absent.** A full answer (2,000 groups) or a timed-out one is split by time
   and the halves added. A one-hour span still full leaves that day without observability
   (absent, never zero). A failure throws, so the day is read again, and once the day leaves the
   7 days it is read without observability and its other rows land.
 - **Not billed yet.** The four dimensions map to no billed dimension (`COST_DIMENSION_BILLED`):
   who pays for a listed app's lines, its publisher or the installing tenant, is a pricing
-  decision still open. Each row carries both the installing tenant and the vertical, so either
+  decision still open. Each row carries both the installing tenant and the app, so either
   answer can be priced from the rows already kept.
 
 If volume ever needs reducing, trim what our own code writes; never head-sample logs.
@@ -884,9 +884,9 @@ source says `read` with what it cannot find: an event recorded before the column
 leads to. Off, the lake is found through the lines alone, and says `expired` with them. The broker's own
 delivery events (retries, pauses, dead letters) have a stream that carries each one's trace id
 (#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), and a broker records them only
-where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`. A vertical cannot bind it itself: push
+where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`. An app cannot bind it itself: push
 refuses every binding named with the platform's `SUBSTRAT_` prefix, and `pipelines` is not among the
-binding types a vertical may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader supplies the
+binding types an app may declare (`ADMISSIBLE_BINDING_TYPES`). The uploader supplies the
 `pipelines` binding when `BROKER_DELIVERY_LAKE_STREAM` is ready. `BROKER_DELIVERY_LAKE_APPS` can
 limit it to a comma-separated list of exact registry app IDs, such as `acme/todo`. Both the app's
 version scripts and its serving scripts use that selection. A blank selection preserves the
@@ -936,7 +936,7 @@ Proving the pilot, one controlled event from commit to the lake, is
 | # | View | Source | Cost |
 |---|------|--------|------|
 | 1 | Staff fleet overview (console) | GraphQL Analytics proxy | proxy route + screen |
-| 2 | Builder metrics + logs/traces for owned verticals (dashboard) | GraphQL + telemetry query proxy, owner-narrowed | proxy narrowing + screen |
+| 2 | Builder metrics + logs/traces for owned apps (dashboard) | GraphQL + telemetry query proxy, owner-narrowed | proxy narrowing + screen |
 | 3 | Router AE datapoint (no UI) | §4.2 | a few lines, ships with 1–2 |
 | 4 | Tenant analytics / debug — **built** | AE SQL read proxy + telemetry with tenant filter | proxy + the installed-app Observability tab |
 
@@ -1008,5 +1008,5 @@ Diagnostic failures cannot change authentication, and diagnostics are not sent i
 public response or used to admit a caller.
 
 Rollout needs the control plane deployed with the regenerated platform entry, the
-updated `vertical-auth` and `vertical-host` in the vertical, then a re-push. Updating the dashboard only adds a reader; it cannot
+updated `vertical-auth` and `vertical-host` in the app, then a re-push. Updating the dashboard only adds a reader; it cannot
 recover reasons from old deployments. Deploy the updated dashboard to show the checks.

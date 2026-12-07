@@ -181,7 +181,7 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
       'dashboard/list-app-hostnames', 'dashboard/list-members', 'dashboard/app-email-sender', 'dashboard/app-trace-sampling',
       'dashboard/observability-metrics', 'dashboard/observability-logs',
       'dashboard/app-observability-metrics', 'dashboard/tenant-metrics-series',
-      'dashboard/connector-calls', 'dashboard/business-volumes', 'dashboard/team-traffic',
+      'dashboard/connector-calls', 'dashboard/public-reads', 'dashboard/business-volumes', 'dashboard/team-traffic',
       'dashboard/app-metrics', 'dashboard/app-observability-logs',
       'dashboard/app-log-volume', 'dashboard/app-log-facets', 'dashboard/app-request-volume',
       'dashboard/app-request-facets', 'dashboard/app-requests', 'dashboard/app-log-patterns',
