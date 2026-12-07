@@ -819,7 +819,8 @@ async function dispatch(
       // simply not there. Bounded, so a real misconfiguration fails fast instead
       // of hanging — 502, the same answer as a vertical with no binding.
       console.error(
-        `router: app '${target.verticalSlug}' not found on retry for ` +
+        // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
+        `router: vertical '${target.verticalSlug}' not found on retry for ` +
           `hostname ${hostname} (scope ${target.scopeId})`,
       );
       return answerProblem(502, 'This application is not available.');
