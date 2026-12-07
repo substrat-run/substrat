@@ -330,11 +330,30 @@ describe('the platform delivers a scope lifecycle to the deployment serving it (
         });
         await platform().admin.setTenantStatus(actor, t, 'active');
         expect(await rowsOf(t, s)).toBe(1);
+        // A delivery lands, ending the streak; the same error comes back and its row's write fails. The
+        // row from before the landing acknowledges nothing now: the next transition files the error.
+        failing = false;
+        await waitOver(s);
+        await platform().healLifecycles(actor, { limit: 1000 });
+        expect(await failureOf(s)).toBeUndefined();
+        failing = true;
+        await platform().admin.setTenantStatus(actor, t, 'suspended');
+        expect(await rowsOf(t, s)).toBe(2);
+        await runInDurableObject(env.CONTROL_PLANE.get(directory.idFromName('')), (_i, state) => {
+          state.storage.sql.exec(
+            'DELETE FROM _substrat_ops_failures WHERE scope_id = ? AND at >= (SELECT first_at FROM scope_lifecycle_failures WHERE scope_id = ?)',
+            s,
+            s,
+          );
+        });
+        expect(await rowsOf(t, s)).toBe(1);
+        await platform().admin.setTenantStatus(actor, t, 'active');
+        expect(await rowsOf(t, s)).toBe(2);
         // Another error is still news.
         await waitOver(s);
         failText = 'deployment answered 500';
         await platform().healLifecycles(actor, { limit: 1000 });
-        expect(await rowsOf(t, s)).toBe(2);
+        expect(await rowsOf(t, s)).toBe(3);
       } finally {
         failing = false;
         failText = 'deployment unreachable';
