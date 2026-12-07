@@ -1423,5 +1423,20 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     });
     expect(await holderOf(directory, owed)).toEqual([{ tenant_id: t }]);
     expect(await hostnameRoutes(directory)).toEqual([]);
+
+    // A tenant that is not cut over is judged the same way: a name still owed to a cut-over tenant is taken.
+    expect(await flip(directory, other, 'off')).toMatchObject({ state: 'off' });
+    const owedAgain = freshName();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW);
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_hostnames (hostname, tenant_id, at) VALUES (?, ?, ?)`, owedAgain, t, NOW);
+    });
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 2, tenantId: t, op: { kind: 'hostname', op: { kind: 'bind', bind: bindOf(t, world.scope, owedAgain), audit: null } },
+    });
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(other, live, owedAgain), entry(other, 'bindHostname')])).toMatchObject({
+      failure: { code: 'conflict' },
+    });
+    expect(await holderOf(directory, owedAgain)).toEqual([{ tenant_id: t }]);
   });
 });

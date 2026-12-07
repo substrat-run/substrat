@@ -5415,8 +5415,11 @@ export class ControlPlaneDO extends DurableObject {
    * scope holds is refused `conflict`, writing nothing; so is the demotion when the bind fails.
    */
   bindHostnameInDirectory(h: HostnameBind, audit: AdminEntryInput): void | Promise<void> {
-    // K-68 step 3e, the tenth family: a cut-over tenant's binding is written in its own object first.
-    if (this.hostnamesCutOver(h.tenantId)) return this.bindHostnameFirst(h, audit);
+    // K-68 step 3e, the tenth family: a cut-over tenant's binding is written in its own object first. A
+    // name another cut-over tenant may hold (an owed bind's route, or this copy's row) is judged the same
+    // way whichever tenant binds it, once that tenant is brought level: on this copy alone, a bind here
+    // would take a name still owed to it, or replace its row here while its object kept the binding.
+    if (this.hostnamesCutOver(h.tenantId) || this.hostnameHeldElsewhereCutOver(h)) return this.bindHostnameFirst(h, audit);
     this.ctx.storage.transactionSync(() => {
       if (!readScopeRecordIn(this.sql, h.tenantId, h.scopeId)) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
       this.hostnameHolderToRelease(h);
@@ -5442,11 +5445,25 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
-   * A cut-over tenant's bind, in one exclusive step. Every tenant that may hold the name is brought level
-   * first (the one an owed bind routed it to, then the copy's holder), so the judgement here meets what their
-   * objects hold. A name reclaimed from another tenant's released scope is removed there first (its object's,
-   * when that tenant's bindings are cut over too: the release of its registry claim rides that write). The
-   * name is routed to the binding tenant before its object is asked, and unrouted when it refuses.
+   * Whether `h.hostname` may be held by a tenant other than `h`'s whose writes reach this copy late: one an
+   * owed bind routed it to, or this copy's holder, while that tenant's bindings are cut over or it is behind.
+   */
+  private hostnameHeldElsewhereCutOver(h: HostnameBind): boolean {
+    if (!this.directoryCutover) return false;
+    const routed = hostnameTenantIn(this.sql, h.hostname);
+    const held = this.readHostname(h.hostname)?.tenant_id ?? null;
+    return [routed, held].some((other) =>
+      other !== null && other !== h.tenantId && (this.hostnamesCutOver(other) || this.directoryCutover!.scopesBehind(other)));
+  }
+
+  /**
+   * A bind judged in one exclusive step. Every tenant that may hold the name is brought level first (the one
+   * an owed bind routed it to, then the copy's holder), so the judgement here meets what their objects hold.
+   * A name reclaimed from another tenant's released scope is removed there first (its object's, when that
+   * tenant's bindings are cut over: the release of its registry claim rides that write). A cut-over tenant's
+   * bind is then written in its object, the name routed to it before the object is asked and unrouted when
+   * it refuses; any other tenant's is written here, in the same step (its statements run with no await
+   * between them, so they commit together).
    */
   private bindHostnameFirst(h: HostnameBind, audit: AdminEntryInput): Promise<void> {
     return this.scopeStep(h.tenantId, async () => {
@@ -5454,11 +5471,17 @@ export class ControlPlaneDO extends DurableObject {
       if (routed !== null && routed !== h.tenantId) await this.directoryCutover!.catchUpScopes(routed);
       const copy = this.readHostname(h.hostname);
       if (copy && copy.tenant_id !== h.tenantId) await this.directoryCutover!.catchUpScopes(copy.tenant_id);
+      // This copy of the binding tenant's scopes is level (`scopeStep`): an unknown scope releases nothing.
+      if (!readScopeRecordIn(this.sql, h.tenantId, h.scopeId)) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
       const release = this.hostnameHolderToRelease(h);
       if (release) {
         const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
         if (this.hostnamesCutOver(release.tenant_id)) await this.hostnameFirst(release.tenant_id, { kind: 'delete', hostname: h.hostname, owner, audit: null });
         else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
+      }
+      if (!this.hostnamesCutOver(h.tenantId)) {
+        bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
+        return;
       }
       const recorded = routeHostnameIn(this.sql, h.hostname, h.tenantId, new Date().toISOString());
       try {
