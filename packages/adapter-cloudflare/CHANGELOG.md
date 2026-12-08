@@ -1,5 +1,27 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.250.0
+
+### Minor Changes
+
+- f6aa2f9: A cut-over tenant binds, issues and unbinds its hostnames first in its own directory object, recording each name's registry claim with the binding, behind the off-by-default directory cut-over switch (K-68 step 3e).
+- fcec048: The directory cut-over (K-68 step 3e) can be decided by the registry: with `DIRECTORY_CUTOVER_AUTHORITY=registry` (off by default) a tenant's flip is asked of the registry first and the directory adopts it through the same gate, settling a refusal back in the registry; the parity read reports a want pending, refused or overridden.
+- feaa989: The directory records the sign-in each app instance was delivered, and the router verifies a person's token on a store call against it (K-67, #3567). Each delivery of `substrat:auth` (the configure route, a managed tenant's provision, a preview's login) records its issuer and the app's own client, never the secret, on the scope's row (`HostAdmin.recordScopeSignIn`, optional and audited, implemented by the Cloudflare host; a reap clears it). The record rides the resolved route (`RouteTarget.signIn`, and `sign_in` on a KV route entry, present only when one is recorded) to the router, which hands it to egress with the dispatch, and egress passes it back as the store call's caller. It replaces the router's own per-app setting, which is removed. Off by default: the control plane records only with `SCOPE_SIGN_IN_RECORD` set to `on` (off, a delivery of `substrat:auth` clears any record instead), nothing is backfilled, and until an instance's next delivery a store call naming a person is refused, as before. With it on, one delivery at a time holds the scope until its record (`HostAdmin.beginScopeSignIn` and `abandonScopeSignIn`, optional, over a new directory table `scope_sign_in_holds`, at most a minute): another delivery is refused with a 409 problem document meanwhile, a delivery that changes the record clears it as it begins, a held delivery is aborted after 45 s (`configureInstance` takes an optional `deadlineMs`), and for ten minutes after a hold left unreleased every delivery records null, so the directory never records an older sign-in over a newer one. New in contracts: `scopeSignIn` and the `recordScopeSignIn` admin action. The pure SQLite directory carries the two new columns and records nothing.
+
+### Patch Changes
+
+- d23b887: Directory cut-over (off by default): a refused scope provision releases the scope id's route that an earlier failed attempt left behind, and the cut-over timer pass drains tenants marked behind before older ones.
+- fb18460: A fork carrying an expiry whose lifecycle delivery keeps failing the same way files one ops-failure row, not one per transition of its tenant.
+- 2a10478: A registry rewound while the directory cut-over is uninstalled still moves the epoch and fences, so the want it restored is decided afresh once the switch is on again (K-68 step 3e, #4126).
+- f3a6bca: Directory cut-over (off by default): a cut-over tenant's removed scope takes its lifecycle receipts, asks, failures and failed object-id reads out of the tenant's own directory object too, so the comparison no longer finds them there as extra rows.
+- c8b02ec: Directory split (off by default): a removed scope forgets its lifecycle revision, so the comparison no longer finds it in the tenant's own directory object as an extra row.
+- 9260afe: Directory cut-over (off by default): a scope's recorded sign-in is written in the tenant's own directory object first for a tenant cut over to it, so a sign-in delivery to such a tenant no longer fails (K-67, K-68 step 3e).
+- Updated dependencies [64e5134]
+- Updated dependencies [feaa989]
+- Updated dependencies [9b11546]
+  - @substrat-run/contracts@0.243.0
+  - @substrat-run/kernel@0.250.0
+
 ## 0.249.0
 
 ### Minor Changes

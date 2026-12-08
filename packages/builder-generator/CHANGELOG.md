@@ -1,5 +1,11 @@
 # @substrat-run/builder-generator
 
+## 0.12.60
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.24
+
 ## 0.12.59
 
 ### Patch Changes
