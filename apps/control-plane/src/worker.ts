@@ -6485,6 +6485,9 @@ export default {
         host,
         actor: CONNECTION_RELAY_ACTOR,
         enabled: env.CONNECT_CREDENTIAL_FORM === 'on',
+        // The drain's switch, read by the form too, so a named environment's request is refused at the
+        // page whether or not the drain has reached it yet.
+        ownReach: env.ENVIRONMENT_OWN_CONNECT_CREDENTIAL === 'on',
         clientFor: async (rec) => (await scopeDeployment(scopeDeploymentLadderFor(env), CONNECTION_RELAY_ACTOR, rec))?.client,
         // A connector the platform runs that takes a pasted credential: registered, with no consent round.
         pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),

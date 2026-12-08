@@ -499,8 +499,10 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
   its event (status `503`). Off, the page renders no form.
 - **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
-  inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. On, the drain leaves
-  it to the form, and the upsert core stores it only as the environment's own (`owner: 'scope'`),
+  inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. The page reads the
+  same switch and the scope's reach before anything else, so it refuses such a request (and any other
+  scope's that is not an install) without spending it, whether or not the drain has reached it yet.
+  On, the drain leaves it to the form, and the upsert core stores it only as the environment's own (`owner: 'scope'`),
   never the tenant's. `connect-provider` and `connect-link-send` stay inert in an environment either
   way: both end at the platform's one consent callback, which stores the tenant's connection.
 

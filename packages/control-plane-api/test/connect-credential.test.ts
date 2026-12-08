@@ -98,6 +98,7 @@ describe('a pasted credential asked for by writing (#3476)', () => {
   const t1 = tenantId.parse(ulid());
   const s1 = scopeId.parse(ulid());
   const sibling = scopeId.parse(ulid());
+  const preview = scopeId.parse(ulid());
   const clerk = principalId.parse(ulid());
   const probed: string[] = [];
 
@@ -113,6 +114,9 @@ describe('a pasted credential asked for by writing (#3476)', () => {
       await host.admin.activateScope(staff, t1, s);
       await host.admin.assignRole(staff, { principalId: clerk, roleKey: 'clerk', node: { tenantId: t1, scopeId: s } });
     }
+    await host.provisionScope(staff, { tenantId: t1, scopeId: preview, vertical: 'files-app', kind: 'preview' });
+    await host.admin.activateScope(staff, t1, preview);
+    await host.admin.assignRole(staff, { principalId: clerk, roleKey: 'clerk', node: { tenantId: t1, scopeId: preview } });
     await host.admin.bindHostname(staff, { hostname: 'files.acme.example', tenantId: t1, scopeId: s1, surface: 'app', region: null, canonical: true });
 
     const app = new Hono<{ Bindings: Env }>();
@@ -230,6 +234,32 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     expect((await intent(id)).status).toBe('done');
     const events = (await heard()).filter((h) => JSON.parse(h.payload).request === id);
     expect(events.map((h) => h.type)).toEqual(outcome === 'event' ? [CONNECTION_CREDENTIAL_STORED] : []);
+  });
+
+  // A scope that is not an install: a preview reads reach `none`; a named environment given connections
+  // of its own reads `own`, which only its switch admits, whether or not the drain has reached it.
+  it.each([
+    ['an environment with its own connections, its switch off', 'own', false, false],
+    ['an environment with its own connections, its switch on', 'own', true, true],
+    ['a preview, the switch on', 'none', true, false],
+  ] as const)('opens the form for %s: %s', async (_what, reach, ownReach, opens) => {
+    const id = await ask({ provider: 'acme-files', fields: FIELDS }, preview);
+    const reading = new Proxy(host, {
+      get: (target, key) =>
+        key === 'admin'
+          ? new Proxy(target.admin, {
+              get: (admin, m) => (m === 'connectionReach' ? async () => reach : (Reflect.get(admin, m) as (...a: unknown[]) => unknown).bind(admin)),
+            })
+          : Reflect.get(target, key),
+    });
+    const scoped = deps({ host: reading, ownReach });
+    const answer = await openConnectCredentialForm(scoped, ids(id, preview));
+    expect(answer).toMatchObject(opens ? { kind: 'form' } : { kind: 'refused', refusal: 'connect_refused', status: 403 });
+    if (!opens) {
+      expect(await submitConnectCredentialForm(scoped, ids(id, preview), values(PASTED))).toMatchObject({ kind: 'refused', status: 403 });
+      // Spent by neither: settling it inert is the drain's.
+      expect((await host.listPlatformRequestHistory(t1, preview)).find((r) => r.id === id)?.status).toBe('pending');
+    }
   });
 
   it('shows the form again for a required field left empty, spending nothing', async () => {

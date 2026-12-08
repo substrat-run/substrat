@@ -1,4 +1,4 @@
-import type { ScopeHost } from '@substrat-run/kernel';
+import { isPrimaryScope, type ScopeHost } from '@substrat-run/kernel';
 import {
   CONNECT_CREDENTIAL_DEFAULT_TTL_SECONDS,
   CONNECT_CREDENTIAL_KIND,
@@ -82,6 +82,12 @@ export interface ConnectCredentialDeps {
   actor: PlatformActorId;
   /** The control plane's setting. Off, no form is rendered and nothing is stored or spent. */
   enabled: boolean;
+  /**
+   * Whether a named environment given connections of its own (`reach` `own`) may take a pasted
+   * credential: the control plane's `ENVIRONMENT_OWN_CONNECT_CREDENTIAL`, the switch the drain reads
+   * through `ownConnectionKind`. Unset, every scope but an install is refused, as the drain holds it inert.
+   */
+  ownReach?: boolean;
   /** The scope's deployment, as the drain reaches it. `undefined`: unreachable. */
   clientFor: (rec: Scope) => Promise<ConnectRequestClient | undefined>;
   /**
@@ -175,6 +181,13 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
 
   const rec = await deps.host.admin.getScopeRecord(deps.actor, tenantId, scopeId);
   if (!rec || rec.tenantId !== tenantId || !rec.vertical) return unknown;
+  // #2005: a scope that is not an install takes a credential only where the drain would let it ask
+  // (a named environment with connections of its own, behind its switch), whatever the drain has
+  // reached yet. Spends nothing: settling it inert is the drain's, so the two cannot disagree.
+  if (!isPrimaryScope(rec)) {
+    const reach = deps.ownReach ? await deps.host.admin.connectionReach(deps.actor, tenantId, scopeId).catch(() => 'none' as const) : 'none';
+    if (reach !== 'own') return { kind: 'refused', refusal: 'connect_refused', status: 403, location: null };
+  }
   const client = await deps.clientFor(rec);
   if (!client) return unavailable;
 
