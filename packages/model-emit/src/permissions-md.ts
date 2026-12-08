@@ -127,7 +127,8 @@ interface PeerLike {
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
   actor: string;
-  permissions: string[];
+  /** A key list, or `'own'`: the person's own keys (#3360). */
+  permissions: string[] | 'own';
   channels?: string[];
 }
 interface ConnectionLike {
@@ -696,12 +697,21 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `shown are a ceiling over what the person already holds here, never a grant, so a key the`,
       `person lacks stays refused. \`mcp\` is the two-step exchange this app's MCP endpoint`,
       `takes; \`peer\` lets the app act for anyone signed in to it, on a peer call, with no step here.`,
+      // #3360: said only where one is declared, so a vertical that lists keys keeps its artifact.
+      ...(delegations.some((d) => d.permissions === 'own')
+        ? [
+            ``,
+            `\`own\` is no ceiling at all: the actor may act with every key the person holds here, as the`,
+            `person would. It reaches the MCP endpoint only, where a tool with no single leading key stays`,
+            `refused to it, and the issuer refuses a \`peer\` exchange for it.`,
+          ]
+        : []),
       ``,
       `| Actor | Declared by | May act with | Channels |`,
       `| --- | --- | --- | --- |`,
       ...delegations.map(
         (d) =>
-          `| ${code(d.actor)} | ${code(d.module)} | ${sorted(d.permissions).map(code).join(', ')} | ${sorted(d.channels ?? ['mcp']).map(code).join(', ')} |`,
+          `| ${code(d.actor)} | ${code(d.module)} | ${d.permissions === 'own' ? `the person's own keys (${code('own')})` : sorted(d.permissions).map(code).join(', ')} | ${sorted(d.channels ?? ['mcp']).map(code).join(', ')} |`,
       ),
       ``,
     );

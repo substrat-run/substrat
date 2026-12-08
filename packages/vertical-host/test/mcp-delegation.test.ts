@@ -218,6 +218,19 @@ describe('a delegated call is held to the delegated scope before the operation r
   });
 });
 
+describe("a delegation of the person's own keys (#3360)", () => {
+  const bearer = `Bearer ${unsigned(delegatedClaims('tickets:read'))}`;
+  const own: McpDelegation = { actor: ACTOR, scope: [], ownKeys: true };
+
+  it('reaches every tool with a single leading key, and still no per-row walk', async () => {
+    const { app, invoked } = desk({ resolve: handOver(own) });
+    const { errors } = await callTools(app, ['desk_close-ticket', 'desk_my-orders'], bearer);
+    expect(errors[0]).toBeNull();
+    expect(errors[1]).toMatch(/declares no single permission/);
+    expect(invoked).toEqual(['desk/close-ticket']);
+  });
+});
+
 /**
  * The verifier admits a delegated token on a request to the MCP path, so nothing but the MCP
  * mount may answer there: a route that did would run with the user's grants and no ceiling.
