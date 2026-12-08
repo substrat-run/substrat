@@ -47,7 +47,8 @@ function pushed(
         const dir = ${JSON.stringify(dir)};
         try {
           const built = await push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {},
-            calls: readVerticalMeta(dir).calls, people: readVerticalMeta(dir).people, issuerScopes: readVerticalMeta(dir).issuerScopes, linted: { root: dir, gate: 'passed' } });
+            calls: readVerticalMeta(dir).calls, people: readVerticalMeta(dir).people, issuerScopes: readVerticalMeta(dir).issuerScopes,
+            dependencies: readVerticalMeta(dir).dependencies, requires: readVerticalMeta(dir).requires, linted: { root: dir, gate: 'passed' } });
           console.log('MANIFEST:' + built.form.get('manifest'));
         } finally { if (bundleDir) rmSync(bundleDir, { recursive: true, force: true }); }
       `,
@@ -125,6 +126,20 @@ it('push carries a dependent\'s shorter kept time', () => {
   expect(dependent.manifests[0]!.people).toEqual({ master: 'todo', ttlSeconds: 60 });
 });
 
+// Target §3, first slice: one dependency stands for the declarations it folds into, and the
+// manifest records it beside them.
+it('push folds a dependency into calls, people and requires, and records it as written', () => {
+  const dependencies = [{ app: 'todo', people: { ttlSeconds: 30 } }, { capability: 'oidc-issuer' }];
+  const result = pushed({ dependencies });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.manifests[0]).toMatchObject({
+    calls: ['todo'],
+    people: { master: 'todo', ttlSeconds: 30 },
+    requires: ['oidc-issuer'],
+    dependencies,
+  });
+});
+
 // `substrat push` uploads source and lets the platform build, so it never reaches the release
 // above: the declaration is judged on that path too, before anything is uploaded.
 afterEach(() => vi.unstubAllGlobals());
@@ -144,4 +159,16 @@ it.each([
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('substrat push refuses a dependency that disagrees with substrat.people, before uploading anything', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  await expect(
+    push({
+      dir: tmpdir(), slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {},
+      dependencies: [{ app: 'todo', people: {} }], people: { master: 'crm' }, calls: ['crm'],
+    }),
+  ).rejects.toThrow('substrat.dependencies');
+  expect(fetch).not.toHaveBeenCalled();
 });

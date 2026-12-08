@@ -66,6 +66,8 @@ import {
   type VerticalConnectorDeclaration,
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
+  foldDependencies,
+  type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
   sourceDeployAccepted,
@@ -1756,6 +1758,10 @@ export interface PushOptions {
    *  asks and how long it keeps an answer, at most 300 seconds. Refused before upload when it asks
    *  for longer or names a master `calls` does not. Left out of the manifest when undeclared. */
   people?: unknown;
+  /** The one dependency declaration (target §3, first slice), from package.json
+   *  `substrat.dependencies`: folded into `calls`, `people` and `requires` before anything else
+   *  reads them ({@link checkedDependencies}), and carried as written. */
+  dependencies?: unknown;
   /** The issuer scopes the app's machine client should hold (#3134), from package.json
    *  `substrat.issuerScopes`: scopes of the team auth-server's own machine APIs, such as
    *  `read:users`. A request the issuer's operator bounds, so declaring one grants nothing by
@@ -2108,6 +2114,33 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
   return declared.data;
 }
 
+/**
+ * The app's `substrat.dependencies` (target §3, first slice) folded into the declarations that run
+ * today, `calls`, `people` and `requires`, by contracts' `foldDependencies`, and the people
+ * declaration that results judged as {@link checkedPeopleDeclaration} judges it. Refused before
+ * anything is uploaded. With no dependencies declared it returns what the app declared, so an app
+ * that writes none pushes what it did. Both push paths run it.
+ */
+export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people' | 'requires'>): {
+  dependencies: AppDependencies | undefined;
+  calls: readonly unknown[] | undefined;
+  people: PeopleDeclaration | undefined;
+  requires: readonly unknown[] | undefined;
+} {
+  const folded = foldDependencies(opts);
+  if (folded.problems.length > 0) {
+    throw new Error(
+      `package.json \`substrat.dependencies\` is not a declaration a push can carry:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`,
+    );
+  }
+  return {
+    dependencies: folded.dependencies,
+    calls: folded.calls,
+    people: checkedPeopleDeclaration(folded.people, folded.calls),
+    requires: folded.requires,
+  };
+}
+
 export async function push(opts: PushOptions): Promise<PushedRelease> {
   // The build runs on the platform, which judges the manifest by its own registry (#2813). Judge
   // the declared scope stores by that registry first, here, so a refusal costs no upload; a tree
@@ -2117,8 +2150,9 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
     const drivers = opts.storeDrivers ?? (await storeDriversOfPlane(opts.controlPlaneUrl, opts.authHeader, opts.slug, opts.tenant));
     assertDeclaredScopeStores({ scopeStores, vertical: opts.slug, ...(drivers ? { drivers } : {}) });
   }
-  // K-63: the platform builds the release, so the people declaration is judged here, before upload.
-  checkedPeopleDeclaration(opts.people, opts.calls);
+  // K-63 and target §3: the platform builds the release, so the dependencies and the people
+  // declaration they fold into are judged here, before upload.
+  checkedDependencies(opts);
   // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
   // says it uploads the facet with its loader.
   assertNoSupervisedBroker(opts.dir);
@@ -2303,7 +2337,8 @@ export async function buildRelease(
         `team auth-server's machine APIs, such as "read:users":\n${issues.join('\n')}`,
     );
   }
-  const declaredPeople = checkedPeopleDeclaration(opts.people, opts.calls);
+  const declared = checkedDependencies(opts);
+  const declaredPeople = declared.people;
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2362,7 +2397,7 @@ export async function buildRelease(
     ...(opts.ownerGrants ? { ownerGrants: opts.ownerGrants } : {}),
     ...(opts.entitlements ? { entitlements: opts.entitlements } : {}),
     ...(opts.provides ? { provides: opts.provides } : {}),
-    ...(opts.requires ? { requires: opts.requires } : {}),
+    ...(declared.requires ? { requires: declared.requires } : {}),
     ...(opts.provisions ? { provisions: opts.provisions } : {}),
     ...(opts.sendsEmail ? { sendsEmail: true } : {}),
     ...(opts.lifecycle !== undefined ? { lifecycle: opts.lifecycle } : {}),
@@ -2409,7 +2444,7 @@ export async function buildRelease(
     // The declared outgoing peer calls (#1706), on exactly `outbound`'s terms: always sent,
     // `[]` when undeclared, because absence means "pre-#1706 push" (unenforced) and a
     // new-CLI push must not read as that. Enforcement input, versioned with the code.
-    calls: opts.calls ?? [],
+    calls: declared.calls ?? [],
     // The vertical's connector declarations (vertical-connectors.md §5.1), absent when none, so a
     // vertical without connectors pushes the manifest it did before. Their standing grants are
     // also in `registry.connectors`, which the permission digest covers.
@@ -2420,6 +2455,9 @@ export async function buildRelease(
     // Where the app's people come from (K-63), absent when undeclared, so a vertical that owns its
     // people pushes the manifest it did before.
     ...(declaredPeople ? { people: declaredPeople } : {}),
+    // The one dependency (target §3, first slice) as written, absent when undeclared, so an app
+    // without it pushes the manifest it did before. What runs is the fields above it folded into.
+    ...(declared.dependencies ? { dependencies: declared.dependencies } : {}),
     // The declared permission surface travels with the bundle (D-39/D-41): keys+descriptions,
     // role templates, entity-grant shapes. Required — its content hash is digests.permission.
     registry,
@@ -2623,6 +2661,9 @@ export interface VerticalMeta {
   calls: readonly unknown[] | undefined;
   /** Where the app's people come from (K-63), from package.json `substrat.people`. */
   people: unknown;
+  /** The one dependency declaration (target §3), from package.json `substrat.dependencies`. Read
+   *  as written; a push folds and judges it (`checkedDependencies`). */
+  dependencies: unknown;
   /** Declared issuer scopes (#3134), from package.json `substrat.issuerScopes`. Undefined
    *  travels as no field at all: the app asks for no machine client. */
   issuerScopes: readonly unknown[] | undefined;
@@ -2639,7 +2680,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; issuerScopes?: unknown[] };
+    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2670,6 +2711,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     publicRead: s?.publicRead,
     calls: s?.calls,
     people: s?.people,
+    dependencies: s?.dependencies,
     issuerScopes: s?.issuerScopes,
   };
 }
