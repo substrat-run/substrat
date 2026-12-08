@@ -8,6 +8,7 @@ import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vert
 import {
   CONNECTION_CREDENTIAL_REFUSED,
   CONNECTION_CREDENTIAL_STORED,
+  connectionId,
   moduleManifest,
   permissionKey,
   platformActorId,
@@ -252,14 +253,23 @@ describe('a pasted credential asked for by writing (#3476)', () => {
             })
           : Reflect.get(target, key),
     });
-    const scoped = deps({ host: reading, ownReach });
+    // The store is the relay core's, judged elsewhere: here only whether the gate lets the POST reach it.
+    const stores: string[] = [];
+    const scoped = deps({
+      host: reading,
+      ownReach,
+      upsert: async (body) => {
+        stores.push(body.provider);
+        return { connectionId: connectionId.parse(ulid()), created: true } as Awaited<ReturnType<ConnectCredentialDeps['upsert']>>;
+      },
+    });
     const answer = await openConnectCredentialForm(scoped, ids(id, preview));
     expect(answer).toMatchObject(opens ? { kind: 'form' } : { kind: 'refused', refusal: 'connect_refused', status: 403 });
-    if (!opens) {
-      expect(await submitConnectCredentialForm(scoped, ids(id, preview), values(PASTED))).toMatchObject({ kind: 'refused', status: 403 });
-      // Spent by neither: settling it inert is the drain's.
-      expect((await host.listPlatformRequestHistory(t1, preview)).find((r) => r.id === id)?.status).toBe('pending');
-    }
+    const sent = await submitConnectCredentialForm(scoped, ids(id, preview), values(PASTED));
+    expect(sent).toMatchObject(opens ? { kind: 'stored' } : { kind: 'refused', refusal: 'connect_refused', status: 403 });
+    expect(stores).toEqual(opens ? ['acme-files'] : []);
+    // Refused, it is spent by neither: settling it inert is the drain's.
+    expect((await host.listPlatformRequestHistory(t1, preview)).find((r) => r.id === id)?.status).toBe(opens ? 'done' : 'pending');
   });
 
   it('shows the form again for a required field left empty, spending nothing', async () => {
