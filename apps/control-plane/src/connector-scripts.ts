@@ -2,6 +2,7 @@ import {
   connectionProbe,
   connectorBindResult,
   connectorCallResponse,
+  connectorScriptDescription,
   connectorScriptName,
   connectorSendResult,
   instant,
@@ -17,6 +18,7 @@ import {
   type ConnectorCallState,
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
+  type CredentialBindings,
 } from '@substrat-run/contracts';
 import {
   globalFetch,
@@ -58,13 +60,17 @@ import { contractBindingOf, type PlatformBindings } from './platform-bindings.js
  * flag places the probes.
  *
  * D-81 (#3640): a provider whose credential binding this environment enforces
- * (`CREDENTIAL_BINDING_ENFORCE`) has its probes served in process only, through its own guard,
- * whatever `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, and none of its calls reaches the script.
+ * (`CREDENTIAL_BINDING_ENFORCE`) has its probes served in process, through its own guard, whatever
+ * `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, unless (B16, owner decision 2026-12-08) it is
+ * placed on its script, the deployed script declares that it enforces a binding carried in the call,
+ * and the call carries one ({@link enforcedProbes}). No other call of it reaches a script.
  */
 
 /** The router's `ConnectorCalls` entrypoint, the half of it this module calls. */
 export interface ConnectorScriptCallsBinding {
   callScript?(target: unknown, request: unknown): Promise<ConnectorCallTransportResult>;
+  /** B16: what a deployed script's version declares (`connectorScriptDescription`). A router that predates it has none. */
+  describeScript?(target: unknown): Promise<ConnectorCallTransportResult>;
 }
 
 export interface ConnectorScriptEnv extends CredentialGuardEnv {
@@ -225,6 +231,13 @@ export interface ConnectorScriptSpec {
    * own egress instead.
    */
   readonly guard?: CredentialGuard;
+  /**
+   * B16 (owner decision 2026-12-08): the binding {@link guard} is built from, for an opened credential:
+   * the registration's `credentialHosts` for this deployment. What an enforced probe sent to the
+   * connector's script carries (`credentialBinding`), for the script to enforce. Absent, an enforced
+   * provider's probes stay in this process.
+   */
+  readonly bindings?: (secret: Readonly<Record<string, string>>) => CredentialBindings;
   /**
    * #3377 (Microsoft 365): the prefix of the connection's state a stored connection's probe reads,
    * carried in the call's `state` as it stands when the probe starts. A probe writes none. Absent,
@@ -446,24 +459,99 @@ function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
 }
 
 /**
- * D-81 (#3640): the probes of a provider whose credential binding this environment ENFORCES. They are
- * served in this process alone, through the spec's own guard, whatever `REMOTE_CONNECTORS` and
- * `PROBE_CONNECTOR_HOP` say: this process cannot tell whether a deployed script holds the credential
- * to its binding before the credential is sent to it, and a script's answer arrives only after. So no
- * call of these reaches a script. A spec with no guard has no enforcement here either, and is refused
- * before the credential is opened: an enforced binding is never answered by an unguarded `fetch`.
- * Sending an enforced provider's probes to its script again is deferred (an owner's decision).
+ * Whether the script deployed for `spec.provider` declares that it enforces a binding carried in the
+ * call (`connectorScriptDescription`, B16). Asked before every enforced probe, with no credential: a
+ * script is redeployed or rolled back on its own clock, so an answer is never kept. Anything but a
+ * declaration naming this provider is no: no route, a router or a script that predates the question
+ * (a 404 or 405), a script not deployed, an answer that does not parse.
  */
-function enforcedProbes(spec: ConnectorScriptSpec): ConnectorProbes {
-  if (spec.guard) return inProcessProbes(spec);
-  const refusal = () =>
-    new Error(`${spec.provider}'s credential binding is enforced here, and its connector has no credential guard in this process, so nothing is sent with the credential (D-81)`);
+async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Promise<boolean> {
+  const calls = env.CONNECTOR_CALLS;
+  // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
+  if (!calls?.describeScript) return false;
+  try {
+    const answer = await calls.describeScript({ script: connectorScriptName(spec.provider) });
+    if (answer.status !== 200) return false;
+    const declared = connectorScriptDescription.safeParse(answer.body);
+    return declared.success && declared.data.provider === spec.provider && declared.data.credentialBinding;
+  } catch {
+    return false;
+  }
+}
+
+/** The credential a probe request carries, as strings. */
+const secretOf = (request: ConnectorScriptCallRequest): Record<string, string> =>
+  request.role === 'probe-candidate' ? request.secret : 'connection' in request ? request.connection.secret : {};
+
+/**
+ * D-81 (#3640): the probes of a provider whose credential binding this environment ENFORCES.
+ *
+ * In this process, through the spec's own guard, whatever `PROBE_CONNECTOR_HOP` says. A spec with no
+ * guard has no enforcement here either, and is refused before the credential is opened: an enforced
+ * binding is never answered by an unguarded `fetch`.
+ *
+ * B16 (owner decision 2026-12-08): through the connector's script instead, where `REMOTE_CONNECTORS`
+ * places it there, the spec can read its binding ({@link ConnectorScriptSpec.bindings}), and the deployed
+ * script declares, asked first and with no credential, that it enforces a binding carried in the call
+ * ({@link scriptEnforcesCarriedBinding}). The call then carries the binding (`credentialBinding`) and the
+ * script refuses a request off it before it is sent, as the guard here would. A script that does not
+ * declare it, a rebuilt one included while the question cannot be put to it, is never sent the
+ * credential: the probe runs here. One rolled back between the question and the call refuses the call
+ * carrying the binding, unparsed, before it sends anything. A binding that cannot be read for the
+ * credential is no probe at all, as the guard here refuses one.
+ */
+function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
+  if (!spec.guard) {
+    const refusal = () =>
+      new Error(`${spec.provider}'s credential binding is enforced here, and its connector has no credential guard in this process, so nothing is sent with the credential (D-81)`);
+    return {
+      probe: async () => {
+        throw refusal();
+      },
+      probeCandidate: async () => {
+        throw refusal();
+      },
+    };
+  }
+  const local = inProcessProbes(spec);
+  const bindingsOf = spec.bindings;
+  if (!runsAsScript(env, spec.provider) || !bindingsOf) return local;
+  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }));
   return {
-    probe: async () => {
-      throw refusal();
+    probe: async (host, connection) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probe(host, connection),
+    probeCandidate: async (secret) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probeCandidate(secret),
+  };
+}
+
+/**
+ * The probes served by the connector's script. `carry` adds what an enforced call carries beside the
+ * credential (its binding); it may throw, which is a probe that could not run, and nothing is sent.
+ */
+function scriptProbes(
+  env: ConnectorScriptEnv,
+  spec: ConnectorScriptSpec,
+  carry: (request: ConnectorScriptCallRequest) => ConnectorScriptCallRequest = (request) => request,
+): ConnectorProbes {
+  return {
+    probe: async (host, connection) => {
+      try {
+        const opened = await openFor(host, connection, spec.provider);
+        if (!opened.ok) return failure(opened.refused);
+        const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id))));
+        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+        return probe;
+      } catch (e) {
+        return failure(`the probe could not run: ${message(e)}`);
+      }
     },
-    probeCandidate: async () => {
-      throw refusal();
+    probeCandidate: async (secret) => {
+      let request: ConnectorScriptCallRequest;
+      try {
+        request = carry(candidateRequest(spec, secret));
+      } catch (e) {
+        return failure(`the probe could not run: ${message(e)}`);
+      }
+      return (await callScript(env, spec, null, request)).probe;
     },
   };
 }
@@ -471,28 +559,12 @@ function enforcedProbes(spec: ConnectorScriptSpec): ConnectorProbes {
 /**
  * The probes a registration hands over for `spec.provider`: in-process, or through its script,
  * as {@link runsAsScript} says, and both ways at once under the hop probe. A provider whose
- * credential binding is enforced is the exception: in-process only ({@link enforcedProbes}).
+ * credential binding is enforced is the exception: {@link enforcedProbes}.
  */
 export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
-  if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(spec);
+  if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(env, spec);
   const remote = runsAsScript(env, spec.provider);
-  if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) {
-    if (!remote) return inProcessProbes(spec);
-    return {
-      probe: async (host, connection) => {
-        try {
-          const opened = await openFor(host, connection, spec.provider);
-          if (!opened.ok) return failure(opened.refused);
-          const { probe, uses } = await callScript(env, spec, connection.tenantId, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)));
-          for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
-          return probe;
-        } catch (e) {
-          return failure(`the probe could not run: ${message(e)}`);
-        }
-      },
-      probeCandidate: async (secret) => (await callScript(env, spec, null, candidateRequest(spec, secret))).probe,
-    };
-  }
+  if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) return remote ? scriptProbes(env, spec) : inProcessProbes(spec);
 
   /**
    * The hop probe. Both samples do the same work and only that work: one provider round over an

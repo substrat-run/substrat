@@ -148,6 +148,16 @@ describe('a connector run as its own script (docs/rfc/connector-scripts.md)', ()
     expect(Object.keys(declared).sort()).toEqual(['compatibility_date', 'main', 'name', 'observability', 'workers_dev']);
   });
 
+  it('with its binding enforced, asks the script what it declares and sends the probe carrying the binding, which it holds (B16)', async () => {
+    const enforced = bolagsverket({ ...REMOTE, CREDENTIAL_BINDING_ENFORCE: 'bolagsverket' });
+    expect(await enforced.probeCandidate!(candidate('candidate-client'))).toMatchObject({ ok: true, refused: false });
+    const seen = await harness();
+    // The question first, admitting no host, then the call under the connector's own egress.
+    expect(seen.dispatches.map((d) => (d.outbound!.OUTBOUND_POLICY as { hosts: string[] }).hosts)).toEqual([[], PROD_HOSTS]);
+    expect(seen.provider.map((p) => `${p.host}${p.path}`)).toEqual(['portal.api.bolagsverket.se/oauth2/token', 'gw.api.bolagsverket.se/vardefulla-datamangder/v1/isalive']);
+    expect(inProcess).not.toHaveBeenCalled();
+  });
+
   it('runs in-process, exactly as before, with the flag off', async () => {
     expect(await bolagsverket({}).probeCandidate!(candidate('candidate-client'))).toMatchObject({ ok: true });
     const real = host();
