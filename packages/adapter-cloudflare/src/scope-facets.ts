@@ -18,6 +18,7 @@
  *   the default class would otherwise answer from the object's empty storage while the scope's rows
  *   sit in the facet, and a provision there would split one scope into two.
  */
+import type { ControlPlaneRpcMethod } from './control-plane-object.js';
 import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
 
@@ -151,6 +152,12 @@ export interface ScopePlatformSwitches {
   readonly sweeper: boolean;
   /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
   readonly wake: boolean;
+  /**
+   * `CONTROL_PLANE` is bound: a permission check in a scope whose permission source is still the
+   * control plane reads the directory, through the supervisor (`ScopePlatformHandle.directory`),
+   * as the object reads it over RPC. Absent, the facet reads its local projection, as it always did.
+   */
+  readonly directory?: boolean;
 }
 
 /**
@@ -174,7 +181,25 @@ export interface ScopePlatformHandle {
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
   /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
   sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
+  /**
+   * The scope's own read of the directory a permission check makes (`ControlPlaneReader`): one of
+   * `SCOPE_DIRECTORY_METHODS`, whose first argument is the tenant, pinned like every other request,
+   * so a facet reads its own tenant's tuples, roles and entitlements and no other's. The answer is
+   * the directory's own, unchanged.
+   */
+  directory(method: ScopeDirectoryMethod, args: unknown[]): Promise<unknown>;
 }
+
+/**
+ * The directory reads a scope's permission check makes; every one names the tenant first. Each is on
+ * the directory's written RPC surface (`CONTROL_PLANE_RPC_METHODS`, #3971), which the line below holds
+ * at compile time.
+ */
+export const SCOPE_DIRECTORY_METHODS = ['tenantTuples', 'getRole', 'listEntitlements'] as const;
+export type ScopeDirectoryMethod = (typeof SCOPE_DIRECTORY_METHODS)[number];
+void (null as unknown as OnDirectorySurface<Exclude<ScopeDirectoryMethod, ControlPlaneRpcMethod>>);
+/** Holds when `T` is `never`: a directory read not on the directory's written surface names itself. */
+type OnDirectorySurface<T extends never> = T;
 
 /** The broker methods a scope calls; the broker's staff reads are not among them. */
 export const SCOPE_BROKER_METHODS = ['marks', 'handOff', 'eraseSubject'] as const;
@@ -277,6 +302,76 @@ export const SCOPE_RPC_METHODS = [
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
+
+/**
+ * #3466: where each listed method takes the tenant the platform's host resolved for the call, by
+ * argument position. On a scope with no pin yet, a directory read made inside such a call is answered
+ * for that tenant (the supervisor's per-call tenant), as an invocation's is. Every listed method
+ * with a `TenantId` parameter is here, except those whose tenant is what they judge
+ * (`SCOPE_TENANT_QUESTIONS`). A type check beside the scope class holds the table to the class both
+ * ways: each position is a `TenantId`, and no other listed method takes one. A tenant typed as a plain
+ * string is outside it, as the four that read or write only the scope's own rows do
+ * (`applyProjection`, `hasEffectiveRoleGrantFor`, `topUpEntityGrantShapes`, `resolveProjectedIdentity`).
+ */
+export const SCOPE_CALL_TENANT_ARG = {
+  admission: 0,
+  applyDeliveryMode: 0,
+  assignScopeRoleBoundedFor: 0,
+  attachmentAdd: 2,
+  attachmentAddReply: 2,
+  attachmentAuthorize: 3,
+  attachmentAuthorizeReply: 3,
+  attachmentCheckWriteReply: 2,
+  attachmentList: 2,
+  attachmentListReply: 2,
+  attachmentRedeemUploadLinkReply: 2,
+  attachmentRemove: 2,
+  attachmentRemoveReply: 2,
+  attachmentSearch: 3,
+  becomeLinkStatesFor: 0,
+  canAssignFor: 0,
+  capabilityAttachmentList: 2,
+  capabilityAttachmentOpen: 2,
+  capabilityAttachmentRefuseWrite: 1,
+  capabilityAttachmentSearch: 3,
+  changeScopeRoleBoundedFor: 0,
+  downloadLinkResolveReply: 2,
+  dueScheduleGate: 1,
+  exchangeBecomeLinkById: 1,
+  exchangeCapability: 1,
+  exportedEventsRead: 1,
+  importApply: 1,
+  importPushed: 1,
+  invoke: 3,
+  invokeApprovedProcess: 3,
+  mintBecomeCapabilityBoundedFor: 0,
+  mintBindLinkBoundedFor: 0,
+  orphanAttachmentsReply: 2,
+  orphanSweepLicenceReply: 3,
+  peerCovers: 0,
+  principalHoldings: 1,
+  processStepCheck: 1,
+  reservedRoleRefusalFor: 0,
+  revokeBecomeCapabilityFor: 0,
+  revokeScopeRolesBoundedFor: 0,
+  roleStateHere: 0,
+  runPurgeSweep: 1,
+  seatTuplesFor: 0,
+  settlePlatformRequestWithEvent: 0,
+  systemAttachmentAddReply: 2,
+  systemAttachmentAuthorize: 2,
+  systemAttachmentAuthorizeReply: 2,
+  systemAttachmentRemove: 2,
+  systemAttachmentRemoveReply: 2,
+  unbindEntityHolderBoundedFor: 0,
+  uploadLinkInspectReply: 1,
+} as const satisfies Partial<Record<ScopeRpcMethod, number>>;
+
+/**
+ * The listed methods whose tenant is what they judge, never the call's own tenant: whether this scope
+ * serves or seats it, and the tenant a lifecycle was delivered for, held against the scope's receipt.
+ */
+export const SCOPE_TENANT_QUESTIONS = ['servesTenant', 'seatsTenant', 'setLifecycle'] as const satisfies readonly ScopeRpcMethod[];
 
 /** `SCOPE_RPC_METHODS`, for a lookup. */
 export const SCOPE_RPC: ReadonlySet<string> = new Set(SCOPE_RPC_METHODS);

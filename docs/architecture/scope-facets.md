@@ -276,12 +276,25 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
-  Not carried yet: scope work (its meter) and the scope's own reads of the control plane (the
-  directory a permission check reads over RPC when the control plane is the scope's permission
-  source). The owner decided on 2026-12-08 that both run inside the facet, through the listed RPC
-  surfaces (#3963, #3971); until that is built, both stay off in a supervised scope, the path every
-  environment takes by default today. These are calls out of the scope; the control plane's calls into it are
-  the next item.
+  The scope's own reads of the control plane are carried (owner decision 2026-12-08). Where the
+  supervisor's upload binds the directory (`CONTROL_PLANE`), each call carries a `directory` switch,
+  and a permission check in a scope whose permission source is still the control plane reads the
+  directory through the supervisor (`ScopePlatformHandle.directory`), as the object reads it over
+  RPC. Only the three reads a check makes are answered (`SCOPE_DIRECTORY_METHODS`: tenant tuples, a
+  role, the entitlements), each on the directory's written surface (`CONTROL_PLANE_RPC_METHODS`,
+  #3971, held at compile time), and each must name the scope's pinned tenant. A scope provisioned
+  through the directory holds no receipt until it is projected, so nothing pins it; until something
+  does, a read may name only the tenant the platform's own call in flight names (an invocation's
+  tenant argument, or the tenant a live admission carries, which the supervisor writes into the
+  socket's attachment itself), and a call naming none reads nothing. A live catch-up pass carries the
+  switch and the handle as a call does, so a socket is decided by the read its call was. The runtime
+  disposes the handle when its call returns, so a facet cannot keep it. A pushed app's upload never
+  binds the directory (the sandbox contract, #302), so its scopes read their own projection, as an
+  object's do; the path serves a supervised scope in a script the platform uploads.
+
+  Scope work (its meter, `SUBSTRAT_SCOPE_WORK`) is decided the same way and not carried yet: in a
+  supervised scope it stays off, the path every environment takes by default today. These are calls
+  out of the scope; the control plane's calls into it are the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
