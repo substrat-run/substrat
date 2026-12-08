@@ -445,6 +445,7 @@ import {
   STORE_PROOF_DDL,
   mintStoreProof,
   redeemStoreProof,
+  confirmStoreProof,
   createAttachmentVerbs,
   inspectUploadLink,
   resolveDownloadLink,
@@ -6403,6 +6404,21 @@ function scopeClass(
             secret,
             { binding, operation, principal },
           ),
+        );
+        return null;
+      });
+    }
+
+    /**
+     * B5 (owner decision 2026-12-08): the router's ask whether a store call's proof is one this
+     * scope's door spent, for that binding and operation, inside its minute; confirmed once. See
+     * `confirmStoreProof`.
+     */
+    storeProofConfirmReply(secret: string, binding: string, operation: string): Promise<DoReply<null>> {
+      return replyOf(async () => {
+        await this.ensureMigrations();
+        await this.queue.enqueue(() =>
+          confirmStoreProof({ sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) }, secret, { binding, operation }),
         );
         return null;
       });

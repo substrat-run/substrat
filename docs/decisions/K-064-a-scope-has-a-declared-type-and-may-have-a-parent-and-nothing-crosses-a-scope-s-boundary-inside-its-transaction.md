@@ -17,7 +17,7 @@ tracking: ["#2992", "#2993", "#2994", "#2995", "#2996"]
 > and the scope-types tracking issue #2992 together as one question (§7.1, §7.2, §5.8). It answers
 > #2992's five questions and **supersedes K-53**. Nothing in it is built.
 >
-> **Owner decision 2026-12-08: how the router knows a store proof is real ([#2996](https://github.com/substrat-run/substrat/issues/2996)).** For now the router asks the scope it routes to: one round trip, and no new key. It moves to a platform signer once the supervisor runs scope code (Track B). A key the scope holds would break "a deployed app holds public keys only" (K-58). Not built.
+> **Owner decision 2026-12-08: how the router knows a store proof is real ([#2996](https://github.com/substrat-run/substrat/issues/2996)).** For now the router asks the scope it routes to: one round trip, and no new key. It moves to a platform signer once the supervisor runs scope code (Track B). A key the scope holds would break "a deployed app holds public keys only" (K-58). Built behind the router's `STORE_PROOF_CONFIRM` setting, off in every environment (#4173).
 >
 > **Owner decision 2026-12-08: an app calling its own child scope as itself ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** A child type admits the app only when it declares `accepts: ['app']`, and it is off unless declared. Not built: both child doors still refuse any actor but a person.
 

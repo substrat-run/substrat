@@ -190,6 +190,15 @@ export interface Env {
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
   /**
+   * B5 (owner decision 2026-12-08): exactly `on` asks the scope a store call names, through the
+   * deployment the call came from, whether its proof is one that scope's door spent, before the call
+   * is signed to the store; a call whose proof the scope does not confirm, or whose scope cannot be
+   * asked, is refused. Anything else, absent included, checks only that a proof is present, as before.
+   * Not set in any committed config: a person turns it on once every deployment making store calls
+   * serves `/internal/store-proof-confirm` and the egress worker passes the dispatch's deployment.
+   */
+  STORE_PROOF_CONFIRM?: string;
+  /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
    * Anything else is off, and the router sends exactly what it sent before signing existed.
@@ -305,6 +314,11 @@ interface OutboundPolicy {
    * dispatch from the outside world, whose scope is the one the route resolved.
    */
   signIn?: { issuer: string; clientId: string } | null;
+  /**
+   * B5: the deployment this dispatch runs, so a store call it makes can be confirmed with its scope
+   * through that same deployment. Set only where `stores` is, on a dispatch from the outside world.
+   */
+  deploymentRef?: string;
 }
 
 /** Headers the router asserts. Any inbound copy is stripped before these are set. */
@@ -350,6 +364,7 @@ function verticalFor(
       hostname,
       hostnames: target.hostnames,
       signIn: target.signIn,
+      deploymentRef: target.deploymentRef,
     };
     const fetcher = env.DISPATCH.get(target.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
     return { fetcher, aud: target.deploymentRef };
