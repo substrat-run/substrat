@@ -620,13 +620,13 @@ describe('the readiness report', () => {
   });
 
   it('names a script the router dispatched to whose entry wrote no wire line, from the page’s own per-deployment counts; unread or partial counts hold signed-only', async () => {
-    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; routed: number; judged: number }[]; complete?: boolean } = () => ({ rows: [] });
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; routed: number; judged: number }[]; complete?: boolean; sampled?: boolean } = () => ({ rows: [] });
     const asked: string[][] = [];
     const observability = {
       wireDeploymentCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
         asked.push([...deploymentRefs]);
-        const { rows, complete = true } = answer(deploymentRefs);
-        return { since, until, rows, sampled: false, complete };
+        const { rows, complete = true, sampled = false } = answer(deploymentRefs);
+        return { since, until, rows, sampled, complete };
       },
     } as unknown as ObservabilityReader;
     const app = appWith(fleet(), observability);
@@ -656,6 +656,13 @@ describe('the readiness report', () => {
     const unwrapped = await report(app);
     expect(asked).toEqual([[serving], [preview]]);
     expect(reasonsFor(unwrapped.signedOnly, served)).toEqual([R.noEntry]);
+    // Counts estimated from sampled lines can miss an entry's few lines: shown, held, and nobody named.
+    answer = (refs) => ({ rows: refs.map((ref) => ({ deploymentRef: ref, routed: 40, judged: 0 })), sampled: true });
+    const sampled = await report(app);
+    expect(sampled.first.traffic).toMatchObject({ sampled: true, complete: true });
+    expect(sampled.scripts.find((s) => s.deploymentRef === serving)?.traffic).toEqual({ routed: 40, judged: 0 });
+    expect(sampled.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficSampled);
+    expect(sampled.signedOnly.map((b) => b.reason)).not.toContainEqual(expect.stringContaining(R.unjudged));
     // Counts that do not hold the whole page, or that cannot be read, hold signed-only and name nobody.
     answer = () => ({ rows: [], complete: false });
     const partial = await report(app);

@@ -30,8 +30,8 @@
  * compares, per deployment, the requests the router dispatched to it (its `request` line names the
  * `deploymentRef`) with the `wire` lines its entry wrote, over the cutover window, for every script
  * whose record says it verifies in `dual` or `signed-only`, and names one the router reached whose
- * entry wrote nothing. Counts it cannot read, or that do not hold every script of the page, block
- * `signed-only` rather than read as zero.
+ * entry wrote nothing. Counts it cannot read, that do not hold every script of the page, or that are
+ * estimated from sampled lines, block `signed-only` rather than read as zero, and name nobody.
  *
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
@@ -224,6 +224,7 @@ export const WIRE_READINESS_REASONS = {
   trafficNoReader: 'this control plane reads no per-deployment counts, so a version whose entry wrote nothing where the router routed traffic cannot be named',
   trafficUnread: 'the per-deployment counts could not be read',
   trafficIncomplete: 'the per-deployment counts do not hold every script of this page',
+  trafficSampled: 'the per-deployment counts are estimated from sampled lines, so an entry’s few lines may be missing and no script is named on them',
 } as const;
 
 const R = WIRE_READINESS_REASONS;
@@ -462,6 +463,8 @@ export async function wireReadinessReport(
       if (!read.complete) {
         signedOnly.push({ kind: 'counters', reason: R.trafficIncomplete });
       } else {
+        // Sampled counts can miss an entry's few lines and read them as none: shown, never judged.
+        if (read.sampled) signedOnly.push({ kind: 'counters', reason: R.trafficSampled });
         const rows = new Map(read.rows.map((r) => [r.deploymentRef, r]));
         for (const i of compared) {
           const script = scripts[i]!;
@@ -469,7 +472,7 @@ export async function wireReadinessReport(
           const routed = row && Number.isFinite(row.routed) && row.routed > 0 ? row.routed : 0;
           const judged = row && Number.isFinite(row.judged) && row.judged > 0 ? row.judged : 0;
           scripts[i] = { ...script, traffic: { routed, judged } };
-          if (routed > 0 && judged === 0) {
+          if (!read.sampled && routed > 0 && judged === 0) {
             signedOnly.push({
               kind: 'script',
               deploymentRef: script.deploymentRef,
