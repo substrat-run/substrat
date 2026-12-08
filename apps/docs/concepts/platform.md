@@ -262,6 +262,19 @@ same pass runs in process against the same door (`localContainerPasses`), and ea
 its own `fetch` for what lies outside it, so a job with a public read and one without run as they
 would hosted.
 
+**What a pass costs.** A pass is priced like the rest of a team's platform usage: Cloudflare's list
+price for what its instance size holds (its vCPU, memory and disk) for as long as it ran, times the
+markup the platform's schedule sets for the team, which is 100 % by default and 0 % in a preview.
+Memory and disk are priced as Cloudflare bills them; CPU is priced as if the pass's vCPU were busy
+the whole time, so the figure is an upper bound of what Cloudflare bills on active CPU. What a pass
+reads from public hosts is counted on it but not priced. Where the platform records passes, a pass
+that ends, however it ends (its commit, its failure, its container vanishing, or an erasure that
+ended its run), is recorded with its duration, its outcome and its reads per host, and that record is
+kept for good. Where the platform also has the pass ledger on, `GET /tenants/:tenantId/container-passes`
+lists a team's passes with their price, a few minutes after each ends. A pass's price is a per-pass view of
+the container usage already in the team's [platform usage](/reference/control-plane-api), never
+added to it.
+
 ## Entitlements gate operations and carry plans
 
 Every [manifest](/concepts/modules) declares an `entitlementKey`. The platform holds a set of

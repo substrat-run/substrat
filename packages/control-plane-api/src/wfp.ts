@@ -636,6 +636,33 @@ export function passBoxApplicationName(namespaceId: string): string {
  * accumulate with versions; reaping them is a follow-up (#3752), not this upload's job.
  */
 async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef: string): Promise<void> {
+  await assignPassBoxApplication(opts, deploymentRef, true);
+}
+
+/**
+ * #4107: make sure the pass box of a script already uploaded has its container application, and make
+ * it again if the operator's cleanup reaped it. For a bind that uploads nothing: a preview bound to a
+ * recorded version by naming it routes to that version's own script, whose application a cleanup at
+ * `--reap-pass-applications retired` may have deleted. The same create-or-admit the upload runs, so it
+ * is idempotent and a re-run changes nothing. `none`: the script supplies no pass box, so there is
+ * nothing to restore.
+ *
+ * Run AFTER the bind has written its scope, and the cleanup re-reads the scopes after it deletes and
+ * makes again any application a scope took meanwhile (`tools/pass-applications.mjs`): whichever of the
+ * two acts last, the application is left in place.
+ */
+export async function restorePassBoxApplication(
+  opts: WfpUploaderOptions,
+  deploymentRef: string,
+): Promise<'created' | 'present' | 'none'> {
+  return assignPassBoxApplication(opts, deploymentRef, false);
+}
+
+async function assignPassBoxApplication(
+  opts: WfpUploaderOptions,
+  deploymentRef: string,
+  required: boolean,
+): Promise<'created' | 'present' | 'none'> {
   const account = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}`;
   const auth = { authorization: `Bearer ${opts.apiToken}` };
   const fail = async (what: string, res: Response, containersApi = false): Promise<never> => {
@@ -655,6 +682,7 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
   const bindings = ((await bound.json()) as { result?: { name?: string; namespace_id?: string }[] }).result ?? [];
   const namespaceId = bindings.find((b) => b.name === PLATFORM_PASSES_BINDING)?.namespace_id;
   if (!namespaceId) {
+    if (!required) return 'none';
     throw new DeployUploadError(502, `container passes: the script '${deploymentRef}' carries no ${PLATFORM_PASSES_BINDING} namespace after its upload`);
   }
   const name = passBoxApplicationName(namespaceId);
@@ -663,7 +691,7 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
     headers: { ...auth, 'content-type': 'application/json' },
     body: JSON.stringify({ name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: namespaceId } }),
   });
-  if (made.ok) return;
+  if (made.ok) return 'created';
   if (made.status !== 409) await fail('creating the container application', made, true);
   // The name is taken: read the application holding it, paging, and admit it only if it is ours.
   for (let page = 1; page <= PASS_APPLICATION_PAGES; page += 1) {
@@ -672,7 +700,7 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
     const apps = ((await listed.json()) as { result?: { name?: string; durable_objects?: { namespace_id?: string } }[] }).result ?? [];
     const held = apps.find((a) => a.name === name);
     if (held) {
-      if (held.durable_objects?.namespace_id === namespaceId) return;
+      if (held.durable_objects?.namespace_id === namespaceId) return 'present';
       throw new DeployUploadError(
         409,
         `container passes: the application '${name}' is bound to another namespace (${held.durable_objects?.namespace_id ?? 'none'}), not '${deploymentRef}'s (${namespaceId})`,

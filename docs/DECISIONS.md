@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-160 decisions · 86 plan · 74 kernel
+161 decisions · 87 plan · 74 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -163,7 +163,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | 2026-11-25 | kernel | A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire <br>*awaiting ratification* |  |
 | [K-72](decisions/K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md) | 2026-11-25 | kernel | The router reads routes from a KV read model the directory publishes <br>*awaiting ratification* <br>*amends K-26* | #3395 |
 | [K-73](decisions/K-073-the-platform-s-own-bookkeeping-reads-are-recorded-as-one-access-log-row-per-pass.md) | 2026-11-26 | kernel | The platform's own bookkeeping reads are recorded as one access-log row per pass <br>*amends K-24* | #3326 |
-| [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*awaiting ratification* <br>*amends D-33* <br>*amended by D-84* | #3439 |
+| [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*amends D-33* <br>*amended by D-84* | #3439 |
 | [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | 2026-11-27 | kernel | A broker per tenant and app owns every message a scope sends, once the scope has handed it off <br>*amends K-69* <br>*amended by D-83* | #3463, #3467, #3468, #3469, #3470, #3471, #3472, #3473, #3474 |
 | [D-81](decisions/D-081-a-connection-s-credential-is-bound-to-the-host-its-connector-declares-and-is-never-sent-to-another.md) | 2026-11-28 | plan | A connection's credential is bound to the host its connector declares, and is never sent to another <br>*awaiting ratification* <br>*amends D-64* | #3465, #3463 |
 | [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*amends D-57* |  |
@@ -171,3 +171,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | 2026-11-29 | plan | A plugin is a module with a scope the host's home scope owns, in an object of its own, and where it runs is a registration fact <br>*amends D-75, D-80, K-64* | #3535 |
 | [D-85](decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md) | 2026-12-02 | plan | Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service | #3752 |
 | [D-86](decisions/D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md) | 2026-12-02 | plan | A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit <br>*amends D-46* | #3752 |
+| [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | 2026-12-08 | plan | Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers <br>*awaiting ratification* |  |

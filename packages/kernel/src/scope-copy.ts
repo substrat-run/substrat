@@ -198,6 +198,14 @@ export function settleCopiedWork(
     now,
     now,
   );
+  // D-85: a container pass record the dump carried open is the source's pass, still the source's to
+  // close and announce. Closed here as `lost` at its last stamp and unannounced, as
+  // `loseSettledJobPasses` closes with no stamp: announced from the copy too, it would count that pass
+  // twice, and left open, a later erasure in the copy would announce it. Every copied run is settled
+  // above, so every open record is. A store older than the record has no table to close in.
+  if (sql.all(`SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = '_substrat_job_passes'`).length > 0) {
+    sql.run(`UPDATE _substrat_job_passes SET ended_at = stamped_at, outcome = 'lost' WHERE ended_at IS NULL`);
+  }
   const highest = sql.all('SELECT MAX(id) AS id FROM _substrat_outbox')[0]?.id;
   // Written for an empty copy too: `''` is below every id, so `emittedHere()` passes all of the
   // scope's own events exactly as no row would. An origin the dump already carried with the same

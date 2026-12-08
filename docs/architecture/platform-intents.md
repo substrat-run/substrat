@@ -448,7 +448,8 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. It stays on the relay, as the drain prompts do. Minting a mailed connect link is not a relay
+scope. Its replacement asks by writing without carrying the value, §3h; the relay stays for versions
+not rebuilt, as the drain prompts do. Minting a mailed connect link is not a relay
 write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
 result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
@@ -492,6 +493,62 @@ then lost is mailed again for the same link: the row still opens once.
 **Off by default.** The control plane runs it only while `CONNECT_LINK_SEND` is `on`. Otherwise each
 request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
 unchanged either way, and stays accepted until K-58 step 7.
+
+### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
+
+`upsertConnection` (`@substrat-run/vertical-host`) called `/internal/connections/upsert` up with the
+shared credential and the value a person had pasted into the app's own screen. An intent cannot
+carry that value (§3f). Decision (b), and the write-only door of broker RFC §8: the app writes a
+request that names no value, and the person types the value into a page the **platform** owns.
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectCredential` | `connect-credential` | `/internal/connections/upsert` | `connection.credential-stored`, `connection.credential-refused` |
+
+The payload is the relay's body without the value and the caller's identity: `provider`, `fields` (for
+a provider the platform runs; a namespaced provider's are its serving declaration's), and optionally
+`label`, `externalAccountRef`, `grants` (refused for a namespaced provider), `owner`, `returnUrl`,
+`subjectRef` and `ttlSeconds` (15 minutes by default, 30 at most). The harness redirects the browser to
+`connectCredentialUrl`. Like `connect-provider`, the kind is settled by a page, never by a drain:
+
+- **GET** renders the form for a pending request read out of the scope's own journal, and spends
+  nothing. A requester who is not a person acting as themselves, a provider with a consent round or
+  none the platform runs, a namespaced provider its serving version does not declare, a `returnUrl`
+  this scope does not answer on, and an expired request are refused, spending the request with
+  `connection.credential-refused`. The form sets a per-request `__Host-` cookie and carries the same
+  random token.
+- **POST** is refused, storing and spending nothing, without that pair or from another origin. Only
+  the fields the form asked for are read; a required one left empty shows the form again. The value
+  goes to the upsert relay's own core (`relayConnectionUpsert`) with the relay route's options and
+  the scope proven, so the preview refusal, the scope-own rules, the account keying and the probe
+  before the store (#605) are the relay's. Stored, the intent settles `done` with
+  `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
+  refusal settles it `failed` with `connection.credential-refused`; a deployment that cannot store or
+  probe now (`503`) spends nothing. Every outcome is a page of the form's own, with a link to the
+  vouched-for `returnUrl`, never a redirect: a browser holds a redirect answering the form's POST to
+  the form's `form-action 'self'`, so a 303 to the app's origin would be blocked.
+- **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
+  event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
+  its event (status `503`). Off, the page renders no form.
+- **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
+  inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. The page reads the
+  same switch and the scope's reach before anything else, so it refuses such a request (and any other
+  scope's that is not an install) without spending it, whether or not the drain has reached it yet.
+  On, the drain leaves it to the form, and the upsert core stores it only as the environment's own (`owner: 'scope'`),
+  never the tenant's. `connect-provider` and `connect-link-send` stay inert in an environment either
+  way: both end at the platform's one consent callback, which stores the tenant's connection.
+
+The value is never written to the intent row, its result, an event, an error or a log line: the
+page answers a failure it did not expect with a fixed sentence (on a submission, that the outcome
+could not be confirmed, since the failure may follow the store) and logs only that it happened. A
+refused store leaves a fixed sentence per status on the row, never the provider's answer, which can
+quote the value. The settle carrying `connection.credential-stored` is retried while it fails
+transiently, and sent without its event only when the app's platform surface refuses the event (a
+`400`). A namespaced provider's candidate probe is the app's own connector code, handed the value
+to check it, as on the relay; an unreachable provider not keyed on its account is stored unverified,
+as on the relay (#605). A
+double submission stores twice, the second a rotation of the first with the same value, and one
+settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
 
 ### 4. The router kick
 

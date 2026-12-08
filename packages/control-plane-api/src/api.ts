@@ -25,6 +25,11 @@ import {
   RESERVED_LABEL_SEPARATOR,
   adminAction,
   lakeEventsInput,
+  LAKE_TEAM_WINDOW_DAYS,
+  containerPassLedger,
+  containerPassLedgerInput,
+  containerPassPriceOf,
+  type UsageKind,
   ownerTransferInput,
   memberInviteInput,
   memberRoleInput,
@@ -537,6 +542,7 @@ import {
   LAKE_TRACE_DELIVERIES_MAX,
   LakeDeliveryOutsideError,
   LakeTenantMismatchError,
+  queryContainerPasses,
   queryLakeEvents,
   queryLakeTraceDeliveries,
   queryLakeTraceEvents,
@@ -1009,6 +1015,13 @@ export interface ControlPlaneApiOptions {
    */
   childScopesFollow?: 'on';
   /**
+   * D-80: whether a manager may read the usage of a tenant it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage`), amounts per meter and per
+   * day with no app or model named. Absent ⇒ the route answers 501 (the default), and a managed
+   * tenant's usage is read by staff and by the tenant itself, as before.
+   */
+  managedTenantUsage?: 'on';
+  /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
    * every install that runs the version. Absent ⇒ the route answers 501 and no date can be set (the
@@ -1144,6 +1157,20 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
+   * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
+   * the markup in force. Absent (the default), that route answers 501. Needs `lakeQuery`.
+   */
+  containerPassLedger?: 'on';
+  /**
+   * #4107 (D-85): make sure a script's pass-box container application exists, making it again if the
+   * operator's cleanup reaped it (`restorePassBoxApplication`). Called by a preview create once its
+   * scope is bound, for the script the preview routes to: a create names a recorded version and
+   * uploads nothing, so a reaped application would fail every pass at start. Absent (the default):
+   * nothing is checked, as before.
+   */
+  restorePassApplication?: (scriptName: string) => Promise<'created' | 'present' | 'none'>;
   /**
    * Target §11 (#3472): `'lake'` adds the broker's delivery events in the lake to a trace's answer
    * (`GET /observability/trace`, `sources.deliveries`): each retry, dead letter and pause, found by
@@ -2364,6 +2391,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/role-assignments$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/entitlements$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
+  // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
+  // pin, and the handler judges the second against `provisionedByTenant`.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
@@ -2376,6 +2406,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
+  // D-85: the team's container passes, priced. The handler returns the price only for this credential.
+  { method: 'GET', re: /\/tenants\/[^/]+\/container-passes$/, pin: 'path' },
   // #3628: one trace in the tenant's own apps — the tenant forced through `?tenantId=`.
   { method: 'GET', re: /\/observability\/trace$/, pin: 'query' },
   // Findings (#1748): the tenant's inbox, its verdicts and its suppress rules. The dashboard
@@ -3597,11 +3629,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // and no staff ledger row crosses the RPC. The 5-second cooperative budget stops new
   // reads, though it cannot interrupt one in flight. Every cap marks a lower bound.
   // The dashboard credential reaches this path only when its signed tenant pin matches.
-  app.get('/tenants/:tenantId/metered-usage', async (c) => {
-    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
-    const admin = c.var.admin;
-    const actor = c.get('actor');
+  //
+  // One function, two readers: the tenant's own read below, and its manager's amounts-only read
+  // (D-80, `managedTenantUsage`), which keeps the totals and drops every label.
+  const meteredUsageOf = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId) => {
     const usageNow = options.meteredUsageNow ?? (() => performance.now());
     const deadline = usageNow() + 5_000;
     const readAt = new Date().toISOString();
@@ -3819,7 +3850,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         breakdownTruncated: kept.length > 50,
       };
     }
-    return c.json({
+    return {
       readAt,
       retention: { storageMonths: STORAGE_GAUGE_RETENTION_MONTHS, modelDays: MODEL_USAGE_RETENTION_DAYS, buildDays: BUILD_USAGE_RETENTION_DAYS, requestMonths: BILLING_ROLLUP_RETENTION_MONTHS },
       storage,
@@ -3832,6 +3863,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         models: hasModelLedger ? { rows: modelDayRows, truncated } : null,
         storage: storageDays,
       }),
+    };
+  };
+  app.get('/tenants/:tenantId/metered-usage', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
+  });
+  // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
+  // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or
+  // which model, so paying for a tenant reads nothing of what it built. Path-pinned to the MANAGER
+  // (TENANT_ROUTES), which is how its own dashboard credential reaches it. The second tenant in the
+  // path is judged here, against the directory's `provisionedByTenant`: a tenant the caller did not
+  // provision and one that does not exist answer the same 404. Not a builder's route: an author of
+  // the managed tenant's apps reads that tenant's own usage, not its manager's. Behind
+  // `managedTenantUsage`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants/:managedId/metered-usage', async (c) => {
+    if (options.managedTenantUsage !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants\u2019 usage is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const managedId = tenantIdSchema.safeParse(c.req.param('managedId'));
+    const tenant = managedId.success ? await c.var.admin.getTenant(c.get('actor'), managedId.data) : undefined;
+    if (!tenant || tenant.provisionedByTenant !== manager) return refuse(c, 'not_found', 'no tenant this tenant provisioned has that id');
+    const u = await meteredUsageOf(c.var.admin, c.get('actor'), tenant.id);
+    // Literal output allowlist, as the tenant's own read keeps: every label is left out, and so is
+    // every price (a review's would-cost figure is the platform's rate, not the manager's).
+    return c.json({
+      tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name },
+      readAt: u.readAt,
+      retention: u.retention,
+      storage: {
+        state: u.storage.state, bytes: u.storage.bytes, lowerBound: u.storage.lowerBound,
+        sampled: u.storage.sampled, total: u.storage.total, oldestReadAt: u.storage.oldestReadAt,
+      },
+      requests: {
+        state: u.requests.state, requests: u.requests.requests, estimated: u.requests.estimated, lowerBound: u.requests.lowerBound,
+        coveredDays: u.requests.coveredDays, totalDays: u.requests.totalDays, sinceDay: u.requests.sinceDay, untilDay: u.requests.untilDay,
+      },
+      models: {
+        state: u.models.state, calls: u.models.calls, reportedCalls: u.models.reportedCalls,
+        inputTokens: u.models.inputTokens, outputTokens: u.models.outputTokens, lowerBound: u.models.lowerBound,
+        since: u.models.since, until: u.models.until,
+      },
+      builds: { state: u.builds.state, builds: u.builds.builds, ms: u.builds.ms, lowerBound: u.builds.lowerBound, since: u.builds.since, until: u.builds.until },
+      ...(u.reviews ? { reviews: {
+        state: u.reviews.state, calls: u.reviews.calls, reportedCalls: u.reviews.reportedCalls,
+        inputTokens: u.reviews.inputTokens, outputTokens: u.reviews.outputTokens, lowerBound: u.reviews.lowerBound,
+        since: u.reviews.since, until: u.reviews.until,
+      } } : {}),
+      days: u.days.map((d) => ({ day: d.day, requests: d.requests, modelCalls: d.modelCalls, tokens: d.tokens, storedBytes: d.storedBytes, storedScopes: d.storedScopes })),
     });
   });
 
@@ -10132,6 +10212,90 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       resultCount: page.events.length,
     });
     return c.json(page);
+  });
+
+  // D-85: the container pass ledger, one page of a tenant's passes newest first: each `job.pass-ended`
+  // its scopes wrote, read back from the lake (`queryContainerPasses`, which holds the tenant boundary
+  // as the lake read above does) and priced on the day it started (`containerPassPriceOf`): Cloudflare's
+  // list price for what its instance provisions, times the markup in force for the tenant and the
+  // pass's kind, 100 % by default and 0 % for a preview (owner decision 2026-12-08). A per-pass reading
+  // of usage the #3316 rollup already attributes; nothing here adds to platform usage.
+  //
+  // Off unless the host turns it on (`containerPassLedger: 'on'`), and it needs the lake. Staff, and a
+  // team's own credential (TENANT_ROUTES, path-pinned), which sees the price and never the cost. A
+  // window of at most `LAKE_TEAM_WINDOW_DAYS` for everyone, since that is what bounds the scan. Usage
+  // with no person in it, like `/platform-usage`, so no access row is written.
+  app.get('/tenants/:tenantId/container-passes', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (options.containerPassLedger !== 'on' || !options.lakeQuery) {
+      return refuseStatus(c, 501, 'the container pass ledger is off on this control plane');
+    }
+    const parsed = containerPassLedgerInput.safeParse(c.req.query());
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'invalid container pass query', { errors: validationIssuesFrom(parsed.error) });
+    }
+    const q = parsed.data;
+    if (q.since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    if (Date.parse(q.until) - Date.parse(q.since) >= LAKE_TEAM_WINDOW_DAYS * 86_400_000) {
+      return refuse(c, 'validation_failed', `a container pass read spans at most ${LAKE_TEAM_WINDOW_DAYS} days`);
+    }
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const schedule = await markupScheduleFor(admin, actor, tenantId);
+    if (!schedule) return refuseStatus(c, 501, 'this control plane keeps no markup schedule');
+    const window = {
+      since: `${q.since}T00:00:00.000Z`,
+      until: new Date(Date.parse(`${q.until}T00:00:00.000Z`) + 86_400_000).toISOString(),
+    };
+    let page;
+    try {
+      page = await queryContainerPasses(options.lakeQuery, tenantId, window, { limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) });
+    } catch (err) {
+      if (err instanceof LakeQueryError) return refuseStatus(c, 502, err.message);
+      throw err;
+    }
+    // A pass's kind is its scope's, as the rollup reads it: a fork or a clean-room preview is
+    // `preview`, any other scope `live`. A scope the directory no longer names has no kind to read: a
+    // deleted preview's row is gone while its passes stay in the lake, and calling it live would price
+    // it at the live markup. Its kind is `null` and so is its price; never a guess.
+    const kinds = new Map<string, UsageKind | null>(
+      await Promise.all(
+        [...new Set(page.passes.map((p) => p.scopeId))].map(async (id): Promise<[string, UsageKind | null]> => {
+          const scopeId = scopeIdSchema.safeParse(id);
+          const record = scopeId.success ? await admin.getScopeRecord(actor, tenantId, scopeId.data) : undefined;
+          if (!record) return [id, null];
+          return [id, record.forkedFrom != null || record.kind === 'preview' ? 'preview' : 'live'];
+        }),
+      ),
+    );
+    const staff = staffCaller(c);
+    const passes = page.passes.map(({ scopeId, pass }) => {
+      const kind = kinds.get(scopeId) ?? null;
+      // The cost does not depend on the kind; the price does, so it is withheld where the kind is unknown.
+      const priced = containerPassPriceOf(pass.instanceType, pass.durationMs, pass.startedAt.slice(0, 10), { schedule, tenantId, kind: kind ?? 'live' });
+      return {
+        passId: pass.passId,
+        runId: pass.runId,
+        scopeId,
+        app: pass.app,
+        version: pass.version,
+        module: pass.module,
+        job: pass.job,
+        instance: pass.instance,
+        runtime: pass.runtime,
+        instanceType: pass.instanceType,
+        startedAt: pass.startedAt,
+        endedAt: pass.endedAt,
+        durationMs: pass.durationMs,
+        outcome: pass.outcome,
+        kind,
+        egressBytes: pass.egress.reduce((sum, e) => sum + e.bytes, 0),
+        priceUsd: kind ? (priced?.priceUsd ?? null) : null,
+        ...(staff ? { costUsd: priced?.costUsd ?? null } : {}),
+      };
+    });
+    return c.json(containerPassLedger.parse({ since: q.since, until: q.until, passes, nextCursor: page.nextCursor, consistency: 'eventual' }));
   });
 
   app.post('/tenants/:tenantId/scopes/:scopeId/reap', async (c) => {
@@ -17127,6 +17291,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('copying' in out) {
         c.header('Retry-After', String(out.retryAfter));
         return c.json(out, 202);
+      }
+      // #4107: the bind uploaded nothing, so the script it routes to may have lost its pass-box
+      // application to the operator's cleanup. After the bind, so a cleanup that reads the scopes from
+      // here on keeps it, and one already deleting restores it itself once it reads them again.
+      if (options.restorePassApplication) {
+        const bound = await c.var.admin.getVersion(actor, out.versionId, slug);
+        const record = await c.var.admin.getScopeRecord(actor, tenantId, out.scopeId);
+        const script = record?.servingRef ?? bound?.deploymentRef;
+        if (script) {
+          try {
+            await options.restorePassApplication(script);
+          } catch (err) {
+            throw new ControlPlaneError(
+              502,
+              `preview '${body.tag}' is bound, but the container application its passes need could not be checked or made again ` +
+                `(${err instanceof Error ? err.message : String(err)}); create it again to retry`,
+            );
+          }
+        }
       }
       return c.json(out, out.reused ? 200 : 201);
     } catch (e) {

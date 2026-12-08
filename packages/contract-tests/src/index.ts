@@ -144,7 +144,7 @@ export { introspectionReadsContractSuite, introspectionReadsOf, introspectionRea
 export { findingsContractSuite } from './findings-suite.js';
 export { directoryCrossingContractSuite, type DirectoryCrossingFixture } from './directory-crossing-suite.js';
 export { scopeStoreContractSuite } from './scope-store-suite.js';
-export { storeProofContractSuite } from './store-proof-suite.js';
+export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';
 export {
   SP_CALL,
   SP_OTHER,

@@ -227,3 +227,76 @@ describe('handleStoreCall and the limit on a store call body (#2811)', () => {
     expect(scopeStoreBodyBytes(await sent[0]!.text())).toBe(STORE_CALL_MAX_BYTES);
   });
 });
+
+describe('handleStoreCall asks the scope whether the proof is live (B5)', () => {
+  const DEPLOYMENT = 'docs-01jversion';
+  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT };
+  const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF };
+  /** The deployment answers the ask with `confirm`; the store answers `{ result: 1 }`. Records who was reached. */
+  const world = (confirm: () => Response | Promise<Response>) => {
+    const reached: string[] = [];
+    const asks: { url: string; secret: string | null; body: unknown }[] = [];
+    const DISPATCH = {
+      get: (script: string) => ({
+        fetch: async (req: Request) => {
+          reached.push(script);
+          if (script !== DEPLOYMENT) return Response.json({ result: 1 });
+          asks.push({ url: req.url, secret: req.headers.get('x-substrat-platform'), body: await req.json() });
+          return confirm();
+        },
+      }),
+    };
+    return { reached, asks, env: { STORE_CALLER_KEY: KEY, STORE_PROOF_CONFIRM: 'on', PLATFORM_SECRET: 'platform-secret', DISPATCH } };
+  };
+
+  it('with the setting on, a confirmed proof reaches the store, the ask signed as the router for that deployment', async () => {
+    const w = world(() => Response.json({ confirmed: true }));
+    const signed: unknown[] = [];
+    const outcome = await handleStoreCall(
+      { ...w.env, signCall: async (unsigned, claims) => (signed.push(claims), unsigned()) },
+      caller,
+      request,
+    );
+    expect(outcome).toMatchObject({ ok: true, status: 200, body: { result: 1 } });
+    expect(w.reached).toEqual([DEPLOYMENT, 'substrat-store-graph-docs']);
+    expect(w.asks).toEqual([
+      { url: 'https://vertical/internal/store-proof-confirm', secret: 'platform-secret', body: { scopeId: SCOPE, proof: PROOF, binding: 'GRAPH', operation: 'read' } },
+    ]);
+    expect(signed).toEqual([{ aud: DEPLOYMENT, tenantId: TENANT, scopeId: SCOPE, vertical: 'docs' }]);
+  });
+
+  it('refuses a proof the scope does not confirm (made up, or already used), and nothing reaches the store', async () => {
+    const w = world(() => Response.json({ error: 'store call refused' }, { status: 403 }));
+    expect(await handleStoreCall(w.env, caller, request)).toMatchObject({ ok: false, status: 403, code: 'substrat.proof_required' });
+    expect(w.reached).toEqual([DEPLOYMENT]);
+  });
+
+  it.each([
+    ['a dispatch that names no deployment', { deploymentRef: null }, {}, () => Response.json({ confirmed: true })],
+    ['a router with no platform credential', {}, { PLATFORM_SECRET: undefined }, () => Response.json({ confirmed: true })],
+    ['a deployment that predates the ask', {}, {}, () => new Response('no', { status: 501 })],
+    ['a deployment that answers outside the shape', {}, {}, () => Response.json({ confirmed: 'yes' })],
+    ['a deployment that cannot be reached', {}, {}, () => Promise.reject(new Error('Worker not found.'))],
+  ])('fails closed on %s, sending nothing to the store', async (_, callerChange, envChange, confirm) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const w = world(confirm);
+      expect(await handleStoreCall({ ...w.env, ...envChange }, { ...caller, ...callerChange }, request)).toMatchObject({
+        ok: false,
+        status: 503,
+        code: 'substrat.unavailable',
+      });
+      expect(w.reached).not.toContain('substrat-store-graph-docs');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('with the setting off, asks nothing, as before', async () => {
+    const w = world(() => {
+      throw new Error('asked');
+    });
+    expect(await handleStoreCall({ ...w.env, STORE_PROOF_CONFIRM: 'off' }, caller, request)).toMatchObject({ ok: true, body: { result: 1 } });
+    expect(w.reached).toEqual(['substrat-store-graph-docs']);
+  });
+});

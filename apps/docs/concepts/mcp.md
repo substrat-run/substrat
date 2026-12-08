@@ -274,6 +274,40 @@ verifier and forgot the second line. The endpoint cannot see whether the stub ca
 delegation, so a stub that hands it over with `setMcpDelegation` alone gets the tool check
 and nothing behind it.
 
+### Reaching the person's other apps
+
+An app that is a master can show its plugins' tools at its own endpoint, so a person who signed
+in to it reaches the rest from one place. It is **off unless you pass `apps`**:
+
+```ts
+import { personToken } from '@substrat-run/vertical-auth/delegate';
+
+mountOperations(app, myOperations, resolveStub, {
+  mcp: {
+    apps: {
+      routes: (c) => appsThisPersonReaches(c), // [{ app: 'crm', resource: 'https://crm…/api/mcp' }]
+      token: async (c, resource) =>
+        (await personToken(exchange, { bearer: bearerOf(c), resource })).token,
+    },
+  },
+});
+```
+
+`/api/mcp` then lists two more tools. `apps_search` takes a `query`, an optional `app` and a
+`limit`, and answers matches shaped like `search`'s, each naming its `app`. `apps_call` takes an
+`app`, a `tool` and its `arguments`, and answers what that app answered. An app it could not reach
+is named under `unavailable`, with the reason; no answer carries a token.
+
+Each request goes to the other app's own `/api/mcp`, over the platform's internal line, with a
+token made for that app alone as the person. So that app decides the call as it decides one made
+to it directly: what the person holds there, and its own tool gate. The app a call names must be
+one your `routes` returns, and its resource is the route's, never a value from the call. A caller
+that is itself acting for someone is offered neither tool: an exchanged token is never exchanged
+again. No operation of yours may be named `apps_search` or `apps_call`; the mount refuses it.
+
+The person exchange behind `personToken` is off at the team auth server until the platform turns
+it on, and while it is off every call answers that no token was issued.
+
 ### What is deliberately not here
 
 **Client registration.** How a client obtains a `client_id` — dynamic registration

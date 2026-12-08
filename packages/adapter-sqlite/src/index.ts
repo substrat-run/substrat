@@ -252,6 +252,7 @@ import {
   countedPageOf,
   SCOPE_GATE_REASONS,
   substratError,
+  STORE_PROOF_REFUSED,
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
   dumpObjectsAudit,
@@ -308,6 +309,7 @@ import {
   STORE_PROOF_DDL,
   mintStoreProof,
   redeemStoreProof,
+  confirmStoreProof,
   createAttachmentVerbs,
   inspectUploadLink,
   resolveDownloadLink,
@@ -1021,6 +1023,7 @@ import {
   declaredJobsOf,
   jobRunEndedOutbox,
   closeJobPass,
+  loseSettledJobPasses,
   loseVanishedJobPasses,
   recordJobPassEgress,
   type JobPassEndedStamp,
@@ -7292,6 +7295,32 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /**
+   * B5 (owner decision 2026-12-08): the Cloudflare host's `storeProofConfirmLocal`, asked by scope id
+   * alone: whether a store call's proof is one the scope's door spent for `binding` and `operation`,
+   * inside its minute, confirmed once (`confirmStoreProof`), on the scope's own queue. A scope this
+   * host does not hold (unknown, reaped, or with no storage) has no proof to confirm, and is refused
+   * the same way, without its storage being created.
+   */
+  async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
+    // Held as `heldReadDb` holds a scope: a reaped scope's tombstone, or a row with no storage, is
+    // refused before `runtime()`, which would recreate its file.
+    const row = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as
+      | { tenant_id: string; status: string }
+      | undefined;
+    const held =
+      row !== undefined &&
+      row.status !== 'reaped' &&
+      (this.scopes.has(`${row.tenant_id}/${scopeId}`) || existsSync(join(this.dir, `${row.tenant_id}__${scopeId}.sqlite`)));
+    if (!row || !held) {
+      throw substratError('forbidden', 'store call refused: it carries no live proof an operation minted for this store operation', {
+        reason: STORE_PROOF_REFUSED,
+      });
+    }
+    const rt = this.runtime(row.tenant_id as TenantId, scopeId);
+    await rt.actor.enqueue(() => confirmStoreProof({ sql: spineSql(rt.db), now: this.clock() }, input.proof, input));
+  }
+
+  /**
    * The scope database's size in bytes, asked by scope id alone (#2541): the Cloudflare host's
    * `databaseSizeLocal`, which a vertical's `/internal/database-size` calls. Counts as
    * `scopeDatabaseSize` does. A scope this host does not hold is refused before any store is opened.
@@ -8891,6 +8920,25 @@ export class SqliteScopeHost implements ScopeHost {
    * `onEnded`: called after a write that ended a declared run committed its `job.run-ended` event
    * (D-85), so the drive delivers it once it is done.
    */
+  /**
+   * D-85, K-70: what a `job.pass-ended` written in `rt`'s scope is stamped with, or null while pass
+   * records are off (`passRecords`): the job store's run writes and a subject erasure share it.
+   */
+  private passEndedStamp(rt: ScopeRuntime, now: string): JobPassEndedStamp | null {
+    if (!this.passRecords) return null;
+    const scope = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(rt.scopeId) as
+      | { vertical: string | null }
+      | undefined;
+    return {
+      tenantId: rt.tenantId,
+      scopeId: rt.scopeId,
+      now,
+      mintEventId: (ms) => rt.mintEventId(ms),
+      version: this.versionId,
+      app: scope?.vertical || null,
+    };
+  }
+
   private jobStore(rt: ScopeRuntime, onEnded?: () => void): JobRunStore {
     const db = rt.db;
     const row = (v: unknown): JobRunRow | null => (v as JobRunRow | undefined) ?? null;
@@ -8966,20 +9014,7 @@ export class SqliteScopeHost implements ScopeHost {
       all: (sql, params) => db.prepare(sql).all(...params) as Record<string, unknown>[],
       run: (sql, params) => db.prepare(sql).run(...params).changes,
     };
-    const passStamp = (): JobPassEndedStamp | null => {
-      if (!passRecords) return null;
-      const scope = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(rt.scopeId) as
-        | { vertical: string | null }
-        | undefined;
-      return {
-        tenantId: rt.tenantId,
-        scopeId: rt.scopeId,
-        now: now(),
-        mintEventId: (ms) => rt.mintEventId(ms),
-        version: this.versionId,
-        app: scope?.vertical || null,
-      };
-    };
+    const passStamp = (): JobPassEndedStamp | null => this.passEndedStamp(rt, now());
     const endPass = (id: string, owner: string, outcome: 'committed' | 'failed'): void => {
       const stamp = passStamp();
       if (closeJobPass(passDb, { runId: id, owner, outcome, at: now() }, stamp) > 0 && stamp) endedHere = true;
@@ -14509,6 +14544,18 @@ export class SqliteScopeHost implements ScopeHost {
           // The job-run tables (#1632): a run, its cursor or a step's memo can hold a copy
           // of the same event. The kernel's walk, so the DO runs the identical SQL.
           jobRunsRedacted: redactSubjectJobRuns(scopeSql, subjectId, at),
+          // D-85: a container pass working on a run that walk settled ends with it. While pass records
+          // are on, its record closes as lost at its last stamp and is announced (`job.pass-ended`).
+          passesLost: ((stamp) =>
+            stamp
+              ? loseSettledJobPasses(
+                  {
+                    all: (q, params) => db.prepare(q).all(...params) as Record<string, unknown>[],
+                    run: (q, params) => db.prepare(q).run(...params).changes,
+                  },
+                  stamp,
+                )
+              : 0)(this.passEndedStamp(rt, at)),
           // The free-text copies (#1632), and the tombstoned intents the directory half
           // follows. Last, so those ids include every intent tombstoned above.
           text: redactSubjectScopeText(scopeSql, subjectId, at),

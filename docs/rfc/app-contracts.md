@@ -135,6 +135,9 @@ repository exchanges (Todo and Notes, `identity.person@1` among them), seven lea
 nullable fields and `minLength` alone (spike #4165), so until bounds are settled the pair still
 cannot be written as contracts.
 
+The one `dependencies` declaration (one-model §5.4) comes before the contracts (owner decision
+2026-12-08).
+
 Matching by shape changes what a version means between two apps. A host's push that keeps every
 installed user's shape breaks nobody, whatever it does to the rest of the contract. A push that
 breaks one is refused against the installs bound to it (§6), which is target §3's "`substrat push`

@@ -204,3 +204,28 @@ export async function redeemStoreProof(
   );
   if (spent.length !== 1) throw refused();
 }
+
+/**
+ * B5 (owner decision 2026-12-08): the router's ask, before it signs a store call to the store,
+ * whether the proof the call carries is one this scope's door spent for `binding` and `operation`,
+ * still inside its minute. It does not spend the proof (the door did, in {@link redeemStoreProof},
+ * before the call left the app's worker): it confirms a spent one once, and deletes its row in the
+ * same statement, so a proof the router has confirmed cannot be sent through it again. A proof the
+ * door never spent is refused too, so an app that skips its door cannot reach the store with a proof
+ * it minted. The principal is the door's to compare: the router does not know the scope's principal.
+ * Every refusal is the redemption's one answer. Runs on the scope's own queue, as the redemption does.
+ */
+export async function confirmStoreProof(
+  deps: { sql: ScopedSql; now: Instant },
+  secret: unknown,
+  expect: { binding: string; operation: string },
+): Promise<void> {
+  if (!isStoreProofShape(secret)) throw refused();
+  const confirmed = deps.sql.query<{ id: string }>(
+    `DELETE FROM _substrat_store_proofs
+      WHERE token_hash = ? AND binding = ? AND operation = ? AND redeemed_at IS NOT NULL AND expires_at > ?
+      RETURNING id`,
+    [await capabilityTokenHash(secret), expect.binding, expect.operation, deps.now],
+  );
+  if (confirmed.length !== 1) throw refused();
+}

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { assetHash, ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT } from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
-import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
+import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
@@ -710,6 +710,22 @@ describe('createWfpUploader — the pass box container application (D-85, #3752)
 
     stub({ pages: [filler(3)] });
     await expect(upload()).rejects.toThrow(/no application of that name was found/);
+  });
+
+  it('restores a reaped application on a bind, admits one still there, and makes none for a script with no pass box (#4107)', async () => {
+    const opts = { accountId: 'acct', namespace: 'substrat-verticals', apiToken: 'tok' };
+    const made = stub(null);
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('created');
+    expect(made).toEqual([{ name: passBoxApplicationName(NS_ID), scheduling_policy: 'durable_object', durable_objects: { namespace_id: NS_ID } }]);
+
+    stub({ pages: [[{ name: passBoxApplicationName(NS_ID), namespace_id: NS_ID }]] });
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('present');
+
+    const fetched = vi.fn(async (url: string) =>
+      url.endsWith('/bindings') ? Response.json({ result: [{ name: 'SCOPE', namespace_id: 'b'.repeat(32) }] }) : new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', fetched);
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('none');
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 
   it('names the missing Containers permission when the API refuses the token, keeping the status and the body', async () => {

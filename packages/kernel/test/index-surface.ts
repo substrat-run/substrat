@@ -647,6 +647,8 @@ export const INDEX_VALUE_EXPORTS = [
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
   'confirmClaimIn',
+  // B5: the router's ask whether a store proof was spent by its scope's door; both adapters run it.
+  'confirmStoreProof',
   // #3530 step 6: which connections a scope's effects may go through, the rule every connection door asks.
   'connectionReachIn',
   'connectionUsableBy',
@@ -956,6 +958,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   'localContainerPasses',
+  // D-85: the open records an erasure (announced) or a copy's load (silently) settled, closed as lost.
+  'loseSettledJobPasses',
   'loseVanishedJobPasses',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
@@ -1250,6 +1254,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reportHandoff',
   // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
   'requestConnect',
+  // #3374 (b), #3476: and a pasted credential, which the platform's own form takes.
+  'requestConnectCredential',
   // #3374 (b): and a mailed connect link, which the platform mints and mails.
   'requestConnectLink',
   // #3374 (d)(1): the relay writes, asked for by writing.

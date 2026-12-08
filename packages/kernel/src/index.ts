@@ -193,7 +193,7 @@ export {
 } from './email-intent.js';
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, never by calling up.
-export { requestConnect, requestConnectLink } from './connect-intent.js';
+export { requestConnect, requestConnectCredential, requestConnectLink } from './connect-intent.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing.
 export {
   requestConnectLinkRevoke,
@@ -401,7 +401,7 @@ export {
 // #3139: download links — the table, the refusal reason, and the lookup both adapters redeem through.
 export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './download-link.js';
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
-export { STORE_PROOF_DDL, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
+export { STORE_PROOF_DDL, confirmStoreProof, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
   AttachmentVerbs,
@@ -1382,8 +1382,9 @@ export {
   jobRunLedgerOutbox,
   jobSystemKeysOf,
 } from './job-start.js';
-// D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover, egress counted — announced as job.pass-ended.
-export { closeJobPass, loseVanishedJobPasses, recordJobPassEgress } from './job-pass-ledger.js';
+// D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover or when an erasure or a copy
+// settles its run, egress counted — announced as job.pass-ended.
+export { closeJobPass, loseSettledJobPasses, loseVanishedJobPasses, recordJobPassEgress } from './job-pass-ledger.js';
 export type { JobPassEndedStamp, JobPassSql } from './job-pass-ledger.js';
 export type {
   DeclaredJob,

@@ -309,6 +309,7 @@ storeProofContractSuite('adapter-sqlite', async (scopeStores) => {
   return {
     host,
     advance: (ms: number) => void clock.advance(ms),
+    confirm: (scope, input) => host.storeProofConfirmLocal(scope, input),
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

@@ -663,6 +663,10 @@ step 6, withdraws the credential.
 | 6 | **On the critical path:** the up-channel goes, one PR each (below). It can run in parallel with steps 1 to 5, and nothing after it starts until it is done. | revert that PR | the feature works end to end on a test deployment, and the readiness report shows no live version still making that up-call |
 | 7 | The uploader stops injecting the shared credential, the signers stop sending legacy headers, and the shared secrets are retired from every vertical path and rotated out. Gated by §7's two tests for every live version: its up-calls (step 6 complete for it) and its legacy down-checks (none, or each satisfied by the entry with a per-deployment value, Q10). A version never rebuilt fails both until Q10's values reach it. | inject it again and turn `legacy` back on | every environment `signed-only`, both of §7's tests hold for every live version, the report clean |
 
+*Owner decision, 2026-12-08 ([#3374](https://github.com/substrat-run/substrat/issues/3374)):* the next
+major of `@substrat-run/vertical-host`, which removes the up-call exports step 6 deprecated, is
+released with step 7, not on its own.
+
 **Where step 2 reads its counts.** No reader in this repo returns the wire line (§8), and the
 readiness report that will is follow-on 4, which lands with step 3. So step 2's check is read
 straight from the environment's Workers Logs, through Cloudflare's own query (the dashboard's query
