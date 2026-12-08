@@ -418,7 +418,8 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. It stays on the relay, as the drain prompts do. Minting a mailed connect link is not a relay
+scope. Its replacement asks by writing without carrying the value, §3h; the relay stays for versions
+not rebuilt, as the drain prompts do. Minting a mailed connect link is not a relay
 write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
 result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
@@ -462,6 +463,46 @@ then lost is mailed again for the same link: the row still opens once.
 **Off by default.** The control plane runs it only while `CONNECT_LINK_SEND` is `on`. Otherwise each
 request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
 unchanged either way, and stays accepted until K-58 step 7.
+
+### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
+
+`upsertConnection` (`@substrat-run/vertical-host`) called `/internal/connections/upsert` up with the
+shared credential and the value a person had pasted into the vertical's own screen. An intent cannot
+carry that value (§3f). Decision (b), and the write-only door of broker RFC §8: the vertical writes a
+request that names no value, and the person types the value into a page the **platform** owns.
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectCredential` | `connect-credential` | `/internal/connections/upsert` | `connection.credential-stored`, `connection.credential-refused` |
+
+The payload is the relay's body without the value and the caller's identity: `provider`, `fields` (for
+a provider the platform runs; a namespaced provider's are its serving declaration's), and optionally
+`label`, `externalAccountRef`, `grants` (refused for a namespaced provider), `owner`, `returnUrl`,
+`subjectRef` and `ttlSeconds` (15 minutes by default, 30 at most). The harness redirects the browser to
+`connectCredentialUrl`. Like `connect-provider`, the kind is settled by a page, never by a drain:
+
+- **GET** renders the form for a pending request read out of the scope's own journal, and spends
+  nothing. A requester who is not a person acting as themselves, a provider with a consent round or
+  none the platform runs, a namespaced provider its serving version does not declare, a `returnUrl`
+  this scope does not answer on, and an expired request are refused, spending the request with
+  `connection.credential-refused`. The form sets a per-request `__Host-` cookie and carries the same
+  random token.
+- **POST** is refused, storing and spending nothing, without that pair or from another origin. Only
+  the fields the form asked for are read; a required one left empty shows the form again. The value
+  goes to the upsert relay's own core (`relayConnectionUpsert`) with the relay route's options and
+  the scope proven, so the preview refusal, the scope-own rules, the account keying and the probe
+  before the store (#605) are the relay's. Stored, the intent settles `done` with
+  `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
+  refusal settles it `failed` with `connection.credential-refused`; a deployment that cannot store or
+  probe now (`503`) spends nothing.
+- **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
+  event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
+  its event (status `503`). Off, the page renders no form.
+
+The value is never written to the intent row, its result, an event, an error or a log line: the
+page answers a failure it did not expect with a fixed sentence and logs only that it happened. A
+double submission stores twice, the second a rotation of the first with the same value, and one
+settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
 
 ### 4. The router kick
 

@@ -57,6 +57,14 @@ export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './conne
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
 export { redeemConnectRequest, connectRequestDrainHandler, connectRequestExpiry } from './connect-request.js';
+export {
+  openConnectCredentialForm,
+  submitConnectCredentialForm,
+  connectCredentialDrainHandler,
+  connectCredentialExpiry,
+  CONNECT_CREDENTIAL_OFF,
+} from './connect-credential.js';
+export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
 export {

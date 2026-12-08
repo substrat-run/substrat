@@ -1,0 +1,150 @@
+import type { ConnectCredentialAnswer } from '@substrat-run/control-plane-api';
+import type { ConnectCredentialRefusal } from '@substrat-run/contracts';
+
+/**
+ * What the platform's credential form (#3374 decision (b), the write-only door, #3476) answers a
+ * browser. Here rather than in `worker.ts` so it can be tested apart from the routes.
+ *
+ * The page takes a credential, so it is held tighter than the consent page:
+ *
+ * - **No echo.** A submitted value is never rendered back: a form shown again is empty. Labels,
+ *   placeholders and the provider's name come from the app's request, so each is escaped.
+ * - **Paired with the browser that opened it.** A GET that renders the form sets a cookie named for
+ *   the request (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`) and writes the same random token
+ *   into the form. A POST without both, or from another origin, stores nothing and spends nothing.
+ * - **Not framed, not cached, no referrer.** `frame-ancestors 'none'` and `X-Frame-Options: DENY`,
+ *   `no-store`, `no-referrer`; the form may post only to this origin, and the page runs no script.
+ */
+
+const COPY: Record<ConnectCredentialRefusal, { title: string; body: string }> = {
+  connect_unknown: {
+    title: 'This connect request is not valid',
+    body: 'It has already been used, or it does not exist. Go back to the app and press Connect again.',
+  },
+  connect_expired: {
+    title: 'This connect request has expired',
+    body: 'A connect request lasts a short while. Go back to the app and press Connect again.',
+  },
+  connect_refused: {
+    title: 'This connection cannot be made here',
+    body: 'The app asked for a connection the platform does not take from here. Contact whoever runs the app.',
+  },
+  connect_unavailable: {
+    title: 'Connecting is not available right now',
+    body: 'Nothing was stored. Try again in a moment.',
+  },
+  connect_interrupted: {
+    title: 'The connection could not be made',
+    body: 'Something went wrong. Go back to the app and press Connect again.',
+  },
+  connect_credential_refused: {
+    title: 'The provider did not accept this key',
+    body: 'Nothing was stored. Check the key in the provider’s own settings, then go back to the app and press Connect again.',
+  },
+};
+
+const BASE_HEADERS = {
+  'cache-control': 'no-store',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+  'x-content-type-options': 'nosniff',
+} as const;
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/** The form's hidden token field; never a key a field may take (a field key starts with a letter). */
+export const CONNECT_CREDENTIAL_TOKEN_FIELD = '_token';
+/** The cookie that pairs a form with the browser that opened it, one per request. */
+export const connectCredentialCookieName = (requestId: string) => `__Host-substrat-cc-${requestId.replace(/[^A-Za-z0-9]/g, '')}`;
+/** How long the pairing cookie lives: the request's own ceiling. */
+const COOKIE_MAX_AGE_SECONDS = 1800;
+
+const escapeHtml = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+function page(status: number, title: string, body: string, extra: Record<string, string> = {}): Response {
+  const html =
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta name="referrer" content="no-referrer">' +
+    `<title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem">` +
+    body +
+    '</body></html>';
+  return new Response(html, {
+    status,
+    headers: { ...BASE_HEADERS, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, ...extra },
+  });
+}
+
+const redirect = (location: string) => new Response(null, { status: 303, headers: { ...BASE_HEADERS, location } });
+
+/** A fresh pairing token: 128 random bits, hex. */
+export function newConnectCredentialToken(): string {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Was this POST made by the browser that opened the form, from this origin? The token in the body
+ * must equal the request's cookie, and the `Origin` must be this page's own. Compared in time that
+ * does not depend on where they differ.
+ */
+export function connectCredentialPostPaired(request: Request, requestId: string, token: string | undefined): boolean {
+  const origin = request.headers.get('origin');
+  if (!origin || origin !== new URL(request.url).origin) return false;
+  const name = connectCredentialCookieName(requestId);
+  const cookie = (request.headers.get('cookie') ?? '')
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+  if (!cookie || !token || cookie.length !== token.length) return false;
+  let diff = 0;
+  for (let i = 0; i < cookie.length; i++) diff |= cookie.charCodeAt(i) ^ token.charCodeAt(i);
+  return diff === 0;
+}
+
+/** The page for a POST that was not paired with its form: nothing stored, nothing spent. */
+export function connectCredentialUnpaired(): Response {
+  return page(
+    403,
+    'This form could not be sent',
+    '<h1 style="font-size:1.25rem">This form could not be sent</h1><p>Nothing was stored. Reload the page and type the key again.</p>',
+  );
+}
+
+/**
+ * The browser's answer. `token` is the pairing token for a form this answer renders; the page sets
+ * its cookie and writes it into the form. `requestId` names the cookie.
+ */
+export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairing: { requestId: string; token: string }): Response {
+  if (answer.kind === 'stored') {
+    if (answer.location) return redirect(answer.location);
+    return page(200, 'Connected', '<h1 style="font-size:1.25rem">Connected</h1><p>The key was stored. You can close this page and go back to the app.</p>');
+  }
+  if (answer.kind === 'refused') {
+    // Back to the app only on a return URL the hostname map vouched for.
+    if (answer.location) return redirect(answer.location);
+    const copy = COPY[answer.refusal];
+    return page(answer.status, copy.title, `<h1 style="font-size:1.25rem">${escapeHtml(copy.title)}</h1><p>${escapeHtml(copy.body)}</p>`);
+  }
+  const title = `Connect ${answer.label}`;
+  const inputs = answer.fields
+    .map((f) => {
+      const id = `f-${escapeHtml(f.key)}`;
+      return (
+        `<p><label for="${id}" style="display:block;font-weight:600">${escapeHtml(f.label)}${f.optional ? ' (optional)' : ''}</label>` +
+        `<input id="${id}" name="${escapeHtml(f.key)}" type="${f.secret ? 'password' : 'text'}" autocomplete="off" spellcheck="false"` +
+        `${f.placeholder ? ` placeholder="${escapeHtml(f.placeholder)}"` : ''}${f.optional ? '' : ' required'}` +
+        ' style="width:100%;padding:.5rem;font:inherit;box-sizing:border-box"></p>'
+      );
+    })
+    .join('');
+  const body =
+    `<h1 style="font-size:1.25rem">${escapeHtml(title)}</h1>` +
+    '<p>Paste the key here. It goes straight to the platform’s connection store: the app never sees it.</p>' +
+    (answer.error === 'missing' ? '<p role="alert"><strong>Fill in every field that is not marked optional.</strong></p>' : '') +
+    `<form method="post" autocomplete="off">${inputs}` +
+    `<input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
+    '<p><button type="submit" style="padding:.5rem 1rem;font:inherit">Connect</button></p></form>';
+  const cookie =
+    `${connectCredentialCookieName(pairing.requestId)}=${pairing.token}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict`;
+  return page(answer.error === 'missing' ? 400 : 200, title, body, { 'set-cookie': cookie });
+}

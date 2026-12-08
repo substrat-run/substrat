@@ -14,7 +14,7 @@ import {
   ATTACHMENT_UPLOAD_LINK_REVOKED,
 } from '../src/attachments.js';
 import { CAPABILITY_BECOME_MINTED, CAPABILITY_BIND_MINTED, CAPABILITY_EXERCISED, CAPABILITY_MINTED, CAPABILITY_REVOKED } from '../src/capability.js';
-import { CONNECT_LINK_SEND_REFUSED, CONNECT_LINK_SENT } from '../src/connect-intent.js';
+import { CONNECTION_CREDENTIAL_REFUSED, CONNECTION_CREDENTIAL_STORED, CONNECT_LINK_SEND_REFUSED, CONNECT_LINK_SENT } from '../src/connect-intent.js';
 import { EMAIL_DEAD_LETTERED, EMAIL_REFUSED, EMAIL_SENT } from '../src/email-intent.js';
 import { errorCodeOf } from '../src/errors.js';
 import { JOB_PASS_ENDED, JOB_RUN_ENDED, JOB_STEP_RECORDED } from '../src/job-run.js';
@@ -52,7 +52,7 @@ const codeOf = (fn: () => void): string | undefined => {
 };
 
 describe('kernel-authored event types (#1864)', () => {
-  it('is exactly the thirty-six types the kernel writes', () => {
+  it('is exactly the thirty-eight types the kernel writes', () => {
     expect([...KERNEL_AUTHORED_EVENT_TYPES].sort()).toEqual(
       [
         ATTACHMENT_ADDED,
@@ -92,6 +92,9 @@ describe('kernel-authored event types (#1864)', () => {
         // #3374 (b): what became of a mailed connect link a vertical asked for by writing.
         CONNECT_LINK_SENT,
         CONNECT_LINK_SEND_REFUSED,
+        // #3374 (b), #3476: what became of a credential typed into the platform's form.
+        CONNECTION_CREDENTIAL_STORED,
+        CONNECTION_CREDENTIAL_REFUSED,
         // #1686: a principal's `become` mint — a member invite — is on the spine as the kernel wrote it.
         CAPABILITY_BECOME_MINTED,
         // #2817: and a `bind` link's mint.
@@ -142,7 +145,7 @@ describe('kernel-authored event types (#1864)', () => {
         // a frozen array throws in strict mode; either way, nothing may have changed
       }
     }
-    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(36);
+    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(38);
     for (const type of [ENTITY_RELINKED, ENTITY_LINKED, CAPABILITY_MINTED, ATTACHMENT_ADDED]) {
       expect(codeOf(() => assertModuleEmittableType(type))).toBe('validation_failed');
       expect(isKernelAuthoredEventType(type)).toBe(true);

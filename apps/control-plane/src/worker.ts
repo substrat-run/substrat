@@ -29,6 +29,13 @@ import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
 import { checkRelayCaller, platformCallRefusalFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
+import {
+  CONNECT_CREDENTIAL_TOKEN_FIELD,
+  connectCredentialPostPaired,
+  connectCredentialResponse,
+  connectCredentialUnpaired,
+  newConnectCredentialToken,
+} from './connect-credential-page.js';
 import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
   LIST_PAGE_MAX,
@@ -58,6 +65,8 @@ import {
   CONNECT_PROVIDER_KIND,
   CONNECT_LINK_SEND_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
+  CONNECT_CREDENTIAL_KIND,
+  CONNECT_CREDENTIAL_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   isVerticalConnectorProvider,
@@ -267,6 +276,10 @@ import {
   relayConnectUrl,
   redeemConnectRequest,
   connectRequestDrainHandler,
+  connectCredentialDrainHandler,
+  openConnectCredentialForm,
+  submitConnectCredentialForm,
+  type ConnectCredentialDeps,
   connectLinkSendHandler,
   connectLinkUrlOf,
   mintConnectLinkUrl,
@@ -1030,6 +1043,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
    */
   CONNECT_LINK_SEND?: string;
+  /**
+   * #3374 (b), #3476 (the write-only door): `on` makes the platform's credential form take a pasted
+   * connection credential a vertical asked for by writing (`connect-credential`). Anything else, unset
+   * included, renders no form and stores nothing, and the drain refuses each such request with an
+   * event. The upsert relay a vertical calls up to is unchanged either way.
+   */
+  CONNECT_CREDENTIAL_FORM?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -2497,6 +2517,54 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     currentMailIn: ({ tenantId, scopeId }) => mailInAddressOf(mailInAddressBook(host, tenantId), scopeId),
   };
 }
+/**
+ * The options the upsert relay's core (`relayConnectionUpsert`) runs with, on every door into it
+ * that a vertical asks through: the relay route, and the platform's credential form (#3476). `proven`
+ * is whether the caller was established as the scope it names; the form's is, because it read the
+ * request out of that scope's own journal.
+ */
+function connectionUpsertOptionsFor(
+  env: Env,
+  waitUntil: (p: Promise<unknown>) => void,
+  proven: boolean,
+): NonNullable<Parameters<typeof relayConnectionUpsert>[3]> {
+  return {
+    // A vertical-defined provider's candidate is probed by its vertical's own code.
+    probeCandidate: (provider, secret, context) => {
+      const inspector =
+        connectionInspectorsFor(env)[provider] ??
+        (isVerticalConnectorProvider(provider)
+          ? verticalConnectorInspector(verticalConnectorDepsFor(env, hostFor(env), CONNECTION_RELAY_ACTOR), provider, context)
+          : undefined);
+      return Promise.resolve(inspector?.probeCandidate?.(secret));
+    },
+    // #2100: the provider's own half of the credential (a generated keypair).
+    prepareCandidate: (provider) => connectionInspectorsFor(env)[provider]?.prepareCandidate,
+    // #3211: a provider keyed on the account its probe names, the same on both doors.
+    accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
+    // A vertical-defined provider's standing grants come from its serving declaration.
+    declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+    // #2732: what a scope's own connection is held to. #3530 step 6: and which providers an
+    // environment given connections of its own may hold its own of with no landing (Scrive).
+    scopeOwned: {
+      proven,
+      scopeOwnable,
+      environmentOwnable,
+      readLandings: (slug, versionId) => hostFor(env).versionConnectionLandings(slug, versionId),
+    },
+    // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
+    // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
+    onUpserted: ({ tenantId: t, vertical, provider, ownerScopeId }) =>
+      waitUntil(
+        Promise.all([
+          kickConnectionDrains(env, t, vertical).catch(() => undefined),
+          reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
+          armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+        ]),
+      ),
+  };
+}
+
 /**
  * The mint, the re-sign and the mail the drain's `connect-link-send` handler runs (#3374 (b)). The
  * mint is the relay's own core under the relay's actor, so the admin log reads the same either way;
@@ -4841,6 +4909,10 @@ async function drainOneScope(
       // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
       // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
       [CONNECT_LINK_SEND_KIND]: connectLinkSendHandler(connectLinkSendDepsFor(env, host)),
+      // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
+      // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
+      // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
+      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -6194,43 +6266,7 @@ export default {
           hostFor(c.env),
           CONNECTION_RELAY_ACTOR,
           body,
-          // #605: a vertical's own admin screen gets the same connect-time gate the
-          // dashboard does — a credential Scrive refuses never reaches the store.
-          {
-            // A vertical-defined provider's candidate is probed by its vertical's own code.
-            probeCandidate: (provider, secret, context) => {
-              const inspector =
-                connectionInspectorsFor(c.env)[provider] ??
-                (isVerticalConnectorProvider(provider)
-                  ? verticalConnectorInspector(verticalConnectorDepsFor(c.env, hostFor(c.env), CONNECTION_RELAY_ACTOR), provider, context)
-                  : undefined);
-              return Promise.resolve(inspector?.probeCandidate?.(secret));
-            },
-            // #2100: the provider's own half of the credential (a generated keypair).
-            prepareCandidate: (provider) => connectionInspectorsFor(c.env)[provider]?.prepareCandidate,
-            // #3211: a provider keyed on the account its probe names, the same on both doors.
-            accountFromProbe: (provider) => connectionInspectorsFor(c.env)[provider]?.accountFromProbe === true,
-            // A vertical-defined provider's standing grants come from its serving declaration.
-            declarationOf: servingConnectorDeclaration(c.env, CONNECTION_RELAY_ACTOR),
-            // #2732: what a scope's own connection is held to. #3530 step 6: and which providers an
-            // environment given connections of its own may hold its own of with no landing (Scrive).
-            scopeOwned: {
-              proven: caller.proven,
-              scopeOwnable,
-              environmentOwnable,
-              readLandings: (slug, versionId) => hostFor(c.env).versionConnectionLandings(slug, versionId),
-            },
-            // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
-            // #3530 step 6: and an environment's own connection reaches its scope's deployment now.
-            onUpserted: ({ tenantId: t, vertical, provider, ownerScopeId }) =>
-              c.executionCtx.waitUntil(
-                Promise.all([
-                  kickConnectionDrains(c.env, t, vertical).catch(() => undefined),
-                  reconcileOwnConnectionScope(c.env, { tenantId: t, ownerScopeId }),
-                  armUpsertedConnections(c.env, { tenantId: t, vertical, provider }),
-                ]),
-              ),
-          },
+          connectionUpsertOptionsFor(c.env, (p) => c.executionCtx.waitUntil(p), caller.proven),
         );
         return c.json(result);
       } catch (e) {
@@ -6417,6 +6453,65 @@ export default {
         { tenantId: c.req.param('tenantId'), scopeId: c.req.param('scopeId'), requestId: c.req.param('requestId') },
       );
       return connectRequestResponse(answer);
+    });
+
+    // The platform's form for a pasted connection credential a vertical asked for by WRITING (#3374
+    // decision (b); the write-only door, #3476; connections.md §3.5.2). The vertical's operation wrote
+    // a `connect-credential` intent and its harness sent the browser here. The GET renders the form
+    // and spends nothing; the POST, paired with the form by a cookie and from this origin only, hands
+    // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
+    // event. The value is never logged, echoed, or written anywhere but the connection store. Off
+    // unless CONNECT_CREDENTIAL_FORM is on. The upsert relay above stays accepted until step 7.
+    const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
+      const host = hostFor(env);
+      const flows = connectFlowsFor();
+      return {
+        host,
+        actor: CONNECTION_RELAY_ACTOR,
+        enabled: env.CONNECT_CREDENTIAL_FORM === 'on',
+        clientFor: async (rec) => (await scopeDeployment(scopeDeploymentLadderFor(env), CONNECTION_RELAY_ACTOR, rec))?.client,
+        // A connector the platform runs that takes a pasted credential: registered, with no consent round.
+        pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),
+        declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+        // Proven: the request was read out of the scope's own journal.
+        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, connectionUpsertOptionsFor(env, waitUntil, true)),
+      };
+    };
+    const connectCredentialIds = (c: Context<{ Bindings: Env }>) => ({
+      tenantId: c.req.param('tenantId') ?? '',
+      scopeId: c.req.param('scopeId') ?? '',
+      requestId: c.req.param('requestId') ?? '',
+    });
+    // Whatever went wrong, the page says only that it did: an error's text is never echoed or logged
+    // here, since a provider's answer to a probe could quote what it was sent.
+    const connectCredentialFailed = () =>
+      connectCredentialResponse({ kind: 'refused', refusal: 'connect_unavailable', status: 503, location: null }, { requestId: '', token: '' });
+    app.get(`${CONNECT_CREDENTIAL_PATH_PREFIX}/:tenantId/:scopeId/:requestId`, async (c) => {
+      const ids = connectCredentialIds(c);
+      try {
+        const answer = await openConnectCredentialForm(connectCredentialDeps(c.env, (p) => c.executionCtx.waitUntil(p)), ids);
+        return connectCredentialResponse(answer, { requestId: ids.requestId, token: newConnectCredentialToken() });
+      } catch {
+        console.error(JSON.stringify({ event: 'connect-credential.failed', step: 'open' }));
+        return connectCredentialFailed();
+      }
+    });
+    app.post(`${CONNECT_CREDENTIAL_PATH_PREFIX}/:tenantId/:scopeId/:requestId`, async (c) => {
+      const ids = connectCredentialIds(c);
+      const form = await c.req.raw.formData().catch(() => null);
+      const values = new Map<string, string>();
+      for (const [key, value] of form?.entries() ?? []) if (typeof value === 'string') values.set(key, value);
+      if (!connectCredentialPostPaired(c.req.raw, ids.requestId, values.get(CONNECT_CREDENTIAL_TOKEN_FIELD))) {
+        return connectCredentialUnpaired();
+      }
+      values.delete(CONNECT_CREDENTIAL_TOKEN_FIELD);
+      try {
+        const answer = await submitConnectCredentialForm(connectCredentialDeps(c.env, (p) => c.executionCtx.waitUntil(p)), ids, values);
+        return connectCredentialResponse(answer, { requestId: ids.requestId, token: newConnectCredentialToken() });
+      } catch {
+        console.error(JSON.stringify({ event: 'connect-credential.failed', step: 'submit' }));
+        return connectCredentialFailed();
+      }
     });
 
     // The connect-LINK relays (connections.md §3.5.4) — the mailed sibling of the URL above.

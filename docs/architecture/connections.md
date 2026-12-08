@@ -367,6 +367,17 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   route, for the scope it read the row from and the principal the kernel stamped on it, and writes
   the outcome back as an event (platform-intents.md §3f). This upsert stays a relay: it carries
   the credential itself, which may not rest in a scope's journal.
+- **A pasted credential is typed into a form the platform owns** (decision (b), the write-only
+  door of broker RFC §8, #3476). An operation writes a `connect-credential` intent
+  (`requestConnectCredential`) naming the provider and, for a provider the platform runs, the
+  fields; its worker sends the browser to `/connect-credential/…` (`connectCredentialUrl`). The
+  page reads the request out of the scope, renders the form, and hands what the person types to
+  this upsert's own core with the scope proven, then writes back `connection.credential-stored` or
+  `connection.credential-refused` (platform-intents.md §3h). The value is never in the scope. The
+  form is paired with the browser that opened it by a per-request cookie and refuses another
+  origin. Off unless the control plane's `CONNECT_CREDENTIAL_FORM` is `on`; the upsert relay stays
+  accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
+  bundle stops counting in the `connection-relay` up-call family.
 - **A mailed connect link is minted and mailed by the platform** (decision (b)). Its URL is a
   bearer capability, so no answer may carry it into the scope. An operation writes a
   `connect-link-send` intent (`requestConnectLink`) naming whom to mail and what to say; the
