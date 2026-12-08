@@ -25,6 +25,7 @@ export const INDEX_VALUE_EXPORTS = [
   'APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
+  'APP_ENVIRONMENT_SETTINGS_COLUMNS',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.
   'ATTACHMENT_BYTES_SQL',
@@ -1378,6 +1379,8 @@ export const INDEX_VALUE_EXPORTS = [
   'setEnvironmentPeerRecordingIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
+  // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
+  'setEnvironmentSettingIn',
   'setFindingStatus',
   'settleConnectionUse',
   'settleCopiedWork',

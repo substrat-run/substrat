@@ -678,6 +678,7 @@ import {
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
   setEnvironmentPeerPairIn,
+  setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
   sealingKeysForReach,
@@ -12090,6 +12091,16 @@ export class SqliteScopeHost implements ScopeHost {
           }
           return { changed: out.changed, before: out.before };
         })(),
+      setEnvironmentSetting: async (actor, input, key, value) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentSettingIn(switchSqlOf(this.directory), input, key, value);
+          // Names the key and whether a value is held; never the value, which a person typed.
+          if (out.changed) {
+            this.recordAdmin(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              { key, set: out.had }, { vertical: input.vertical, scopeId: out.scopeId, key, set: value !== null });
+          }
+          return out;
+        })(),
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(
@@ -16788,6 +16799,8 @@ export class SqliteScopeHost implements ScopeHost {
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'peer_recordings', 'peer_recordings TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
+    // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
+    this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

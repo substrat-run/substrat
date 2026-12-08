@@ -167,6 +167,7 @@ import {
   substratError,
   errorCodeOf,
   envVarSpec,
+  type EnvVarSpec,
   capabilityFilterQuery,
   capabilityId as capabilityIdSchema,
   PLATFORM_FEATURES_HEADER,
@@ -219,7 +220,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -1731,6 +1732,27 @@ const addSiblingScopeBody = z.object({
   slug: z.string().min(1),
   name: z.string().min(1),
 });
+
+/**
+ * D-83 (#3530): why the app's version, as `manifestJson` declares it, does not let a named environment
+ * hold `key` of its own, or null when it does. Only a declared setting that is neither a secret, which
+ * the directory row would hold in the clear, nor a model choice, which is priced and judged against the
+ * platform's catalogue where an install's is set.
+ */
+export function environmentSettingRefusal(manifestJson: string | null, key: string): string | null {
+  let specs: EnvVarSpec[] = [];
+  try {
+    const parsed = z.array(envVarSpec).safeParse(manifestJson ? (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec : undefined);
+    if (parsed.success) specs = parsed.data;
+  } catch {
+    // An unreadable manifest declares nothing.
+  }
+  const spec = specs.find((s) => s.key === key);
+  if (!spec) return `the version this environment serves declares no setting '${key}'`;
+  if (spec.secret) return `'${key}' is a secret, and an environment holds no secret of its own yet`;
+  if (spec.kind === 'model') return `'${key}' is a model choice, which an environment does not hold of its own`;
+  return null;
+}
 
 const configureInstanceBody = z.object({
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
@@ -16465,6 +16487,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     };
 
+    // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
+    // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
+    // carry. A key the version being served does not declare, or declares secret or a model choice, stays
+    // on the environment's row and is not delivered; `substrat environment ls` still lists it.
+    const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
+      const own = environment?.settings;
+      if (!own || Object.keys(own).length === 0) return;
+      const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
+      const entries = Object.entries(own)
+        .filter(([key]) => environmentSettingRefusal(manifest, key) === null)
+        .map(([key, value]) => ({ key, value }));
+      if (entries.length === 0) return;
+      const deliverTo = target;
+      if (!deliverTo) throw new ControlPlaneError(501, `no deployment resolves for this version to deliver the environment '${opts.tag}' its own settings`);
+      await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+    };
+
     // The preview's own login (#1704), once it serves this version. Delivered into `target` —
     // THIS push's version deployment — and never "whatever the scope is bound to now", so an
     // older push can never overwrite a newer push's config store. A failure lands an
@@ -16651,6 +16690,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, p.previewId, opts.tag, surface);
       await assertServesBoundVersion(p.previewId);
       await carrySettings(p.previewId, p.parent);
+      await deliverOwnSettings(p.previewId);
       const auth = await wireLogin(p.previewId, hostname, p.parent, true);
       return {
         scopeId: p.previewId,
@@ -16752,6 +16792,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // declared settings are wired on every serve, as on every reuse.
       const parent = existing.forkedFrom ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null) : null;
       await carrySettings(existing.id, parent);
+      await deliverOwnSettings(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -16949,6 +16990,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null)
         : null;
       await carrySettings(existing.id, parent);
+      await deliverOwnSettings(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -17666,6 +17708,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const target = c.req.param('target');
     const out = await c.var.admin.setEnvironmentPeerPair(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
     return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
+  });
+
+  // D-83 (#3530): a named environment's own value for a setting the app declares, never production's.
+  // Judged against the version the environment serves (declared, not secret, not a model choice), held on
+  // its row (`setEnvironmentSetting`, audited without the value), and delivered to its scope at once and
+  // again on every serve after what the app carries from production, so its own value wins. A delivery
+  // that fails leaves the value held, and the next serve delivers it; the answer says which happened.
+  app.put('/verticals/:slug/environments/:name/settings/:key', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentSettingBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const { tenantId, slug } = gate;
+    const name = c.req.param('name');
+    const key = c.req.param('key');
+    const actor = c.get('actor');
+    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    if (!env) return refuse(c, 'not_found', `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
+    const scope = env.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
+    if (!scope?.verticalVersionId) {
+      return refuse(c, 'conflict', `the environment '${name}' serves no version yet: serve one, then give it its settings`);
+    }
+    const refusal = environmentSettingRefusal(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
+    if (refusal) return refuse(c, 'validation_failed', refusal);
+    const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, parsed.data.value);
+    let delivered = false;
+    let note: string | undefined;
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) {
+      note = `held, but not delivered: ${await diagnoseUnboundScope(c.var.admin, actor, scope)}. The environment's next serve delivers it`;
+    } else {
+      try {
+        await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [{ key, value: parsed.data.value }] });
+        delivered = true;
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
+      }
+    }
+    return c.json({ name, key, set: true, changed: out.changed, delivered, ...(note ? { note } : {}) });
+  });
+  // Stops delivering the environment's own value. The configure door only writes, so the running app keeps
+  // the value it was last given until something replaces it: for a key the app carries from production,
+  // production's value at the environment's next serve.
+  app.delete('/verticals/:slug/environments/:name/settings/:key', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const key = c.req.param('key');
+    const out = await c.var.admin.setEnvironmentSetting(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, key, null);
+    return c.json({ name, key, set: false, changed: out.changed });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts

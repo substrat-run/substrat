@@ -1174,6 +1174,10 @@ export interface ControlPlaneStub {
   setEnvironmentPeerPairAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, pair: string | null, audit: AdminEntry,
   ): Promise<{ changed: boolean; before: string | null }>;
+  /** D-83 (#3530): an environment's own value for a declared setting; called through `reply`. */
+  setEnvironmentSettingAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, key: string, value: string | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; had: boolean; scopeId: string | null }>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -10312,6 +10316,15 @@ export class CloudflareScopeHost implements ScopeHost {
         // Judged in the directory's write (kernel `setEnvironmentPeerPairIn`), in the pure host's words.
         return this.directory('setEnvironmentPeerPairAndAudit', { ...input, vertical }, target, pair,
           this.adminEntry(actor, 'setEnvironmentPeerPair', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      // D-83 (#3530): an environment's own value for a declared setting.
+      setEnvironmentSetting: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        key: string, value: string | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Judged in the directory's write (kernel `setEnvironmentSettingIn`), in the pure host's words.
+        const out = await this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
+          this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
+        return { changed: out.changed, had: out.had, scopeId: out.scopeId as ScopeId | null };
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),

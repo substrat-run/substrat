@@ -73,7 +73,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -445,6 +445,14 @@ Usage:
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
                                               or pair it by name again. Never production (D-83)
+  substrat environment set <name> <KEY>=<value> [--slug <s>]
+                                              give the environment its own value for a setting
+                                              the app declares (not a secret or a model choice).
+                                              Delivered now and on every serve, over the value
+                                              the app carries from production
+  substrat environment unset <name> <KEY> [--slug <s>]
+                                              stop delivering it; the app keeps its last value
+                                              until a serve carries production's or none
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1649,7 +1657,9 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
-    '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]';
+    '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
+    '       substrat environment set <name> <KEY>=<value> [--slug <slug>]\n' +
+    '       substrat environment unset <name> <KEY> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
@@ -1657,8 +1667,10 @@ async function cmdEnvironment(): Promise<void> {
   const isEffects = sub === 'effects';
   const isRecord = sub === 'record';
   const isPair = sub === 'pair';
+  const isSet = sub === 'set';
+  const isUnset = sub === 'unset';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isPair) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isPair && !isSet && !isUnset) {
     console.error(usage);
     process.exit(1);
   }
@@ -1724,6 +1736,27 @@ async function cmdEnvironment(): Promise<void> {
           ? `✓ '${name}''s calls to '${target}' are no longer answered from a recording`
           : `✓ '${name}''s calls to '${target}' are answered from ${recording!.calls.length} recorded call(s) while '${target}' has no ` +
             `environment '${name}'. The scrub removed credentials and e-mail addresses only: read what you recorded.`,
+    );
+    return;
+  }
+  if (isSet || isUnset) {
+    // D-83 (#3530): a setting the environment holds of its own, never production's.
+    const arg = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const eq = isSet && arg ? arg.indexOf('=') : -1;
+    const key = isSet ? (eq > 0 ? arg!.slice(0, eq) : undefined) : arg;
+    if (!key) {
+      console.error(usage);
+      process.exit(1);
+    }
+    const value = isSet ? arg!.slice(eq + 1) : null;
+    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value });
+    console.log(
+      isUnset
+        ? r.changed
+          ? `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
+          : `'${name}' had no '${key}' of its own`
+        : `${r.changed ? '✓' : '='} '${name}' holds its own '${key}'` +
+          (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
     return;
   }

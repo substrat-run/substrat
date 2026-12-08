@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  ENVIRONMENT_CHECKPOINT_REASON, platformActorId, principalId, scopeId, scrubPeerRecording, tenantId, type PlatformActorId, type ScopeId, type TenantId,
+  ENVIRONMENT_CHECKPOINT_REASON, ENVIRONMENT_SETTING_VALUE_MAX, platformActorId, principalId, scopeId, scrubPeerRecording, tenantId, type PlatformActorId, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { previewScopeSlug, promoteReviewDigest, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { fixtureVersion } from './fixture-version.js';
@@ -496,6 +496,44 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       expect(await host.admin.setEnvironmentPeerPair(staff, input, target, null)).toEqual({ changed: true, before: 'uat' });
       expect(await host.admin.setEnvironmentPeerPair(staff, input, target, null)).toEqual({ changed: false, before: null });
       expect(await list()).not.toHaveProperty('peerPairs');
+
+      await host.admin.removeEnvironment(staff, input);
+      await host.deleteSnapshot(staff, t, scope);
+    });
+
+    it("holds an environment's own settings by key, audits the key and never the value, and never production's (D-83, #3530)", async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const input = { tenantId: t, vertical: app, name: 'settled' };
+      const list = async () => (await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'settled');
+      const scope = await preview('settled');
+      await host.admin.defineEnvironment(staff, input);
+      expect(await list()).not.toHaveProperty('settings');
+
+      // Refused: a key no app could declare, a value past the cap, production and a name that is no environment.
+      await expect(host.admin.setEnvironmentSetting(staff, input, 'support_email', 'a')).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'x'.repeat(ENVIRONMENT_SETTING_VALUE_MAX + 1)))
+        .rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setEnvironmentSetting(staff, { ...input, name: 'prod' }, 'SUPPORT_EMAIL', 'a')).rejects.toMatchObject({ code: 'not_found' });
+      await expect(host.admin.setEnvironmentSetting(staff, { ...input, name: 'nowhere' }, 'SUPPORT_EMAIL', 'a')).rejects.toMatchObject({ code: 'not_found' });
+
+      // Set, a repeat writes nothing, a change is one row, and the environment lists it; production lists none.
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'qa@example.com')).toEqual({ changed: true, had: false, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'qa@example.com')).toEqual({ changed: false, had: true, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'uat@example.com')).toEqual({ changed: true, had: true, scopeId: scope });
+      expect((await list())?.settings).toEqual({ SUPPORT_EMAIL: 'uat@example.com' });
+      expect((await host.admin.listEnvironments(staff, t, app))[0]).not.toHaveProperty('settings');
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentSetting'], since })).filter((r) => r.scopeId === scope);
+      expect(rows).toHaveLength(2);
+      expect(rows.map((r) => [r.tenantId, r.vertical, r.before, r.after])).toEqual(expect.arrayContaining([
+        [t, app, { key: 'SUPPORT_EMAIL', set: false }, { vertical: app, scopeId: scope, key: 'SUPPORT_EMAIL', set: true }],
+        [t, app, { key: 'SUPPORT_EMAIL', set: true }, { vertical: app, scopeId: scope, key: 'SUPPORT_EMAIL', set: true }],
+      ]));
+      expect(JSON.stringify(rows)).not.toContain('example.com');
+
+      // Taken away, and again writes nothing.
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', null)).toEqual({ changed: true, had: true, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', null)).toEqual({ changed: false, had: false, scopeId: scope });
+      expect(await list()).not.toHaveProperty('settings');
 
       await host.admin.removeEnvironment(staff, input);
       await host.deleteSnapshot(staff, t, scope);
