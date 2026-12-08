@@ -71,12 +71,19 @@ describe('platform source releases', () => {
   it('builds for the authenticated owner and publishes the resulting release through the existing admission path', async () => {
     const response = await push({ version: '1.0.0', revision });
     expect(response.status, await response.clone().text()).toBe(201);
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision }));
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision }), expect.any(String));
     expect(deploy).toHaveBeenCalledOnce();
     const result = await response.json();
     expect(result).toMatchObject({ verticalSlug: 'acme/demo', admission: 'admitted', revision, projectId: 'project-1', dataLoss: { status: 'passed' } });
     const stored = await host.admin.versionManifest(staff, 'acme/demo', result.id);
     expect(JSON.parse(stored!).build).toEqual({ id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' });
+  });
+
+  it('hands the build the body it received and no parsed snapshot, so a push holds its snapshot once', async () => {
+    const body = '{ "snapshot": { "files": [{ "path": "package.json", "base64": "e30=", "executable": false }] }, "version": "1.0.0" }';
+    const response = await app.request('/verticals/demo/deploy', { method: 'POST', headers: builderHeaders, body });
+    expect(response.status, await response.clone().text()).toBe(201);
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: undefined }), body);
   });
 
   it('rejects old module uploads and malformed source before invoking a build', async () => {
@@ -99,7 +106,7 @@ describe('platform source releases', () => {
       body: JSON.stringify({ version: '1.0.0', revision, tenant }),
     });
     expect(response.status, await response.clone().text()).toBe(201);
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything());
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything(), expect.any(String));
     expect((await response.json()).verticalSlug).toBe('acme/demo');
   });
 
@@ -116,6 +123,22 @@ describe('platform source releases', () => {
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
     await expect(service.build(tenant, 'acme/demo', input)).rejects.toThrow(/did not build the requested source revision/);
     expect(sent).toEqual([{ url: 'https://builder/internal/build', tenant, body: { slug: 'acme/demo', request: input } }]);
+  });
+
+  it('forwards a received request as it came, inside the envelope, rather than serialising the parsed one again', async () => {
+    const bodies: string[] = [];
+    const service = sourceBuildService({
+      async fetch(request) {
+        bodies.push(await request.text());
+        const form = new FormData();
+        form.set('buildResult', JSON.stringify({ projectId: 'project-1', revision, dataLoss: { status: 'skipped', why: 'test' } }));
+        return new Response(form);
+      },
+    }, 'token');
+    const received = `{ "revision": "${revision}",  "version": "1.0.0" }`;
+    const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    await expect(service.build(tenant, 'acme/demo', input, received)).resolves.toMatchObject({ revision });
+    expect(bodies).toEqual([`{"slug":"acme/demo","request":${received}}`]);
   });
 
   it('answers 502 with a plain sentence when the build service drops the connection, and logs why', async () => {
