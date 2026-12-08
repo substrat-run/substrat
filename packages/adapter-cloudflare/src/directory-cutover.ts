@@ -285,7 +285,8 @@ export type CarriedWrite =
   | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus }
   // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded.
   | { kind: 'copyMoveConfirmed'; tenantId: string; scopeId: string; confirm: ScopeCopyMoveConfirmation; at: string }
-  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries and storage window.
+  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries, storage window and failed
+  // object-id reads, applied before the fork's row goes (#4128).
   | { kind: 'scopeDeleted'; scopeId: string };
 
 /** One write the object made first, owed to the directory until it confirms. */
@@ -1655,6 +1656,12 @@ export class DirectoryCutover {
         this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_applying (id) VALUES (1)`);
         try {
           for (const w of fresh) {
+            const carried = w.carried ?? [];
+            // A scope's removal from what only this directory holds runs while its row is still here, in the
+            // order `deleteScopeIn` gives it (#4128): a row routed to its tenant through the scope (a lifecycle
+            // receipt, an ask, a failed object-id read) finds no tenant once the row has gone, and its removal
+            // would never reach the tenant's object.
+            for (const write of carried) if (write.kind === 'scopeDeleted') this.options.applyCarried(write);
             for (const change of w.changes) {
               if (!tables.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table of ${tenantId}`);
               writeMirrorChange(this.sql, change);
@@ -1667,7 +1674,7 @@ export class DirectoryCutover {
               // The object recorded the registry claim (or release) with the row: the mirror's flush settles it.
               if (CLAIMING_TABLES.has(change.table)) claimsDue = true;
             }
-            for (const carried of w.carried ?? []) this.options.applyCarried(carried);
+            for (const write of carried) if (write.kind !== 'scopeDeleted') this.options.applyCarried(write);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
             for (const audit of owedAuditsOf(w)) {
               if (this.sql.exec(`SELECT 1 FROM _substrat_admin_log WHERE id = ?`, audit.id).toArray().length === 0) this.options.recordAdmin(audit);
