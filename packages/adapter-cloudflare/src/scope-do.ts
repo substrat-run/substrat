@@ -9895,12 +9895,12 @@ function scopeClass(
       );
     }
 
-    /** #3365: the routed connector deliveries this scope holds pending — their own room. */
     /** B18: every pending row, of any kind, and its bytes: what the drain's pending read carries, and what its ceiling counts. */
     private pendingIntentLoad(): PendingIntentLoad {
       return pendingIntentLoadOf(this.sql.exec(PENDING_INTENT_LOAD_SQL).toArray()[0] as { c: unknown; b: unknown } | undefined);
     }
 
+    /** #3365: the routed connector deliveries this scope holds pending — their own room. */
     private pendingConnectorDispatches(): number {
       return Number(
         (
