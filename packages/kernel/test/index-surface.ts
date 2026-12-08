@@ -630,6 +630,8 @@ export const INDEX_VALUE_EXPORTS = [
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
   'confirmClaimIn',
+  // B5: the router's ask whether a store proof was spent by its scope's door; both adapters run it.
+  'confirmStoreProof',
   // #3530 step 6: which connections a scope's effects may go through, the rule every connection door asks.
   'connectionReachIn',
   'connectionUsableBy',

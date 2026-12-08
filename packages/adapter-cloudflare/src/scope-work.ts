@@ -66,7 +66,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  */
 export const SCOPE_WORK_ORIGINS = {
   operation: ['invoke'],
-  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'resolveProjectedIdentity', 'freshnessProbe', 'servesTenant', 'seatsTenant'],
+  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'resolveProjectedIdentity', 'freshnessProbe', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],
   migration: ['migrate', 'retryMigrations', 'migrationAttemptsOnInstance', 'migrationFailure', 'appliedMigrations', 'appliedMigrationsIfHeld'],
@@ -187,6 +187,78 @@ export interface ScopeWorkRecord {
   readonly 'db.statements': number;
 }
 
+/**
+ * One invocation's count without who ran it: what a supervised scope's facet hands its supervisor
+ * (#3466, owner decision 2026-12-08), which stamps the identity itself (`scopeWorkRecordOf`), since a
+ * facet's word on its tenant, app or object is never taken.
+ */
+export interface ScopeWorkCount {
+  readonly origin: ScopeWorkOrigin;
+  readonly entry: string;
+  readonly trigger: ScopeWorkTrigger | null;
+  readonly rowsWritten: number;
+  readonly rowsRead: number;
+  readonly statements: number;
+}
+
+/** Where a meter's counts go instead of a dataset: a facet's meter, which has none. */
+export type ScopeWorkSink = (count: ScopeWorkCount) => void;
+
+/** The entries a meter names besides the table's: the constructor, what no entry ran, and its `apart` work. */
+const SCOPE_WORK_OTHER_ENTRIES = ['wake', 'ambient', 'migration-pass', 'capture-expiry', 'capture-drop'] as const;
+const SCOPE_WORK_ENTRY_NAMES: ReadonlySet<string> = new Set<string>([
+  ...Object.values(SCOPE_WORK_ORIGINS).flat(),
+  ...SCOPE_WORK_OTHER_ENTRIES,
+]);
+const SCOPE_WORK_ORIGIN_NAMES: ReadonlySet<string> = new Set<string>([
+  ...Object.keys(SCOPE_WORK_ORIGINS),
+  'schedule',
+  'wake',
+  'unattributed',
+]);
+const countOk = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+
+/**
+ * `value` as a count a meter could have written, or null: a known origin and entry (so the dataset's
+ * cardinality stays the meter's), a known trigger or none, and whole non-negative counts. The counts
+ * themselves are the facet's own report, as an object's are its own; only their shape is held here.
+ */
+export function scopeWorkCountOf(value: unknown): ScopeWorkCount | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.origin !== 'string' || !SCOPE_WORK_ORIGIN_NAMES.has(v.origin)) return null;
+  if (typeof v.entry !== 'string' || !SCOPE_WORK_ENTRY_NAMES.has(v.entry)) return null;
+  const trigger = v.trigger ?? null;
+  if (trigger !== null && trigger !== 'cadence' && trigger !== 'due') return null;
+  if (!countOk(v.rowsWritten) || !countOk(v.rowsRead) || !countOk(v.statements)) return null;
+  return {
+    origin: v.origin as ScopeWorkOrigin,
+    entry: v.entry,
+    trigger,
+    rowsWritten: v.rowsWritten,
+    rowsRead: v.rowsRead,
+    statements: v.statements,
+  };
+}
+
+/** A count stamped with who ran it, as the record a point is built from. */
+export function scopeWorkRecordOf(count: ScopeWorkCount, who: Omit<ScopeWorkIdentity, 'tenant'> & { readonly tenant: string | null }): ScopeWorkRecord {
+  return {
+    'substrat.tenant.id': who.tenant,
+    'substrat.vertical': who.vertical,
+    'substrat.scope.id': who.scopeId,
+    'durable_object.id': who.objectId,
+    'substrat.version.id': who.versionId,
+    'substrat.deployment.kind': who.kind,
+    'substrat.scope_work.origin': count.origin,
+    'substrat.scope_work.entry': count.entry,
+    'substrat.scope_work.trigger': count.trigger,
+    'db.rows_written': count.rowsWritten,
+    'db.rows_read': count.rowsRead,
+    'db.statements': count.statements,
+  };
+}
+
 /** The data point a record becomes — built from {@link SCOPE_WORK_DATA_POINT_LAYOUT}. */
 export function scopeWorkDataPoint(record: ScopeWorkRecord): { indexes: string[]; blobs: string[]; doubles: number[] } {
   const L = SCOPE_WORK_DATA_POINT_LAYOUT;
@@ -261,8 +333,12 @@ export class ScopeWorkMeter {
   /** Inside {@link uncounted}. */
   private paused = false;
 
+  /**
+   * `dataset` is where points go, stamped with `identity`; a {@link ScopeWorkSink} instead takes each
+   * count unstamped (a facet's meter, whose supervisor stamps it), and `identity` is not read.
+   */
   constructor(
-    private readonly dataset: AnalyticsEngineDatasetLike,
+    private readonly dataset: AnalyticsEngineDatasetLike | ScopeWorkSink,
     private readonly identity: ScopeWorkIdentity,
     Als: AsyncLocalStorageClass | undefined = asyncLocalStorageClass(),
   ) {
@@ -432,22 +508,30 @@ export class ScopeWorkMeter {
     }
     if (written === 0 && read === 0) return;
     try {
+      const count: ScopeWorkCount = {
+        origin: tally.origin,
+        entry: tally.entry,
+        trigger: tally.trigger,
+        rowsWritten: written,
+        rowsRead: read,
+        statements: cursors.length,
+      };
+      if (typeof this.dataset === 'function') {
+        this.dataset(count);
+        return;
+      }
       const id = this.identity;
       this.dataset.writeDataPoint(
-        scopeWorkDataPoint({
-          'substrat.tenant.id': id.tenant(),
-          'substrat.vertical': id.vertical,
-          'substrat.scope.id': id.scopeId,
-          'durable_object.id': id.objectId,
-          'substrat.version.id': id.versionId,
-          'substrat.deployment.kind': id.kind,
-          'substrat.scope_work.origin': tally.origin,
-          'substrat.scope_work.entry': tally.entry,
-          'substrat.scope_work.trigger': tally.trigger,
-          'db.rows_written': written,
-          'db.rows_read': read,
-          'db.statements': cursors.length,
-        }),
+        scopeWorkDataPoint(
+          scopeWorkRecordOf(count, {
+            tenant: id.tenant(),
+            vertical: id.vertical,
+            scopeId: id.scopeId,
+            objectId: id.objectId,
+            versionId: id.versionId,
+            kind: id.kind,
+          }),
+        ),
       );
     } catch {
       // Analytics Engine being unavailable is not a reason for the scope's work to fail.

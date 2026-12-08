@@ -500,11 +500,16 @@ function credentialBindingsOf(raw: Readonly<Record<string, { hosts: string[]; me
  * credential. Observing unless `CREDENTIAL_BINDING_ENFORCE` names the provider (`credential-guard.ts`).
  */
 function guardFor(env: ConnectorEnv, provider: string): CredentialGuard {
-  return credentialGuard(env, provider, (secret) => {
+  return credentialGuard(env, provider, bindingsFor(env, provider));
+}
+
+/** `provider`'s binding for an opened credential: its registration's `credentialHosts` for this deployment. */
+function bindingsFor(env: ConnectorEnv, provider: string): (secret: Readonly<Record<string, string>>) => CredentialBindings {
+  return (secret) => {
     const registration = CONNECTORS.find((c) => c.provider === provider);
     if (!registration) throw new Error(`no connector is registered for ${provider}`);
     return registration.credentialHosts(env, secret);
-  });
+  };
 }
 
 /** A `fetch` for a credential no connection holds yet (a candidate being prepared), held to its binding. */
@@ -1265,6 +1270,8 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
     config: () => bolagsverketCallConfig(config),
     hosts: () => bolagsverketEgressHosts(config),
     guard: guardFor(env, BOLAGSVERKET_PROVIDER),
+    // B16: what an enforced probe carries to the script, which enforces it there.
+    bindings: bindingsFor(env, BOLAGSVERKET_PROVIDER),
   };
 }
 

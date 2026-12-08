@@ -124,6 +124,34 @@ export class ScopeFacet extends Base {
   }
 
   /**
+   * #3316: hand the supervisor a count of the bundle's own making, as a hostile bundle could: what it
+   * refused, or null when it took it.
+   */
+  async scopeWorkAsk(count: unknown): Promise<string | null> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      await handle.scopeWork(count as never);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  /**
+   * #3476: one call to the internet from the facet, with headers of the bundle's choosing: what came
+   * back, or what the runtime threw (a facet with no network cannot fetch at all).
+   */
+  async egressFetch(url: string, headers: Record<string, string>): Promise<{ status: number; body: string } | { error: string }> {
+    try {
+      const response = await fetch(url, { headers });
+      return { status: response.status, body: await response.text() };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
    * Take this call's handle, wait at a gate a later call opens (`gateRelease`), then answer whether
    * the handle the facet now reaches the platform with (`platformHandle`) is still this call's.
    */

@@ -217,6 +217,15 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   closed day; a null there is a day with no reading, not zero. `retention` states how long each
   source is kept. Capped scans are labelled as truncated, and an absent source is `unavailable`,
   never zero. The fleet meter and model-usage routes above remain staff-only.
+- **A managed tenant's usage, read by its manager** —
+  `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
+  path with the usage of one tenant it provisioned: the same window, sections and states as the
+  tenant's own read, as totals only. Every breakdown by app or model is left out, and so is every
+  price, so paying for a tenant shows nothing of what it built. Each `days` row keeps its
+  totals. `tenant` names the managed tenant (`id`, `slug`, `name`). The manager's own credential
+  and staff reach it. A tenant the manager did not provision answers `404`, as an unknown one does,
+  and a builder's credential is refused. Off by default: until the platform switches it on, it
+  answers `501`.
 - **Model usage for a call outside a scope** — `POST /model-usage` (staff-only) records one
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers

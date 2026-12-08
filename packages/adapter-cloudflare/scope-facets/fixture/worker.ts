@@ -7,6 +7,9 @@ import { DurableObject } from 'cloudflare:workers';
 import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { ControlPlaneDO } from '../../src/control-plane-do.js';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
+import { defineEgressGate, EGRESS_CLAIMED_TENANT_HEADER, type EgressGateLine } from '../../src/egress-gate.js';
+import type { EgressRateKey } from '@substrat-run/contracts/egress-gate';
+import { EGRESS_APP, EGRESS_PLATFORM_HOST } from './egress.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
@@ -34,6 +37,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   DIRECTORY_SCOPE: DurableObjectNamespace;
   /** The directory those checks read: the platform's own class. */
   FACET_DIRECTORY: DurableObjectNamespace;
+  /** A supervised scope whose supervisor has a scope-work dataset bound (`scopeWorkPoints`). */
+  SCOPE_WORK_SCOPE: DurableObjectNamespace;
+  /** A supervised scope whose facet's network is the egress gate (`FixtureGate`). */
+  EGRESS_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -179,6 +186,55 @@ export class DirectoryScopeDO extends DirectoryBase {
 /** The directory `DirectoryScopeDO`'s checks read. */
 export class FacetDirectoryDO extends ControlPlaneDO {}
 
+/**
+ * #3316: every point `ScopeWorkScopeDO`'s supervisor writes, as an Analytics Engine dataset would take
+ * it. The suite and the object share this isolate, so the suite reads them here.
+ */
+export const scopeWorkPoints: { indexes?: string[]; blobs?: string[]; doubles?: number[] }[] = [];
+
+/**
+ * #3316: a supervised scope with a scope-work dataset bound to its supervisor, as an upload binds the
+ * scope class (owner decision 2026-12-08, #3466): the facet counts, the supervisor writes. Nothing
+ * else is switched on.
+ */
+/**
+ * How many times each `ScopeWorkScopeDO` read its tenant marker from storage, by scope name: the pin
+ * is read once and kept, so a point does not cost a billed row read.
+ */
+export const tenantMarkerReads = new Map<string, number>();
+export const SCOPE_WORK_APP = 'facets-scope-work';
+export const SCOPE_WORK_SCRIPT_KIND = 'live';
+const ScopeWorkBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: SCOPE_WORK_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'scopeWorkAsk'],
+});
+export class ScopeWorkScopeDO extends ScopeWorkBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const sql = ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const name = ctx.id.name ?? ctx.id.toString();
+    (sql as { exec: typeof sql.exec }).exec = ((query: string, ...bindings: unknown[]) => {
+      if (query.startsWith('SELECT value FROM _substrat_supervisor') && bindings[0] === 'tenant') {
+        tenantMarkerReads.set(name, (tenantMarkerReads.get(name) ?? 0) + 1);
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: SCOPE_WORK_APP,
+      SUBSTRAT_SCRIPT_KIND: SCOPE_WORK_SCRIPT_KIND,
+      SUBSTRAT_SCOPE_WORK: { writeDataPoint: (point) => void scopeWorkPoints.push(point ?? {}) },
+    } as FixtureEnv);
+  }
+}
+
 /** The broker the supervised scope hands off to: one per (tenant, app), holding what it is given. */
 export const FacetBrokerDO = defineDeliveryBrokerDO();
 
@@ -241,3 +297,61 @@ export class SignedRelayBrokerDO extends defineDeliveryBrokerDO() {
 
 /** No routes: the suite reaches the scope through the host, the way the platform does. */
 export default {};
+
+/**
+ * #3476, owner decision 2026-12-08: the facet's exit to the gate, exported under the name the
+ * supervisor reads off `ctx.exports`, as a script with the switch on exports it.
+ */
+export { FacetEgressEntrypoint as SubstratFacetEgress } from '../../src/facet-egress.js';
+
+/** What the fixture gate logged, handed on and counted: the suite and the gate share this isolate. */
+export const gateLines: EgressGateLine[] = [];
+export const gateForwarded: { url: string; claimed: string | null }[] = [];
+export const gateLimited: EgressRateKey[] = [];
+
+export { EGRESS_APP, EGRESS_DECLARED_HOST, EGRESS_PLATFORM_HOST, EGRESS_VERSION } from './egress.js';
+
+/**
+ * The gate, standing in for the platform worker's: judged by `defineEgressGate`, and what it admits
+ * is recorded and answered here instead of sent. Its caller is its props, as an upload binds them.
+ */
+export const FixtureGate = defineEgressGate({
+  platformDeny: [EGRESS_PLATFORM_HOST],
+  limiter: {
+    take: (key) => {
+      gateLimited.push(key);
+      return true;
+    },
+  },
+  log: (line) => void gateLines.push(line),
+  forward: async (request) => {
+    gateForwarded.push({
+      url: request.url,
+      claimed: request.headers.get(EGRESS_CLAIMED_TENANT_HEADER),
+    });
+    return new Response('sent', { status: 200 });
+  },
+});
+
+/**
+ * A supervised scope with the gate switched on: its facet's network is the script's own exit, which
+ * hands each call to the gate the script binds (`SUBSTRAT_EGRESS_GATE`, with the static props an
+ * upload would give it, in the suite's config). Every other supervisor here has the same gate bound
+ * and the switch off, so its facet has no network.
+ */
+const EgressBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: EGRESS_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'egressFetch'],
+});
+export class EgressScopeDO extends EgressBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_VERTICAL: EGRESS_APP, SUBSTRAT_FACET_EGRESS: 'gate' } as FixtureEnv);
+  }
+}

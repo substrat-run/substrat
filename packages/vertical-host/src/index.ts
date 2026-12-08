@@ -264,6 +264,8 @@ import {
   personErasure,
   personErasureRequest,
   type PersonErasure,
+  STORE_PROOF_CONFIRM_PATH,
+  storeProofConfirmBody,
 } from '@substrat-run/contracts';
 
 /**
@@ -449,6 +451,14 @@ export interface VerticalScopeHost {
    * before the read and moves unjudged, as it does one without the route.
    */
   roleStateLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<RoleState>;
+  /**
+   * B5 (owner decision 2026-12-08): whether a store call's proof is one the scope's door spent for that
+   * binding and operation, inside its minute, confirmed once; throws the door's `store_proof_refused`
+   * otherwise. The router asks it before it signs a store call, while its `STORE_PROOF_CONFIRM` is on.
+   * Optional: a host without it answers the route 501, which that router counts as a scope it cannot
+   * ask, and refuses the call.
+   */
+  storeProofConfirmLocal?(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void>;
   exportScopeLocal(scopeId: ScopeId): Promise<ScopeDumpTable[]>;
   /** #2450: one page of the stamped export, for a scope too large to cross in one call. Optional,
    *  like `exportScopeStampedLocal`: the route answers 501 without it, and the platform then
@@ -2230,6 +2240,19 @@ export function mountPlatformSurface<Env extends object>(
     c.json(await deps.hostFor(c.env).appliedMigrationsLocal(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
+  // B5 (owner decision 2026-12-08): the router's ask whether a store call's proof was spent by this
+  // scope's door, before it signs the call to the store. Behind the platform secret, as every route
+  // here; the router signs it as its own call. A refused proof is the host's 403.
+  app.post(STORE_PROOF_CONFIRM_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.storeProofConfirmLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot confirm a store proof (B5): its scope host predates storeProofConfirmLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const body = storeProofConfirmBody.parse(await c.req.json());
+    await host.storeProofConfirmLocal(body.scopeId, { proof: body.proof, binding: body.binding, operation: body.operation });
+    return c.json({ confirmed: true });
+  });
+
   // #2446: the roles this scope stores for the tenant and the role keys seated there — what this
   // deployment's reconcile judges a role set against. A promote reads it to judge the incoming
   // version's set before it moves the scope. Read-only; it names role keys, never a principal.
@@ -3895,6 +3918,8 @@ export type {
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
 export * from './mcp-search.js';
+// #3360 decision 3: the master's `apps_search` and `apps_call`, over the internal MCP line.
+export * from './mcp-apps.js';
 export { externalInput, externalJson, externalResult } from './wire.js';
 export * from './public-surface.js';
 // #1672: the link-share exchange — a capability's secret traded for an HttpOnly session.

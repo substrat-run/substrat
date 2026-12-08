@@ -46,12 +46,26 @@ addresses a scope object, and `forward` adds a fixture's or an app's own methods
 ## 2. The isolate, the network and the env
 
 The supervisor loads the facet with `globalOutbound: null` and `env: {}`. A `fetch` from the facet
-is refused by the runtime ("not permitted to access the internet"), and the ambient `env` from
+is refused by the runtime ("not permitted to access the internet"), unless the deployment switches
+the facet's network onto the egress gate (below), and the ambient `env` from
 `cloudflare:workers` is empty inside it. What the scope class reads from its env, the release id
 and the app slug, reaches it as frozen constants in a generated entry module
 (`facetEntrySource`), never as bindings. The Worker Loader caches an isolate's env under its id, so
 a value that differs per scope must never be passed that way. The platform's switches, and the
 facet's only way to reach the platform, come with each call instead (§7).
+
+The facet's network is the platform's egress gate (#3476) when the supervisor's
+`SUBSTRAT_FACET_EGRESS` is `gate` and the script binds the gate (`SUBSTRAT_EGRESS_GATE`, with the
+version's static props: app, version, declared hosts). Off in every environment (owner decision
+2026-12-08). Its `globalOutbound` is then the script's own exit, `SubstratFacetEgress`
+(`FacetEgressEntrypoint`, `src/facet-egress.ts`), whose props carry the pinned tenant, read when the
+facet loads; a pin changes the isolate id, so the facet reloads with it. The exit writes that tenant
+on each call as a claim (`x-substrat-egress-tenant`), replacing any the bundle wrote and writing none
+before a pin, and hands the call to the gate. The gate judges with the static props alone and keys
+only its rate limit and its log line by the claim, marking the line claimed, and removes it before the
+call goes on. The claim is forgeable until the script's isolate runs no app code (broker RFC §6.4):
+app code there can call the gate's binding naming any tenant of its own app. So nothing judged or
+billed reads it. A script with the switch on that exports no exit leaves the facet with no network.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
@@ -292,9 +306,19 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   binds the directory (the sandbox contract, #302), so its scopes read their own projection, as an
   object's do; the path serves a supervised scope in a script the platform uploads.
 
-  Scope work (its meter, `SUBSTRAT_SCOPE_WORK`) is decided the same way and not carried yet: in a
-  supervised scope it stays off, the path every environment takes by default today. These are calls
-  out of the scope; the control plane's calls into it are the next item.
+  Scope work (its meter, #3316) is carried the same way. A facet's meter counts each invocation's
+  rows by origin exactly as the object's does, and where the supervisor's upload binds the dataset
+  (`SUBSTRAT_SCOPE_WORK`), each call carries a `scopeWork` switch and the facet hands every count to
+  the supervisor (`ScopePlatformHandle.scopeWork`), which writes the point. Who ran it is the
+  supervisor's word, never the facet's: the tenant it pinned (absent until it has), the app, the scope
+  and its own object id (the one Cloudflare bills the rows under), the release and the deployment
+  kind. The facet names only the origin, the entry, the trigger and the three counts, and a count no
+  meter writes (an unknown origin or entry, a count that is not a whole non-negative number) is
+  refused. The counts are the facet's own report, as an object's are its own. Counts made while no
+  call is inside (the facet's constructor, work a call left running) wait, at most 64, for the next
+  call, which hands them on or, without the switch, drops them; a reset loses them, as a refused
+  point is lost. The supervisor's own rows (its marker table) are not counted, as they were not
+  before. These are calls out of the scope; the control plane's calls into it are the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
@@ -314,8 +338,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   copy unchanged since its export is wiped and takes a later restore, and one written since is kept
   until a discard fenced on its load marker; a person's events are read in the facet and redacted
   there. Not run: a point-in-time rewind and the bookmarks taken before a migration, which are the
-  facet's storage and which local workerd refuses. Scope work is still to be run against a
-  supervised scope.
+  facet's storage and which local workerd refuses. Scope work's counts run against a supervised
+  scope and reach its supervisor's dataset (`scope-facets/scope-work.test.ts`), above.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)

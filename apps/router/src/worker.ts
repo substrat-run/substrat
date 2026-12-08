@@ -33,6 +33,7 @@ import {
   answerFromPeerRecording,
   BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
+  CONNECTOR_DESCRIBE_PATH,
   CONNECTOR_PROBE_PATH,
   isConnectionLevelConnectorRole,
   type ConnectionLevelConnectorRole,
@@ -40,6 +41,7 @@ import {
   connectorCallTarget,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
+  connectorScriptDescribeTarget,
   connectorScriptName,
   type ConnectorCallRequest,
   type ConnectorCallTransportResult,
@@ -188,6 +190,15 @@ export interface Env {
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
   /**
+   * B5 (owner decision 2026-12-08): exactly `on` asks the scope a store call names, through the
+   * deployment the call came from, whether its proof is one that scope's door spent, before the call
+   * is signed to the store; a call whose proof the scope does not confirm, or whose scope cannot be
+   * asked, is refused. Anything else, absent included, checks only that a proof is present, as before.
+   * Not set in any committed config: a person turns it on once every deployment making store calls
+   * serves `/internal/store-proof-confirm` and the egress worker passes the dispatch's deployment.
+   */
+  STORE_PROOF_CONFIRM?: string;
+  /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
    * Anything else is off, and the router sends exactly what it sent before signing existed.
@@ -303,6 +314,11 @@ interface OutboundPolicy {
    * dispatch from the outside world, whose scope is the one the route resolved.
    */
   signIn?: { issuer: string; clientId: string } | null;
+  /**
+   * B5: the deployment this dispatch runs, so a store call it makes can be confirmed with its scope
+   * through that same deployment. Set only where `stores` is, on a dispatch from the outside world.
+   */
+  deploymentRef?: string;
 }
 
 /** Headers the router asserts. Any inbound copy is stripped before these are set. */
@@ -348,6 +364,7 @@ function verticalFor(
       hostname,
       hostnames: target.hostnames,
       signIn: target.signIn,
+      deploymentRef: target.deploymentRef,
     };
     const fetcher = env.DISPATCH.get(target.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
     return { fetcher, aud: target.deploymentRef };
@@ -1757,6 +1774,41 @@ export async function handleConnectorScriptCall(
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       console.error(`router: connector script '${target.script}' not found on retry`);
       return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
+    }
+  }
+  const answered: unknown = await response.json().catch(() => null);
+  return { status: response.status, body: answered };
+}
+
+/**
+ * B16 (owner decision 2026-12-08): ask a first-party connector script what its version declares, before
+ * the control plane sends it a credential. A `GET` to `CONNECTOR_DESCRIBE_PATH` with no body, no
+ * credential, no tenant and an outbound policy admitting no host: the script answers from its own code
+ * and calls nothing. Its answer is handed back as it came, for the control plane to parse; a script that
+ * predates the door answers 404 or 405, which declares nothing. A script not deployed is a 503, after the
+ * one retry the call takes.
+ */
+export async function handleConnectorScriptDescribe(env: Env, rawTarget: unknown, rawContext?: unknown): Promise<ConnectorCallTransportResult> {
+  if (!env.DISPATCH) {
+    console.error('router: DISPATCH is not bound — refusing every connector script call');
+    return { status: 503, body: { error: 'this router cannot dispatch connector calls' } };
+  }
+  const parsedTarget = connectorScriptDescribeTarget.safeParse(rawTarget);
+  if (!parsedTarget.success) return refusedShape('target', parsedTarget.error.issues);
+  const { script: name } = parsedTarget.data;
+  const policy: OutboundPolicy = { slug: name, tenant: '', hosts: [], scope: '', calls: [], stores: null, depth: 0, primary: true };
+  const script = env.DISPATCH.get(name, {}, { outbound: { OUTBOUND_POLICY: policy } });
+  const call = () => script.fetch(new Request(`https://connector${CONNECTOR_DESCRIBE_PATH}`, { method: 'GET', headers: { [TRACEPARENT_HEADER]: traceparentFor(rawContext) } }));
+  let response: Response;
+  try {
+    response = await call();
+  } catch (e) {
+    if (!isTransientDispatchFailure(e)) throw e;
+    try {
+      response = await call();
+    } catch (retryError) {
+      if (!isTransientDispatchFailure(retryError)) throw retryError;
+      return { status: 503, body: { error: `the connector script '${name}' did not answer: it is not deployed, or a deploy is still propagating.` } };
     }
   }
   const answered: unknown = await response.json().catch(() => null);

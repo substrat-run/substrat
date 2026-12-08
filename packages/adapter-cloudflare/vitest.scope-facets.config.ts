@@ -18,6 +18,7 @@ import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-e
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+import { EGRESS_APP, EGRESS_DECLARED_HOST, EGRESS_VERSION } from './scope-facets/fixture/egress.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, 'scope-facets', 'fixture');
@@ -52,6 +53,10 @@ writeFileSync(
         // A supervised scope whose checks read the directory through its supervisor.
         { name: 'DIRECTORY_SCOPE', class_name: 'DirectoryScopeDO' },
         { name: 'FACET_DIRECTORY', class_name: 'FacetDirectoryDO' },
+        // A supervised scope whose supervisor writes the facet's scope-work counts.
+        { name: 'SCOPE_WORK_SCOPE', class_name: 'ScopeWorkScopeDO' },
+        // A supervised scope whose facet's network is the egress gate.
+        { name: 'EGRESS_SCOPE', class_name: 'EgressScopeDO' },
       ],
     },
     migrations: [
@@ -62,8 +67,20 @@ writeFileSync(
       { tag: 'v5', new_sqlite_classes: ['StandaloneScopeDO'] },
       { tag: 'v6', new_sqlite_classes: ['CredentialOnlyScopeDO', 'LocalServeScopeDO'] },
       { tag: 'v7', new_sqlite_classes: ['DirectoryScopeDO', 'FacetDirectoryDO'] },
+      { tag: 'v8', new_sqlite_classes: ['ScopeWorkScopeDO'] },
+      { tag: 'v9', new_sqlite_classes: ['EgressScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
+    // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
+    // props. Every supervisor sees it; only `EgressScopeDO` switches its facet's network onto it.
+    services: [
+      {
+        binding: 'SUBSTRAT_EGRESS_GATE',
+        service: 'scope-facets-fixture',
+        entrypoint: 'FixtureGate',
+        props: { app: EGRESS_APP, version: EGRESS_VERSION, hosts: [EGRESS_DECLARED_HOST] },
+      },
+    ],
     vars: {
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
