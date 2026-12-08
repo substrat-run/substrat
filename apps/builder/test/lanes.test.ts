@@ -330,9 +330,10 @@ describe('an unlaned build reads what it read on main (#2200 r1)', () => {
 		// dependencies and their own lockfile. Keep prompt changes deliberate.
 		// #3108: scaffold.md moves the seed's cast and records to src/world.ts.
 		// #3591: scaffold.md says the deployed entry is generated from substrat.entry, never written.
+		// D-75: scaffold.md says app and published module, with the code's names kept where typed.
 		const rejoined = `${await skill('apps/builder/skills/scaffold.md')}\n${await skill('apps/builder/skills/ui.md')}`;
 		expect(createHash('sha256').update(rejoined).digest('hex')).toBe(
-			'842fbebf8f407caa5dcf8093195a3a5a981c77ee20f698a0107e300c4a9e6172',
+			'5a762a9172b3d3db86ff77b9abaa86f15fa85f574b6e879775bef13f0f5d1aaf',
 		);
 	});
 

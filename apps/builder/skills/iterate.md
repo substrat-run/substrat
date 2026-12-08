@@ -10,26 +10,26 @@ turn, never later.
 
 - Zod comes from `@substrat-run/contracts`, which re-exports it. Importing `z`
   from there is the shortest path and always correct. Declaring `zod` directly
-  is fine **and is what every demo and engine does** — but only at the range
+  is fine **and is what every demo and published module does** — but only at the range
   contracts uses (`^4.4.3` today). The hazard is a *second instance*, not a
   direct dependency: a schema built by one copy is not recognised by another, so
   a different major fails at runtime with `expected a Zod schema`, pointing
   nowhere near the cause. Match the range and there is one copy.
 - Migrations are append-only forever: never edit a shipped version, only
   append the next entry.
-- The **pricing moment**: read engine lines (`getReportedLines`) → apply the
-  vertical's price list (minimum-billing, dropped internal articles — whatever
-  the concept says) → call the engine's `completeWorkOrder` — one transaction,
+- The **pricing moment**: read the work order's lines (`getReportedLines`) → apply the
+  app's price list (minimum-billing, dropped internal articles — whatever
+  the concept says) → call the published module's `completeWorkOrder` — one transaction,
   invariants intact.
-- Engine data is reached ONLY through exported in-scope functions; another
-  module's tables are private even for SELECT. Need more fields on an engine
-  entity? Add your own side table keyed by the engine's id — never a column
+- A published module's data is reached ONLY through its exported in-scope functions; another
+  module's tables are private even for SELECT. Need more fields on one of its
+  entities? Add your own side table keyed by its id — never a column
   upstream.
 - Portal listing is a proof walk, not UI filtering: iterate candidates and
   `await ctx.check(perm, entityRef)` per entity; entity-narrowed grants plus
   declared `entityRelations` edges make the walk reach the owner.
 - Every link edge you traverse must be declared in some registered manifest's
-  `entityRelations` — including edges engines create from refs you hand them.
+  `entityRelations` — including edges published modules create from refs you hand them.
 - User-authored config is DATA, not code: if users shape schema/settings
   (content types, pricing rules), store rows + lazy idempotent defaults behind
   an admin permission — never user input into live DDL.
@@ -78,12 +78,12 @@ anything:
 - **Never a bare `.rejects.toThrow()`** — pin the message, or a typo'd
   operation name passes as a "denial". Pair every closed-door assertion with a
   control proving a neighbouring door is open, or the test passes just as
-  happily with the engine unregistered.
+  happily with the published module unregistered.
 - **Compute money literals with the real helpers** (`mulMoney`/`addDecimal`),
   never by hand: `fromMicro` strips trailing zeros, so 34 894,80 serialises as
   `'34894.8'` — asserting `'34894.80'` fails on a correct number.
-- Do not re-test engine invariants (state machines, append-only) — verified in
-  the engines, inherited by you.
+- Do not re-test a published module's invariants (state machines, append-only) — verified in
+  the module, inherited by you.
 - **Principal ids are `ulid()`-minted, never hand-written**: the kernel
   Zod-validates the actor on every invoke/`ctx.emit`, so a readable string like
   `usr-admin-001` fails deep inside the first mutation with a ZodError pointing
