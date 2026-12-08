@@ -32,13 +32,13 @@ anropar. En app sätter samman publicerade moduler på samma sätt som ett progr
 bibliotek, förutom att bibliotekets invarianter upprätthålls underifrån i stället för att man
 litar på dem.
 
-Kodförrådet innehåller åtta demoappar, varav en är en plugin till en annan (kapitel 8). Två av
+Kodförrådet innehåller åtta demoappar, varav en är ett plugin till en annan (kapitel 8). Två av
 dem är referensimplementationerna. De besvarar olika frågor, och de är referenser *för att de
 används*. En demo som ingen kör ruttnar, hur komplett den än ser ut.
 
 - **`demos/todo`: formen.** En postapp byggd framåt från sin deklarerade modell, med delning per
   lista via e-post, även med någon som inte har gått med än, återkallelse, och en React-app som
-  skiljer en 403 från en tom lista. Det är också appen som en plugin hämtar sina personer från
+  skiljer en 403 från en tom lista. Det är också appen som ett plugin hämtar sina personer från
   (kapitel 8). Den sätter samman **ingen publicerad modul alls**. Alla appar behöver inte någon,
   och att låtsas något annat leder till publicerade moduler som finns för att sättas samman snarare
   än för att hålla en invariant. Det är den som ett genererat projekts dokumentation pekar på, och
