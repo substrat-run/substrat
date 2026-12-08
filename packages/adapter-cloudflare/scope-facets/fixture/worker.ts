@@ -168,7 +168,7 @@ const DirectoryBase = defineScopeSupervisorDO({
   }),
   app: DIRECTORY_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'directoryAsk'],
+  forward: ['reach', 'directoryAsk', 'ownHandleAfterGate', 'gateArrived', 'gateRelease'],
 });
 export class DirectoryScopeDO extends DirectoryBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
