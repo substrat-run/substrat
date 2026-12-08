@@ -10,6 +10,7 @@
  *   - the facet's own wake, counted before any call was inside, leaves its point with the first call;
  *   - who ran it is the supervisor's word: the pinned tenant, the app, the scope, the supervisor's
  *     own object id, the release and the deployment kind, whatever a facet names;
+ *   - the pinned tenant is read from storage at most once, so a point costs no billed row read;
  *   - a count no meter writes is refused, and nothing reaches the dataset for it.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
@@ -26,6 +27,7 @@ import {
   SCOPE_WORK_APP,
   SCOPE_WORK_SCRIPT_KIND,
   scopeWorkPoints,
+  tenantMarkerReads,
   type FixtureEnv,
 } from './fixture/worker.js';
 
@@ -93,6 +95,20 @@ describe("a supervised scope's work is counted in its facet and written by its s
     expect(operation!['db.statements']).toBeGreaterThan(0);
     // The facet's constructor ran before any call was inside; its rows went with the first call.
     expect(points.some((p) => p['substrat.scope_work.origin'] === 'wake')).toBe(true);
+  });
+
+  it('reads the pinned tenant from its storage at most once, however many points it writes', async () => {
+    const { t, s } = await pinnedScope();
+    // Unpinned, the marker was read (the counter sees the reads); pinned, it is kept.
+    const reads = tenantMarkerReads.get(s) ?? 0;
+    expect(reads).toBeGreaterThan(0);
+    const before = scopeWorkPoints.length;
+    const count = { origin: 'operation', entry: 'invoke', trigger: null, rowsWritten: 70_002, rowsRead: 1, statements: 1 };
+    for (let i = 0; i < 5; i++) expect(await stub(s).scopeWorkAsk(count)).toBeNull();
+    await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'again' });
+    const written = scopeWorkPoints.slice(before).map(named).filter((p) => p['db.rows_written'] === 70_002);
+    expect(written.map((p) => p['substrat.tenant.id'])).toEqual([t, t, t, t, t]);
+    expect((tenantMarkerReads.get(s) ?? 0) - reads).toBeLessThanOrEqual(1);
   });
 
   it('takes only the counts from a facet, and refuses a count no meter writes', async () => {
