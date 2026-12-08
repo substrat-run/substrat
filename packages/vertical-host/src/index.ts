@@ -2246,7 +2246,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post(STORE_PROOF_CONFIRM_PATH, async (c) => {
     const host = deps.hostFor(c.env);
     if (!host.storeProofConfirmLocal) {
-      return refuseStatus(c, 501, 'this deployment cannot confirm a store proof (B5): its scope host predates storeProofConfirmLocal — upgrade the adapter beside vertical-host');
+      return refuseStatus(c, 501, 'this deployment cannot confirm a store proof (B5): its scope host predates storeProofConfirmLocal — upgrade the adapter beside vertical-host and redeploy it');
     }
     const body = storeProofConfirmBody.parse(await c.req.json());
     await host.storeProofConfirmLocal(body.scopeId, { proof: body.proof, binding: body.binding, operation: body.operation });
