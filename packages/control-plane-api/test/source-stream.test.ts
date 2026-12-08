@@ -115,6 +115,7 @@ describe('a push sent with its snapshot last', () => {
     ['a top-level key twice', ['{"version":"1.0.0","version":"9.9.9","snapshot":', `{"files":[${file}]}}`], 400, /names 'version' twice/, '9.9.9'],
     ['a top-level key twice, escaped', ['{"version":"1.0.0","vers\\u0069on":"9.9.9","snapshot":', `{"files":[${file}]}}`], 400, /names 'version' twice/, '9.9.9'],
     ['a body over the cap', ['{"version":"1.0.0","snapshot":', `{"files":[${file}`, `,${file}`.repeat(30), ']}}'], 413, /over 1024 bytes/, `},${file}`],
+    ['a snapshot nested past the limit', ['{"version":"1.0.0","snapshot":', `{"files":${'['.repeat(40)}`, `${']'.repeat(40)}}}`], 400, /nests deeper than 32 levels/, ']'],
     ['a body ended early', ['{"version":"1.0.0","snapshot":', `{"files":[${file}]}`], 400, /ended before its closing brace/, null],
   ])('is refused for %s while it streams, before the builder has it whole', async (_case, parts, status, detail, offence) => {
     const response = await push(parts);

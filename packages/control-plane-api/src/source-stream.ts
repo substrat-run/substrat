@@ -20,6 +20,12 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 /** The most bytes read before the snapshot's key: the scalars are a few hundred bytes. */
 export const SOURCE_SCALARS_BYTES_MAX = 64 * 1024;
 const KEY_BYTES_MAX = 1024;
+/**
+ * The deepest a value may nest. A snapshot nests three levels (`{ files: [{ … }] }`) and the scalars
+ * two; without a bound, a body of opening brackets under the size cap grows the scanner's stack by
+ * one entry a byte, as large as the snapshot it exists not to hold.
+ */
+export const SOURCE_NESTING_MAX = 32;
 
 /** A body refused for its shape or size, as the caller is answered. */
 export class SourceBodyRefused extends ControlPlaneError {
@@ -110,8 +116,7 @@ export class SourceBodyScanner {
         continue;
       }
       if (b === QUOTE) this.#inString = true;
-      else if (b === OPEN_OBJECT) stack.push(CLOSE_OBJECT);
-      else if (b === OPEN_ARRAY) stack.push(CLOSE_ARRAY);
+      else if (b === OPEN_OBJECT || b === OPEN_ARRAY) this.#open(b);
       else if (b === CLOSE_OBJECT || b === CLOSE_ARRAY) {
         if (stack.pop() !== b) throw new SourceBodyRefused('the source request is not well-formed JSON');
         if (stack.length === 0) {
@@ -197,6 +202,12 @@ export class SourceBodyScanner {
     }
   }
 
+  /** One level deeper, refused past `SOURCE_NESTING_MAX` before the stack grows. */
+  #open(b: number): void {
+    if (this.#stack.length >= SOURCE_NESTING_MAX) throw new SourceBodyRefused(`the source request nests deeper than ${SOURCE_NESTING_MAX} levels`);
+    this.#stack.push(b === OPEN_OBJECT ? CLOSE_OBJECT : CLOSE_ARRAY);
+  }
+
   #keyRead(): void {
     let key: unknown;
     try {
@@ -231,8 +242,7 @@ export class SourceBodyScanner {
     }
     if (stack.length === 0 && !this.#bare && white(b)) return;
     if (b === QUOTE) this.#inString = true;
-    else if (b === OPEN_OBJECT) stack.push(CLOSE_OBJECT);
-    else if (b === OPEN_ARRAY) stack.push(CLOSE_ARRAY);
+    else if (b === OPEN_OBJECT || b === OPEN_ARRAY) this.#open(b);
     else if (b === CLOSE_OBJECT || b === CLOSE_ARRAY) {
       if (stack.pop() !== b) throw new SourceBodyRefused('the source request is not well-formed JSON');
       if (stack.length === 0) this.#phase = 'comma';
