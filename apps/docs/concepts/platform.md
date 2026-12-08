@@ -149,10 +149,11 @@ const id = ctx.requestPlatform({
 - The platform's drain reads that scope's DO, so it **knows the tenant inherently** — the
   tenant is not in the payload and cannot be forged into it.
 - `kind` selects the platform-side handler, which validates the payload. To the kernel the
-  payload is opaque, like an event's.
+  payload is opaque, like an event's. A kind is a name: one over 256 UTF-8 bytes
+  (`MAX_PLATFORM_REQUEST_KIND_BYTES`) is refused.
 - A scope may hold at most `MAX_PENDING_PLATFORM_REQUESTS` (32) pending intents; past that
   `requestPlatform` throws. A stuck or runaway app cannot flood the drain. The platform can raise
-  the cap to 256 intents, or 16 MiB of them, for an app whose scopes the delivery broker serves live, since the broker then
+  the cap to 256 intents, or 4 MiB of them, for an app whose scopes the delivery broker serves live, since the broker then
   paces delivery itself; it does so app by app, and shadow or a named environment keeps the 32.
 
 Authorization is the app's; isolation is the platform's. That split is why the intent is

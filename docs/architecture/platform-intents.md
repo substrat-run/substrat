@@ -90,13 +90,19 @@ on their scripts; nothing is fleet-wide and the issuer whose mail the broker car
 A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
 `MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's. It then refuses at one
 ceiling over every pending row of any kind instead: 256 rows (`MAX_PENDING_BROKER_LIVE_REQUESTS`)
-and 16 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
+and 4 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
 `PENDING_INTENT_LOAD_SQL`). Every column the read returns that can grow counts, the kind as well as
 the payload, at every writer. The drain lists every pending row and its payload in one Durable Object
 RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
-go through that read. A payload or a kind may be any size, so a row count alone would not keep that read
-under the limit, and past it neither path could settle a single row. The ceiling and the budget go
-once the drain reads in pages (#4183). The lift holds only with the platform's broker
+go through that read. A payload may be any size, so a row count alone would not keep that read
+bounded, and past its limits neither path could settle a single row. The budget is sized for the
+read's largest form, not its stored one: the vertical's pending route serializes the list with
+`c.json()` and the control plane's `VerticalClient` buffers the body with `res.text()`. JSON escapes
+a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
+the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
+(#4193). A kind is a handler's name, so `ctx.requestPlatform` refuses one over 256 UTF-8 bytes
+(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. The ceiling and
+the budget go once the drain reads in pages bounded by encoded size (#4183). The lift holds only with the platform's broker
 bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
 scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
 call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
@@ -620,7 +626,7 @@ every scope, so the idle cost falls only when that lands.
   (opaque `kind`/`payload`), mirroring the outbox.
 - **Backpressure.** Two bounds for v1: `ctx.requestPlatform` **refuses when the scope already has N
   pending requests** (the operation fails, surfacing to the user; a broker-live scope of an app
-  whose caps are lifted refuses at 256 pending rows or 16 MiB instead, B18), and the drain processes a
+  whose caps are lifted refuses at 256 pending rows or 4 MiB instead, B18), and the drain processes a
   **bounded batch per scope per pass**. For `provision-sibling` specifically, the per-plan site
   quota (the M1 gate) is the real limiter. Sophisticated per-tenant rate limiting is deferred.
 - **Ordering.** **Unordered** per scope (each request is independent + idempotent). Site creation

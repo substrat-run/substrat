@@ -494,7 +494,7 @@ every message and calls nothing, beside the drain that still does the work; and 
 the broker asks for each intent to be run. Preview and fork scopes are always off. While a tenant
 is off it costs one stored read per commit; in shadow about fourteen rows written per message. The
 two pending caps give way app by app: for an app the platform names, a scope that app's broker
-serves live in production may hold 256 pending intents, or 16 MiB of them, before an operation fails, since the
+serves live in production may hold 256 pending intents, or 4 MiB of them, before an operation fails, since the
 broker paces delivery itself. Everywhere else, shadow and a named environment included, an
 operation that raises its thirty-third pending intent still fails.
 

@@ -94,13 +94,23 @@ export const MAX_PENDING_BROKER_LIVE_REQUESTS = 256;
 
 /**
  * B18: the byte budget beside {@link MAX_PENDING_BROKER_LIVE_REQUESTS}. A payload may be any size, so
- * a row ceiling alone does not bound the pending read: that read returns every pending row in one
- * Durable Object RPC, whose message limit is 32 MiB, and past it neither the broker's kick nor the
- * pass can list or settle a single row. Half of that limit leaves headroom for the envelope and the
- * hops after it. Counted over every pending row's stored columns ({@link PENDING_INTENT_LOAD_SQL}),
- * the new row's text included. Goes with the row ceiling once the drain reads in pages.
+ * a row ceiling alone does not bound the pending read, and both the broker's kick and the pass need
+ * that read whole before they settle a single row. Counted over every pending row's stored columns
+ * ({@link PENDING_INTENT_LOAD_SQL}), the new row's text included, and sized for the read's largest
+ * form, not its stored one:
+ *
+ * - The rows leave the Durable Object as raw strings in one RPC (32 MiB limit): 4 MiB.
+ * - The vertical's pending route serializes them with `c.json()`, and the control plane's
+ *   `VerticalClient` buffers the body with `res.text()`. JSON escapes a control character as
+ *   `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON.
+ * - The serialized string and the buffered body are each held once: at most 48 MiB, well under a
+ *   Worker's 128 MB.
+ *
+ * The kind is bounded at the door (contracts' `MAX_PLATFORM_REQUEST_KIND_BYTES`); the payload is what
+ * this budget is for. Goes with the row ceiling once the drain reads in pages bounded by encoded
+ * size (#4183; #4193 records the expansion).
  */
-export const MAX_PENDING_BROKER_LIVE_BYTES = 16 * 1024 * 1024;
+export const MAX_PENDING_BROKER_LIVE_BYTES = 4 * 1024 * 1024;
 
 /**
  * B18: what a scope's pending read would carry: how many pending rows, and their stored bytes, every

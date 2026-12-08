@@ -73,6 +73,11 @@ describe('the broker-live byte budget', () => {
     db.close();
   });
 
+  it('is 4 MiB: at most 24 MiB once JSON escapes it sixfold, twice buffered still under a 128 MB Worker', () => {
+    expect(MAX_PENDING_BROKER_LIVE_BYTES).toBe(4 * 1024 * 1024);
+    expect(MAX_PENDING_BROKER_LIVE_BYTES * 6 * 2).toBeLessThanOrEqual(48 * 1024 * 1024);
+  });
+
   it('refuses a row that would take the pending bytes past the budget, as the marked refusal', () => {
     const near = { rows: 1, bytes: MAX_PENDING_BROKER_LIVE_BYTES - 4 };
     expect(brokerLiveRoomRefusal(near, '"é"')).toBeNull();
@@ -94,12 +99,12 @@ describe('the broker-live byte budget', () => {
       requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
       last_error TEXT, last_failure TEXT, result TEXT, requested_at TEXT NOT NULL, settled_at TEXT)`);
     const insert = db.prepare(`INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, requested_at) VALUES (?, 'k', ?, '{}', 't')`);
-    // Seven 2 MiB payloads: 14 MiB in seven rows, where the old 32-row cap would have admitted 64 MiB.
-    const big = JSON.stringify('x'.repeat(2 * 1024 * 1024 - 2));
+    // Seven 512 KiB payloads: 3.5 MiB in seven rows, where the old 32-row cap would have admitted 16 MiB.
+    const big = JSON.stringify('x'.repeat(512 * 1024 - 2));
     for (let i = 0; i < 7; i++) insert.run(`r${i}`, big);
     const load = () => pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown });
     expect(load().rows).toBe(7);
-    // A small row still fits; one more 2 MiB row would take the read past the budget.
+    // A small row still fits; one more 512 KiB row would take the read past the budget.
     expect(brokerLiveRoomRefusal(load(), '"small"')).toBeNull();
     expect(brokerLiveRoomRefusal(load(), big)).toMatch(/^pending platform requests too large \(\d+ bytes\)$/);
     // Settling one makes room for it again.
