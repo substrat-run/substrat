@@ -31,7 +31,7 @@ men i löptext heter de app och publicerad modul.
 
 | Engelska | Svenska | Så används det |
 |---|---|---|
-| *scope* | scope | Enheten för data, isolering och behörighet: en databas som kör en transaktion i taget. *Home scope* heter hemscope. |
+| *scope* | scope | Enheten för data, isolering och behörighet: en databas som kör en transaktion i taget. *Home scope* heter hemscope, och ett scopes *type* är dess typ. |
 | *module* | modul | Den enda sortens kod som någon skriver. Den deklarerar entiteter, operationer, händelser, behörigheter och migreringar. |
 | *app* | app | Det som driftsätts: en uppsättning moduler i fasta versioner. Koden kallar det *vertical*, men boken säger alltid app. |
 | *store* | lager | Data som hör till ett scope och ligger i ett objekt som plattformen driver, till exempel en graf, filer eller ett sökindex. Ett lager har en drivrutin (*driver*). |
@@ -110,12 +110,15 @@ Arkitekturens *layer* heter **skikt** (de tre skikten), så att det aldrig krock
 | *preview* | förhandsversion | |
 | *promote* | lyfta | Lyfta en version till produktion. |
 | *environment*, *production* | miljö, produktion | |
+| *repository* | kodförråd | |
 | *rollback* | återställning | |
 | *snapshot*, *copy* | ögonblicksbild, kopia | |
 | *control plane* | kontrollplan | |
 | *directory* | katalog | Kontrollplanets databas över tenanter och scopes. |
 | *dashboard*, *console* | dashboarden, konsolen | |
-| *schedule* | schemalagt jobb | |
+| *schedule* | schemaläggning | Det en modul deklarerar för återkommande arbete. |
+| *job* | jobb | Arbete som en operation startar och som körs i omgångar (*passes*). |
+| *delivery broker* | leveransmäklare | Objektet per tenant och app som äger leveransen av händelser. |
 | *sweep*, *pass* | svep, genomgång | |
 | *alarm* | larm | |
 | *clock* | klocka | |
