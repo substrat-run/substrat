@@ -229,6 +229,23 @@ export interface NoticeScope {
   readonly createdAt?: string | null | undefined;
 }
 
+const RELEASE = /^v?(\d+)\.(\d+)\.(\d+)/;
+
+/**
+ * Whether `label` is a strictly older release than `than` by major, minor and patch. False when either
+ * label is not semver, since nothing then says which came first.
+ */
+function isOlderRelease(label: string, than: string): boolean {
+  const a = RELEASE.exec(label.trim());
+  const b = RELEASE.exec(than.trim());
+  if (!a || !b) return false;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(a[i]) - Number(b[i]);
+    if (d !== 0) return d < 0;
+  }
+  return false;
+}
+
 /** The release that last landed on the install's script, before its major and the install's age are judged. */
 function lastReleaseOf(
   on: ScriptMajor | null,
@@ -287,6 +304,9 @@ export function installReleaseNoticeOf(input: {
     const fromFacts = versions.get(fromId);
     if (!running || !runningFacts || !fromFacts || fromId === running.versionId) return null;
     if (majorOf(fromFacts.version) !== running.major) return null;
+    // A move back to an older release (`prod` rolled back, or a pointer left ahead of its script)
+    // is no update the install was given, and the notice must not word it as one.
+    if (isOlderRelease(running.version, fromFacts.version)) return null;
     return {
       from: { versionId: fromId, version: fromFacts.version },
       to: { versionId: running.versionId, version: running.version },

@@ -951,6 +951,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       {
         sql: this.ctx.storage.sql,
         issuer,
+        // #3360: the person exchange, off unless this issuer's setting says `on`.
+        personExchange: this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
         nowSeconds: Math.floor(Date.now() / 1000),
         authenticate: (clientId, secret) =>
           authenticateClient(this.ctx.storage.sql, (r) => auth.handler(r), origin, clientId, secret),

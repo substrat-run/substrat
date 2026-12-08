@@ -165,6 +165,19 @@ describe('Deployments tab — the Update action', () => {
     expect(comparisonHeader().textContent).toContain('the Substrat team promotes it to prod');
   });
 
+  it('(h) prod moved back under a serving script: the pointer left ahead is not what runs, and no older prod is an Update', async () => {
+    // Prod is 0.3.0 again and the script runs it; the pointer still names 0.4.0-beta.7.
+    await render({ ...MOCK_APP_DEPLOYMENTS, boundVersionId: V400, runningVersionId: V300 });
+    expect(updateButtons()).toHaveLength(0);
+    expect(runningBar().textContent).toContain('0.3.0');
+    expect(runningBar().textContent).toContain('via the prod channel');
+    const header = comparisonHeader();
+    expect(header.textContent).toContain('0.4.0-beta.7');
+    expect(header.textContent).toContain('not live');
+    expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
+    expect(container.querySelector(`#version-${V300}`)?.textContent).toContain('running');
+  });
+
   describe('the newest admitted push is not on the first page', () => {
     const pending = { ...MOCK_APP_DEPLOYMENTS.versions[0]!, id: 'PENDING1', version: '0.5.0-pending', admission: 'pending' as const };
     const page1: AppDeployments = { ...MOCK_APP_DEPLOYMENTS, boundVersionId: V300, versions: [pending], nextCursor: 'c1' };

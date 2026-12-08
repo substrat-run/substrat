@@ -23,6 +23,13 @@ describe('delegation channels', () => {
   });
 });
 
+describe("the person's own keys (#3360)", () => {
+  it('is its own grant form beside the key list, and no other word stands for it', () => {
+    expect(delegationGrant.parse({ actor, permissions: 'own' }).permissions).toBe('own');
+    expect(delegationGrant.safeParse({ actor, permissions: 'all' }).success).toBe(false);
+  });
+});
+
 describe('peer call on behalf of a person', () => {
   it('onBehalf carries a token and nothing else: a principal named beside it is refused', () => {
     const call = { vertical: 'notes', operation: 'notes/list' };
