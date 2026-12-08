@@ -1423,6 +1423,9 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     const elsewhere = await signWireEnvelope(key, { ...line, target: '/api/tickets' }).catch((e: unknown) => e);
     expect(elsewhere).toBeInstanceOf(WireClaimsError);
     expect(wireCallerShapesOf('router', 'route', '/api/tickets')).toEqual(['none']);
+    // There the actor is the person; a route acting as the app is no row, signed or parsed.
+    expect(await signWireEnvelope(key, { ...line, actor: 'app' }).catch((e: unknown) => e)).toBeInstanceOf(WireClaimsError);
+    expect(parseWireEnvelope(signed.canonical.replace(`\n${person}\n`, '\napp\n'))).toBeUndefined();
     expect(wireCallerShapesOf('router', 'route', '/api/mcp?x=1')).toEqual(['none', 'peer']);
     expect(wireCallerShapesOf('router', 'route', '/api/mcp/')).toEqual(['none']);
     // The path is spelled in wire-signing, which imports nothing but a sibling subpath: it is the MCP endpoint's.

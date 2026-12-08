@@ -391,6 +391,9 @@ export function parseWireEnvelope(canonical: string): WireClaims | undefined {
   if (v === 2) {
     const row = callerRowOf(callerApp!, callerScope!, actor!);
     if (row === undefined || !wireCallerShape(iss, kind).includes(row)) return undefined;
+    // A route names its caller only for a line delivery, which carries the person whose bearer it
+    // is (K-66 amended, #4149): `app` is a peer invocation's actor, never a route's.
+    if (kind === 'route' && row === 'peer' && !actor!.startsWith('person:')) return undefined;
   }
   if (!isCanonicalBase64Url(kid, 8) || !isCanonicalBase64Url(nonce, 16)) return undefined;
   if (!isWireAudience(aud)) return undefined;
