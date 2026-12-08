@@ -423,6 +423,9 @@ import {
 import {
   FACET_MOVE_KEY,
   SCOPE_CLASS_KEY,
+  SCOPE_TRANSITION_KEY,
+  SCOPE_TRANSITION_LEASE_MS,
+  type ScopeTransitionClaim,
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
@@ -11733,6 +11736,36 @@ function scopeClass(
     }
 
     /**
+     * Claim the one transition under way on this scope (`ScopeTransitionClaim`), or renew the claim
+     * `id` already holds. A forward move (`to: 'supervised'`) only while the record names this object,
+     * a rollback only while it names the supervisor: a side that is not serving is never copied over
+     * one that is. Read and written in one turn of this object, so two claims never both win.
+     */
+    async claimScopeTransition(
+      id: string,
+      to: ScopeClass,
+      ttlMs: number = SCOPE_TRANSITION_LEASE_MS,
+    ): Promise<{ claimed: true } | { refused: 'held' | 'not-serving' }> {
+      this.assertObjectForm('claimScopeTransition');
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held && held.id !== id && held.until > Date.now()) return { refused: 'held' };
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      const facetServes = record?.class === 'supervised';
+      if (to === 'supervised' ? facetServes : !facetServes) return { refused: 'not-serving' };
+      await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs } satisfies ScopeTransitionClaim);
+      return { claimed: true };
+    }
+
+    /** Release the transition claim `id`, once its route is written or it gave up. Another's stays. */
+    async releaseScopeTransition(id: string): Promise<{ released: boolean }> {
+      this.assertObjectForm('releaseScopeTransition');
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held?.id !== id) return { released: false };
+      await this.ctx.storage.delete(SCOPE_TRANSITION_KEY);
+      return { released: true };
+    }
+
+    /**
      * Register a move of this scope into a facet, run by its own wake (K-69: register once, perform
      * when the scope wakes). Arms the alarm now. Inert unless `SUBSTRAT_SCOPE_FACET_MOVE=on` with the
      * supervisor class bound; idempotent.
@@ -11779,6 +11812,13 @@ function scopeClass(
       const tenant = this.provisionedFor();
       if (!target || !tenant) return false;
       const scope = registration.scopeId as ScopeId;
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) {
+        // Another move or a rollback holds the scope: this wake tries again after it.
+        await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
+        return false;
+      }
       try {
         await copyAndSeal({
           scopeId: scope,
@@ -11787,6 +11827,11 @@ function scopeClass(
           from: this as unknown as FacetMoveSide,
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
+          beforeAttempt: async () => {
+            if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
+              throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
+            }
+          },
         });
         // The route moves, the owed move is settled and the live reads held here are closed, as on
         // the platform's own move: one step for both.
@@ -11803,6 +11848,8 @@ function scopeClass(
         } satisfies FacetMoveRegistration);
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
         return false;
+      } finally {
+        await this.releaseScopeTransition(claim);
       }
     }
 

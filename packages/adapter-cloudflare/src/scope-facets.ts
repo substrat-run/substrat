@@ -274,7 +274,7 @@ export const SCOPE_RPC_METHODS = [
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
   'resolveProjectedIdentity', 'moveCheck', 'scopeClassHere', 'setScopeClassHere', 'requestFacetMove',
-  'facetMoveState',
+  'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];

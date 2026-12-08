@@ -142,6 +142,47 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(routed, t, s)).toBe(3);
   });
 
+  it('never stages a source sealed since the move read it over the live facet', async () => {
+    const { t, s } = await existingScope();
+    const to = side(e.SCOPE, s);
+    let raced = 0;
+    // Move B has read the source as serving; before it reads the target, move A finishes and the facet
+    // takes a write. B's fence then reads the live facet, so only the sealed source can stop it.
+    const racedTo: FacetMoveSide = {
+      ...bound(to),
+      async moveCheck() {
+        if (raced++ === 0) {
+          await routed.moveScopeIntoFacetLocal(s);
+          await invoke(routed, t, s, 'facets/touch', { noteId: 'after-the-first-move' });
+        }
+        return to.moveCheck();
+      },
+    };
+    const second = await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: racedTo, toClass: 'supervised' });
+    expect(second).toMatchObject({ alreadySealed: true, attempt: 2 });
+    expect(await count(routed, t, s)).toBe(3);
+  });
+
+  it('holds one move or rollback per scope, and moves only from the class that serves it', async () => {
+    const { s } = await existingScope();
+    const claims = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
+      claimScopeTransition(id: string, to: 'object' | 'supervised', ttlMs?: number): Promise<unknown>;
+      releaseScopeTransition(id: string): Promise<unknown>;
+    };
+    // No rollback of a scope its object form serves; and while another move holds it, none starts.
+    expect(await claims.claimScopeTransition('a-rollback', 'object')).toEqual({ refused: 'not-serving' });
+    expect(await claims.claimScopeTransition('another-move', 'supervised')).toEqual({ claimed: true });
+    await expect(routed.moveScopeIntoFacetLocal(s)).rejects.toThrow(/another move or rollback under way/);
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await claims.releaseScopeTransition('another-move')).toEqual({ released: true });
+
+    await routed.moveScopeIntoFacetLocal(s);
+    // The facet serves now, as it does through a rollback until the facet is sealed: a forward move
+    // would copy an object that serves nothing over it, and is refused before it copies.
+    expect(await claims.claimScopeTransition('a-late-move', 'supervised')).toEqual({ refused: 'not-serving' });
+    await expect(routed.moveScopeIntoFacetLocal(s)).rejects.toThrow(/not served by its object form/);
+  });
+
   it("keeps a child scope's type and parent, which no dump carries", async () => {
     const typed = hostOver(e.TYPED_OBJECT_SCOPE, e.TYPED_SCOPE, typedPermissions);
     const t = tenantId.parse(ulid());

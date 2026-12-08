@@ -159,7 +159,12 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
 **Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways
-(`copyAndSeal` in `scope-facet-move.ts`):
+(`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback
+at a time, claimed in the object form's object before the copy and released once the route is
+written, a lease renewed before each attempt. A forward move claims only while the record names the
+object form, a rollback only while it names the supervisor, so a side that serves nothing (a sealed
+source, or the object a rollback has restored and not yet routed to) is never copied over one that
+serves:
 
 4. **Copy** by the platform's paged copy with a capture (#2450), from the source into the other
    class's object under the same scope id: the pages staged, then the change batches until the final
@@ -167,6 +172,9 @@ one object in each and the supervisor's own storage starts empty. One function r
    is fenced on the target's load marker read before the attempt began, so a second move of the same
    scope running at once (the platform's beside the scope's own wake) cannot replace a target the
    first has loaded, sealed and served since; refused, it starts again and finds the source sealed.
+   A page that carries the source's tombstone is never staged, and the source is read again after
+   the final batch: a source sealed since the attempt read it (another move finished first) is not
+   loaded, and the next attempt finds the seal.
    The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
    the empty target from the source's before its load.
 5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
