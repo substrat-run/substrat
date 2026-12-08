@@ -105,6 +105,27 @@ numbers, integers, booleans, enums, null, and required or optional fields, with 
 resolved first, as `tools/export-schema-diff.mts` already does for exported events. A contract whose
 schema leaves that subset is refused at push, with the keyword named.
 
+**The subset admits three more shapes** (#3977, owner decision 2026-12-08), because contracts
+generated from real operations use them and splitting them apart would lose what callers rely on:
+
+- **A tagged union**: a `oneOf` (or `anyOf`) whose every branch is an object with a required field
+  of one `const` value, on the same key in every branch. Branches are matched by their tag, each as
+  an object. Where the use sends (an input), every branch the use sends is a branch the offer
+  accepts. Where the use reads (an output, a payload), every branch the offer sends is a branch the
+  use reads, since a branch it has never seen is a value it cannot handle.
+- **A nullable field**: `anyOf [X, null]`, or `type: [X, "null"]`, with X in the subset, and `const`
+  as an enum of one value. Null is matched as one more value: an offer whose output may be null does
+  not fit a use that requires the field to be present and not null.
+- **A record**: an object whose `additionalProperties` is a schema, and whose `propertyNames`, if
+  any, only constrains strings. Its values are compared as a field is, as the export diff already
+  compares them under `<field>[*]`.
+
+A union whose branches carry no common tag stays outside the subset, since which branch a value is
+cannot then be decided. Bounds and formats (`minimum`, `maximum`, `minLength`, `maxLength`,
+`maxItems`, `pattern`, `format`) and `default` are not decided by this: #3977 proposes reading them
+as annotations that a match ignores, and the question stays open there, with whether a contract may
+share `$defs` across its operations.
+
 Matching by shape changes what a version means between two apps. A host's push that keeps every
 installed user's shape breaks nobody, whatever it does to the rest of the contract. A push that
 breaks one is refused against the installs bound to it (§6), which is target §3's "`substrat push`
@@ -201,8 +222,8 @@ that the app is a plugin, and its host is the one app its uses bind to, not a sl
 
 - **Authors copy a shape.** A use carries the shape it relies on, and an author has to keep it in
   step with their code. A generated type from the definition takes most of that away.
-- **The schema subset.** A contract cannot use what the comparison cannot decide, such as a pattern
-  or a union of objects.
+- **The schema subset.** A contract cannot use what the comparison cannot decide, such as a union of
+  objects with no common tag. Tagged unions, nullable fields and records are in it (§4).
 - **The comparison must be right.** A false "fits" is a production break the platform promised to
   prevent. It needs its own tests, mutation-tested, before anything refuses on it.
 - **The platform keeps a graph.** Bindings per tenant are state the platform keeps consistent, which

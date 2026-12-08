@@ -239,6 +239,17 @@ The **caller** declares the apps it calls, in its `package.json` — the same pl
 { "substrat": { "slug": "acme/board-room", "calls": ["acme/crm"] } }
 ```
 
+The same can be written as a **dependency**, one entry per app this one depends on. `substrat push`
+reads it as the `calls` entry above, so the two spellings push the same thing and may stand together:
+
+```json
+{ "substrat": { "slug": "acme/board-room", "dependencies": [{ "app": "acme/crm" }] } }
+```
+
+An entry may also take the app's people from that app (`"people": { "ttlSeconds": 60 }`, see
+[Identity](/concepts/identity)), and `{ "capability": "oidc-issuer" }` is the same as
+`"requires": ["oidc-issuer"]`. Each app is named once, and at most one entry takes the people.
+
 Then it calls, with no address, no token and no allowlist entry of its own:
 
 ```ts
