@@ -151,9 +151,9 @@ const id = ctx.requestPlatform({
 - `kind` selects the platform-side handler, which validates the payload. To the kernel the
   payload is opaque, like an event's.
 - A scope may hold at most `MAX_PENDING_PLATFORM_REQUESTS` (32) pending intents; past that
-  `requestPlatform` throws. A stuck or runaway app cannot flood the drain. The platform can lift
-  the cap for an app whose scopes the delivery broker serves live, since the broker then paces
-  delivery itself; it does so app by app, and shadow or a named environment keeps the cap.
+  `requestPlatform` throws. A stuck or runaway app cannot flood the drain. The platform can raise
+  the cap to 256 for an app whose scopes the delivery broker serves live, since the broker then
+  paces delivery itself; it does so app by app, and shadow or a named environment keeps the 32.
 
 Authorization is the app's; isolation is the platform's. That split is why the intent is
 enqueued *after* the app's own `ctx.check`.

@@ -179,7 +179,7 @@ export interface WfpUploaderOptions {
   storeCallPersonApps?: ReadonlySet<string>;
   /**
    * B18 (K-74): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_INTENT_CAPS` bound
-   * `broker`, so a scope of theirs that its broker serves live stops refusing at the pending-intent
+   * `broker`, so a scope of theirs that its broker serves live refuses at the 256-row broker-live ceiling instead of the pending-intent
    * caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
    * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
    * each upload and serve.

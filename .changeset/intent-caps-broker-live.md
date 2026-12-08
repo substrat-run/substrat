@@ -6,8 +6,8 @@
 '@substrat-run/control-plane-api': minor
 ---
 
-The pending-intent caps can stop refusing for a broker-live app (B18, K-74), behind a switch that is off by default: `intentCapsLifted`, `INTENT_CAPS_BINDING` and `INTENT_CAPS_BROKER` in the kernel.
-A scope told `live` for production's broker skips `MAX_PENDING_PLATFORM_REQUESTS` and `MAX_PENDING_CONNECTOR_DISPATCHES` under `SUBSTRAT_INTENT_CAPS=broker`. Shadow, off and named environments keep the refusal.
-The pure host's switch is `intentCaps: 'broker'`.
+The pending-intent caps can give way for a broker-live app (B18, K-74), behind a switch that is off by default. New in the kernel: `intentCapsLifted`, `INTENT_CAPS_BINDING`, `INTENT_CAPS_BROKER` and `MAX_PENDING_BROKER_LIVE_REQUESTS`.
+A scope told `live` for production's broker under `SUBSTRAT_INTENT_CAPS=broker` refuses at 256 pending rows of any kind, not at `MAX_PENDING_PLATFORM_REQUESTS` or `MAX_PENDING_CONNECTOR_DISPATCHES`. That ceiling bounds the drain's unpaged read. Shadow, off and named environments keep the 32.
+The pure host's switch is `intentCaps: 'broker'`. `assertPlatformRequestRoom` takes an optional ceiling.
 The broker shadow suite holds 33 intents admitted when live and refused in shadow or a named environment.
 The uploader binds the switch for the apps `intentCapsBrokerApps` selects, never for the issuer-mail app.

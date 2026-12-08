@@ -1,5 +1,6 @@
 /**
- * B18 (K-74, owner decision 2026-12-08): which pushed apps' scopes stop refusing at the
+ * B18 (K-74, owner decision 2026-12-08): which pushed apps' scopes refuse at the one
+ * broker-live ceiling (`MAX_PENDING_BROKER_LIVE_REQUESTS`, 256 pending rows) instead of the
  * pending-intent caps while their intents are their broker's (`SUBSTRAT_INTENT_CAPS`, bound at
  * upload), from the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
  *

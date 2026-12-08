@@ -532,6 +532,7 @@ import {
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
+  MAX_PENDING_BROKER_LIVE_REQUESTS,
   MAX_PENDING_CONNECTOR_DISPATCHES,
   purgeDueOf,
   purgeOnlyKeysOf,
@@ -4945,7 +4946,8 @@ function scopeClass(
     }
 
     /**
-     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps stop refusing:
+     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps give way to
+     * `MAX_PENDING_BROKER_LIVE_REQUESTS`, the ceiling over every pending row that bounds the drain's read:
      * the switch on (`SUBSTRAT_INTENT_CAPS`), the platform's broker bound, which the uploader binds only
      * for a version whose recorded `platformBroker` says so, and the control plane's last word to this
      * scope `live` for production's broker. Read from what this object holds, never from a new flag.
@@ -9733,8 +9735,12 @@ function scopeClass(
       const now = new Date().toISOString();
       const routed = this.revision.transactionSync(() => {
         if (!this.executorDeliveryDue(eventId, deliveryId, now)) return EXECUTOR_ROUTE_NOT_DUE;
-        // B18: no room to wait for while the scope's intents are its broker's.
-        if (!this.intentCapsLifted() && this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES) return null;
+        // B18: while the scope's intents are its broker's, only the ceiling on every pending row,
+        // which bounds the drain's unpaged read, makes a delivery wait.
+        const full = this.intentCapsLifted()
+          ? this.pendingIntentsAll() >= MAX_PENDING_BROKER_LIVE_REQUESTS
+          : this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
+        if (full) return null;
         const id = platformRequestId.parse(this.mintIntentId());
         // K-42: the intent inherits the SOURCE EVENT's stamp rather than being written
         // unstamped. Nobody is impersonating at this moment — the drain runs long after
@@ -9792,6 +9798,13 @@ function scopeClass(
     }
 
     /** #3365: the routed connector deliveries this scope holds pending — their own room. */
+    /** B18: every pending row, of any kind: what the drain's pending read lists, and what its ceiling counts. */
+    private pendingIntentsAll(): number {
+      return Number(
+        (this.sql.exec(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`).toArray()[0] as { c: number }).c,
+      );
+    }
+
     private pendingConnectorDispatches(): number {
       return Number(
         (
@@ -9863,8 +9876,11 @@ function scopeClass(
           CONNECTOR_DISPATCH_REQUESTED_BY,
         )
         .toArray()[0] as { c: number; k: number | null };
-      // B18: the shared cap is lifted with the scope's others; the report's own sub-cap stays.
-      if ((counts.c >= MAX_PENDING_PLATFORM_REQUESTS && !this.intentCapsLifted()) || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
+      // B18: lifted, the shared cap gives way to the ceiling on every pending row; the report's own sub-cap stays.
+      const full = this.intentCapsLifted()
+        ? this.pendingIntentsAll() >= MAX_PENDING_BROKER_LIVE_REQUESTS
+        : counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
+      if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
       const id = platformRequestId.parse(this.mintIntentId());
@@ -12460,8 +12476,11 @@ function scopeClass(
           // intents, so a stuck or runaway vertical cannot flood the platform drain.
           // #3365: routed connector deliveries are not counted — they have a room of their own
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
-          // B18: a scope whose intents its broker owns has the broker's back-pressure instead.
-          if (!this.intentCapsLifted()) {
+          // B18: a scope whose intents its broker owns has the broker's back-pressure instead, and
+          // refuses only at the ceiling that bounds the drain's unpaged read, over every pending row.
+          if (this.intentCapsLifted()) {
+            assertPlatformRequestRoom(this.pendingIntentsAll(), undefined, MAX_PENDING_BROKER_LIVE_REQUESTS);
+          } else {
             const pending = Number(
               (
                 sql

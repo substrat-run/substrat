@@ -86,7 +86,11 @@ The caps can be lifted app by app (B18, owner decision 2026-12-08). The control 
 `VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
 on their scripts; nothing is fleet-wide and the issuer whose mail the broker carries is never bound.
 A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
-`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's: the platform's broker
+`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's, and then refuses at one
+ceiling over every pending row of any kind instead, `MAX_PENDING_BROKER_LIVE_REQUESTS` (256): the
+drain lists every pending row and its payload before it settles one, and the broker's kick and the
+pass both go through that read, so an unbounded journal could stall both. The ceiling goes once the
+drain reads in pages. The lift holds only with the platform's broker
 bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
 scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
 call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
@@ -494,7 +498,7 @@ window cost one drain and a trailing one.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
-scope whose caps are lifted (B18, above) has no room to wait for. A
+scope whose caps are lifted (B18, above) waits only at its ceiling on every pending row. A
 delivery that finds the room full is not an attempt. It stays due, and the call, the scope's sweeper
 pass and a connection being connected or rotated each ask for a drain. Staff re-drive a `failed`
 connector intent or a dead-lettered executor delivery with `POST /tenants/:t/scopes/:s/redrive`,
@@ -609,8 +613,8 @@ every scope, so the idle cost falls only when that lands.
   the request `failed` with a clear `last_error`** — never a silent drop. The kernel stays agnostic
   (opaque `kind`/`payload`), mirroring the outbox.
 - **Backpressure.** Two bounds for v1: `ctx.requestPlatform` **refuses when the scope already has N
-  pending requests** (the operation fails, surfacing to the user; not for a broker-live scope of
-  an app whose caps are lifted, B18), and the drain processes a
+  pending requests** (the operation fails, surfacing to the user; a broker-live scope of an app
+  whose caps are lifted refuses at 256 pending rows instead, B18), and the drain processes a
   **bounded batch per scope per pass**. For `provision-sibling` specifically, the per-plan site
   quota (the M1 gate) is the real limiter. Sophisticated per-tenant rate limiting is deferred.
 - **Ordering.** **Unordered** per scope (each request is independent + idempotent). Site creation

@@ -697,6 +697,7 @@ export {
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
+  MAX_PENDING_BROKER_LIVE_REQUESTS,
   MAX_PENDING_CONNECTOR_DISPATCHES,
 } from './platform-request-cap.js';
 export type { IntentCapsFacts } from './platform-request-cap.js';

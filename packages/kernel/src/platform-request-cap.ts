@@ -30,8 +30,13 @@ const refusals = new WeakSet<object>();
  * `pending`. `retry` finishes the message; the module-facing `ctx.requestPlatform` keeps the
  * default, and the executor's routing says what its delivery will do instead.
  */
-export function assertPlatformRequestRoom(pending: number, retry = 'retry once some have drained'): void {
-  if (pending < MAX_PENDING_PLATFORM_REQUESTS) return;
+export function assertPlatformRequestRoom(
+  pending: number,
+  retry = 'retry once some have drained',
+  /** B18: the ceiling judged against; {@link MAX_PENDING_BROKER_LIVE_REQUESTS} for a scope whose caps are lifted. */
+  cap = MAX_PENDING_PLATFORM_REQUESTS,
+): void {
+  if (pending < cap) return;
   const refusal = new Error(`too many pending platform requests (${pending}); ${retry}`);
   refusals.add(refusal);
   throw refusal;
@@ -63,6 +68,8 @@ export const MAX_PENDING_CONNECTOR_DISPATCHES = 32;
  * drain's back-pressure: they keep a stuck or runaway app from flooding the one control-plane drain.
  * A scope whose intents the platform's broker owns has the broker's back-pressure instead (retries,
  * a pause per receiver, a dead letter), so the caps only stand in the way of its own operations.
+ * Such a scope refuses at {@link MAX_PENDING_BROKER_LIVE_REQUESTS} instead, which bounds what the
+ * drain reads.
  *
  * The uploader binds it, as plain text, on the scripts of the apps the control plane's
  * `VERTICAL_INTENT_CAPS_BROKER` names; the pure host takes `SqliteScopeHostOptions.intentCaps`.
@@ -71,6 +78,16 @@ export const MAX_PENDING_CONNECTOR_DISPATCHES = 32;
  */
 export const INTENT_CAPS_BINDING = 'SUBSTRAT_INTENT_CAPS';
 export const INTENT_CAPS_BROKER = 'broker';
+
+/**
+ * B18: the one ceiling a scope whose caps are lifted ({@link intentCapsLifted}) still refuses at,
+ * counted over EVERY pending row it holds: module intents, routed connector deliveries and
+ * `sweep-runs` reports together. The broker and the pass both drain through one pending read that
+ * is not paged (the drain lists every pending row and its payload before it settles one), so an
+ * unbounded journal could exhaust that read and stall both recovery paths. 256 is the bound that
+ * read already serves for the issuer's own journal. The ceiling goes once the drain reads in pages.
+ */
+export const MAX_PENDING_BROKER_LIVE_REQUESTS = 256;
 
 /** What a scope knows, synchronously, about where its intents go: the facts {@link intentCapsLifted} reads. */
 export interface IntentCapsFacts {
@@ -88,7 +105,7 @@ export interface IntentCapsFacts {
 }
 
 /**
- * Whether a scope's pending-intent caps stop refusing (B18). Only with the switch on, the broker
+ * Whether a scope's pending-intent caps give way to {@link MAX_PENDING_BROKER_LIVE_REQUESTS} (B18). Only with the switch on, the broker
  * bound, the scope told `live`, and production's broker: shadow is still the drain's delivery, and a
  * named environment's scope stays the drain's as the retirement-readiness read already treats it.
  * Every other scope keeps the refusal byte for byte. The drain kick and the pass are unchanged: the

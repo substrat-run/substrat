@@ -208,7 +208,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
   'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
-  // B18 (K-74): the switch that lets a broker-live scope's pending-intent caps stop refusing.
+  // B18 (K-74): the switch that lets a broker-live scope's pending-intent caps give way.
   'INTENT_CAPS_BINDING',
   'INTENT_CAPS_BROKER',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
@@ -257,6 +257,8 @@ export const INDEX_VALUE_EXPORTS = [
   'MARKUP_INSERT_SQL',
   'MARKUP_SELECT_FOR_TENANT_SQL',
   'MARKUP_SELECT_SQL',
+  // B18: the one ceiling a scope whose caps are lifted still refuses at, over every pending row.
+  'MAX_PENDING_BROKER_LIVE_REQUESTS',
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
   'MAX_SEARCH_LIMIT',

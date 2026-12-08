@@ -348,6 +348,7 @@ import {
   assertPlatformRequestRoom,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
+  MAX_PENDING_BROKER_LIVE_REQUESTS,
   isUnreachableParent,
   heldPurgePass,
   purgeDueAt,
@@ -1541,7 +1542,8 @@ export interface SqliteScopeHostOptions {
    */
   processResume?: boolean;
   /**
-   * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap stop refusing
+   * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way to
+   * `MAX_PENDING_BROKER_LIVE_REQUESTS` (the ceiling that bounds the drain's unpaged read)
    * while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
    * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
    * object's `SUBSTRAT_INTENT_CAPS=broker`. Default unset: the cap refuses as it always did.
@@ -9598,7 +9600,7 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /**
-   * B18 (K-74): whether this scope's pending-intent cap stops refusing, by the kernel's one rule over
+   * B18 (K-74): whether this scope's pending-intent cap gives way to the broker-live ceiling, by the kernel's one rule over
    * what this host holds: its switch, its broker, the scope's mode and the environment its handoff
    * goes to (`deliveryEnvironmentIn`, the directory's read the handoff makes). A scope that hands off
    * nothing (a preview, a fork) keeps the cap.
@@ -17282,15 +17284,18 @@ export class SqliteScopeHost implements ScopeHost {
         assertModuleEnqueueableKind(input.kind);
         // Backpressure (platform-intents.md): refuse when the scope already holds too many pending
         // intents, so a stuck or runaway vertical cannot flood the platform drain. B18: a scope whose
-        // intents its broker owns has the broker's back-pressure instead.
-        if (!this.intentCapsLiftedFor(rt)) {
-          const pending = (
-            rt.db
-              .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
-              .get() as { c: number }
-          ).c;
-          assertPlatformRequestRoom(pending);
-        }
+        // intents its broker owns has the broker's back-pressure instead, and refuses only at the
+        // ceiling that bounds the drain's unpaged read. Both count every pending row here.
+        const pending = (
+          rt.db
+            .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
+            .get() as { c: number }
+        ).c;
+        assertPlatformRequestRoom(
+          pending,
+          undefined,
+          this.intentCapsLiftedFor(rt) ? MAX_PENDING_BROKER_LIVE_REQUESTS : undefined,
+        );
         const id = platformRequestId.parse(rt.mintIntentId());
         const requestedBy = overrideActor ?? actorOf(subject);
         rt.db

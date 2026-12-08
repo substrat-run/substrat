@@ -44,7 +44,7 @@ import {
   platformRequestId,
   provisionReconcileResult,
 } from '@substrat-run/contracts';
-import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL } from '@substrat-run/kernel';
+import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL, MAX_PENDING_BROKER_LIVE_REQUESTS } from '@substrat-run/kernel';
 
 /** The `_substrat_meta` key holding the version this scope last asked a reconcile for. */
 export const RECONCILE_ASKED_KEY = 'reconcile_asked_for';
@@ -102,7 +102,10 @@ export function reconcileOnWake(
   upgrade: boolean,
   now: string,
   mintId: () => string,
-  /** B18: the scope's caps are lifted (`intentCapsLifted`), so a full journal does not stop the ask. */
+  /**
+   * B18: the scope's caps are lifted (`intentCapsLifted`): the ask waits only at the ceiling on every
+   * pending row (`MAX_PENDING_BROKER_LIVE_REQUESTS`), which bounds the drain's unpaged read.
+   */
   capsLifted = false,
 ): ReconcileOnWake {
   if (!version) return 'no-version';
@@ -134,15 +137,17 @@ export function reconcileOnWake(
   }
   // The shared journal's room (platform-intents.md): a wake never takes the last slot a vertical's
   // own intent needs by more than one, and never writes past the cap.
-  const held = (
-    sql
-      .exec(
-        `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-        CONNECTOR_DISPATCH_REQUESTED_BY,
-      )
-      .toArray()[0] as { c: number }
-  ).c;
-  if (held >= MAX_PENDING_PLATFORM_REQUESTS && !capsLifted) return 'full';
+  const held = capsLifted
+    ? (sql.exec(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`).toArray()[0] as { c: number }).c
+    : (
+        sql
+          .exec(
+            `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
+            CONNECTOR_DISPATCH_REQUESTED_BY,
+          )
+          .toArray()[0] as { c: number }
+      ).c;
+  if (held >= (capsLifted ? MAX_PENDING_BROKER_LIVE_REQUESTS : MAX_PENDING_PLATFORM_REQUESTS)) return 'full';
   const id = platformRequestId.parse(mintId());
   sql.exec(
     `INSERT INTO _substrat_platform_requests
