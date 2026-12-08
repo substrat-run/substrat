@@ -164,7 +164,12 @@ at a time, claimed in the object form's object before the copy and released once
 written, a lease renewed before each attempt. A forward move claims only while the record names the
 object form, a rollback only while it names the supervisor, so a side that serves nothing (a sealed
 source, or the object a rollback has restored and not yet routed to) is never copied over one that
-serves:
+serves. Each new claim takes the next **fencing token** the object form issues, and a renewal keeps
+its own. The load, the tombstone and the route each carry it, and each is refused, with nothing
+written, under a token lower than the last the object form issued or than the highest a load or
+tombstone has been admitted under in that object (kept in its key-value storage): an attempt paused
+past its lease, whose claim was taken over by a later move or rollback, cannot load over a side that
+later claim wrote, seal one, or move the route:
 
 4. **Copy** by the platform's paged copy with a capture (#2450), from the source into the other
    class's object under the same scope id: the pages staged, then the change batches until the final

@@ -2312,13 +2312,17 @@ interface ScopeStubRpc {
   /** Track B: the object form's record of which class serves the scope. */
   scopeClassHere(): Promise<ScopeClass>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' }>;
+  setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
-  claimScopeTransition(id: string, to: ScopeClass, ttlMs?: number): Promise<{ claimed: true } | { refused: 'held' | 'not-serving' }>;
+  claimScopeTransition(
+    id: string,
+    to: ScopeClass,
+    ttlMs?: number,
+  ): Promise<{ claimed: true; fence: number } | { refused: 'held' | 'not-serving' }>;
   /** Track B: release that claim. */
   releaseScopeTransition(id: string): Promise<{ released: boolean }>;
   /**
@@ -13946,7 +13950,7 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
-    return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt) => {
+    return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
       const sealed = await copyAndSeal({
@@ -13956,10 +13960,11 @@ export class CloudflareScopeHost implements ScopeHost {
         to: to as unknown as FacetMoveSide,
         toClass: 'supervised',
         beforeAttempt,
+        fence,
         beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
         ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
       });
-      const routed = await from.setScopeClassHere('supervised');
+      const routed = await from.setScopeClassHere('supervised', fence);
       if ('refused' in routed) throw new FacetMoveError(`the source was sealed but the route did not move (${routed.refused})`);
       return { class: 'supervised' as const, ...sealed };
     });
@@ -13976,7 +13981,7 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
-    return this.underTransition(scopeId, to, 'object', async (beforeAttempt) => {
+    return this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
       const sealed = await copyAndSeal({
@@ -13986,10 +13991,11 @@ export class CloudflareScopeHost implements ScopeHost {
         to: to as unknown as FacetMoveSide,
         toClass: 'object',
         beforeAttempt,
+        fence,
         beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
         ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
       });
-      const routed = await to.setScopeClassHere('object');
+      const routed = await to.setScopeClassHere('object', fence);
       if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
       return { class: 'object' as const, ...sealed };
     });
@@ -13997,18 +14003,20 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * Run one move or rollback under the scope's transition claim, held in its object-form object from
-   * before the copy until the route is written, renewed before each attempt, released after.
+   * before the copy until the route is written, renewed before each attempt, released after. The
+   * claim's fencing token goes with the load, the tombstone and the route, so an attempt whose lease
+   * lapsed and was taken over writes none of them.
    */
   private async underTransition<T>(
     scopeId: ScopeId,
     objectForm: ScopeStubRpc,
     to: ScopeClass,
-    run: (beforeAttempt: () => Promise<void>) => Promise<T>,
+    run: (beforeAttempt: () => Promise<void>, fence: number) => Promise<T>,
   ): Promise<T> {
     const claim = ulid();
-    const claimNow = async () => {
+    const claimNow = async (): Promise<number> => {
       const out = await objectForm.claimScopeTransition(claim, to);
-      if (!('refused' in out)) return;
+      if (!('refused' in out)) return out.fence;
       throw substratError(
         'precondition_failed',
         out.refused === 'held'
@@ -14018,9 +14026,9 @@ export class CloudflareScopeHost implements ScopeHost {
             : `scope ${scopeId} is served by its object form already; nothing was rolled back`,
       );
     };
-    await claimNow();
+    const fence = await claimNow();
     try {
-      return await run(claimNow);
+      return await run(async () => void (await claimNow()), fence);
     } finally {
       await objectForm.releaseScopeTransition(claim);
     }

@@ -434,6 +434,9 @@ import {
   facetMoveBackoffMs,
   facetMoveDueAt,
   SEALED_SOURCE_CAPTURE_REFUSAL,
+  SCOPE_TRANSITION_FENCE_KEY,
+  SCOPE_TRANSITION_ISSUED_KEY,
+  SUPERSEDED_TRANSITION_REFUSAL,
   type FacetMoveCheck,
   type FacetMoveRegistration,
   type FacetMoveSide,
@@ -1426,6 +1429,10 @@ type ImportDumpOptions = {
    *  inside the load's transaction: past `notAfter`, the load is refused and nothing is
    *  written, since a sweep, reap or erasure may already have settled the move. */
   fence?: CopyRestoreFence;
+  /** Track B (scope-facets.md §6): a scope class move's fencing token (`ScopeTransitionClaim.fence`).
+   *  Inside the load's transaction, a token lower than the highest this object has admitted, or than
+   *  the last its own claim issued, is a superseded attempt's: refused as `lapsed`, nothing written. */
+  transitionFence?: number;
   /** #2531: the role repair, judged on the seats the load has just written and projected in the
    *  load's transaction. Reached only through `importDumpJudged` / `commitStagedDumpJudged`. */
   roleRepair?: LoadRoleRepair;
@@ -10902,6 +10909,7 @@ function scopeClass(
         markCopy,
         provisionedFor,
         fence,
+        transitionFence,
         roleRepair,
         onRolesProjected,
         projection,
@@ -10964,6 +10972,7 @@ function scopeClass(
           fenceRefusals.add(lapsed);
           throw lapsed;
         }
+        if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
         // #2450: the staged load is still the one this commit names: a later carry's first page
         // replaces a stage, and a load that already committed dropped its own.
         if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
@@ -11681,9 +11690,13 @@ function scopeClass(
         expectRevision,
         protectIfChanged,
         markCopy,
+        transitionFence,
       }: {
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
+        /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
+         *  attempt's tombstone is refused with nothing written, not kept as a copy. */
+        transitionFence?: number;
         /** The caller read that the scope does not route here (Codex #2008 r8): a copy that changed
          *  in ANY way since the export, a load included, holds something the scope's live store may
          *  not, so it is kept rather than left an unmarked orphan. */
@@ -11703,9 +11716,12 @@ function scopeClass(
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
+          ...(transitionFence !== undefined ? { transitionFence } : {}),
         });
         return true;
       } catch (e) {
+        // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
+        if (e instanceof Error && fenceRefusals.has(e)) throw toRpcError(e);
         const code = errorCodeOf(e);
         // Only on the directory's word: the store's own marker, read before the refused load, may
         // have been cleared by staff since (Codex #2008 r12), and marking it again would undo that.
@@ -11816,8 +11832,15 @@ function scopeClass(
      * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
      * scope (a rollback's load landed here), never over a tombstone, so it never routes to one.
      */
-    async setScopeClassHere(to: ScopeClass): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' }> {
+    async setScopeClassHere(
+      to: ScopeClass,
+      /** The transition claim's fencing token: a superseded attempt's route is refused. */
+      fence?: number,
+    ): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }> {
       this.assertObjectForm('setScopeClassHere');
+      if (fence !== undefined && fence < (this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
+        return { refused: 'superseded' };
+      }
       const away = this.metaValue(CARRIED_AWAY_KEY);
       if (to === 'supervised') {
         const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
@@ -11853,15 +11876,41 @@ function scopeClass(
       id: string,
       to: ScopeClass,
       ttlMs: number = SCOPE_TRANSITION_LEASE_MS,
-    ): Promise<{ claimed: true } | { refused: 'held' | 'not-serving' }> {
+    ): Promise<{ claimed: true; fence: number } | { refused: 'held' | 'not-serving' }> {
       this.assertObjectForm('claimScopeTransition');
       const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
       if (held && held.id !== id && held.until > Date.now()) return { refused: 'held' };
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       const facetServes = record?.class === 'supervised';
       if (to === 'supervised' ? facetServes : !facetServes) return { refused: 'not-serving' };
-      await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs } satisfies ScopeTransitionClaim);
-      return { claimed: true };
+      // A renewal keeps its token; a new claim, a lapsed one's successor included, takes the next.
+      // The token is what fences the attempt's load, tombstone and route (`transitionFence`), so one
+      // that resumes after its lease was taken over cannot write over what a later claim did.
+      const kv = this.ctx.storage.kv;
+      let fence: number;
+      if (held?.id === id && typeof held.fence === 'number') fence = held.fence;
+      else {
+        fence = (kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0) + 1;
+        kv.put(SCOPE_TRANSITION_ISSUED_KEY, fence);
+      }
+      await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs, fence } satisfies ScopeTransitionClaim);
+      return { claimed: true, fence };
+    }
+
+    /**
+     * Admit a scope class move's load or tombstone under its fencing token, inside that write's
+     * transaction: refused when a later claim was issued here (the object form) or has written here
+     * (either class), so a superseded attempt writes nothing. Records the highest token admitted.
+     */
+    private admitTransitionFence(fence: number): void {
+      const kv = this.ctx.storage.kv;
+      const seen = kv.get<number>(SCOPE_TRANSITION_FENCE_KEY) ?? 0;
+      if (fence < Math.max(seen, kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
+        const superseded = substratError('precondition_failed', SUPERSEDED_TRANSITION_REFUSAL);
+        fenceRefusals.add(superseded);
+        throw superseded;
+      }
+      if (fence > seen) kv.put(SCOPE_TRANSITION_FENCE_KEY, fence);
     }
 
     /** Release the transition claim `id`, once its route is written or it gave up. Another's stays. */
@@ -11942,6 +11991,7 @@ function scopeClass(
           from: this as unknown as FacetMoveSide,
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
+          fence: claimed.fence,
           beforeAttempt: async () => {
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
@@ -11950,7 +12000,7 @@ function scopeClass(
         });
         // The route moves, the owed move is settled and the live reads held here are closed, as on
         // the platform's own move: one step for both.
-        const routed = await this.setScopeClassHere('supervised');
+        const routed = await this.setScopeClassHere('supervised', claimed.fence);
         if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
         return true;
       } catch (err) {

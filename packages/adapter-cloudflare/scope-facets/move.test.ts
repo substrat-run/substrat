@@ -18,6 +18,7 @@ import {
   FACET_MOVE_KEY,
   facetMoveBackoffMs,
   SEALED_SOURCE_CAPTURE_REFUSAL,
+  SUPERSEDED_TRANSITION_REFUSAL,
   type CopyAndSealAnswer,
   type FacetMoveRegistration,
   type FacetMoveSide,
@@ -46,8 +47,9 @@ const count = (h: CloudflareScopeHost, t: TenantId, s: ScopeId) => invoke(h, t, 
 const side = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as unknown as FacetMoveSide;
 const objectStub = (s: ScopeId) =>
   e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
-    setScopeClassHere(to: 'object' | 'supervised'): Promise<unknown>;
+    setScopeClassHere(to: 'object' | 'supervised', fence?: number): Promise<unknown>;
     requestFacetMove(scopeId: string): Promise<unknown>;
+    claimScopeTransition(id: string, to: 'object' | 'supervised', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
   };
 
 /** An object-form scope with two notes and one pending platform intent: a scope as it runs today. */
@@ -213,6 +215,47 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     await from.endDumpCapture(carryCapture);
   });
 
+  it('refuses a superseded attempt its load, tombstone and route, so a live facet keeps its writes', async () => {
+    const { t, s } = await existingScope();
+    const object = side(e.OBJECT_SCOPE, s);
+    const facet = side(e.SCOPE, s);
+    // Attempt A claims, and its lease lapses at once: it stands for one paused past its lease.
+    const a = await objectStub(s).claimScopeTransition(ulid(), 'supervised', 1);
+    if (!('claimed' in a)) throw new Error('A was not claimed');
+    let paused = 0;
+    const stale = copyAndSeal({
+      scopeId: s, tenantId: t, from: object, to: facet, toClass: 'supervised', fence: a.fence,
+      beforeAttempt: async () => {
+        if (paused++ > 0) return;
+        // While A is paused: B moves the scope and the facet takes a write; rollback R loads the
+        // object and has not yet sealed the facet, which still serves and takes another.
+        await routed.moveScopeIntoFacetLocal(s);
+        await invoke(routed, t, s, 'facets/touch', { noteId: 'after-b' });
+        const r = await objectStub(s).claimScopeTransition(ulid(), 'object');
+        if (!('claimed' in r)) throw new Error('R was not claimed');
+        const halted: FacetMoveSide = { ...bound(facet), wipeCarried: async () => { throw new Error('R halted before its tombstone'); } };
+        await expect(copyAndSeal({ scopeId: s, tenantId: t, from: halted, to: object, toClass: 'object', fence: r.fence })).rejects.toThrow(
+          'R halted before its tombstone',
+        );
+        await invoke(routed, t, s, 'facets/touch', { noteId: 'after-r-copied' });
+      },
+    });
+    // A resumes, reads the restored object as an unsealed source and the live facet's marker: its load is refused.
+    await expect(stale).rejects.toThrow('the target refused the load (lapsed)');
+    expect(await count(facetOnly, t, s)).toBe(4);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    // Its tombstone and its route are refused too, and the object is left as R loaded it.
+    const marker = await object.loadMarker();
+    await expect(() =>
+      object.wipeCarried(s, marker.loadStamp, { to: 'scope-class:supervised', at: new Date().toISOString() }, {
+        expectRevision: marker.revision,
+        transitionFence: a.fence,
+      }),
+    ).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
+    expect((await object.moveCheck()).failure === undefined && (await object.loadMarker()).revision).toBe(marker.revision);
+    expect(await objectStub(s).setScopeClassHere('object', a.fence)).toEqual({ refused: 'superseded' });
+  });
+
   it('holds one move or rollback per scope, and moves only from the class that serves it', async () => {
     const { s } = await existingScope();
     const claims = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
@@ -221,7 +264,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     };
     // No rollback of a scope its object form serves; and while another move holds it, none starts.
     expect(await claims.claimScopeTransition('a-rollback', 'object')).toEqual({ refused: 'not-serving' });
-    expect(await claims.claimScopeTransition('another-move', 'supervised')).toEqual({ claimed: true });
+    expect(await claims.claimScopeTransition('another-move', 'supervised')).toMatchObject({ claimed: true });
     await expect(routed.moveScopeIntoFacetLocal(s)).rejects.toThrow(/another move or rollback under way/);
     expect(await routed.scopeClassLocal(s)).toBe('object');
     expect(await claims.releaseScopeTransition('another-move')).toEqual({ released: true });

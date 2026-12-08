@@ -78,7 +78,24 @@ export interface ScopeTransitionClaim {
   to: ScopeClass;
   /** Epoch ms the lease runs to. */
   until: number;
+  /** The fencing token the claim was issued (`SCOPE_TRANSITION_ISSUED_KEY`), kept across renewals. */
+  fence: number;
 }
+/**
+ * The last fencing token the object form issued a transition claim, in its key-value storage. Every
+ * new claim takes the next one, so a claim whose lease lapsed and was taken over holds a lower token
+ * than any claim issued since.
+ */
+export const SCOPE_TRANSITION_ISSUED_KEY = 'substrat:scope-transition-issued';
+/**
+ * The highest fencing token a load or a tombstone of a scope class move has been admitted under in
+ * this object (either class), in its key-value storage, which no load drops and no dump carries. A
+ * lower token is a superseded attempt's: refused, and nothing is written.
+ */
+export const SCOPE_TRANSITION_FENCE_KEY = 'substrat:scope-transition-fence';
+/** Why a superseded attempt's load, tombstone or route was refused. */
+export const SUPERSEDED_TRANSITION_REFUSAL =
+  'a later move or rollback of this scope was claimed since this attempt began (its lease lapsed); nothing was loaded, sealed or routed';
 /** How long one claim holds between renewals, ms. */
 export const SCOPE_TRANSITION_LEASE_MS = 15 * 60_000;
 
@@ -159,14 +176,21 @@ export interface FacetMoveSide {
   commitStagedDumpChecked(
     stageId: string,
     destScopeId: ScopeId,
-    opts: { sourceScopeId?: ScopeId; exact?: boolean; markCopy?: boolean; provisionedFor?: TenantId; expect?: LoadMarker },
+    opts: {
+      sourceScopeId?: ScopeId;
+      exact?: boolean;
+      markCopy?: boolean;
+      provisionedFor?: TenantId;
+      expect?: LoadMarker;
+      transitionFence?: number;
+    },
   ): Promise<CheckedLoadAnswer>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null },
+    opts?: { expectRevision?: string | null; transitionFence?: number },
   ): Promise<boolean>;
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
@@ -209,6 +233,12 @@ export interface CopyAndSealInput {
   maxBytes?: number;
   /** Run at the start of each attempt: the caller's transition claim, renewed. */
   beforeAttempt?: () => Promise<void>;
+  /**
+   * The caller's transition claim's fencing token (`ScopeTransitionClaim.fence`), carried to the
+   * load and the tombstone: an attempt whose claim lapsed and was taken over is refused at each, so
+   * it never loads over a side a later claim has written, nor seals one.
+   */
+  fence?: number;
 }
 
 export interface CopyAndSealAnswer {
@@ -349,6 +379,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         markCopy: false,
         provisionedFor: tenantId,
         expect: target,
+        ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
       });
       if (out.refused === 'changed') {
         // Another move loaded the target, or it served a write, since this attempt read it.
@@ -388,7 +419,12 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
     }
 
     // 3. Tombstone the source, fenced on what the copy read.
-    const sealed = await from.wipeCarried(scopeId, loadStamp, { to: sealedTo, at: new Date().toISOString() }, { expectRevision: revision });
+    const sealed = await from.wipeCarried(
+      scopeId,
+      loadStamp,
+      { to: sealedTo, at: new Date().toISOString() },
+      { expectRevision: revision, ...(input.fence !== undefined ? { transitionFence: input.fence } : {}) },
+    );
     if (sealed) return { attempt, pages, batches, check: b };
     lastReason = 'a write landed after the final batch, so the fenced tombstone was refused';
   }
