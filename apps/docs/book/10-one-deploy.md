@@ -159,8 +159,9 @@ deploy from CI can read the same review without promoting, with `substrat promot
 **An entitlement rename.** A version that renames the entitlement key its installs were granted
 under would strand every install whose tenant holds only the old key: each of its operations
 would answer `not_found` after the promote. So by default that promote is refused before anything
-moves, and the refusal names the grants that clear it (`substrat entitlements grant <key> --tenant
-<id>`, then `substrat scope provision` for each install). Since a builder cannot grant another
+moves, and the refusal names the grants that clear it:
+`substrat entitlements grant <key> --tenant <id>`, then `substrat scope provision` for each
+install. Since a builder cannot grant another
 tenant's key, `substrat promote … --ack-entitlement-change` promotes anyway. That is a deliberate
 choice to strand those installs until the new key is granted to them, and it is recorded with the
 promote's other acknowledgements.
