@@ -580,6 +580,10 @@ const bookTakeaways = [
             also as <a href="/book/read.html" target="_self">one printable page</a>
             or <a href="/book.txt">plain text</a>
           </p>
+          <p class="mono-xs ebook-formats" lang="sv">
+            På svenska: <a href="/sv/bok.epub" download>ladda ner som e-bok</a>
+            eller <a href="/sv/bok/">läs den online</a>
+          </p>
         </div>
       </div>
     </section>
