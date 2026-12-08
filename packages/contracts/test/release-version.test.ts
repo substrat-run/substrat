@@ -11,6 +11,17 @@ describe('isPrereleaseVersion', () => {
     ['0.23.0', false],
     ['1.0.0+3e7b91c', false],
     ['3e7b91c0d5a4', false],
+    ['1.2.3-0', true],
+    ['1.2.3-x-y.1', true],
+    ['1.2.3-beta+build.1', true],
+    // Only a complete SemVer label counts: these start like a prerelease and are not one.
+    ['1.2.3-', false],
+    ['1.2.3-beta.', false],
+    ['1.2.3-be..ta', false],
+    ['1.2.3-01', false],
+    ['1.2.3-beta+', false],
+    ['1.2.3-beta_1', false],
+    ['01.2.3-beta', false],
   ])('%s → %s', (label, prerelease) => {
     expect(isPrereleaseVersion(label)).toBe(prerelease);
   });
