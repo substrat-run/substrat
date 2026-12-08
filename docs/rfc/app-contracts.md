@@ -109,16 +109,22 @@ schema leaves that subset is refused at push, with the keyword named.
 generated from real operations use them and splitting them apart would lose what callers rely on:
 
 - **A tagged union**: a `oneOf` (or `anyOf`) whose every branch is an object with a required field
-  of one `const` value, on the same key in every branch. Branches are matched by their tag, each as
-  an object. Where the use sends (an input), every branch the use sends is a branch the offer
+  of one `const` value, on the same key in every branch, and a different value in each branch. Two
+  branches sharing a tag value are refused: a value carrying both branches' fields would satisfy
+  both, which `oneOf` rejects, so a comparison by tag would accept what the schema does not.
+  Branches are matched by their tag, each as an object. Where the use sends (an input), every branch the use sends is a branch the offer
   accepts. Where the use reads (an output, a payload), every branch the offer sends is a branch the
   use reads, since a branch it has never seen is a value it cannot handle.
 - **A nullable field**: `anyOf [X, null]`, or `type: [X, "null"]`, with X in the subset, and `const`
   as an enum of one value. Null is matched as one more value: an offer whose output may be null does
   not fit a use that requires the field to be present and not null.
-- **A record**: an object whose `additionalProperties` is a schema, and whose `propertyNames`, if
-  any, only constrains strings. Its values are compared as a field is, as the export diff already
-  compares them under `<field>[*]`.
+- **A record**: an object whose `additionalProperties` is a schema. Its keys are any string when it
+  has no `propertyNames` or one that says only `type: "string"`, and a finite set when its
+  `propertyNames` is an `enum` or a `const`; any other `propertyNames` leaves the subset. Its keys
+  are compared in the same direction as its values: where the use sends, every key the use may
+  send is one the offer accepts, and where the use reads, every key the offer may send is one the
+  use reads. Its values are compared as a field is, as the export diff already compares them under
+  `<field>[*]`.
 
 A union whose branches carry no common tag stays outside the subset, since which branch a value is
 cannot then be decided. Bounds and formats (`minimum`, `maximum`, `minLength`, `maxLength`,
