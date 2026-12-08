@@ -10,7 +10,7 @@
  *   - a check in the facet reads the directory, so a role held there and nowhere else allows, and a
  *     revoke there, which writes nothing in the scope, refuses the next call;
  *   - a live catch-up pass decides each socket by the same read;
- *   - the host's role doors, which name their tenant first, read it on a scope with no pin yet;
+ *   - every listed method naming its call's tenant reads the directory for it on a scope with no pin;
  *   - after an await, a call reaches the platform with its own handle, whatever call entered since;
  *   - the facet never holds the binding, and a read naming another tenant, or a directory method a
  *     check does not make, is refused at the supervisor.
@@ -158,11 +158,13 @@ describe("a supervised scope's permission checks read the directory through its 
   });
 
   it("answers the host's role doors on a scope with no pin, for the tenant the host names", async () => {
-    // A directory-provisioned scope holds no pin; the host's role doors name their tenant first.
+    // A directory-provisioned scope holds no pin; each listed method names its call's tenant.
     const { t, s } = await directoryScope();
     await holdRole(t);
     expect(await host.canAssign(t, s, member, ROLE)).toMatchObject({ covered: true });
     expect(await host.assignScopeRoleBounded(t, s, member, principalId.parse(ulid()), ROLE)).toMatchObject({ covered: true });
+    // `principalHoldings` takes its tenant second: listing what the member holds walks the directory.
+    expect(await (await host.getScope(member, t, s)).heldPermissions!()).toEqual(expect.arrayContaining([READ, WRITE]));
   });
 
   it('reaches the platform with its own call after an await, while a later call is still inside', async () => {
