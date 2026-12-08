@@ -97,6 +97,7 @@ shapes.
 | `todo/create-list` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/delete-item` | `list:manage` | one `list`, resolved in the handler: the list the item is on | `@substrat-run/demo-todo` |
 | `todo/delete-list` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
+| `todo/get-list` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/grant-plugin-access` | `people:manage` | the scope | `@substrat-run/demo-todo` |
 | `todo/invite` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/join` | `list:create` | the scope | `@substrat-run/demo-todo` |

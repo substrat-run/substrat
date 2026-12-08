@@ -817,6 +817,7 @@ async function cmdPush(): Promise<void> {
     publicRead: meta.publicRead,
     calls: meta.calls,
     people: meta.people,
+    dependencies: meta.dependencies,
     issuerScopes: meta.issuerScopes,
     controlPlaneUrl, authHeader: header,
   });
@@ -1573,6 +1574,7 @@ async function cmdPreview(): Promise<void> {
         publicRead: meta.publicRead,
         calls: meta.calls,
         people: meta.people,
+        dependencies: meta.dependencies,
         issuerScopes: meta.issuerScopes,
         controlPlaneUrl, authHeader: header,
       });

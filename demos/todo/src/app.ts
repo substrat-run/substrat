@@ -11,7 +11,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { DevCaller, DevLogin } from '@substrat-run/dev-issuer';
 import type { ScopeHost, ScopeStubOptions } from '@substrat-run/kernel';
 import { API_DOCUMENT } from './api.js';
-import { mountApi } from './routes.js';
+import { mountApi, type ResolveStub } from './routes.js';
 
 export interface AppOptions {
   host: Pick<ScopeHost, 'getScope'>;
@@ -24,11 +24,12 @@ export interface AppOptions {
    */
   outbox?: { kick(caller: DevCaller): Pick<ScopeStubOptions, 'onPlatformRequests'> };
   /**
-   * Routes a harness adds beside this vertical's own, ahead of them. The Notes pair's suites mount
-   * Todo's calls to that plugin, made as the person signed in here, through it (`demos/notes`,
-   * #3161); the generated entry serves the same calls from `src/export-routes.ts`.
+   * Routes a harness adds beside this vertical's own, ahead of them, handed the scope of whoever
+   * a request is signed in as. The Notes pair's suites mount Todo's calls to that plugin, made as
+   * the person signed in here, through it (`demos/notes`, #3161); the generated entry serves the
+   * same calls from `src/export-routes.ts`.
    */
-  routes?: (app: Hono) => void;
+  routes?: (app: Hono, scope: ResolveStub) => void;
 }
 
 export function createApp({ host, login, onJoined, outbox, routes }: AppOptions): Hono {
@@ -77,15 +78,17 @@ export function createApp({ host, login, onJoined, outbox, routes }: AppOptions)
   // hands `mountOperations`.
   app.get('/openapi.json', (c) => c.json(API_DOCUMENT));
 
-  routes?.(app);
-
-  mountApi(app, async (c) => {
+  const resolve: ResolveStub = async (c) => {
     // The identity directory says which tenant this login is in and which principal it is
     // there, so Cleo lands in the other tenant without this file knowing she is special.
     const caller = await login.caller(c.req.raw.headers);
     if (!caller) throw new HTTPException(401, { message: 'unauthorized' });
     return scopeOf(caller);
-  });
+  };
+
+  routes?.(app, resolve);
+
+  mountApi(app, resolve);
 
   return app;
 }

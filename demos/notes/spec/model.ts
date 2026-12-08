@@ -45,8 +45,10 @@ export const notesEntities = defineEntities({
  *
  * Item notes have keys of their own. Their operations trust the door to have asked Todo first
  * (`src/app.ts`), and a call Todo makes AS a person (`delegations` in `src/manifest.ts`) reaches
- * an operation without passing that door: it is delegated the notepad's keys only, so the
- * kernel's ceiling refuses it any item note.
+ * an operation without passing that door. So Todo is delegated `item-note:read` alone: a read it
+ * makes for a person is filtered by Todo's own answer to whether that person sees the list, which
+ * is what the vouch would have asked it. `item-note:write` is not delegated, so the kernel's
+ * ceiling refuses Todo any item-note write.
  */
 export const NOTES_PERMISSIONS = ['note:read', 'note:write', 'item-note:read', 'item-note:write', 'todo-peer:admit'] as const;
 
@@ -105,7 +107,8 @@ export const notesOperations = defineOperations(notesEntities, NOTES_PERMISSIONS
   'notes/list-item-notes': {
     summary: 'The notes on the items of one Todo list, or of every list',
     permission: 'item-note:read',
-    // Without a list, every item note: the door's route keeps only those on lists Todo vouches for.
+    // Without a list, every item note: the door's route keeps only those on lists Todo vouches for,
+    // and Todo's own route, calling as the person, only those on lists the person reads there.
     input: z.object({ listId: z.string().min(1).optional() }),
     output: notesEntities.item_note.fields,
     paged: { over: { entity: 'item_note', sortable: ['id'], filterable: ['list_id'] } },

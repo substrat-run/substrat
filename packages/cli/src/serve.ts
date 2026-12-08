@@ -110,6 +110,7 @@ import {
   type SeededPersona,
   type AssetsNeed,
   type TenantId,
+  foldDependencies,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
@@ -616,7 +617,11 @@ export function parsePeerSpec(spec: string): ServePeer {
 export function servedIdentity(project: string): { slug: string; calls: string[] } {
   const meta = readVerticalMeta(project);
   if (!meta.slug) throw new Error(`nothing names ${project}: declare substrat.slug in its package.json`);
-  const calls = Array.isArray(meta.calls) ? meta.calls.filter((c): c is string => typeof c === 'string') : [];
+  // Target §3: a dependency on an app is a peer call to it, here as at push.
+  const folded = foldDependencies(meta);
+  if (folded.problems.length > 0) throw new Error(`${project}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
+  const declared = folded.calls;
+  const calls = Array.isArray(declared) ? declared.filter((c): c is string => typeof c === 'string') : [];
   return { slug: meta.slug, calls };
 }
 

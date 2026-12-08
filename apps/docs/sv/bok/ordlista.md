@@ -31,7 +31,7 @@ men i löptext heter de app och publicerad modul.
 
 | Engelska | Svenska | Så används det |
 |---|---|---|
-| *scope* | scope | Enheten för data, isolering och behörighet: en databas som kör en transaktion i taget. *Home scope* heter hemscope. |
+| *scope* | scope | Enheten för data, isolering och behörighet: en databas som kör en transaktion i taget. *Home scope* heter hemscope, och ett scopes *type* är dess typ. |
 | *module* | modul | Den enda sortens kod som någon skriver. Den deklarerar entiteter, operationer, händelser, behörigheter och migreringar. |
 | *app* | app | Det som driftsätts: en uppsättning moduler i fasta versioner. Koden kallar det *vertical*, men boken säger alltid app. |
 | *store* | lager | Data som hör till ett scope och ligger i ett objekt som plattformen driver, till exempel en graf, filer eller ett sökindex. Ett lager har en drivrutin (*driver*). |
@@ -46,14 +46,17 @@ Arkitekturens *layer* heter **skikt** (de tre skikten), så att det aldrig krock
 | *tenant* | tenant | Kundföretaget, gränsen för isolering och fakturering. Aldrig "hyresgäst". |
 | *door* | dörr | Den enda vägen in i en app eller ett scope. |
 | *contract* | kontrakt | Det en app erbjuder över ett beroende. |
-| *master* | master | Den app eller modul som äger ett faktum, som i masterdata. |
+| *master* | huvudapp, ägare | Den app eller modul som äger ett faktum. Är det en app heter den huvudappen; i allmänhet, och när det är en modul, ägaren. |
 | *major* | huvudversion | Gränsen inom vilken allt bara ändras genom tillägg. |
 | *worker* | worker | Appens kod utanför scopen. Den har inget eget tillstånd. |
 | *plugin* | plugin | En app med ett beroende på sin värdapp. |
-| *engine*, *published module* | publicerad modul | En modul som publiceras för återanvändning. Katalogen `engines/` behåller ordet. |
+| *engine*, *published module* | publicerad modul | En modul som publiceras för återanvändning. Gäller överallt, också i rubriker: aldrig "motor". Katalogen `engines/` behåller ordet. |
 | *connector* | koppling | En modul med en nätverksdel: Fortnox-kopplingen. |
 | *connection* | anslutning | En tenants anslutning till en extern leverantör, med dess nycklar. |
 | *driver* | drivrutin | Koden bakom ett lager. |
+| *edge* | kant | Ett beroende mellan två appar, som dashboarden visar hälsan för. |
+| *person contract* | personkontrakt | Frågan som ett plugin ställer till appen som äger personerna. |
+| *entitlement* | rättighet | En tenants licens för en nyckel, med plan, kvot och utgångsdatum. |
 
 ## Kärnan, händelser och behörigheter
 
@@ -83,6 +86,7 @@ Arkitekturens *layer* heter **skikt** (de tre skikten), så att det aldrig krock
 | *principal* | principal | |
 | *capability link* | fullmaktslänk | En hemlig länk med avgränsad behörighet över en del av datan. |
 | *delegated call* | delegerat anrop | Ett anrop som en app gör som den inloggade personen. |
+| *ceiling* | tak | Det mest som ett delegerat anrop får göra: personens behörighet och det som delegerades. |
 | *peer* | peer | Peer-app, peer-anrop. |
 | *export*, *import* | export, import | |
 | *watermark* | läsposition | Var konsumenten är i strömmen. |
@@ -109,20 +113,39 @@ Arkitekturens *layer* heter **skikt** (de tre skikten), så att det aldrig krock
 | *release* | utgåva | |
 | *preview* | förhandsversion | |
 | *promote* | lyfta | Lyfta en version till produktion. |
+| *admission*, *admitted* | godkännande, godkänd | Om en version över huvud taget får köras. |
+| *channel* | kanal | Appens enda kanal heter `prod`. |
+| *fork* | fork | En kopia av ett scopes data, bunden till en ny version. |
+| *frontier* | front | Den senaste migrering som ett scope har tillämpat. |
+| *rewind*, *PITR* | tillbakaspolning | Att spola tillbaka ett scopes data till ett bokmärkt ögonblick. |
 | *environment*, *production* | miljö, produktion | |
+| *repository* | kodförråd | |
 | *rollback* | återställning | |
+| *reap*, *fence* | rensa bort, spärra | Ett scope som rensats bort lämnar en gravsten (*tombstone*) i katalogen. |
+| *hosted* | driftad | Den driftade plattformen, i motsats till den lokala adaptern. |
+| *diff* | diff | Behörighetsdiffen och migreringsdiffen som en människa läser. |
 | *snapshot*, *copy* | ögonblicksbild, kopia | |
 | *control plane* | kontrollplan | |
 | *directory* | katalog | Kontrollplanets databas över tenanter och scopes. |
 | *dashboard*, *console* | dashboarden, konsolen | |
-| *schedule* | schemalagt jobb | |
+| *schedule* | schemaläggning | Det en modul deklarerar för återkommande arbete. |
+| *job* | jobb | Arbete som en operation startar och som körs i omgångar (*passes*). |
+| *delivery broker* | leveransmäklare | Objektet per tenant och app som äger leveransen av händelser. |
 | *sweep*, *pass* | svep, genomgång | |
+| *sweeper* | svepare | Scope-sveparen i appen och plattformens svepare. |
+| *roster* | förteckning | Scopen som en scope-svepare känner till. |
 | *alarm* | larm | |
 | *clock* | klocka | |
 | *trace*, *log line* | spår, loggrad | |
+| *sampled* | stickprov | Trafik är stickprov; ett antal från stickprov är en uppskattning. |
+| *finding* | fynd | Ett problem med en livscykel. Sidan heter Findings i dashboarden. |
+| *egress* | utgående trafik | |
 | *audit log* | granskningslogg | |
 | *lake* | datasjö | I löptext oftast bara sjön. |
 | *metering*, *billing* | mätning, fakturering | |
+| *meter*, *counter*, *gauge* | mätare, räknare, nivåmätare | |
+| *billing basis* | fakturaunderlag | |
+| *rate card*, *markup* | prislista, påslag | |
 | *edition* (of this book) | upplaga | |
 
 ## Skrivregler
