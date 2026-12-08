@@ -893,7 +893,7 @@ export function defineScopeSupervisorDO(
         console.error(`substrat: scope supervisor: the egress gate is switched on and this script exports no '${options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT}'; the facet has no network`);
         return null;
       }
-      return exit({ props: { tenant: this.#read(KEY_TENANT) } });
+      return exit({ props: { tenant: this.#tenant() } });
     }
 
     // -- the alarm --------------------------------------------------------------------------
