@@ -63,8 +63,13 @@ export interface StoreProof {
  * It confirms a spent proof once, for the binding and operation the call names, inside the proof's
  * minute, and takes its row with it, so the same proof cannot be sent through the router twice.
  * Every refusal is the door's `store_proof_refused`, so a caller learns nothing about which part was
- * wrong. A platform signer the router verifies without asking comes once the supervisor runs scope
- * code (§7); this is the step before it.
+ * wrong.
+ *
+ * The router trusts the deployment's answer. The route runs in the app's own worker, behind the
+ * platform entry, so an app that answers it itself rather than through the supplied host route is
+ * believed: the ask holds an app that skips its door by mistake, not one that means to. The stronger
+ * guarantee needs a verifier the platform controls, a platform signer the router checks without
+ * asking, once the supervisor runs scope code (§7).
  */
 export const STORE_PROOF_CONFIRM_PATH = '/internal/store-proof-confirm';
 

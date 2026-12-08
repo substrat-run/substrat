@@ -219,6 +219,11 @@ export async function handleStoreCall(
  * The scope confirms it once (`confirmStoreProof`), so a proof cannot be sent through here twice. The
  * ask carries the platform credential every `/internal` call presents and the router's own
  * signature: no new key. Fails closed: a scope that cannot be asked refuses the call, unsent.
+ *
+ * What it trusts: the answer. The route is served inside the app's own worker (vertical-host, behind
+ * the platform entry, which hands the verified request to the app's fetch handler), so an app that
+ * answers it itself is believed. This holds an app that skips its door by mistake, not one that means
+ * to; that needs a verifier the platform controls to attest to the proof (§7's supervisor).
  */
 async function confirmProof(
   env: StoreCallEnv,
