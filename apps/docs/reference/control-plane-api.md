@@ -200,6 +200,18 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   traces volume is measured per app and installation (the staff `GET /meters/cloudflare-costs`
   rows `log_events`, `log_bytes`, `span_events`, `span_bytes`) but is not part of this answer yet:
   it is not priced until the platform decides who pays for a listed app's lines.
+- **Tenant container passes** — `GET /tenants/:tenantId/container-passes?since=&until=` is
+  path-pinned like platform usage: one page of the team's [container passes](/concepts/platform#container-passes),
+  newest first, over at most 31 UTC days (`since` and `until` inclusive; `limit` 1–64, default 50;
+  `cursor`, the `nextCursor` of the page before). Each pass carries its run, scope, app and version,
+  job, runtime and instance size, start, end, duration, outcome (`committed`, `failed` or `lost`),
+  `live` or `preview`, the bytes its public reads carried, and its price: Cloudflare's list price for
+  what its instance holds for its duration, times the markup in force for the team and kind on the
+  day it started. A pass whose scope no longer exists, such as a deleted preview's, has no kind to
+  read: its kind and its price are `null`, never priced as live. A staff caller also sees the cost. It is read from the lake, so `consistency` is
+  `eventual` and a pass shows a few minutes after it ends. It is a per-pass view of the container
+  usage in platform usage above, never added to it. A control plane answers `501` unless it runs with
+  the pass ledger on and the lake configured.
 - **Tenant metered usage** — `GET /tenants/:tenantId/metered-usage` is a path-pinned,
   read-only answer for that tenant's dashboard owner or admin (the dashboard's **Billing**
   view). It meters usage and does not charge: it carries no prices, person or scope identifiers.
@@ -217,6 +229,15 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   closed day; a null there is a day with no reading, not zero. `retention` states how long each
   source is kept. Capped scans are labelled as truncated, and an absent source is `unavailable`,
   never zero. The fleet meter and model-usage routes above remain staff-only.
+- **A managed tenant's usage, read by its manager** —
+  `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
+  path with the usage of one tenant it provisioned: the same window, sections and states as the
+  tenant's own read, as totals only. Every breakdown by app or model is left out, and so is every
+  price, so paying for a tenant shows nothing of what it built. Each `days` row keeps its
+  totals. `tenant` names the managed tenant (`id`, `slug`, `name`). The manager's own credential
+  and staff reach it. A tenant the manager did not provision answers `404`, as an unknown one does,
+  and a builder's credential is refused. Off by default: until the platform switches it on, it
+  answers `501`.
 - **Model usage for a call outside a scope** — `POST /model-usage` (staff-only) records one
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers

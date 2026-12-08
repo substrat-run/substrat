@@ -514,6 +514,7 @@ import {
   jobRunDueAt,
   jobRunEndedOutbox,
   closeJobPass,
+  loseSettledJobPasses,
   loseVanishedJobPasses,
   recordJobPassEgress,
   type JobPassEndedStamp,
@@ -11904,12 +11905,22 @@ function scopeClass(
       // id, so the outbox predicate names it. Not a copy of the event; not counted.
       this.sql.exec(DELIVERY_ERROR_REDACTION_SQL, REDACTED_DELIVERY_NOTE, REDACTED_DELIVERY_NOTE, subjectId);
       const sql = doRedactionSql(this.sql);
+      const intents = this.redactSubjectIntents(subjectId, at);
+      // The job-run tables (#1632) — the kernel's walk, so the pure host runs the
+      // identical SQL.
+      const jobRuns = redactSubjectJobRuns(sql, subjectId, at);
+      // D-85: a container pass working on a run that walk settled ends with it. While pass records are
+      // on, its record closes as lost at its last stamp and is announced (`job.pass-ended`), stamped with
+      // the scope as `wakeForReconcileAsk` names it. A scope that cannot name itself leaves the record
+      // open, where it still reads as lost.
+      const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
+      const self = scopeIdOf.safeParse(this.ctx.id.name);
+      const stamp = tenant.success && self.success ? this.passStamp({ tenantId: tenant.data, scopeId: self.data }) : null;
+      if (stamp) loseSettledJobPasses(this.passDb, { ...stamp, now: at });
       return {
         events: doomed.length,
-        intents: this.redactSubjectIntents(subjectId, at),
-        // The job-run tables (#1632) — the kernel's walk, so the pure host runs the
-        // identical SQL.
-        jobRuns: redactSubjectJobRuns(sql, subjectId, at),
+        intents,
+        jobRuns,
         // The free-text copies (#1632), and the tombstoned intents the coordinator hands to
         // the directory half. Last, so those ids include every intent tombstoned above.
         ...redactSubjectScopeText(sql, subjectId, at),

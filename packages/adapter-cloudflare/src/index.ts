@@ -102,6 +102,15 @@ export { ControlPlaneDO } from './control-plane-do.js';
 // #3466: the directory behind its written RPC surface. Opt-in: a script serves it under the name
 // `ControlPlaneDO` only if it chooses to.
 export { ListedControlPlaneDO } from './control-plane-object.js';
+// #3476, owner decision 2026-12-08: a supervised scope's exit to the platform's egress gate, which a
+// script exports when its supervisor's `SUBSTRAT_FACET_EGRESS` is `gate`. Off in every environment.
+export {
+  FacetEgressEntrypoint,
+  FACET_EGRESS_ENTRYPOINT,
+  FACET_EGRESS_GATE,
+  type FacetEgressEnv,
+  type FacetEgressProps,
+} from './facet-egress.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {

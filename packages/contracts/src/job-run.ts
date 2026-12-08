@@ -47,13 +47,14 @@ export type JobRunEndedPayload = z.infer<typeof jobRunEndedPayload>;
  * The event a container pass writes when its record closes (D-85, rfc/container-passes.md §3.9): the
  * pass record's way out of the scope. It rides the scope's outbox like any event, so the outbox stream
  * carries it to the lake, which keeps it after the scope's own record (`_substrat_job_passes`, the
- * recent window K-70 asks each object to keep) is gone. Nothing prices it yet: what a pass costs is
- * the owner's (`CONTAINER_PASS_RATES` is a placeholder of 0), and this payload is what a price will be
- * computed from, so it carries every fact a price could need.
+ * recent window K-70 asks each object to keep) is gone. The control plane's pass ledger reads it back
+ * from there and prices it (`containerPassPriceOf`: its instance type and duration at list price, with
+ * the markup in force), so it carries every fact a price needs.
  *
  * Written by the kernel (`KERNEL_AUTHORED`) in the transaction that closes the record: the commit or the
  * failure that ends the pass, or, for a pass whose container vanished, the claim of the pass that takes
- * its run over (`lost`, ended at its last stamp). Only while the scope records passes
+ * its run over, or the subject erasure that settled its run (`lost`, ended at its last stamp). A copy
+ * of a scope announces none for the records it carried: those passes are the source's. Only while the scope records passes
  * (`SUBSTRAT_PASS_RECORDS`): with the switch off no record opens, so none closes. The entity is the
  * pass (`job-pass`, its id).
  *

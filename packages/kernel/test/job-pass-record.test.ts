@@ -6,7 +6,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { JOB_PASS_EGRESS_MAX_HOSTS, JOB_PASS_EGRESS_OTHER_HOST, JOB_PASS_ENDED, jobPassEndedPayload } from '@substrat-run/contracts';
-import { closeJobPass, loseVanishedJobPasses, recordJobPassEgress, type JobPassEndedStamp, type JobPassSql } from '../src/job-pass-ledger.js';
+import { closeJobPass, loseSettledJobPasses, loseVanishedJobPasses, recordJobPassEgress, type JobPassEndedStamp, type JobPassSql } from '../src/job-pass-ledger.js';
+import { settleCopiedWork } from '../src/scope-copy.js';
 import { ulid } from '../src/ulid.js';
 import {
   JOB_PASS_CLOSE_SQL,
@@ -146,6 +147,39 @@ describe('a pass record on its way to the usage ledger (D-85, K-70)', () => {
     db.exec(settle);
     expect(recordJobPassEgress(sql, 'run-1', 'lease-a', 'a.example', 5)).toBe(false);
     expect(db.prepare('SELECT COUNT(*) AS n FROM _substrat_job_pass_egress').get()).toEqual({ n: 0 });
+  });
+
+  it('closes the pass of a run an erasure settled as lost at its last stamp, announced once, and leaves a held pass open', () => {
+    const { db, sql, announced } = ledger();
+    open(db, 'lease-a');
+    db.prepare(JOB_PASS_STAMP_SQL).run(T1, 'run-1', 'lease-a');
+    db.exec(`INSERT INTO _substrat_job_runs (id, module_id, job, instance, payload, status, started_at, updated_at, lease_owner, lease_began_at)
+             VALUES ('run-2', 'media', 'encode', 'ep-2', '{}', 'running', '${T0}', '${T0}', 'lease-c', '${T0}')`);
+    db.prepare(JOB_PASS_OPEN_SQL).run('pass-2', 'node24', 'lite', T0, T0, 'run-2', 'lease-c');
+    db.exec(`UPDATE _substrat_job_runs SET status = 'failed' WHERE id = 'run-1'`); // what redactSubjectJobRuns writes
+
+    expect(loseSettledJobPasses(sql, stamp)).toBe(1);
+    expect(loseSettledJobPasses(sql, stamp)).toBe(0);
+    expect(list(db).map((p) => [p.id, p.outcome, p.endedAt])).toEqual([['pass-1', 'lost', T1], ['pass-2', null, null]]);
+    expect(announced().map((e) => [e.payload.passId, e.payload.outcome, e.payload.endedAt])).toEqual([['pass-1', 'lost', T1]]);
+  });
+
+  it("closes a copy's carried open pass as lost, announcing nothing, so no later erasure there announces it", () => {
+    const { db, sql, announced } = ledger();
+    db.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT, status TEXT, last_error TEXT, last_failure TEXT, settled_at TEXT, payload TEXT);
+             CREATE TABLE _substrat_deliveries (id TEXT PRIMARY KEY, next_attempt_at TEXT, error TEXT, delivered_at TEXT);
+             CREATE TABLE _substrat_copy_origin (id INTEGER PRIMARY KEY, source_scope_id TEXT, events_through TEXT, copied_at TEXT, is_copy INTEGER)`);
+    open(db, 'lease-a');
+    db.prepare(JOB_PASS_STAMP_SQL).run(T1, 'run-1', 'lease-a');
+    settleCopiedWork(
+      { all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[], run: (q, ...p) => void db.prepare(q).run(...p) },
+      'scope-copy',
+      'scope-source',
+      T2,
+    );
+    expect(list(db)).toEqual([expect.objectContaining({ endedAt: T1, outcome: 'lost' })]);
+    expect(loseSettledJobPasses(sql, stamp)).toBe(0);
+    expect(announced()).toEqual([]);
   });
 
   it('with no stamp (the switch off), a close writes its record and announces nothing', () => {
