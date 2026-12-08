@@ -468,7 +468,13 @@
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// #3540: see the prod entry.
-				"VERTICAL_PURGE_DUE": "event"
+				"VERTICAL_PURGE_DUE": "event",
+				// K-68, TEST plan step 1 (#3627): the directory's dual-write, the backfill of what it held before,
+				// and the comparison, for every TEST tenant. No tenant reads from its object yet: DIRECTORY_CUTOVER
+				// stays unset. Never take the mirror off while a tenant is on or draining.
+				"DIRECTORY_MIRROR": "all",
+				"DIRECTORY_BACKFILL": "all",
+				"DIRECTORY_VERIFY": "on"
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
