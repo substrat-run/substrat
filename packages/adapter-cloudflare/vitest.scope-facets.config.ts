@@ -57,6 +57,11 @@ writeFileSync(
         { name: 'SCOPE_WORK_SCOPE', class_name: 'ScopeWorkScopeDO' },
         // A supervised scope whose facet's network is the egress gate.
         { name: 'EGRESS_SCOPE', class_name: 'EgressScopeDO' },
+        // Track B (`scope-facet-move.ts`): the object form a scope moves out of, switch on and off.
+        { name: 'OBJECT_SCOPE', class_name: 'ObjectScopeDO' },
+        { name: 'OBJECT_SCOPE_OFF', class_name: 'ObjectScopeOffDO' },
+        { name: 'TYPED_SCOPE', class_name: 'TypedScopeDO' },
+        { name: 'TYPED_OBJECT_SCOPE', class_name: 'TypedObjectScopeDO' },
       ],
     },
     migrations: [
@@ -69,6 +74,7 @@ writeFileSync(
       { tag: 'v7', new_sqlite_classes: ['DirectoryScopeDO', 'FacetDirectoryDO'] },
       { tag: 'v8', new_sqlite_classes: ['ScopeWorkScopeDO'] },
       { tag: 'v9', new_sqlite_classes: ['EgressScopeDO'] },
+      { tag: 'v10', new_sqlite_classes: ['ObjectScopeDO', 'ObjectScopeOffDO', 'TypedScopeDO', 'TypedObjectScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
@@ -84,6 +90,7 @@ writeFileSync(
     vars: {
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
+      TYPED_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'typed-facet.ts'), { nodeCompat: true })),
       SUBSTRAT_VERSION_ID: '01JTESTFACETRE1EASE0000000A',
       SUBSTRAT_VERTICAL: 'facets-fixture',
       SIGNED_RELAY_ROUTER_PUBLIC: routerPair.publicKey,

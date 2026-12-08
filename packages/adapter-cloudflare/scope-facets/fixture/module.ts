@@ -78,3 +78,16 @@ export const OWNER_ROLE_KEY = 'owner';
 export const ROLES: RoleDefinition[] = [{ key: OWNER_ROLE_KEY, permissions: [READ, WRITE], source: 'vertical' }];
 
 export const permissions = definePermissions({ modules: MODULES, roles: ROLES });
+
+/**
+ * Track B (`scope-facet-move.ts`): the same app with a scope type besides home, a `room` a home scope
+ * holds as its child, so a move can be shown keeping a scope's type and parent, which no dump carries.
+ */
+export const typedPermissions = definePermissions({
+  modules: MODULES,
+  roles: ROLES,
+  scopeTypes: [
+    { name: 'home', modules: [facetsModule.manifest.id], roles: [OWNER_ROLE_KEY], children: ['room'] },
+    { name: 'room', modules: [facetsModule.manifest.id], roles: [OWNER_ROLE_KEY], accepts: ['direct'] },
+  ],
+});

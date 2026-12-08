@@ -423,6 +423,26 @@ import {
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
+import {
+  FACET_MOVE_KEY,
+  SCOPE_CLASS_KEY,
+  SCOPE_TRANSITION_KEY,
+  SCOPE_TRANSITION_LEASE_MS,
+  type ScopeTransitionClaim,
+  classMoveTarget,
+  copyAndSeal,
+  facetMoveBackoffMs,
+  facetMoveDueAt,
+  SEALED_SOURCE_CAPTURE_REFUSAL,
+  SCOPE_TRANSITION_FENCE_KEY,
+  SCOPE_TRANSITION_ISSUED_KEY,
+  SUPERSEDED_TRANSITION_REFUSAL,
+  type FacetMoveCheck,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+  type ScopeClass,
+  type ScopeClassRecord,
+} from './scope-facet-move.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
@@ -755,6 +775,17 @@ export interface ScopeDoEnv {
   SUBSTRAT_PROCESS_RESUME?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
   SWEEPER?: DurableObjectNamespace;
+  /**
+   * Track B (`scope-facet-move.ts`): `on` lets a scope as an object move itself into a facet on its
+   * own wake, once a move is registered on it (`requestFacetMove`). Unset (the default), a registered
+   * move stays inert. Set in no environment.
+   */
+  SUBSTRAT_SCOPE_FACET_MOVE?: string;
+  /**
+   * Track B: the supervisor class a scope moves into, in an app that runs both classes: the scope
+   * supervisor exported under a class name of its own beside the object form. Bound by no upload.
+   */
+  SUBSTRAT_SCOPE_SUPERVISED?: DurableObjectNamespace;
 }
 
 /**
@@ -1400,6 +1431,10 @@ type ImportDumpOptions = {
    *  inside the load's transaction: past `notAfter`, the load is refused and nothing is
    *  written, since a sweep, reap or erasure may already have settled the move. */
   fence?: CopyRestoreFence;
+  /** Track B (scope-facets.md §6): a scope class move's fencing token (`ScopeTransitionClaim.fence`).
+   *  Inside the load's transaction, a token lower than the highest this object has admitted, or than
+   *  the last its own claim issued, is a superseded attempt's: refused as `lapsed`, nothing written. */
+  transitionFence?: number;
   /** #2531: the role repair, judged on the seats the load has just written and projected in the
    *  load's transaction. Reached only through `importDumpJudged` / `commitStagedDumpJudged`. */
   roleRepair?: LoadRoleRepair;
@@ -4838,6 +4873,10 @@ function scopeClass(
      * made due. Each re-arms for what it has next, earliest wins.
      */
     async alarm(): Promise<void> {
+      // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
+      // own, and a move registered on this scope runs first, on this wake.
+      // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
+      if (runtime === 'object' && this.env.SUBSTRAT_SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       await this.armLiveExpiry();
       await this.runScopeWake();
       await this.retryHandoff();
@@ -10174,7 +10213,7 @@ function scopeClass(
      */
     exportDumpPage(
       cursor: string | null,
-      opts: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample } = {},
+      opts: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample; refuseSealed?: boolean } = {},
     ): Promise<DoReply<ScopeDumpPage>> {
       // Answered as data, so a refusal's code survives the hop (#113).
       return replyOf(() => this.dumpPage(cursor, opts));
@@ -10182,8 +10221,9 @@ function scopeClass(
 
     private dumpPage(
       cursor: string | null,
-      { stamp = false, maxBytes = SCOPE_DUMP_PAGE_MAX_BYTES, capture, sample }: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample },
+      { stamp = false, maxBytes = SCOPE_DUMP_PAGE_MAX_BYTES, capture, sample, refuseSealed = false }: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample; refuseSealed?: boolean },
     ): ScopeDumpPage {
+      if (capture !== undefined && refuseSealed) this.refuseSealedCapture(capture);
       let loadStamp = this.loadStamp();
       if (stamp && cursor === null && !loadStamp && !this.carriedAwayCopy) {
         loadStamp = ulid();
@@ -10448,9 +10488,25 @@ function scopeClass(
     exportDumpChanges(
       copyId: string,
       seq: number,
-      opts: { maxBytes?: number; sample?: ScopeDumpSample } = {},
+      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean } = {},
     ): Promise<DoReply<ScopeDumpChanges>> {
-      return replyOf(() => this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample));
+      return replyOf(() => {
+        if (opts.refuseSealed) this.refuseSealedCapture(copyId);
+        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample);
+      });
+    }
+
+    /**
+     * A capture asked with `refuseSealed` (a scope class move, scope-facets.md §6) is refused on a
+     * sealed copy, at its first page and at every later page and change batch, and ends there: the
+     * copy serves nothing, so its tombstone is never served to be staged. Checked before the capture
+     * is looked up, since a wipe may have taken it. A carry or a fork asks without it, and reads the
+     * tombstone out of the pages to answer that the scope was already carried (#1722).
+     */
+    private refuseSealedCapture(copyId: string): void {
+      if (!this.carriedAwayCopy) return;
+      this.endCapture(copyId);
+      throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
     }
 
     private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample): ScopeDumpChanges {
@@ -10870,6 +10926,7 @@ function scopeClass(
         markCopy,
         provisionedFor,
         fence,
+        transitionFence,
         roleRepair,
         onRolesProjected,
         projection,
@@ -10932,6 +10989,7 @@ function scopeClass(
           fenceRefusals.add(lapsed);
           throw lapsed;
         }
+        if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
         // #2450: the staged load is still the one this commit names: a later carry's first page
         // replaces a stage, and a load that already committed dropped its own.
         if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
@@ -11649,9 +11707,13 @@ function scopeClass(
         expectRevision,
         protectIfChanged,
         markCopy,
+        transitionFence,
       }: {
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
+        /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
+         *  attempt's tombstone is refused with nothing written, not kept as a copy. */
+        transitionFence?: number;
         /** The caller read that the scope does not route here (Codex #2008 r8): a copy that changed
          *  in ANY way since the export, a load included, holds something the scope's live store may
          *  not, so it is kept rather than left an unmarked orphan. */
@@ -11671,9 +11733,12 @@ function scopeClass(
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
+          ...(transitionFence !== undefined ? { transitionFence } : {}),
         });
         return true;
       } catch (e) {
+        // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
+        if (e instanceof Error && fenceRefusals.has(e)) throw toRpcError(e);
         const code = errorCodeOf(e);
         // Only on the directory's word: the store's own marker, read before the refused load, may
         // have been cleared by staff since (Codex #2008 r12), and marking it again would undo that.
@@ -11724,6 +11789,291 @@ function scopeClass(
           }
         });
         return false;
+      }
+    }
+
+    // -- Track B: an existing scope moved into a facet, and back (`scope-facet-move.ts`) -------
+
+    /**
+     * What a move checks on each side: the rows a dump of this store moves, per table (the count
+     * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
+     * this store, and the write revision all of it was read at. Reads only.
+     */
+    moveCheck(): Promise<DoReply<FacetMoveCheck>> {
+      return replyOf(() => {
+        const defs = this.dumpTableDefs();
+        const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
+        const counted = countDumpRows(
+          reader,
+          defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
+          { base: (name) => dumpRowFilter(name) },
+        );
+        const newest = this.sql.exec(`SELECT id FROM _substrat_outbox ORDER BY id DESC LIMIT 1`).toArray()[0] as
+          | { id: string }
+          | undefined;
+        const away = this.metaValue(CARRIED_AWAY_KEY);
+        return {
+          tables: counted.tables.map(({ name, rows }) => ({ name, rows })),
+          newestOutbox: newest?.id ?? null,
+          carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
+          revision: this.metaValue(WRITE_REVISION_KEY),
+          scopeType: this.scopeType(),
+          parentScope: this.scopeParent(),
+        };
+      });
+    }
+
+    /** The record of the class is the object form's: a facet's storage holds no other class. */
+    private assertObjectForm(door: string): void {
+      if (runtime !== 'object') {
+        throw new Error(`scope: '${door}' is the object form's door; a facet keeps no record of which class serves its scope`);
+      }
+    }
+
+    /**
+     * Which class serves this scope, in an app that runs both (`scope-facet-move.ts`): the record in
+     * this object's key-value storage, which no load drops. With none, a tombstone a move to the
+     * supervisor wrote answers for it (the moment between the wipe and the record's write), and
+     * anything else is this object.
+     */
+    async scopeClassHere(): Promise<ScopeClass> {
+      this.assertObjectForm('scopeClassHere');
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class === 'supervised') return 'supervised';
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised') ? 'supervised' : 'object';
+    }
+
+    /**
+     * Move the route (`scope-facet-move.ts`). `supervised` only once this store is a move's sealed
+     * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
+     * scope (a rollback's load landed here), never over a tombstone, so it never routes to one.
+     */
+    async setScopeClassHere(
+      to: ScopeClass,
+      /** The transition claim's fencing token: a superseded attempt's route is refused. */
+      fence?: number,
+    ): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }> {
+      this.assertObjectForm('setScopeClassHere');
+      if (fence !== undefined && fence < (this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
+        return { refused: 'superseded' };
+      }
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      if (to === 'supervised') {
+        const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+        if (record?.class !== 'supervised') {
+          if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
+        }
+        await this.recordSupervised();
+        return { class: 'supervised' };
+      }
+      if (away !== null) return { refused: 'no-rows' };
+      await this.ctx.storage.delete(SCOPE_CLASS_KEY);
+      return { class: 'object' };
+    }
+
+    /**
+     * Record that the facet serves this scope: the record written (once), the move this scope's wake
+     * still owed settled, and the live reads held here closed. A live read held here would hear nothing
+     * again, whoever moved the scope: closed, so its client reconnects through the route. Again on a
+     * repeat, which finds none or a straggler. Only past a move's seal (its callers check).
+     */
+    private async recordSupervised(): Promise<void> {
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class !== 'supervised') {
+        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+        await this.ctx.storage.delete(FACET_MOVE_KEY);
+      }
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(1012, 'the scope moved; reconnect');
+        } catch {
+          // Already closing.
+        }
+      }
+    }
+
+    /**
+     * Claim the one transition under way on this scope (`ScopeTransitionClaim`), or renew the claim
+     * `id` already holds. A forward move (`to: 'supervised'`) only while the record names this object,
+     * a rollback only while it names the supervisor: a side that is not serving is never copied over
+     * one that is. Read and written in one turn of this object, so two claims never both win.
+     */
+    async claimScopeTransition(
+      id: string,
+      to: ScopeClass,
+      ttlMs: number = SCOPE_TRANSITION_LEASE_MS,
+    ): Promise<{ claimed: true; fence: number } | { refused: 'held' | 'not-serving' }> {
+      this.assertObjectForm('claimScopeTransition');
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held && held.id !== id && held.until > Date.now()) return { refused: 'held' };
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      // A forward move only while no record names the facet: a move sealed and not yet recorded is
+      // admitted, and finds its own seal. A rollback while the facet serves, by its record or by a
+      // move's sealed tombstone the record has not caught up with (the route reads both).
+      const refused = to === 'supervised' ? record?.class === 'supervised' : (await this.scopeClassHere()) !== 'supervised';
+      if (refused) return { refused: 'not-serving' };
+      // A rollback admitted past a move's seal that was never recorded: the seal is all that routes to
+      // the facet, and the rollback's own load into this object replaces it. The record is written
+      // first, so the route stays on the facet until the rollback moves it back itself.
+      if (to === 'object' && record?.class !== 'supervised') await this.recordSupervised();
+      // A renewal keeps its token; a new claim, a lapsed one's successor included, takes the next.
+      // The token is what fences the attempt's load, tombstone and route (`transitionFence`), so one
+      // that resumes after its lease was taken over cannot write over what a later claim did.
+      const kv = this.ctx.storage.kv;
+      let fence: number;
+      if (held?.id === id && typeof held.fence === 'number') fence = held.fence;
+      else {
+        fence = (kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0) + 1;
+        kv.put(SCOPE_TRANSITION_ISSUED_KEY, fence);
+      }
+      await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs, fence } satisfies ScopeTransitionClaim);
+      return { claimed: true, fence };
+    }
+
+    /**
+     * Finish a move whose seal committed and whose record did not (its run stopped between the two):
+     * under a fresh transition claim, the record is written, the owed move settled and the live reads
+     * held here closed, as the move itself would have. A claim another transition holds leaves it to
+     * that one; the route reads the seal meanwhile, and the wake comes back after a backoff.
+     */
+    private async recordSealedMove(): Promise<void> {
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class === 'supervised') return;
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) {
+        if (claimed.refused === 'held') await this.armAlarmBy(Date.now() + facetMoveBackoffMs(1));
+        return;
+      }
+      try {
+        await this.setScopeClassHere('supervised', claimed.fence);
+      } finally {
+        await this.releaseScopeTransition(claim);
+      }
+    }
+
+    /**
+     * Admit a scope class move's load or tombstone under its fencing token, inside that write's
+     * transaction: refused when a later claim was issued here (the object form) or has written here
+     * (either class), so a superseded attempt writes nothing. Records the highest token admitted.
+     */
+    private admitTransitionFence(fence: number): void {
+      const kv = this.ctx.storage.kv;
+      const seen = kv.get<number>(SCOPE_TRANSITION_FENCE_KEY) ?? 0;
+      if (fence < Math.max(seen, kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
+        const superseded = substratError('precondition_failed', SUPERSEDED_TRANSITION_REFUSAL);
+        fenceRefusals.add(superseded);
+        throw superseded;
+      }
+      if (fence > seen) kv.put(SCOPE_TRANSITION_FENCE_KEY, fence);
+    }
+
+    /** Release the transition claim `id`, once its route is written or it gave up. Another's stays. */
+    async releaseScopeTransition(id: string): Promise<{ released: boolean }> {
+      this.assertObjectForm('releaseScopeTransition');
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held?.id !== id) return { released: false };
+      await this.ctx.storage.delete(SCOPE_TRANSITION_KEY);
+      return { released: true };
+    }
+
+    /**
+     * Register a move of this scope into a facet, run by its own wake (K-69: register once, perform
+     * when the scope wakes). Arms the alarm now. Inert unless `SUBSTRAT_SCOPE_FACET_MOVE=on` with the
+     * supervisor class bound; idempotent.
+     */
+    async requestFacetMove(
+      scopeId: string,
+    ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+      this.assertObjectForm('requestFacetMove');
+      if (!this.facetMoveTarget()) return { refused: 'switched-off' };
+      if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { refused: 'moved' };
+      if (!this.provisionedFor()) return { refused: 'not-provisioned' };
+      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      const registration = held ?? { scopeId, requestedAt: new Date().toISOString(), attempts: 0 };
+      if (!held) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
+      await this.armAlarmBy(Date.now());
+      return { registered: registration };
+    }
+
+    /** Where this scope's move stands: the class serving it, and a move registered and not yet done. */
+    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
+      this.assertObjectForm('facetMoveState');
+      return {
+        class: await this.scopeClassHere(),
+        registration: (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null,
+      };
+    }
+
+    /** The supervisor class a wake moves this scope into, or null while the switch is off. */
+    private facetMoveTarget(): DurableObjectNamespace | null {
+      const target = this.env.SUBSTRAT_SCOPE_SUPERVISED;
+      return this.env.SUBSTRAT_SCOPE_FACET_MOVE === 'on' && target ? target : null;
+    }
+
+    /**
+     * The alarm's first step on the object form. True when this object has nothing of its own to do:
+     * a facet serves the scope (moved, or a rollback still running), or this wake just moved it. A
+     * move that did not finish leaves the scope here, whole, records why, and retries after a backoff.
+     */
+    private async facetMoveOnWake(): Promise<boolean> {
+      if ((await this.scopeClassHere()) === 'supervised') {
+        await this.recordSealedMove();
+        return true;
+      }
+      const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (!registration) return false;
+      const target = this.facetMoveTarget();
+      const tenant = this.provisionedFor();
+      if (!target || !tenant) return false;
+      // The alarm is shared: a wake the live reaper, the scope's wake or a handoff armed earlier is not
+      // this move's retry. Not due yet, it re-arms for its own time and the ordinary work runs.
+      const dueAt = facetMoveDueAt(registration);
+      if (Date.now() < dueAt) {
+        await this.armAlarmBy(dueAt);
+        return false;
+      }
+      const scope = registration.scopeId as ScopeId;
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) {
+        // Another move or a rollback holds the scope: this wake tries again after it.
+        await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
+        return false;
+      }
+      try {
+        await copyAndSeal({
+          scopeId: scope,
+          tenantId: tenant as TenantId,
+          // The source is this object: its pages, its capture and its fenced wipe, run in place.
+          from: this as unknown as FacetMoveSide,
+          to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
+          toClass: 'supervised',
+          fence: claimed.fence,
+          beforeAttempt: async () => {
+            if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
+              throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
+            }
+          },
+        });
+        // The route moves, the owed move is settled and the live reads held here are closed, as on
+        // the platform's own move: one step for both.
+        const routed = await this.setScopeClassHere('supervised', claimed.fence);
+        if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
+        return true;
+      } catch (err) {
+        const attempts = registration.attempts + 1;
+        await this.ctx.storage.put(FACET_MOVE_KEY, {
+          ...registration,
+          attempts,
+          lastError: err instanceof Error ? err.message : String(err),
+          lastTriedAt: new Date().toISOString(),
+        } satisfies FacetMoveRegistration);
+        await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        return false;
+      } finally {
+        await this.releaseScopeTransition(claim);
       }
     }
 
