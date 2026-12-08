@@ -5,6 +5,7 @@
 '@substrat-run/adapter-sqlite': minor
 '@substrat-run/contract-tests': minor
 '@substrat-run/vertical-host': minor
+'@substrat-run/control-plane-api': minor
 '@substrat-run/router': patch
 '@substrat-run/vertical-egress': patch
 ---
