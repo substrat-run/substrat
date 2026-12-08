@@ -18,9 +18,9 @@ export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
  * accepted: twice the accepted snapshot and a MiB for its paths and the other members. The body is
  * passed to the builder as it is read, so a build is accepted only if its whole body arrived within
  * this, and a larger one builds while its caller waits, as a snapshot over the bound does. Counted
- * as sent, not decoded: JSON written with `\u` escapes can take six times its characters, so such a
- * body builds while its caller waits even when its decoded snapshot is within the bound. `substrat
- * push` writes base64 unescaped, so its requests are within this whenever their snapshot is.
+ * as sent, not decoded, and paths included: JSON written with `\u` escapes can take six times its
+ * characters, and the schema admits 20,000 paths of up to 1,024 characters, so a body, a `substrat
+ * push` among them, can build while its caller waits even when its decoded snapshot is within the bound.
  */
 export function acceptedSourceWireBytes(acceptedSourceBytesMax: number): number {
   return 2 * acceptedSourceBytesMax + 1024 * 1024;
