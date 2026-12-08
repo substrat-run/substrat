@@ -561,7 +561,7 @@ const bookTakeaways = [
           <div class="kicker">The ebook · free</div>
           <h2>Get the book: <em>Substrat, end to end.</em></h2>
           <p class="muted lede-narrow">
-            The docs answer a question and let you go. The book is the other thing: thirteen
+            The docs answer a question and let you go. The book is the other thing: fifteen
             chapters, read front to back, on how the pieces actually
             join. It assumes nothing except that you have written server software before.
           </p>
@@ -579,6 +579,10 @@ const bookTakeaways = [
             EPUB for Apple Books, Kobo and any e-reader ·
             also as <a href="/book/read.html" target="_self">one printable page</a>
             or <a href="/book.txt">plain text</a>
+          </p>
+          <p class="mono-xs ebook-formats" lang="sv">
+            På svenska: <a href="/sv/bok.epub" download>ladda ner som e-bok</a>
+            eller <a href="/sv/bok/">läs den online</a>
           </p>
         </div>
       </div>

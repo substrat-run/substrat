@@ -337,6 +337,18 @@ describe('the Swedish edition', () => {
     }
   });
 
+  it('is the whole book, without the per-page Swedish navigation', () => {
+    // Every English chapter has its Swedish twin, so nothing in the edition falls back
+    // to the web. In one file the next chapter is the next page, as in English.
+    expect(svBookChapters().map((c) => c.link.replace('/sv/bok/', ''))).toEqual(
+      bookChapters().map((c) => c.link.replace('/book/', '')),
+    );
+    for (const doc of Object.keys(sv).filter((f) => f.startsWith('EPUB/text/'))) {
+      expect(svText(doc), doc).not.toContain('Nästa:');
+      expect(svText(doc), doc).not.toContain('Där slutar boken.');
+    }
+  });
+
   it('links only to chapters it packs, and sends the glossary to the web', () => {
     // The glossary is a page of the Swedish edition but not a chapter of its EPUB, so a
     // relative link to it would be dead. Every relative link must name a packed file.
