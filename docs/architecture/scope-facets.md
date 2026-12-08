@@ -227,7 +227,11 @@ in place and the supervisor's object as the target. A move that does not finish 
 where it was, whole, records why and how often it tried (`facetMoveState`), and tries again after a
 backoff. The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
-deadline and the alarm's ordinary work runs. An object a facet serves does no alarm work of its own. Inert unless
+deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
+record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
+and closes the live reads held here. Meanwhile the route reads the seal, and a rollback may claim
+the scope, since a claim judges a rollback by what the route reads (the record or a move's seal),
+not by the record alone. An object a facet serves does no alarm work of its own. Inert unless
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SUBSTRAT_SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 

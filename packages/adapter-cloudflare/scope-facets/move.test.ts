@@ -16,6 +16,7 @@ import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import {
   copyAndSeal,
   FACET_MOVE_KEY,
+  SCOPE_CLASS_KEY,
   facetMoveBackoffMs,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SUPERSEDED_TRANSITION_REFUSAL,
@@ -50,6 +51,7 @@ const objectStub = (s: ScopeId) =>
     setScopeClassHere(to: 'object' | 'supervised', fence?: number): Promise<unknown>;
     requestFacetMove(scopeId: string): Promise<unknown>;
     claimScopeTransition(id: string, to: 'object' | 'supervised', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
+    releaseScopeTransition(id: string): Promise<{ released: boolean }>;
   };
 
 /** An object-form scope with two notes and one pending platform intent: a scope as it runs today. */
@@ -374,6 +376,45 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     });
     await runDurableObjectAlarm(stub);
     await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+  });
+
+  it('finishes a move whose seal committed before its record, on the next wake, and admits a rollback meanwhile', async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const response = await objectOnly.liveReads.subscribe({
+      tenantId: t,
+      scopeId: s,
+      principal: owner,
+      request: new Request('https://app.test/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
+    });
+    const ws = response.webSocket!;
+    const closes: number[] = [];
+    ws.accept();
+    ws.addEventListener('close', (event) => closes.push((event as CloseEvent).code));
+    const registered: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0 };
+    await runInDurableObject(stub, async (_i, state) => {
+      await state.storage.put(FACET_MOVE_KEY, registered);
+    });
+    // The move's run stops after its seal and before its record: copied and sealed, the route never written.
+    await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' });
+    const unrecorded = await runInDurableObject(stub, async (_i, state) => {
+      await state.storage.deleteAlarm();
+      return state.storage.get(SCOPE_CLASS_KEY);
+    });
+    expect(unrecorded).toBeUndefined();
+    // A rollback is admitted in that state: the facet serves, by the seal the route reads.
+    const rollbackClaim = ulid();
+    expect(await objectStub(s).claimScopeTransition(rollbackClaim, 'object')).toMatchObject({ claimed: true });
+    await objectStub(s).releaseScopeTransition(rollbackClaim);
+
+    // The next wake records the move, settles the owed one and closes the live read held here.
+    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    expect(await runInDurableObject(stub, (_i, state) => state.storage.get(SCOPE_CLASS_KEY))).toMatchObject({ class: 'supervised' });
+    await vi.waitFor(() => expect(closes).toEqual([1012]));
+    expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object' });
+    expect(await count(routed, t, s)).toBe(2);
   });
 
   it("rolls back into the scope's own object, the route held on the facet until the facet is sealed", async () => {

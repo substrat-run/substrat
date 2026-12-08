@@ -11897,8 +11897,11 @@ function scopeClass(
       const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
       if (held && held.id !== id && held.until > Date.now()) return { refused: 'held' };
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
-      const facetServes = record?.class === 'supervised';
-      if (to === 'supervised' ? facetServes : !facetServes) return { refused: 'not-serving' };
+      // A forward move only while no record names the facet: a move sealed and not yet recorded is
+      // admitted, and finds its own seal. A rollback while the facet serves, by its record or by a
+      // move's sealed tombstone the record has not caught up with (the route reads both).
+      const refused = to === 'supervised' ? record?.class === 'supervised' : (await this.scopeClassHere()) !== 'supervised';
+      if (refused) return { refused: 'not-serving' };
       // A renewal keeps its token; a new claim, a lapsed one's successor included, takes the next.
       // The token is what fences the attempt's load, tombstone and route (`transitionFence`), so one
       // that resumes after its lease was taken over cannot write over what a later claim did.
@@ -11911,6 +11914,28 @@ function scopeClass(
       }
       await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs, fence } satisfies ScopeTransitionClaim);
       return { claimed: true, fence };
+    }
+
+    /**
+     * Finish a move whose seal committed and whose record did not (its run stopped between the two):
+     * under a fresh transition claim, the record is written, the owed move settled and the live reads
+     * held here closed, as the move itself would have. A claim another transition holds leaves it to
+     * that one; the route reads the seal meanwhile, and the wake comes back after a backoff.
+     */
+    private async recordSealedMove(): Promise<void> {
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class === 'supervised') return;
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) {
+        if (claimed.refused === 'held') await this.armAlarmBy(Date.now() + facetMoveBackoffMs(1));
+        return;
+      }
+      try {
+        await this.setScopeClassHere('supervised', claimed.fence);
+      } finally {
+        await this.releaseScopeTransition(claim);
+      }
     }
 
     /**
@@ -11978,7 +12003,10 @@ function scopeClass(
      * move that did not finish leaves the scope here, whole, records why, and retries after a backoff.
      */
     private async facetMoveOnWake(): Promise<boolean> {
-      if ((await this.scopeClassHere()) === 'supervised') return true;
+      if ((await this.scopeClassHere()) === 'supervised') {
+        await this.recordSealedMove();
+        return true;
+      }
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
       if (!registration) return false;
       const target = this.facetMoveTarget();
