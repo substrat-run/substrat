@@ -8,6 +8,8 @@ import {
   WIRE_ROUTER_KEYS_VAR,
   WIRE_SIGNATURE_HEADER,
   WIRE_STATE_VAR,
+  wirePersonActor,
+  wireVerifiedCallerOf,
   type WireVerificationLine,
 } from '@substrat-run/contracts/wire-signing';
 import { readRoutedNode } from '@substrat-run/vertical-host';
@@ -246,6 +248,31 @@ describe('handleMcpLine (#3360)', () => {
     expect(request.headers.get('mcp-protocol-version')).toBe('2025-06-18');
     expect(request.headers.get('cookie')).toBeNull();
     expect(request.headers.get(MCP_LINE_RESOURCE_HEADER)).toBeNull();
+  });
+
+  it('names the master app, its scope and the person on the delivery only behind its switch (K-66 amended, #4149)', async () => {
+    const token = bearer({ aud: CRM });
+    // On: the envelope carries the caller lines, the target's entry verifies them against the
+    // amended row and records them on the request it hands the vertical.
+    const on = world();
+    expect((await handleMcpLine({ ...on.env, MCP_LINE_CALLER: 'on' } as Env, caller(), forward(CRM, token))).status).toBe(200);
+    expect(on.lines[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
+    expect(decodeWireEnvelope(on.sent[0]!.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({
+      kind: 'route',
+      callerApp: 'acme/hub',
+      callerScope: HUB_SCOPE,
+    });
+    expect(wireVerifiedCallerOf(on.handed[0]!.request)).toEqual({
+      iss: 'router',
+      callerApp: 'acme/hub',
+      callerScope: HUB_SCOPE,
+      actor: await wirePersonActor(token.replace(/^Bearer /, '')),
+    });
+    // Off (the default): a caller-free route, exactly as an older entry admits it.
+    const off = world();
+    expect((await handleMcpLine(off.env, caller(), forward(CRM, token))).status).toBe(200);
+    expect(decodeWireEnvelope(off.sent[0]!.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({ callerApp: null, actor: null });
+    expect(wireVerifiedCallerOf(off.handed[0]!.request)).toBeNull();
   });
 
   it('a delivery the router cannot sign is refused, never sent on the legacy credential', async () => {
