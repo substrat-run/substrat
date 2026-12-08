@@ -875,7 +875,7 @@ const resumeAppOp: OperationHandler<z.infer<typeof resumeAppInput>, DashboardApp
 const recordInstallStepInput = z.object({
   appScopeId: z.string().min(1),
   /**
-   * The step's stable key — 'directory', 'provision', 'activate', 'hostname', 'identity'. No
+   * The step's stable key — 'directory', 'provision', 'activate', 'hostname', 'identity', 'people'. No
    * control characters: the step is half of `install-steps`' cursor, joined by NUL
    * (`CURSOR_FIELD_SEPARATOR`), and a name holding one would make the read refuse its own cursor.
    */
@@ -2092,7 +2092,7 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     input: installStepsInput,
     output: installStepRow,
     // Bounded in practice, not by construction: the install flow writes one row per step of
-    // `INSTALL_STEPS` (five), but `record-install-step` takes any step name. So it pages like
+    // `INSTALL_STEPS` (six), but `record-install-step` takes any step name. So it pages like
     // the rest rather than being exempt from #811; the steps route walks every page.
     paged: { sortKey: 'seq', order: 'asc' },
   },

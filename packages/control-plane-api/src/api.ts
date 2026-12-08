@@ -1,6 +1,6 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -301,6 +301,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
+import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
@@ -2447,6 +2448,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
+  // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -17902,6 +17905,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.peerGrantsStatus(actor, { tenantId, scopeId }));
   });
 
+  /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
+  const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
+    const actor = c.get('actor');
+    const operationId = ulid();
+    const base = { tenantId, scopeId, operationId, vertical, targetScopeId };
+    return auditedChange({
+      flow: 'peer-binding', operationId,
+      run: async () => {
+        try {
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
+        } catch (e) {
+          if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
+          throw e;
+        }
+      },
+      refused: (e) => e instanceof ControlPlaneError && e.status < 500,
+      record: (row) => c.var.admin.recordPeerBindingChange(actor,
+        row.phase === 'applied'
+          ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
+          : { ...base, ...row }),
+    });
+  };
+
   // #1720: a caller's explicit target is a tenant decision. The dashboard checks its own
   // app-management permission; this route confines the tenant and both directory endpoints.
   const peerBindingBody = z.object({ vertical: verticalSlug, targetScopeId: scopeIdSchema.nullable() }).strict();
@@ -17927,25 +17953,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const body = peerBindingBody.parse(await c.req.json());
     const actor = c.get('actor');
     if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
-    const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical: body.vertical, targetScopeId: body.targetScopeId };
-    const done = await auditedChange({
-      flow: 'peer-binding', operationId,
-      run: async () => {
-        try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, body.vertical, body.targetScopeId);
-        } catch (e) {
-          if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
-          throw e;
-        }
-      },
-      refused: (e) => e instanceof ControlPlaneError && e.status < 500,
-      record: (row) => c.var.admin.recordPeerBindingChange(actor,
-        row.phase === 'applied'
-          ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
-          : { ...base, ...row }),
-    });
+    const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId);
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
+  });
+  // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
+  // binding for the master's app (`people-binding.ts` says why that is the record). The dashboard's
+  // install calls it as its `people` step; the tenant's alone, as the PUT above. Only a scope with
+  // exactly one candidate is written, audited as that PUT is; every other answer writes nothing.
+  app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    const plan = await planPeopleBinding(c.var.admin, actor, scope);
+    if ('done' in plan) return c.json(plan.done);
+    const { master, targetScopeId } = plan.bind;
+    const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
+    return auditedAnswer(c, done, 'the people binding', (result, audit) =>
+      c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —
