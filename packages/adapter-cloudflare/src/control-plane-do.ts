@@ -6937,6 +6937,10 @@ export class ControlPlaneDO extends DurableObject {
     // #4128: a removed scope's object id is never read again, so its failed attempts go with it. Kept, the
     // row outlives the scope it is routed to its tenant through, and reads as extra in the tenant's object.
     this.sql.exec('DELETE FROM _substrat_scope_object_reads WHERE scope_id = ?', scopeId);
+    // Its transitions' count (#1713) is read only beside its row (the delivery walk joins it there), and a
+    // scope id is never minted twice, so it goes too. Kept, it outlived the row it is routed to its tenant
+    // through, and read as extra in the tenant's object.
+    this.sql.exec('DELETE FROM lifecycle_revisions WHERE subject = ?', `scope:${scopeId}`);
   }
 
   /**
