@@ -304,6 +304,8 @@ describe('router', () => {
       hostnames: [],
       // K-67: a row that records no sign-in (or predates the columns) carries none.
       signIn: null,
+      // B5: the deployment dispatched, so a store call it makes can be confirmed with its scope.
+      deploymentRef: 'fsm-01ky535a',
     });
   });
 
