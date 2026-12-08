@@ -73,6 +73,7 @@ export interface AppDeployments {
   channels: ({ channel: string; versionId: string; servingVersionId?: string | null })[];
   owned: boolean;
   boundVersionId: string | null;
+  runningVersionId?: string | null;
   nextCursor: string | null;
 }
 
