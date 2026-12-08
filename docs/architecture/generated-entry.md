@@ -425,7 +425,7 @@ pair accepted only because both of its logins signed sessions with one fixed sec
 entries each app's session is its own, as deployed, so Notes refused it and the panels stayed
 hidden. Now the browser asks Todo only: Todo's routes (`src/notes-plugin-routes.ts`, under
 `/api/plugins/notes`) read a list's item notes, or every item note, through `door.peerAs`, as the
-person, and keep only those on lists the person's own read of the list succeeds for in Todo, the
+person, and keep only those on lists the person's own read of the list (`todo/get-list`) succeeds for in Todo, the
 question Notes' door asks Todo with `todo/vouch-access`. Notes delegates `item-note:read` to Todo
 for this and keeps `item-note:write` to itself (`spec/concept.md`), so the panels read and do not
 write. The proxy is gone.

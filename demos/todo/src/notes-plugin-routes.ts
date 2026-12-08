@@ -46,14 +46,15 @@ const itemNotePage = z.object({ entries: z.array(itemNote), nextCursor: z.string
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function mountNotesPlugin(app: Hono<any, any, any>, { notes, scope }: NotesPluginRoutes): void {
   /**
-   * Whether the person sees the list here: their own read of it, one item long. A list they own or
-   * were shared passes; one they were not shared, one in the bin and one that does not exist are
-   * refused alike, so the answer says nothing about which ids are real.
+   * Whether the person sees the list here: their own read of the list itself (`todo/get-list`),
+   * which reads one row and counts nothing. A list they own or were shared passes; one they were
+   * not shared, one in the bin and one that does not exist are refused alike, so the answer says
+   * nothing about which ids are real.
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const sees = async (c: Context<any>, listId: string): Promise<boolean> => {
     try {
-      await (await scope(c)).invoke('todo/list-items', { listId, limit: 1 });
+      await (await scope(c)).invoke('todo/get-list', { listId });
       return true;
     } catch (error) {
       if (NOT_SEEN.has(errorCodeOf(error) ?? '')) return false;

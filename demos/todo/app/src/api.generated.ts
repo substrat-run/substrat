@@ -160,6 +160,13 @@ export interface TodoClient {
   deleteList(input: { listId: string }): Promise<{ id: string; deleted: boolean }>;
 
   /**
+   * One list you own or have been shared
+   *
+   * `GET /lists/{listId}` — `todo/get-list`
+   */
+  getList(input: { listId: string }): Promise<List>;
+
+  /**
    * Let a member use this workspace’s plugins
    *
    * `POST /members/{memberId}/plugin-access` — `todo/grant-plugin-access`
@@ -436,6 +443,8 @@ export function createClient(options: ClientOptions = {}): TodoClient {
       send(`/items/${encodeURIComponent(String(input.itemId))}`, "DELETE", undefined, omit(input, ["itemId"])),
     deleteList: (input: Args) =>
       send(`/lists/${encodeURIComponent(String(input.listId))}`, "DELETE", undefined, omit(input, ["listId"])),
+    getList: (input: Args) =>
+      send(`/lists/${encodeURIComponent(String(input.listId))}`, "GET", undefined, omit(input, ["listId"])),
     grantPluginAccess: (input: Args) =>
       send(`/members/${encodeURIComponent(String(input.memberId))}/plugin-access`, "POST", omit(input, ["memberId"]), undefined),
     invite: (input: Args) =>
