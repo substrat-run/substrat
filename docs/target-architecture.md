@@ -546,7 +546,7 @@ proof: a reader who finds one adds the marker and the row. The published manual
 
 ## 14. Records that wait for ratification
 
-Eighteen records are `proposed`. Several are built in part or in full, which means code on
+Nineteen records are `proposed`. Several are built in part or in full, which means code on
 `main` rests on a record the owner has not ratified. They are listed so that can be seen in
 one place.
 
@@ -557,6 +557,7 @@ one place.
 | [D-74](decisions/D-074-a-subject-access-export-reads-what-erasure-reaches-from-the-dashboard-data-tab-audited-and-outside-the-residency-gate.md) | A subject access export reads what erasure reaches | `built`, without the recipients section |
 | D-77, D-78, D-79 | Five-minute bound; recovery; idle tenant cost | §10 |
 | D-81 | A credential is bound to its declared host | `switched`; §8 |
+| [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | Each environment carries its own sign-in; the console's sits outside the fleet | `not built` |
 | [K-44](decisions/K-044-a-paged-read-is-served-in-its-declared-order-and-its-cursor.md) | A paged read is served in its declared order | `built` |
 | [K-45](decisions/K-045-archive-and-trash-are-two-kernel-gated-states-on-the-entity.md) | Archive and trash are kernel-gated states | `built` |
 | [K-46](decisions/K-046-subject-erasure-reaches-a-module-s-own-tables-by-declaration-or.md) | Erasure reaches a module's own tables | `built` |
