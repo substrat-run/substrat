@@ -1,5 +1,12 @@
 # @substrat-run/demo-bike-shop
 
+## 0.4.32
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
 ## 0.4.31
 
 ### Patch Changes

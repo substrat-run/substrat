@@ -1,5 +1,12 @@
 # @substrat-run/router
 
+## 0.9.23
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
 ## 0.9.22
 
 ### Patch Changes
