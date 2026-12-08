@@ -91,3 +91,10 @@ it('a delegated call passes the per-tool check and is refused by the kernel at a
   expect(await callTool(desk(null), 'ceiling_a-then-b')).toBeNull();
   expect(await rows()).toBe(before + 1);
 });
+
+it("hands the person's own keys to the kernel, which then decides as alice would (#3360)", async () => {
+  const own = desk({ delegation: { actor: ACTOR, scope: [], ownKeys: true, client: 'claude-desktop' } });
+  const before = await rows();
+  expect(await callTool(own, 'ceiling_a-then-b', delegatedBearer)).toBeNull();
+  expect(await rows()).toBe(before + 1);
+});

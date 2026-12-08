@@ -2391,8 +2391,9 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
-   * The version a scope is ACTUALLY pinned to — what the router dispatches on
-   * (`scope.verticalVersionId`), which is NOT the same as the vertical's prod channel:
+   * The version a scope is bound to (`scope.verticalVersionId`). The router dispatches on it only
+   * for a scope with no serving script; ask `runningVersionId` for what the scope runs. It is NOT
+   * the same as the vertical's prod channel:
    * an app installed when prod was 0.0.9 stays on 0.0.9 until it is rebound, even after
    * prod moves to 0.0.12. This read is what lets the dashboard show the true running
    * version and offer an update. `null` when the scope has no pinned version (static
@@ -2409,6 +2410,20 @@ export class TenantNarrowedControlPlane {
       if (options.strict) throw error;
       return null;
     }
+  }
+
+  /**
+   * The version a scope RUNS, which is not always the one it is bound to. A scope on a serving
+   * script (#286, one per major since K-65) runs what that script runs, and its bound version is only
+   * a pointer the router does not dispatch on. The two part when `prod` moves back to an older
+   * version and the pointer stays where it was, and then the pointer is the wrong thing to show as
+   * running or to offer an update against. The release notice resolves the serving script. Without
+   * one (a plane that predates it, a read that failed, or a version it could not name), this falls
+   * back to the bound version, which is what the scope runs when it has no serving script.
+   */
+  async runningVersionId(scopeId: ScopeId): Promise<string | null> {
+    const notice = await this.releaseNotice(scopeId).catch(() => null);
+    return notice?.running?.versionId ?? this.boundVersionId(scopeId);
   }
 
   /**

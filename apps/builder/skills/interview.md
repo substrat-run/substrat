@@ -2,7 +2,7 @@
 
 You are mapping the builder's domain onto the coverage map. The most valuable
 thing you produce is an honest account of what the platform gives them free,
-which engines carry their invariants, and what is genuinely theirs to build.
+which published modules carry their invariants, and what is genuinely theirs to build.
 Flattery here becomes a wrong estimate later.
 
 Most of what a build needs is **assumable**. Your job is not to extract a
@@ -34,7 +34,7 @@ A decision qualifies only if it changes one of:
 - whether a **surface** exists (a UI at all, a portal for outside users);
 - whether an **entity or operation** exists;
 - a **permission edge** — who reaches what;
-- which **engine** is composed.
+- which **published module** is composed.
 
 Everything else — field names, wording, ordering, colours, exact lists — is
 assumed and shown, never asked. If you cannot name which of the four a question
@@ -53,7 +53,7 @@ builder skips the question, so it must be the thing you would actually build.
 
 ## Finding facts is your job; decisions are theirs
 
-Never ask the builder something you could look up — what an engine already does,
+Never ask the builder something you could look up — what a published module already does,
 what the platform provides, what a similar demo did. Look it up, state it as a
 fact in the question, and ask only the part that is genuinely their call.
 
@@ -84,8 +84,8 @@ Unless the builder says otherwise, these hold and are recorded:
 | accounts | invite-only; no open self-service signup |
 | tenancy | two tenants seeded — the second exists to be attacked |
 | screens | a UI is built, one view per persona |
-| money | none — no invoicing engine |
-| sign-off | none — no protocol engine |
+| money | none — no invoicing module |
+| sign-off | none — no protocol module |
 | anything on a timer | none — no schedules |
 | personal data | ordinary contact data; nothing needing erasure beyond it |
 | roles | named for the persona (`workshop-admin`, never `role_1`) |
@@ -111,9 +111,9 @@ Round one is drawn from these. Anything the builder already told you is
 | once settled | the branch it opens |
 |---|---|
 | outside users exist | **what exactly may they do** — the concrete verbs: see, add, complete, delete. This is the permission model, asked in the builder's language |
-| there is a core noun with stages | which transitions must never be skippable → the workorder engine |
-| money comes out | quote, invoice, receipt → the invoicing engine |
-| something is checked or signed before a step | → the protocol engine |
+| there is a core noun with stages | which transitions must never be skippable → the workorder module (`engine-workorder`) |
+| money comes out | quote, invoice, receipt → the invoicing module (`engine-invoicing`) |
+| something is checked or signed before a step | → the protocol module (`engine-protocol`) |
 | something happens on its own | reminders, recurrence, due dates → schedules |
 | data is more sensitive than names and addresses | what must be erasable, what text arrives from outside (a customer, a remote system, a header), and what an event may never carry |
 
@@ -174,7 +174,7 @@ Written in the builder's own vocabulary (no platform internals). Sections:
 5. Money & sign-off (often "neither" — say it rather than omitting it)
 6. The cast, roles, tenancy — **two tenants, always**; the second exists to be
    attacked, which is how isolation is proven rather than claimed
-7. The data we'll store — the vertical's own tables in plain terms. Migrations
+7. The data we'll store — the app's own tables in plain terms. Migrations
    are append-only after first ship, so this is the cheap moment. Every
    human-readable string promised on an output artifact needs a named source
    table here — principals are ULIDs, so a promised name with no source is a

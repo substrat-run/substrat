@@ -173,6 +173,48 @@ export function delegationCeilingContractSuite(adapterName: string, makeFixture:
       expect(await held(await host.getScope(principalId.parse(ulid()), t, s))).toEqual([]);
     });
 
+    describe("the person's own keys (#3360)", () => {
+      const CLIENT = 'mcp-client';
+      const own = (principal = alice) =>
+        host.getScope(principal, t, s, { delegation: { actor: ACTOR, scope: [], ownKeys: true, client: CLIENT } });
+
+      it('decides exactly as the person would: everything they hold, and nothing a stranger lacks', async () => {
+        const stub = await own();
+        const before = await rows();
+        expect(await stub.invoke('ceiling/a-then-b')).toEqual({ ok: true });
+        expect(await rows()).toBe(before + 1);
+        expect(await stub.invoke('ceiling/granted-b')).toEqual({ kind: 'all' });
+        expect(await stub.invoke('ceiling/can-assign')).toEqual({ covered: true, missing: [] });
+        expect(await stub.heldPermissions!()).toEqual([CEILING_A, CEILING_B]);
+        expect(await codeOf((await own(principalId.parse(ulid()))).invoke('ceiling/a'))).toBe('permission_denied');
+      });
+
+      it('names the app and the MCP client the person was using on every event the call emits', async () => {
+        const id = ulid();
+        await (await own()).invoke('ceiling/note', { id });
+        expect((await host.admin.entityHistory(staff, t, s, { entityType: CEILING_NOTE_ENTITY, entityId: id })).entries.filter((e) => e.type === CEILING_NOTED).map((e) => e.delegation)).toEqual([
+          { actor: ACTOR, client: CLIENT },
+          { actor: ACTOR, client: CLIENT },
+        ]);
+      });
+
+      it('leaves a recording an empty key list cannot replay', async () => {
+        // Both carry `scope: []`: only `ownKeys` tells the two callers apart.
+        const key = ulid();
+        expect((await keyed(await own(), 'ceiling/mark', key)).replayed).toBe(false);
+        expect(await codeOf((await as([])).invoke('ceiling/mark', undefined, { idempotencyKey: key }))).toBe('permission_denied');
+      });
+
+      it('is refused beside a key list, and through a peer', async () => {
+        const refusedWith = (delegation: Record<string, unknown>) =>
+          codeOf(host.getScope(alice, t, s, { delegation } as never).then((stub) => stub.invoke('ceiling/a')));
+        expect(await refusedWith({ actor: ACTOR, scope: [CEILING_A], ownKeys: true })).toBe('validation_failed');
+        expect(await refusedWith({ actor: ACTOR, scope: [], ownKeys: true, via: { vertical: CEILING_PEER, scope: ulid() } })).toBe(
+          'validation_failed',
+        );
+      });
+    });
+
     it('an empty scope admits nothing', async () => {
       const none = await host.getScope(alice, t, s, { delegation: { actor: ACTOR, scope: [] } });
       expect(await codeOf(none.invoke('ceiling/a'))).toBe('permission_denied');

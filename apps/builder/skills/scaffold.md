@@ -21,18 +21,18 @@ If the model is genuinely wrong — a declared return the handler cannot produce
 an operation that cannot be implemented as specified — that is real information,
 and it goes **back to the model phase**. Say so plainly and stop. Do not reshape
 the code to make a wrong model compile, and do not work around it: a build that
-works around a wrong model is how a whole vertical comes to agree with a
+works around a wrong model is how a whole app comes to agree with a
 contract nobody meant.
 
-Import the engines' schemas rather than retyping them: `workOrder` is what an
-operation returns, `workorderRow` is what the engine stores, and they differ.
+Import the published modules' schemas rather than retyping them: `workOrder` is what an
+operation returns, `workorderRow` is what the module stores, and they differ.
 
 ---
 
 Translate the approved spec/concept.md for everything the model does not carry —
 behaviour, pricing, denials, the seed cast; never re-derive the domain. Its
 sections map straight onto the build: cast and roles → seed roles/grants; the
-thing that moves → engine composition; the data → migrations; who is denied
+thing that moves → composing a published module; the data → migrations; who is denied
 what → permission checks and portal grants; the scenario →
 test/scenario.test.ts. If a needed decision is missing from the concept, take
 it back to the builder — do not invent it here.
@@ -42,7 +42,7 @@ it back to the builder — do not invent it here.
 Projects are standalone source repositories. Use published, pinned versions of
 `@substrat-run/*` packages; platform dependencies must not use `workspace:`, `catalog:`,
 `file:` or links to the platform checkout. `pnpm add --save-exact` resolves the available package version.
-Typical dependencies: `contracts`, `kernel`, `adapter-sqlite`, plus the engines composed.
+Typical dependencies: `contracts`, `kernel`, `adapter-sqlite`, plus the published modules composed (`engine-*`).
 **The project files are already here.** `package.json`, `tsconfig.json`, `tsconfig.worker.json`,
 `vitest.config.ts`, `test/setup.ts`, `src/routes.ts`, `src/entry-routes.ts`, `pnpm-workspace.yaml` and
 `app/` were laid down from `template` and `portal`, and installed. Do not copy or read them from a
@@ -57,14 +57,14 @@ takes `{ displayName }` and nothing else, `src/world.ts`, and `src/entry-routes.
 re-emits the entry from that declaration after every turn, and the `entry` gate says when the
 declaration is wrong. To change what the entry does, change the declaration, never the generated
 file. `pnpm typecheck` compiles it. Edit `package.json`: the name and `substrat` block, and drop the
-engines you do not use, but keep `wrangler`, which the push builds with, and keep
+published modules (`engine-*`) you do not use, but keep `wrangler`, which the push builds with, and keep
 `"sendsEmail": true` under `substrat` whenever `src/` calls `requestEmail` (it is already set when
 the concept invites by email), and keep `runtimeNeeds.build` and `runtimeNeeds.assets`: they are
 what serves `app/` once deployed. Keep its versions: never look a version up or write one from memory.
 The dev server, `src/server.ts`, listens on `process.env.PORT ?? 8891`, the port
 `app/vite.config.ts` proxies to; the todo reference's own port is the demo's, not yours.
 
-Declare the vertical: `"substrat": { "slug": "<slug>", "name": "<Name>", "permissions":
+Declare the app: `"substrat": { "slug": "<slug>", "name": "<Name>", "permissions":
 "src/provision.ts" }` — the file exporting `MODULES` and `ROLES`. The studio renders
 `PERMISSIONS.md` from it after every turn (the permission review a person signs off),
 and the permissions gate is red without it once `src/module.ts` exists.
@@ -79,14 +79,14 @@ workspace references; the platform packages still use published versions.
 
 For a hosted release, declare `substrat.runtimeNeeds` with the Worker entry, runtime
 requirements, own stores and asset build command. The Worker entry must use the hosted
-adapter and the vertical host; the local SQLite server remains a development entry.
+adapter and the app host (`@substrat-run/vertical-host`); the local SQLite server remains a development entry.
 A release is built on the platform from saved source with a frozen lockfile, so local
 build outputs and the platform checkout are never deployment inputs.
 
 ## The files
 
 **Copy the reference before you write.** `list_reference` / `read_reference` open
-complete working verticals, compiled against this platform on every change. From
+complete working apps, compiled against this platform on every change. From
 `template`, read `src/seed.ts`, `src/world.ts`, `src/provision.ts`, `src/server.ts`, `src/routes.ts`
 and `src/personas.ts` before writing your own; from `todo`, `src/module.ts` for
 operations that create, link and share, and when the model has invitations, `todo/invite`
@@ -119,7 +119,7 @@ export const appManifest = moduleManifest.parse({
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   entityRelations: [ // child → parent edges the permission walk follows
     { entityType: 'bike', parentType: 'customer' },
-    { entityType: 'workorder', parentType: 'bike' }, // engine-made links must be declared too
+    { entityType: 'workorder', parentType: 'bike' }, // links a published module makes must be declared too
   ],
 });
 ```
@@ -150,7 +150,7 @@ export const appModule: ModuleRegistration = {
   ...operationsFor(operations)({
     'bikeshop/create-job': async (ctx, input) => { // namespaced '<app>/op-kebab'
       assertAllowed(await ctx.check(APP_PERM.customerManage));
-      // vertical work (price/label) + engine composition in ONE transaction:
+      // app work (price/label) + the published module's call in ONE transaction:
       const wo = await createWorkOrder(ctx, { /* … */ });
       ctx.sql/* own side tables only */;
       ctx.link({ entityType: 'workorder', entityId: wo.id }, { entityType: 'bike', entityId: input.bikeId });
@@ -178,7 +178,7 @@ export function buildHost(dir: string) {
 }
 ```
 
-Seed: provision tenant+scope(s) and define roles per tenant from engine PERM +
+Seed: provision tenant+scope(s) and define roles per tenant from the published modules' PERM +
 APP_PERM; then let `seatWorld` from `@substrat-run/kernel` seat the cast in each
 and build the records, and persist the cast (principal ids + record ids) to a
 JSON file so restarts reuse it. **Seed two tenants** — the second is the
@@ -191,7 +191,7 @@ other tenant's attacker), and `build` creates entities via `as(sub).invoke`
 it is what a seeded preview of the deployed app holds, so the studio's Run
 signs in as these personas. Export `MODULES` and
 `ROLES: RoleDefinition[]` (from `@substrat-run/contracts` — `{ key, permissions,
-source: 'vertical' }`, the same table `defineRole` is fed) so the permission
+source: 'vertical' }` — `vertical` is the code's name for an app — the same table `defineRole` is fed) so the permission
 surface is a build-time fact tooling can read, not something buried in seed
 calls.
 

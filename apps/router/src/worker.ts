@@ -86,8 +86,8 @@ import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/c
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
-import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
-import { decideMcpLine } from './mcp-line.js';
+import { routerCall, routerWireVersionOf, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
   /**
@@ -119,6 +119,13 @@ export interface Env {
    * line is refused before anything is read or resolved, so the fleet runs as it did before the line.
    */
   MCP_LINE?: string;
+  /**
+   * #4149 (K-66 amended): `on` makes a line delivery's route envelope name its caller, the master's
+   * app and scope and the person whose bearer it carries. Unset (the default) or anything else, a
+   * delivery's envelope names none, as a route off the internet does. Turn it on only once every
+   * deployment's entry verifies the row: an entry built before it refuses the envelope as malformed.
+   */
+  MCP_LINE_CALLER?: string;
   /**
    * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
    * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
@@ -794,6 +801,11 @@ async function dispatch(
    * signed so is never sent: no fallback to the legacy headers, and no version 1.
    */
   signedOnly = false,
+  /**
+   * #4149: the caller a line delivery's route names (K-66 amended), only on a signed-only request.
+   * Absent, the route names none.
+   */
+  lineCaller?: RouterCallIdentity,
 ): Promise<Response> {
   const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
@@ -836,6 +848,8 @@ async function dispatch(
       scopeId: target.scopeId,
       surface: target.surface,
       vertical: target.verticalSlug,
+      // Only ever beside `signedOnly`, which is version 2 whatever the setting.
+      ...(signedOnly && lineCaller ? await wireCallerLinesOf(lineCaller) : {}),
     });
     signing.outcome = result.outcome;
     if (signedOnly && result.outcome === 'failed') {
@@ -923,6 +937,8 @@ async function serveRouted(
     address?: string;
     /** #3360: on the envelope alone, never the shared credential (`dispatch`). */
     signedOnly?: boolean;
+    /** #4149: the caller a line delivery's route envelope names (`dispatch`). */
+    lineCaller?: RouterCallIdentity;
   } = {},
 ): Promise<Response> {
   const startedAt = Date.now();
@@ -954,7 +970,7 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
-    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly);
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1329,11 +1345,20 @@ export async function handleMcpLine(
   }
   // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
   const delivered = new Request(decision.resource, { method: 'POST', headers, body: request.body, duplex: 'half' } as RequestInit);
+  // #4149 (K-66 amended): the envelope names the master's app and scope as the dispatch proved them,
+  // and the person as the digest of the very bearer delivered, so the target can hold the envelope
+  // to its token. Behind its own switch: an entry that predates the row refuses it.
+  const token = bearerTokenOf(request.headers.get('authorization'));
+  const lineCaller: RouterCallIdentity | undefined =
+    env.MCP_LINE_CALLER === 'on' && token !== null
+      ? { row: 'peer', callerApp: caller.data.vertical, callerScope: caller.data.scopeId, onBehalfToken: token }
+      : undefined;
   return serveRouted(env, delivered, decision.target, decision.hostname, ctx, {
     depth: decision.depth,
     // Counted per calling instance, never in the target's one anonymous budget.
     address: `mcp-line:${caller.data.tenantId}:${caller.data.scopeId}`,
     signedOnly: true,
+    ...(lineCaller ? { lineCaller } : {}),
   });
 }
 

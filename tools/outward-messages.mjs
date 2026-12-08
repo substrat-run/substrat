@@ -14,8 +14,8 @@
  * fixtures, not generated files) of the packages listed in `ROOTS`: the control plane, the
  * router, the app host, the kernel with its adapters, the published modules, the connectors, and the build-time tools
  * whose words reach a builder (`model-emit`, `model-view`, `boundary-lint`, the studio's
- * workspace gates). The studio's model prompt (`builder-generator`) is not read: it steers a
- * model, not a person. A template literal is read whole,
+ * workspace gates, and the studio's model prompt and tool descriptions in `builder-generator`,
+ * which a model reads in the same words). A template literal is read whole,
  * with each `${…}` as a gap. It applies the manual's own rules (`KEEP`): a code span,
  * a URL, a quoted mention and the senses D-75 does not retire pass. On top of those, the
  * shapes only code has:
@@ -64,6 +64,7 @@ export const ROOTS = [
   'packages/adapter-cloudflare',
   'packages/adapter-sqlite',
   'packages/boundary-lint',
+  'packages/builder-generator',
   'packages/builder-workspace',
   'packages/console-data',
   'packages/contracts',
