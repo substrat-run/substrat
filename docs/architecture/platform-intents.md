@@ -79,8 +79,10 @@ contract is **untouched**.
 
 While an app runs broker-live, the scheduled pass leaves young intents with the broker even if the
 scope's wake has not asked for a drain. Outside that broker window, the usual K-69 scope-wake check
-applies. Both holds yield when the pending journal reaches half its cap so the scope can keep
-accepting intents during delivery trouble.
+applies. Both holds yield once the scope holds 16 pending rows (`PLATFORM_REQUEST_HOLD_CEILING`, half
+of the 32-intent cap) so the scope can keep accepting intents during delivery trouble. The number is
+fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
+not from half of its 256 ceiling.
 
 The caps can be lifted app by app (B18, owner decision 2026-12-08). The control plane's
 `VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
