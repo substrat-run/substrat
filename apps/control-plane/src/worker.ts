@@ -199,6 +199,7 @@ import {
   brokerDatasetReadiness,
   brokerDeliveryLakeApps,
   storeCallPersonApps,
+  intentCapsBrokerApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -1584,6 +1585,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
+   * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
+   * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
+   * production stops refusing at the pending-intent caps (`intentCapsLifted`). Unset ⇒ none; there is
+   * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
+   * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
+   * Takes effect at the app's next upload or serve. No wrangler config sets it.
+   */
+  VERTICAL_INTENT_CAPS_BROKER?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1841,6 +1851,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
+    // B18: no app unless named; no wrangler config sets it.
+    ...intentCapsUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -1878,6 +1890,18 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
     console.warn(`No pushed app makes its store calls as the person. VERTICAL_STORE_CALL_PERSON: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { storeCallPersonApps: selection.apps } : {};
+}
+
+let intentCapsRefusalLogged = false;
+
+/** B18: the apps whose scripts get `SUBSTRAT_INTENT_CAPS`; a refused setting names none, once logged. */
+function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> } {
+  const selection = intentCapsBrokerApps(env.VERTICAL_INTENT_CAPS_BROKER);
+  if (selection.state === 'refused' && !intentCapsRefusalLogged) {
+    intentCapsRefusalLogged = true;
+    console.warn(`No pushed app's intent caps are lifted. VERTICAL_INTENT_CAPS_BROKER: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { intentCapsBrokerApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

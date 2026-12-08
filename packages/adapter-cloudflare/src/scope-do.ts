@@ -530,6 +530,8 @@ import {
   type PurgeGateFacts,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
+  INTENT_CAPS_BROKER,
+  intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
   purgeDueOf,
   purgeOnlyKeysOf,
@@ -748,6 +750,14 @@ export interface ScopeDoEnv {
    * uploader binds it from the control plane's `VERTICAL_PROCESS_RESUME` (`PROCESS_RESUME_BINDING`).
    */
   SUBSTRAT_PROCESS_RESUME?: string;
+  /**
+   * B18 (K-74, owner decision 2026-12-08): `broker` lets this scope's pending-intent caps stop
+   * refusing while its intents are its broker's: the broker bound and the scope told `live` for
+   * production (`intentCapsLifted`). Unset (the default), the caps refuse as they always did. The
+   * uploader binds it for the apps the control plane's `VERTICAL_INTENT_CAPS_BROKER` names
+   * (`INTENT_CAPS_BINDING`).
+   */
+  SUBSTRAT_INTENT_CAPS?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
   SWEEPER?: DurableObjectNamespace;
 }
@@ -2274,6 +2284,13 @@ function scopeClass(
      * every switch reads off, as a facet's always did.
      */
     #platformCalls: ScopePlatformCall[] = [];
+    /**
+     * B18: the delivery mode this object last read or wrote under `DELIVERY_MODE_KEY`, kept so the
+     * synchronous intent paths can ask `intentCapsLifted` without a storage read. Undefined until the
+     * first migration pass reads it, and every write of the key sets it. Unread or unknown reads as
+     * off, which keeps the caps: the safe side.
+     */
+    #deliveryModeSeen: { mode: 'shadow' | 'live'; environment: string | null } | null | undefined = undefined;
 
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, env);
@@ -4916,6 +4933,7 @@ function scopeClass(
         ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
         ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
+        ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
         wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
       };
@@ -4924,6 +4942,39 @@ function scopeClass(
     /** Process v1: whether this scope checks a process's entity on resume and bounds a holdless one (`SUBSTRAT_PROCESS_RESUME`). */
     private processResume(): boolean {
       return this.platformSwitches().processResume === PROCESS_RESUME_ON;
+    }
+
+    /**
+     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps stop refusing:
+     * the switch on (`SUBSTRAT_INTENT_CAPS`), the platform's broker bound, which the uploader binds only
+     * for a version whose recorded `platformBroker` says so, and the control plane's last word to this
+     * scope `live` for production's broker. Read from what this object holds, never from a new flag.
+     */
+    private intentCapsLifted(): boolean {
+      const switches = this.platformSwitches();
+      const seen = this.#deliveryModeSeen ?? null;
+      return intentCapsLifted({
+        switched: switches.intentCaps === INTENT_CAPS_BROKER,
+        broker: switches.broker,
+        mode: seen?.mode ?? null,
+        environment: seen?.environment ?? null,
+      });
+    }
+
+    /** B18: keep what `DELIVERY_MODE_KEY` now holds, for {@link intentCapsLifted}. */
+    private noteDeliveryMode(state: DeliveryModeState | null): void {
+      this.#deliveryModeSeen = state ? { mode: state.mode, environment: state.environment ?? null } : null;
+    }
+
+    /** B18: the first read of `DELIVERY_MODE_KEY`, unless a write already set it. A failed read keeps the caps. */
+    private async loadDeliveryModeSeen(): Promise<void> {
+      if (this.#deliveryModeSeen !== undefined) return;
+      try {
+        const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
+        if (this.#deliveryModeSeen === undefined) this.noteDeliveryMode(state);
+      } catch (err) {
+        console.error('substrat: delivery mode unread; the intent caps stay', err);
+      }
     }
 
     /** #3466: the supervisor's handle for the call inside, when its switches reach out. A facet's only reach. */
@@ -5330,7 +5381,10 @@ function scopeClass(
       // A regular wake can update the mode while this lookup is in flight.
       const state = await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY);
       if (!state || state.environment !== environment) return false;
-      if (state.mode === 'shadow') await this.ctx.storage.put(DELIVERY_MODE_KEY, { ...state, mode: 'live' });
+      if (state.mode === 'shadow') {
+        await this.ctx.storage.put(DELIVERY_MODE_KEY, { ...state, mode: 'live' });
+        this.noteDeliveryMode({ ...state, mode: 'live' });
+      }
       return true;
     }
 
@@ -5476,13 +5530,18 @@ function scopeClass(
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
       const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake);
-      if (next === prior) return;
+      if (next === prior) {
+        this.noteDeliveryMode(prior);
+        return;
+      }
       if (!next) {
         await this.ctx.storage.delete(DELIVERY_MODE_KEY);
+        this.noteDeliveryMode(null);
         return;
       }
       if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
+      this.noteDeliveryMode(next);
       // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
       if (seeded) await this.handOffCommitted(tenantId, scopeId);
     }
@@ -8901,6 +8960,8 @@ function scopeClass(
         // K-69: only after the pass SUCCEEDED — a scope failing closed asks for nothing, and the
         // rejection passes through untouched.
         this.migrationPromise = pass.then(async (applied) => {
+          // B18: before the first intent this object writes, so a cap it lifts is lifted from the start.
+          await this.loadDeliveryModeSeen();
           if (this.askReconcileOnWake(upgrade)) await this.wakeForReconcileAsk();
           return applied;
         });
@@ -8916,7 +8977,7 @@ function scopeClass(
      */
     private askReconcileOnWake(upgrade: boolean): boolean {
       try {
-        const asked = reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId);
+        const asked = reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId, this.intentCapsLifted());
         if (asked !== 'requested') return false;
         this.reconcileAskUnsignalled = true;
         return true;
@@ -9672,7 +9733,8 @@ function scopeClass(
       const now = new Date().toISOString();
       const routed = this.revision.transactionSync(() => {
         if (!this.executorDeliveryDue(eventId, deliveryId, now)) return EXECUTOR_ROUTE_NOT_DUE;
-        if (this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES) return null;
+        // B18: no room to wait for while the scope's intents are its broker's.
+        if (!this.intentCapsLifted() && this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES) return null;
         const id = platformRequestId.parse(this.mintIntentId());
         // K-42: the intent inherits the SOURCE EVENT's stamp rather than being written
         // unstamped. Nobody is impersonating at this moment — the drain runs long after
@@ -9801,7 +9863,8 @@ function scopeClass(
           CONNECTOR_DISPATCH_REQUESTED_BY,
         )
         .toArray()[0] as { c: number; k: number | null };
-      if (counts.c >= MAX_PENDING_PLATFORM_REQUESTS || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
+      // B18: the shared cap is lifted with the scope's others; the report's own sub-cap stays.
+      if ((counts.c >= MAX_PENDING_PLATFORM_REQUESTS && !this.intentCapsLifted()) || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
       const id = platformRequestId.parse(this.mintIntentId());
@@ -12397,17 +12460,20 @@ function scopeClass(
           // intents, so a stuck or runaway vertical cannot flood the platform drain.
           // #3365: routed connector deliveries are not counted — they have a room of their own
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
-          const pending = Number(
-            (
-              sql
-                .exec(
-                  `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-                  CONNECTOR_DISPATCH_REQUESTED_BY,
-                )
-                .toArray()[0] as { c: number }
-            ).c,
-          );
-          assertPlatformRequestRoom(pending);
+          // B18: a scope whose intents its broker owns has the broker's back-pressure instead.
+          if (!this.intentCapsLifted()) {
+            const pending = Number(
+              (
+                sql
+                  .exec(
+                    `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
+                    CONNECTOR_DISPATCH_REQUESTED_BY,
+                  )
+                  .toArray()[0] as { c: number }
+              ).c,
+            );
+            assertPlatformRequestRoom(pending);
+          }
           const id = platformRequestId.parse(this.mintIntentId());
           const requestedBy = systemActor ?? derivedActor;
           sql.exec(

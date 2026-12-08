@@ -147,6 +147,8 @@ export interface ScopePlatformSwitches {
   readonly passRecords?: string;
   /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
   readonly processResume?: string;
+  /** `SUBSTRAT_INTENT_CAPS` (B18). */
+  readonly intentCaps?: string;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
   /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */

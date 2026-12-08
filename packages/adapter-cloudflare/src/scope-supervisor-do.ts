@@ -124,6 +124,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
   SUBSTRAT_PROCESS_RESUME?: string;
+  SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
@@ -506,6 +507,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
+    ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
     wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
   };

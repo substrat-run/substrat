@@ -57,6 +57,47 @@ export const CONNECTOR_DISPATCH_REQUESTED_BY = JSON.stringify({ system: 'connect
  */
 export const MAX_PENDING_CONNECTOR_DISPATCHES = 32;
 
+/**
+ * K-74, owner decision 2026-12-08 (B18): the switch that lets a broker-live scope stop refusing at
+ * {@link MAX_PENDING_PLATFORM_REQUESTS} and {@link MAX_PENDING_CONNECTOR_DISPATCHES}. The caps are the
+ * drain's back-pressure: they keep a stuck or runaway app from flooding the one control-plane drain.
+ * A scope whose intents the platform's broker owns has the broker's back-pressure instead (retries,
+ * a pause per receiver, a dead letter), so the caps only stand in the way of its own operations.
+ *
+ * The uploader binds it, as plain text, on the scripts of the apps the control plane's
+ * `VERTICAL_INTENT_CAPS_BROKER` names; the pure host takes `SqliteScopeHostOptions.intentCaps`.
+ * Unset (the default), every scope refuses at the caps exactly as before. Set, a scope still refuses
+ * unless {@link intentCapsLifted} says its deployment hands its intents to the broker.
+ */
+export const INTENT_CAPS_BINDING = 'SUBSTRAT_INTENT_CAPS';
+export const INTENT_CAPS_BROKER = 'broker';
+
+/** What a scope knows, synchronously, about where its intents go: the facts {@link intentCapsLifted} reads. */
+export interface IntentCapsFacts {
+  /** The scope's switch ({@link INTENT_CAPS_BINDING}) reads {@link INTENT_CAPS_BROKER}. */
+  readonly switched: boolean;
+  /**
+   * The scope's script binds the platform's delivery broker: on a hosted scope, the binding the
+   * uploader adds only for a version whose recorded `platformBroker` says so.
+   */
+  readonly broker: boolean;
+  /** The delivery mode the control plane last told the scope (its wake's answer), or null when off. */
+  readonly mode: 'shadow' | 'live' | null;
+  /** The named environment whose broker the scope hands off to, or null for production's. */
+  readonly environment: string | null;
+}
+
+/**
+ * Whether a scope's pending-intent caps stop refusing (B18). Only with the switch on, the broker
+ * bound, the scope told `live`, and production's broker: shadow is still the drain's delivery, and a
+ * named environment's scope stays the drain's as the retirement-readiness read already treats it.
+ * Every other scope keeps the refusal byte for byte. The drain kick and the pass are unchanged: the
+ * drain still runs a crowded scope's young intents itself (`PLATFORM_REQUEST_HOLD_CEILING`).
+ */
+export function intentCapsLifted(facts: IntentCapsFacts): boolean {
+  return facts.switched && facts.broker && facts.mode === 'live' && facts.environment === null;
+}
+
 /** Whether `err` is a refusal `assertPlatformRequestRoom` threw, as opposed to any error that merely reads like one. */
 export function isPlatformRequestRefusal(err: unknown): boolean {
   return typeof err === 'object' && err !== null && refusals.has(err);

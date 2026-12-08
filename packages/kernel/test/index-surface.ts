@@ -208,6 +208,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
   'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
+  // B18 (K-74): the switch that lets a broker-live scope's pending-intent caps stop refusing.
+  'INTENT_CAPS_BINDING',
+  'INTENT_CAPS_BROKER',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
   'IS_COPY_SQL',
@@ -837,6 +840,8 @@ export const INDEX_VALUE_EXPORTS = [
   'installReleaseNoticeOf',
   'installsReconciledNote',
   'installsReconciledOf',
+  // B18: the one rule both adapters decide the lift by.
+  'intentCapsLifted',
   'intentPayloadCarriesSubject',
   // #3471 (A5): an intent's state for the live receiver; both adapters' scopes.
   'intentStateOf',

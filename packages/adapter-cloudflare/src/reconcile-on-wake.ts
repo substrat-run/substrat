@@ -102,6 +102,8 @@ export function reconcileOnWake(
   upgrade: boolean,
   now: string,
   mintId: () => string,
+  /** B18: the scope's caps are lifted (`intentCapsLifted`), so a full journal does not stop the ask. */
+  capsLifted = false,
 ): ReconcileOnWake {
   if (!version) return 'no-version';
   const asked = (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, RECONCILE_ASKED_KEY).toArray()[0] as
@@ -140,7 +142,7 @@ export function reconcileOnWake(
       )
       .toArray()[0] as { c: number }
   ).c;
-  if (held >= MAX_PENDING_PLATFORM_REQUESTS) return 'full';
+  if (held >= MAX_PENDING_PLATFORM_REQUESTS && !capsLifted) return 'full';
   const id = platformRequestId.parse(mintId());
   sql.exec(
     `INSERT INTO _substrat_platform_requests

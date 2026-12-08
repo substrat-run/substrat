@@ -694,8 +694,12 @@ export type { PlatformRequestRawRow } from './platform-request-query.js';
 export {
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
+  INTENT_CAPS_BINDING,
+  INTENT_CAPS_BROKER,
+  intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
 } from './platform-request-cap.js';
+export type { IntentCapsFacts } from './platform-request-cap.js';
 export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,

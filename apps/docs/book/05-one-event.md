@@ -493,8 +493,9 @@ The broker runs per tenant, or per app of a tenant, in one of three modes: **off
 every message and calls nothing, beside the drain that still does the work; and **live**, where
 the broker asks for each intent to be run. Preview and fork scopes are always off. While a tenant
 is off it costs one stored read per commit; in shadow about fourteen rows written per message. The
-two pending caps stop refusing only once every tenant is live, so until then an operation that
-raises its thirty-third pending intent still fails.
+two pending caps stop refusing app by app: the platform lifts them for an app it names, and only
+for a scope that app's broker serves live in production. Everywhere else, shadow and a named
+environment included, an operation that raises its thirty-third pending intent still fails.
 
 ## Why a published module composed by event has no exports
 
