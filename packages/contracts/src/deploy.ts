@@ -3340,8 +3340,8 @@ export const deployManifest = z.object({
    *  pre-K-63 CLI. */
   people: peopleDeclaration.optional(),
   /** The app's ONE DEPENDENCY declaration (target §3, first slice), package.json
-   *  `substrat.dependencies` as written: the apps it depends on and the capabilities it needs. The
-   *  CLI folds each entry into `calls`, `people` and `requires` before upload, which are what run;
+   *  `substrat.dependencies` as written: one entry per other app it depends on. The CLI folds each
+   *  entry into `calls` and `people` before upload, which are what run;
    *  this records the declaration with the version. Held to those fields by
    *  {@link pushedDependencyProblems}, which the push routes call beside the parse. A push that
    *  declares none OMITS the field. ABSENT = none declared, or a CLI from before it. */

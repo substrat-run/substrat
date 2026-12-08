@@ -48,7 +48,7 @@ function pushed(
         try {
           const built = await push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {},
             calls: readVerticalMeta(dir).calls, people: readVerticalMeta(dir).people, issuerScopes: readVerticalMeta(dir).issuerScopes,
-            dependencies: readVerticalMeta(dir).dependencies, requires: readVerticalMeta(dir).requires, linted: { root: dir, gate: 'passed' } });
+            dependencies: readVerticalMeta(dir).dependencies, linted: { root: dir, gate: 'passed' } });
           console.log('MANIFEST:' + built.form.get('manifest'));
         } finally { if (bundleDir) rmSync(bundleDir, { recursive: true, force: true }); }
       `,
@@ -128,14 +128,13 @@ it('push carries a dependent\'s shorter kept time', () => {
 
 // Target §3, first slice: one dependency stands for the declarations it folds into, and the
 // manifest records it beside them.
-it('push folds a dependency into calls, people and requires, and records it as written', () => {
-  const dependencies = [{ app: 'todo', people: { ttlSeconds: 30 } }, { capability: 'oidc-issuer' }];
+it('push folds a dependency into calls and people, and records it as written', () => {
+  const dependencies = [{ app: 'todo', people: { ttlSeconds: 30 } }, { app: 'billing' }];
   const result = pushed({ dependencies });
   expect(result.status, result.stderr).toBe(0);
   expect(result.manifests[0]).toMatchObject({
-    calls: ['todo'],
+    calls: ['todo', 'billing'],
     people: { master: 'todo', ttlSeconds: 30 },
-    requires: ['oidc-issuer'],
     dependencies,
   });
 });

@@ -1759,7 +1759,7 @@ export interface PushOptions {
    *  for longer or names a master `calls` does not. Left out of the manifest when undeclared. */
   people?: unknown;
   /** The one dependency declaration (target §3, first slice), from package.json
-   *  `substrat.dependencies`: folded into `calls`, `people` and `requires` before anything else
+   *  `substrat.dependencies`: folded into `calls` and `people` before anything else
    *  reads them ({@link checkedDependencies}), and carried as written. */
   dependencies?: unknown;
   /** The issuer scopes the app's machine client should hold (#3134), from package.json
@@ -2116,16 +2116,15 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
 
 /**
  * The app's `substrat.dependencies` (target §3, first slice) folded into the declarations that run
- * today, `calls`, `people` and `requires`, by contracts' `foldDependencies`, and the people
+ * today, `calls` and `people`, by contracts' `foldDependencies`, and the people
  * declaration that results judged as {@link checkedPeopleDeclaration} judges it. Refused before
  * anything is uploaded. With no dependencies declared it returns what the app declared, so an app
  * that writes none pushes what it did. Both push paths run it.
  */
-export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people' | 'requires'>): {
+export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>): {
   dependencies: AppDependencies | undefined;
   calls: readonly unknown[] | undefined;
   people: PeopleDeclaration | undefined;
-  requires: readonly unknown[] | undefined;
 } {
   const folded = foldDependencies(opts);
   if (folded.problems.length > 0) {
@@ -2137,7 +2136,6 @@ export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'ca
     dependencies: folded.dependencies,
     calls: folded.calls,
     people: checkedPeopleDeclaration(folded.people, folded.calls),
-    requires: folded.requires,
   };
 }
 
@@ -2397,7 +2395,7 @@ export async function buildRelease(
     ...(opts.ownerGrants ? { ownerGrants: opts.ownerGrants } : {}),
     ...(opts.entitlements ? { entitlements: opts.entitlements } : {}),
     ...(opts.provides ? { provides: opts.provides } : {}),
-    ...(declared.requires ? { requires: declared.requires } : {}),
+    ...(opts.requires ? { requires: opts.requires } : {}),
     ...(opts.provisions ? { provisions: opts.provisions } : {}),
     ...(opts.sendsEmail ? { sendsEmail: true } : {}),
     ...(opts.lifecycle !== undefined ? { lifecycle: opts.lifecycle } : {}),

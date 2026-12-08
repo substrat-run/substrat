@@ -124,7 +124,10 @@ A union whose branches carry no common tag stays outside the subset, since which
 cannot then be decided. Bounds and formats (`minimum`, `maximum`, `minLength`, `maxLength`,
 `maxItems`, `pattern`, `format`) and `default` are not decided by this: #3977 proposes reading them
 as annotations that a match ignores, and the question stays open there, with whether a contract may
-share `$defs` across its operations.
+share `$defs` across its operations. It is not hypothetical: of the nine schemas the one pair in the
+repository exchanges (Todo and Notes, `identity.person@1` among them), seven leave the subset, through
+nullable fields and `minLength` alone (spike #4165), so until bounds are settled the pair still
+cannot be written as contracts.
 
 Matching by shape changes what a version means between two apps. A host's push that keeps every
 installed user's shape breaks nobody, whatever it does to the rest of the contract. A push that

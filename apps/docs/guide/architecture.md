@@ -247,8 +247,7 @@ reads it as the `calls` entry above, so the two spellings push the same thing an
 ```
 
 An entry may also take the app's people from that app (`"people": { "ttlSeconds": 60 }`, see
-[Identity](/concepts/identity)), and `{ "capability": "oidc-issuer" }` is the same as
-`"requires": ["oidc-issuer"]`. Each app is named once, and at most one entry takes the people.
+[Identity](/concepts/identity)). Each app is named once, and at most one entry takes the people.
 
 Then it calls, with no address, no token and no allowlist entry of its own:
 
