@@ -1524,6 +1524,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CHILD_SCOPES_FOLLOW?: string;
   /**
+   * D-80: `on` lets a manager read the usage of a tenant it provisioned, amounts only
+   * (`managedTenantUsage` in control-plane-api). Unset, that route answers 501.
+   */
+  MANAGED_TENANT_USAGE?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -6842,6 +6847,7 @@ export default {
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
+        ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

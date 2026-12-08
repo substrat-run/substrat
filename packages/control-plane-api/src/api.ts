@@ -1008,6 +1008,13 @@ export interface ControlPlaneApiOptions {
    */
   childScopesFollow?: 'on';
   /**
+   * D-80: whether a manager may read the usage of a tenant it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage`), amounts per meter and per
+   * day with no app or model named. Absent ⇒ the route answers 501 (the default), and a managed
+   * tenant's usage is read by staff and by the tenant itself, as before.
+   */
+  managedTenantUsage?: 'on';
+  /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
    * every install that runs the version. Absent ⇒ the route answers 501 and no date can be set (the
@@ -2363,6 +2370,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/role-assignments$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/entitlements$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
+  // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
+  // pin, and the handler judges the second against `provisionedByTenant`.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
@@ -3596,11 +3606,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // and no staff ledger row crosses the RPC. The 5-second cooperative budget stops new
   // reads, though it cannot interrupt one in flight. Every cap marks a lower bound.
   // The dashboard credential reaches this path only when its signed tenant pin matches.
-  app.get('/tenants/:tenantId/metered-usage', async (c) => {
-    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
-    const admin = c.var.admin;
-    const actor = c.get('actor');
+  //
+  // One function, two readers: the tenant's own read below, and its manager's amounts-only read
+  // (D-80, `managedTenantUsage`), which keeps the totals and drops every label.
+  const meteredUsageOf = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId) => {
     const usageNow = options.meteredUsageNow ?? (() => performance.now());
     const deadline = usageNow() + 5_000;
     const readAt = new Date().toISOString();
@@ -3818,7 +3827,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         breakdownTruncated: kept.length > 50,
       };
     }
-    return c.json({
+    return {
       readAt,
       retention: { storageMonths: STORAGE_GAUGE_RETENTION_MONTHS, modelDays: MODEL_USAGE_RETENTION_DAYS, buildDays: BUILD_USAGE_RETENTION_DAYS, requestMonths: BILLING_ROLLUP_RETENTION_MONTHS },
       storage,
@@ -3831,6 +3840,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         models: hasModelLedger ? { rows: modelDayRows, truncated } : null,
         storage: storageDays,
       }),
+    };
+  };
+  app.get('/tenants/:tenantId/metered-usage', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
+  });
+  // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
+  // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or
+  // which model, so paying for a tenant reads nothing of what it built. Path-pinned to the MANAGER
+  // (TENANT_ROUTES), which is how its own dashboard credential reaches it. The second tenant in the
+  // path is judged here, against the directory's `provisionedByTenant`: a tenant the caller did not
+  // provision and one that does not exist answer the same 404. Not a builder's route: an author of
+  // the managed tenant's apps reads that tenant's own usage, not its manager's. Behind
+  // `managedTenantUsage`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants/:managedId/metered-usage', async (c) => {
+    if (options.managedTenantUsage !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants\u2019 usage is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const managedId = tenantIdSchema.safeParse(c.req.param('managedId'));
+    const tenant = managedId.success ? await c.var.admin.getTenant(c.get('actor'), managedId.data) : undefined;
+    if (!tenant || tenant.provisionedByTenant !== manager) return refuse(c, 'not_found', 'no tenant this tenant provisioned has that id');
+    const u = await meteredUsageOf(c.var.admin, c.get('actor'), tenant.id);
+    // Literal output allowlist, as the tenant's own read keeps: every label is left out, and so is
+    // every price (a review's would-cost figure is the platform's rate, not the manager's).
+    return c.json({
+      tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name },
+      readAt: u.readAt,
+      retention: u.retention,
+      storage: {
+        state: u.storage.state, bytes: u.storage.bytes, lowerBound: u.storage.lowerBound,
+        sampled: u.storage.sampled, total: u.storage.total, oldestReadAt: u.storage.oldestReadAt,
+      },
+      requests: {
+        state: u.requests.state, requests: u.requests.requests, estimated: u.requests.estimated, lowerBound: u.requests.lowerBound,
+        coveredDays: u.requests.coveredDays, totalDays: u.requests.totalDays, sinceDay: u.requests.sinceDay, untilDay: u.requests.untilDay,
+      },
+      models: {
+        state: u.models.state, calls: u.models.calls, reportedCalls: u.models.reportedCalls,
+        inputTokens: u.models.inputTokens, outputTokens: u.models.outputTokens, lowerBound: u.models.lowerBound,
+        since: u.models.since, until: u.models.until,
+      },
+      builds: { state: u.builds.state, builds: u.builds.builds, ms: u.builds.ms, lowerBound: u.builds.lowerBound, since: u.builds.since, until: u.builds.until },
+      ...(u.reviews ? { reviews: {
+        state: u.reviews.state, calls: u.reviews.calls, reportedCalls: u.reviews.reportedCalls,
+        inputTokens: u.reviews.inputTokens, outputTokens: u.reviews.outputTokens, lowerBound: u.reviews.lowerBound,
+        since: u.reviews.since, until: u.reviews.until,
+      } } : {}),
+      days: u.days.map((d) => ({ day: d.day, requests: d.requests, modelCalls: d.modelCalls, tokens: d.tokens, storedBytes: d.storedBytes, storedScopes: d.storedScopes })),
     });
   });
 
