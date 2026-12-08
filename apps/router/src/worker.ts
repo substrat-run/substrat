@@ -33,6 +33,7 @@ import {
   answerFromPeerRecording,
   BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
+  CONNECTOR_DESCRIBE_PATH,
   CONNECTOR_PROBE_PATH,
   isConnectionLevelConnectorRole,
   type ConnectionLevelConnectorRole,
@@ -40,6 +41,7 @@ import {
   connectorCallTarget,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
+  connectorScriptDescribeTarget,
   connectorScriptName,
   type ConnectorCallRequest,
   type ConnectorCallTransportResult,
@@ -595,6 +597,11 @@ function record(
     size: ResponseSize;
     /** #3707: the mode the route was read in, and what answered it. */
     resolution?: RouteResolution;
+    /**
+     * K-58, #3373: the dispatch-namespace script the request was handed to, when it was. Absent for a
+     * request refused before the dispatch and for a route served by a static binding.
+     */
+    deploymentRef?: string;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -645,6 +652,9 @@ function record(
       ...(m.traceId ? { traceId: m.traceId } : {}),
       // #3707: how the route was read: `on` with what answered it, or `off` where `ROUTES` is unbound.
       ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
+      // K-58, #3373: the script dispatched to, so the readiness report can compare the requests each
+      // deployment was handed with the `wire` lines its entry wrote, and name one that wrote none.
+      ...(m.deploymentRef ? { deploymentRef: m.deploymentRef } : {}),
     }),
   );
 }
@@ -806,6 +816,12 @@ async function dispatch(
    * Absent, the route names none.
    */
   lineCaller?: RouterCallIdentity,
+  /**
+   * K-58, #3373: set to the namespace script once an attempt reached it, and never for a request
+   * refused here first (one that cannot be signed, no binding) or one every attempt of which met
+   * `Worker not found`, so the request line counts only what a deployment's entry was given to judge.
+   */
+  handed: { deploymentRef?: string } = {},
 ): Promise<Response> {
   const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
@@ -866,12 +882,27 @@ async function dispatch(
     return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
   }
 
+  /**
+   * One attempt at the deployment. K-58, #3373: it was handed the request, and so its entry ran,
+   * unless the namespace answered `Worker not found` first (the propagation gap), so only an attempt
+   * that answered or failed some other way marks it. A retry that reaches it marks it as well.
+   */
+  const attempt = async (req: Request): Promise<Response> => {
+    try {
+      const response = await vertical.fetch(req);
+      if (aud !== null) handed.deploymentRef = aud;
+      return response;
+    } catch (e) {
+      if (aud !== null && !isTransientDispatchFailure(e)) handed.deploymentRef = aud;
+      throw e;
+    }
+  };
   try {
-    return await vertical.fetch(forwarded);
+    return await attempt(forwarded);
   } catch (e) {
     if (!isTransientDispatchFailure(e) || !isReplayable(request)) throw e;
     try {
-      return await vertical.fetch(await forward());
+      return await attempt(await forward());
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       // Twice is enough to distinguish a propagation gap from a script that is
@@ -959,6 +990,8 @@ async function serveRouted(
   // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
   // id on this router's line and the vertical's, never anything a decision reads.
   const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
+  /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
+  const handed: { deploymentRef?: string } = {};
   try {
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
@@ -970,7 +1003,7 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
-    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller);
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller, handed);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1022,6 +1055,7 @@ async function serveRouted(
       traceId: trace.traceId,
       size,
       resolution: opts.resolution,
+      ...(handed.deploymentRef ? { deploymentRef: handed.deploymentRef } : {}),
     });
   }
 }
@@ -1725,6 +1759,41 @@ export async function handleConnectorScriptCall(
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       console.error(`router: connector script '${target.script}' not found on retry`);
       return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
+    }
+  }
+  const answered: unknown = await response.json().catch(() => null);
+  return { status: response.status, body: answered };
+}
+
+/**
+ * B16 (owner decision 2026-12-08): ask a first-party connector script what its version declares, before
+ * the control plane sends it a credential. A `GET` to `CONNECTOR_DESCRIBE_PATH` with no body, no
+ * credential, no tenant and an outbound policy admitting no host: the script answers from its own code
+ * and calls nothing. Its answer is handed back as it came, for the control plane to parse; a script that
+ * predates the door answers 404 or 405, which declares nothing. A script not deployed is a 503, after the
+ * one retry the call takes.
+ */
+export async function handleConnectorScriptDescribe(env: Env, rawTarget: unknown, rawContext?: unknown): Promise<ConnectorCallTransportResult> {
+  if (!env.DISPATCH) {
+    console.error('router: DISPATCH is not bound — refusing every connector script call');
+    return { status: 503, body: { error: 'this router cannot dispatch connector calls' } };
+  }
+  const parsedTarget = connectorScriptDescribeTarget.safeParse(rawTarget);
+  if (!parsedTarget.success) return refusedShape('target', parsedTarget.error.issues);
+  const { script: name } = parsedTarget.data;
+  const policy: OutboundPolicy = { slug: name, tenant: '', hosts: [], scope: '', calls: [], stores: null, depth: 0, primary: true };
+  const script = env.DISPATCH.get(name, {}, { outbound: { OUTBOUND_POLICY: policy } });
+  const call = () => script.fetch(new Request(`https://connector${CONNECTOR_DESCRIBE_PATH}`, { method: 'GET', headers: { [TRACEPARENT_HEADER]: traceparentFor(rawContext) } }));
+  let response: Response;
+  try {
+    response = await call();
+  } catch (e) {
+    if (!isTransientDispatchFailure(e)) throw e;
+    try {
+      response = await call();
+    } catch (retryError) {
+      if (!isTransientDispatchFailure(retryError)) throw retryError;
+      return { status: 503, body: { error: `the connector script '${name}' did not answer: it is not deployed, or a deploy is still propagating.` } };
     }
   }
   const answered: unknown = await response.json().catch(() => null);

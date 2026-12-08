@@ -52,6 +52,8 @@ writeFileSync(
         // A supervised scope whose checks read the directory through its supervisor.
         { name: 'DIRECTORY_SCOPE', class_name: 'DirectoryScopeDO' },
         { name: 'FACET_DIRECTORY', class_name: 'FacetDirectoryDO' },
+        // A supervised scope whose supervisor writes the facet's scope-work counts.
+        { name: 'SCOPE_WORK_SCOPE', class_name: 'ScopeWorkScopeDO' },
         // Track B (`scope-facet-move.ts`): the object form a scope moves out of, switch on and off.
         { name: 'OBJECT_SCOPE', class_name: 'ObjectScopeDO' },
         { name: 'OBJECT_SCOPE_OFF', class_name: 'ObjectScopeOffDO' },
@@ -67,7 +69,8 @@ writeFileSync(
       { tag: 'v5', new_sqlite_classes: ['StandaloneScopeDO'] },
       { tag: 'v6', new_sqlite_classes: ['CredentialOnlyScopeDO', 'LocalServeScopeDO'] },
       { tag: 'v7', new_sqlite_classes: ['DirectoryScopeDO', 'FacetDirectoryDO'] },
-      { tag: 'v8', new_sqlite_classes: ['ObjectScopeDO', 'ObjectScopeOffDO', 'TypedScopeDO', 'TypedObjectScopeDO'] },
+      { tag: 'v8', new_sqlite_classes: ['ScopeWorkScopeDO'] },
+      { tag: 'v9', new_sqlite_classes: ['ObjectScopeDO', 'ObjectScopeOffDO', 'TypedScopeDO', 'TypedObjectScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {

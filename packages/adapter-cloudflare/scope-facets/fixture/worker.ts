@@ -36,6 +36,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   DIRECTORY_SCOPE: DurableObjectNamespace;
   /** The directory those checks read: the platform's own class. */
   FACET_DIRECTORY: DurableObjectNamespace;
+  /** A supervised scope whose supervisor has a scope-work dataset bound (`scopeWorkPoints`). */
+  SCOPE_WORK_SCOPE: DurableObjectNamespace;
   /** Track B (`scope-facet-move.ts`): the fixture app as the object form, beside the supervisor `SCOPE`. */
   OBJECT_SCOPE: DurableObjectNamespace;
   /** The same, with the move switch off. */
@@ -223,6 +225,55 @@ export class DirectoryScopeDO extends DirectoryBase {
 
 /** The directory `DirectoryScopeDO`'s checks read. */
 export class FacetDirectoryDO extends ControlPlaneDO {}
+
+/**
+ * #3316: every point `ScopeWorkScopeDO`'s supervisor writes, as an Analytics Engine dataset would take
+ * it. The suite and the object share this isolate, so the suite reads them here.
+ */
+export const scopeWorkPoints: { indexes?: string[]; blobs?: string[]; doubles?: number[] }[] = [];
+
+/**
+ * #3316: a supervised scope with a scope-work dataset bound to its supervisor, as an upload binds the
+ * scope class (owner decision 2026-12-08, #3466): the facet counts, the supervisor writes. Nothing
+ * else is switched on.
+ */
+/**
+ * How many times each `ScopeWorkScopeDO` read its tenant marker from storage, by scope name: the pin
+ * is read once and kept, so a point does not cost a billed row read.
+ */
+export const tenantMarkerReads = new Map<string, number>();
+export const SCOPE_WORK_APP = 'facets-scope-work';
+export const SCOPE_WORK_SCRIPT_KIND = 'live';
+const ScopeWorkBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: SCOPE_WORK_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'scopeWorkAsk'],
+});
+export class ScopeWorkScopeDO extends ScopeWorkBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const sql = ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const name = ctx.id.name ?? ctx.id.toString();
+    (sql as { exec: typeof sql.exec }).exec = ((query: string, ...bindings: unknown[]) => {
+      if (query.startsWith('SELECT value FROM _substrat_supervisor') && bindings[0] === 'tenant') {
+        tenantMarkerReads.set(name, (tenantMarkerReads.get(name) ?? 0) + 1);
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: SCOPE_WORK_APP,
+      SUBSTRAT_SCRIPT_KIND: SCOPE_WORK_SCRIPT_KIND,
+      SUBSTRAT_SCOPE_WORK: { writeDataPoint: (point) => void scopeWorkPoints.push(point ?? {}) },
+    } as FixtureEnv);
+  }
+}
 
 /** The broker the supervised scope hands off to: one per (tenant, app), holding what it is given. */
 export const FacetBrokerDO = defineDeliveryBrokerDO();

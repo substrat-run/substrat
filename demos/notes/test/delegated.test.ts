@@ -39,6 +39,8 @@ let todoLogin: ReturnType<typeof devLogin>;
 let delegate: DevDelegate;
 let ada: Headers;
 let bjorn: Headers;
+/** The operations Todo's plugin routes invoked on Todo's own scope, in order. */
+const askedTodo: string[] = [];
 
 /** The door's clock. */
 let now = Date.UTC(2026, 10, 15);
@@ -63,7 +65,7 @@ const access = (principal: PrincipalId, method: 'POST' | 'DELETE') =>
   todoApp.request(`${TODO}/api/members/${principal}/plugin-access`, { method, headers: ada });
 
 const notes = (session: Headers, text?: string) =>
-  todoApp.request(`${TODO}${NOTES_VIA_TODO}`, {
+  todoApp.request(`${TODO}${NOTES_VIA_TODO}/notes`, {
     headers: session,
     ...(text === undefined ? {} : { method: 'POST', body: JSON.stringify({ text }) }),
   });
@@ -84,7 +86,16 @@ beforeAll(async () => {
   store = devRefreshStore(new Database(':memory:'));
   todoLogin = devLogin({ issuer: ISSUER, clientId: TODO_CLIENT_ID, refreshStore: store, directory: pair.todo.admin, actor: world.staff, provider: DEV_PROVIDER });
   delegate = devDelegate({ login: todoLogin, store, peer: pair.todoClientFor({ tenantId: world.tenant, scopeId: world.scope }) });
-  todoApp = createTodoApp({ host: pair.todo, login: todoLogin, routes: notesCallRoutes(delegate) });
+  // Every operation the plugin routes ask Todo's own scope, so a test can say which read decides a list.
+  todoApp = createTodoApp({
+    host: pair.todo,
+    login: todoLogin,
+    routes: (app, scope) =>
+      notesCallRoutes(delegate)(app, async (c) => {
+        const stub = await scope(c);
+        return { invoke: (operation: string, ...rest: unknown[]) => (askedTodo.push(operation), stub.invoke(operation, ...(rest as [unknown]))) };
+      }),
+  });
 
   const notesLogin = devLogin({
     issuer: ISSUER,
@@ -134,18 +145,46 @@ describe('Todo calls Notes as the person signed in to Todo', () => {
     expect(kept.entries.find((n) => n.id === note.id)?.author_id).toBe(pair.world.ada.principal);
   });
 
-  it('cannot reach an item note, though Ada holds its keys: Todo was delegated the notepad’s only', async () => {
-    // The item-note operations trust Notes' door to have asked Todo to vouch, and a delegated
-    // call does not pass that door. So the delegation's ceiling is all that stands in front.
-    const listId = 'a-list-nobody-vouched-for';
-    expect(await codeOf(delegate.invoke(ada, 'notes', 'notes/add-item-note', { itemId: 'an-item', listId, text: 'x' }))).toBe('permission_denied');
-    expect(await codeOf(delegate.invoke(ada, 'notes', 'notes/list-item-notes', {}))).toBe('permission_denied');
+  it('reads item notes through Todo on the lists the person sees there, and cannot write one: Todo was delegated the read alone', async () => {
+    const { world } = pair;
+    const todoAda = await pair.todo.getScope(world.ada.principal, world.tenant, world.scope);
+    const shared = await todoAda.invoke<{ id: string }, unknown>('todo/create-list', { name: 'Offsite' });
+    const own = await todoAda.invoke<{ id: string }, unknown>('todo/create-list', { name: 'Ada only' });
+    await todoAda.invoke('todo/share-list', { listId: shared.id, email: world.bjorn.email });
+    // Written at Notes by Ada herself: writing an item note is Notes' own door's, never Todo's.
+    const notesAda = await pair.notes.getScope(world.ada.principal, pair.node.tenantId, pair.node.scopeId);
+    await notesAda.invoke('notes/add-item-note', { itemId: 'item-shared', listId: shared.id, text: 'book the room' });
+    await notesAda.invoke('notes/add-item-note', { itemId: 'item-own', listId: own.id, text: 'only mine' });
 
-    // Ada at Notes herself holds both keys, and the refused write left nothing behind.
-    const own = await pair.notes.getScope(pair.world.ada.principal, pair.node.tenantId, pair.node.scopeId);
-    await own.invoke('notes/add-item-note', { itemId: 'an-item', listId, text: 'written at Notes' });
-    const items = await own.invoke<{ entries: { text: string }[] }, unknown>('notes/list-item-notes', {});
-    expect(items.entries.map((n) => n.text)).toEqual(['written at Notes']);
+    const texts = async (res: Response) => ((await res.json()) as { entries: { text: string }[] }).entries.map((n) => n.text).sort();
+    const read = (session: Headers, path: string) => todoApp.request(`${TODO}${NOTES_VIA_TODO}${path}`, { headers: session });
+
+    expect(await texts(await read(ada, `/lists/${shared.id}/item-notes`))).toEqual(['book the room']);
+    expect(await texts(await read(ada, '/item-notes'))).toEqual(['book the room', 'only mine']);
+
+    expect((await access(world.bjorn.principal, 'POST')).status).toBe(200);
+    expire();
+    askedTodo.length = 0;
+    try {
+      // Björn sees the list Ada shared with him, and only its notes: Todo asks itself, as him.
+      expect(await texts(await read(bjorn, `/lists/${shared.id}/item-notes`))).toEqual(['book the room']);
+      expect(await texts(await read(bjorn, '/item-notes'))).toEqual(['book the room']);
+      // A list nobody shared with him and an id that is nothing: the same 403.
+      expect((await read(bjorn, `/lists/${own.id}/item-notes`)).status).toBe(403);
+      expect((await read(bjorn, '/lists/nothing/item-notes')).status).toBe(403);
+      // Each list is decided by the one-row read, never a page of its items, whose total is a COUNT.
+      expect(askedTodo).toEqual(['todo/get-list', 'todo/get-list', 'todo/get-list', 'todo/get-list', 'todo/get-list']);
+    } finally {
+      expect((await access(world.bjorn.principal, 'DELETE')).status).toBe(200);
+      expire();
+    }
+
+    // The write is not delegated: the kernel's ceiling refuses it, though Ada holds the key here.
+    expect(
+      await codeOf(delegate.invoke(ada, 'notes', 'notes/add-item-note', { itemId: 'item-shared', listId: shared.id, text: 'x' })),
+    ).toBe('permission_denied');
+    const kept = await notesAda.invoke<{ entries: { text: string }[] }, unknown>('notes/list-item-notes', {});
+    expect(kept.entries.map((n) => n.text).sort()).toEqual(['book the room', 'only mine']);
   });
 
   it('refuses Björn without plugin access, admits him once given it, and refuses him again once the kept answer expires', async () => {

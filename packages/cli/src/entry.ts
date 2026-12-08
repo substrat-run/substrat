@@ -25,6 +25,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
+import { foldDependencies } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { assertNoSupervisedBroker, deployConfigIfAny, importBundledAsData } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
@@ -81,6 +82,7 @@ interface Pkg {
     permissions?: string;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
+    dependencies?: unknown;
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
   };
@@ -330,13 +332,18 @@ export async function emitEntry(
   // `substrat.people`, so the entry and the deploy manifest read one declaration; the entry adds the
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
-  const calls = s.calls ?? [];
+  // Target §3: `substrat.dependencies` folds into `calls` and `people` here as at push, so the entry
+  // reads the same master whichever spelling the app wrote.
+  const folded = foldDependencies({ dependencies: s.dependencies, calls: s.calls, people: s.people });
+  if (folded.problems.length > 0) throw new CannotRun(`substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
+  const calls = (folded.calls ?? []) as string[];
+  const declaredPeople = folded.people as { master?: string; ttlSeconds?: number } | undefined;
   let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       throw new CannotRun(`substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
     }
-    const master = s.people?.master;
+    const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       throw new CannotRun(
         'substrat.entry.people takes its master from substrat.people, which declares none.\n' +
@@ -351,14 +358,14 @@ export async function emitEntry(
     if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
       throw new CannotRun(`substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
     }
-    const ttlSeconds = s.people!.ttlSeconds;
+    const ttlSeconds = declaredPeople!.ttlSeconds;
     people = {
       master,
       resolve: decl.people.resolve,
       ...(profile !== undefined ? { profile } : {}),
       ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     };
-  } else if (s.people !== undefined) {
+  } else if (declaredPeople !== undefined) {
     throw new CannotRun(
       "substrat.people takes this app's people from another app, but substrat.entry does not.\n" +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
