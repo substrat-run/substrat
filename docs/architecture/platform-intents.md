@@ -90,7 +90,7 @@ A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
 ceiling over every pending row of any kind instead, `MAX_PENDING_BROKER_LIVE_REQUESTS` (256): the
 drain lists every pending row and its payload before it settles one, and the broker's kick and the
 pass both go through that read, so an unbounded journal could stall both. The ceiling goes once the
-drain reads in pages. The lift holds only with the platform's broker
+drain reads in pages (#4183). The lift holds only with the platform's broker
 bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
 scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
 call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
