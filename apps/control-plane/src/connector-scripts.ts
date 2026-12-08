@@ -516,7 +516,7 @@ function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Con
   const local = inProcessProbes(spec);
   const bindingsOf = spec.bindings;
   if (!runsAsScript(env, spec.provider) || !bindingsOf) return local;
-  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }));
+  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }), { unopenable: 'throws' });
   return {
     probe: async (host, connection) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probe(host, connection),
     probeCandidate: async (secret) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probeCandidate(secret),
@@ -526,16 +526,27 @@ function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Con
 /**
  * The probes served by the connector's script. `carry` adds what an enforced call carries beside the
  * credential (its binding); it may throw, which is a probe that could not run, and nothing is sent.
+ *
+ * `unopenable: 'throws'` (the enforced path): a stored credential that cannot be opened (no live
+ * connection, a value that is not a string) throws before anything is sent, as {@link inProcessProbes}
+ * does for the same credential, so the verify route answers it as the platform's fault rather than as
+ * a probe's verdict. Without it the script placement answers it as a failed probe, as it always has.
  */
 function scriptProbes(
   env: ConnectorScriptEnv,
   spec: ConnectorScriptSpec,
   carry: (request: ConnectorScriptCallRequest) => ConnectorScriptCallRequest = (request) => request,
+  opts: { unopenable?: 'throws' } = {},
 ): ConnectorProbes {
   return {
     probe: async (host, connection) => {
+      let opened: Awaited<ReturnType<typeof openFor>> | undefined;
+      if (opts.unopenable === 'throws') {
+        opened = await openFor(host, connection, spec.provider);
+        if (!opened.ok) throw new Error(opened.refused);
+      }
       try {
-        const opened = await openFor(host, connection, spec.provider);
+        opened ??= await openFor(host, connection, spec.provider);
         if (!opened.ok) return failure(opened.refused);
         const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id))));
         for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);

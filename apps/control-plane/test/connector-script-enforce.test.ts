@@ -37,7 +37,14 @@ afterAll(() => egress.mockRestore());
  */
 function world(
   env: ConnectorScriptEnv,
-  opts: { guarded?: false; to?: string; bindings?: () => CredentialBindings; describe?: () => Promise<ConnectorCallTransportResult> } = {},
+  opts: {
+    guarded?: false;
+    to?: string;
+    bindings?: () => CredentialBindings;
+    describe?: () => Promise<ConnectorCallTransportResult>;
+    /** What the stored connection opens to: `null` is no live connection. Default: {@link SECRET}. */
+    stored?: Record<string, unknown> | null;
+  } = {},
 ) {
   const served: string[] = [];
   const guard = vi.fn<CredentialGuard>(credentialGuard(env, PROVIDER, () => BINDINGS));
@@ -67,7 +74,11 @@ function world(
   const recorded: unknown[] = [];
   const host = {
     admin: {
-      openConnection: async (...a: unknown[]) => (opened.push(String(a[2])), { id: conn, secret: SECRET, expiresAt: null }),
+      openConnection: async (...a: unknown[]) => {
+        opened.push(String(a[2]));
+        const stored = opts.stored === undefined ? SECRET : opts.stored;
+        return stored === null ? null : { id: conn, secret: stored, expiresAt: null };
+      },
       recordConnectionUse: async (id: unknown, use: unknown) => void recorded.push([id, use]),
     },
   } as unknown as ScopeHost;
@@ -187,6 +198,16 @@ describe('D-81 inside the connector\'s own script: the binding carried in the ca
     expect(w.described).toEqual([]);
     expect(w.scripted).toEqual([]);
     expect(w.served).toEqual(['probe', 'probe-candidate']);
+  });
+
+  it.each([
+    ['no live connection', null, /no live 'bolagsverket' connection/],
+    ['a stored value that is not a string', { clientId: 'synthetic-client', clientSecret: 7 }, /non-string value under 'clientSecret'/],
+  ])('throws, as in process, when the stored credential cannot be opened (%s): the platform\'s fault, and nothing is sent', async (_, stored, error) => {
+    const w = world(ENFORCED, { bindings: () => BINDINGS, describe: DECLARED, stored });
+    await expect(w.probes.probe(w.host, connection)).rejects.toThrow(error);
+    expect(w.scripted).toEqual([]);
+    expect(w.served).toEqual([]);
   });
 
   it('sends nothing when the binding cannot be read for the credential: the probe could not run', async () => {
