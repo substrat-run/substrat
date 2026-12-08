@@ -15,9 +15,12 @@ tracking: []
 > it is built, and nothing changes until the owner ratifies it and then approves each migration
 > window below, TEST first and production after it, each on its own.
 
-**Each hosted environment, production and TEST, carries its own sign-in. Nothing outside the
-environment has to be up for a person to sign in to it, and no shared "auth environment" serves
-more than one.**
+**Each hosted environment, production and TEST, carries its own sign-in. Nothing in another
+environment has to be up for a person to sign in to this one, and no shared "auth environment"
+serves more than one.** Some outside services are deliberate dependencies. The identity provider
+behind the console's gateway is one, and the break-glass path below covers it. The social providers a
+person may choose through the relay ([#1544](https://github.com/substrat-run/substrat/issues/1544))
+are another; a person who signs in another way does not need them.
 
 - **The dashboard.** An environment's dashboard signs people in at an auth-server app
   (`demos/auth-server`) in a **platform-owned tenant of that same environment**: one per
