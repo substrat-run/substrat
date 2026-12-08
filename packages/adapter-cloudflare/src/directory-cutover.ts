@@ -285,8 +285,8 @@ export type CarriedWrite =
   | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus }
   // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded.
   | { kind: 'copyMoveConfirmed'; tenantId: string; scopeId: string; confirm: ScopeCopyMoveConfirmation; at: string }
-  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries, storage window and failed
-  // object-id reads, applied before the fork's row goes (#4128).
+  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries, storage window, failed
+  // object-id reads and lifecycle revision, applied before the fork's row goes (#4128).
   | { kind: 'scopeDeleted'; scopeId: string };
 
 /** One write the object made first, owed to the directory until it confirms. */

@@ -1289,15 +1289,21 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await runInDurableObject(directory, (_i, state) => {
       insertOf(state.storage.sql, 'scope_lifecycle_receipts', { scope_id: gone });
       insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' });
+      // A scope that ever moved through a state counts its transitions (#1713), routed to its tenant through its row too.
+      insertOf(state.storage.sql, 'lifecycle_revisions', { subject: `scope:${gone}`, revision: 1 });
     });
     await directory.settleDirectoryMirror();
     const heldOf = (stub: DurableObjectStub) =>
       runInDurableObject(stub, (_i, state) =>
         state.storage.sql
-          .exec(`SELECT 'receipt' AS row FROM scope_lifecycle_receipts WHERE scope_id = ? UNION ALL SELECT 'read' FROM _substrat_scope_object_reads WHERE scope_id = ?`, gone, gone)
+          .exec(
+            `SELECT 'receipt' AS row FROM scope_lifecycle_receipts WHERE scope_id = ? UNION ALL SELECT 'read' FROM _substrat_scope_object_reads WHERE scope_id = ?
+             UNION ALL SELECT 'revision' FROM lifecycle_revisions WHERE subject = ?`,
+            gone, gone, `scope:${gone}`,
+          )
           .toArray(),
       );
-    expect(await heldOf(tenantObject(t))).toEqual([{ row: 'receipt' }, { row: 'read' }]);
+    expect(await heldOf(tenantObject(t))).toEqual([{ row: 'receipt' }, { row: 'read' }, { row: 'revision' }]);
     expect(await directory.deleteScopeDirectory(gone, 'provisioning')).toBe(true);
     await directory.settleDirectoryMirror();
     expect(await heldOf(directory)).toEqual([]);
