@@ -81,6 +81,7 @@ import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER } from '../src/invocati
 import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeoHeaders } from '../src/routed-geo.js';
 import { wireAuthRecord } from '../src/control-plane.js';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH } from '../src/vertical-connector.js';
+import { MCP_ENDPOINT_PATH } from '../src/mcp.js';
 import { BROKER_RELAY_PATH } from '../src/broker-relay.js';
 
 interface Vector {
@@ -1424,6 +1425,8 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     expect(wireCallerShapesOf('router', 'route', '/api/tickets')).toEqual(['none']);
     expect(wireCallerShapesOf('router', 'route', '/api/mcp?x=1')).toEqual(['none', 'peer']);
     expect(wireCallerShapesOf('router', 'route', '/api/mcp/')).toEqual(['none']);
+    // The path is spelled in wire-signing, which imports nothing but a sibling subpath: it is the MCP endpoint's.
+    expect(wireCallerShapesOf('router', 'route', MCP_ENDPOINT_PATH)).toEqual(['none', 'peer']);
     // A request off the internet to the endpoint still names none, and the platform never names one there.
     const plain = await signWireEnvelope(key, { ...ROUTE_V2.input, target: '/api/mcp' });
     expect((await check({ ...at('/api/mcp'), header: plain.header, signature: plain.signature })).verdict).toMatchObject({ ok: true, claims: { actor: null } });

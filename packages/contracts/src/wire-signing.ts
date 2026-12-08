@@ -79,7 +79,6 @@
  * schema and no zod.
  */
 import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER, parentRequestIdOf } from './invocation-record.js';
-import { MCP_ENDPOINT_PATH } from './mcp.js';
 import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeo } from './routed-geo.js';
 import {
   base64UrlToBytes,
@@ -242,7 +241,9 @@ export function wireCallerShapeOf(iss: WireIssuer, kind: WireKind, target: strin
  * bearer it carries (`person:` and that bearer's digest); it signs that only for a line delivery,
  * never for a request off the internet, which keeps `none`.
  */
-const CALLER_NAMING_ROUTES: readonly string[] = Object.freeze([MCP_ENDPOINT_PATH]);
+// `MCP_ENDPOINT_PATH` in `mcp.ts`, spelled here because this subpath imports no other module but a
+// sibling subpath (#1998); contracts' wire-signing test holds the two equal.
+const CALLER_NAMING_ROUTES: readonly string[] = Object.freeze(['/api/mcp']);
 
 /**
  * Every row an envelope to `target` may carry, which the signer and the verifier hold it to: the one
