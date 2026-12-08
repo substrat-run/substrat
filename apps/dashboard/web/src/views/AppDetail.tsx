@@ -12,7 +12,7 @@ import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOS
 import { MOCK_APP_DEPLOYMENTS, MOCK_INSTALLED_APP_DEPLOYMENTS } from '../lib/mock-deployments';
 import { updatePlacement } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
-import { oidcCallbackUrl } from '@substrat-run/contracts';
+import { isPrereleaseVersion, oidcCallbackUrl } from '@substrat-run/contracts';
 import { relativeTime, shortDate, shortId, untilTime } from '../lib/format';
 import { Ic } from '../lib/icons';
 import { Page } from '../components/layout';
@@ -931,6 +931,9 @@ const ADMITTED_SEARCH_CAP = 200;
  *   Nothing of the publisher's: no version list, no admission, no channel, and no "a newer
  *   version is waiting for prod" — which is a fact about the publisher's pushes.
  */
+/** An admitted RELEASE: what a promote to production may be offered. A prerelease never is. */
+const isAdmittedRelease = (v: DeploymentVersion): boolean => v.admission === 'admitted' && !isPrereleaseVersion(v.version);
+
 export function Deployments({
   teamId,
   app,
@@ -1016,12 +1019,12 @@ export function Deployments({
     }
   };
 
-  // "Is an admitted push waiting for prod?" is a question about the NEWEST admitted version,
-  // and the first page can hold only pending or rejected pushes. Keep walking older pages
+  // "Is an admitted release waiting for prod?" is a question about the NEWEST admitted release,
+  // and the first page can hold only pending, rejected or prerelease pushes. Keep walking older pages
   // until one is found, the history ends, or the cap is hit — the answer must come from
   // complete data, or the card must say it does not have it (#1782 review).
   // Only the owner asks it: an install of somebody else's app is shown nothing of their pushes.
-  const lookingForAdmitted = !DEV_MOCK && !!dep && dep.owned && !!dep.nextCursor && !dep.versions.some((v) => v.admission === 'admitted') && !searchGaveUp;
+  const lookingForAdmitted = !DEV_MOCK && !!dep && dep.owned && !!dep.nextCursor && !dep.versions.some(isAdmittedRelease) && !searchGaveUp;
   useEffect(() => {
     if (!lookingForAdmitted || loadingOlder || !dep) return;
     if (dep.versions.length >= ADMITTED_SEARCH_CAP) {
@@ -1065,13 +1068,19 @@ export function Deployments({
     await onPromote(versionId);
     setNonce((n) => n + 1); // re-read: the channel moved, and so may the offered update
   };
-  // The stuck state this tab must not leave unexplained: the newest admitted version
+  // The stuck state this tab must not leave unexplained: the newest admitted release
   // isn't what prod points at, so no update can be offered until someone promotes it.
-  const newestAdmitted = dep.versions.find((v) => v.admission === 'admitted');
-  // Newest-first pages: the first admitted one found IS the newest. Not found and more
+  // A release only: production moves to releases alone, so a newer prerelease (a PR
+  // preview's `0.23.1-pr-1048.2`) is never the version this card offers.
+  const newestAdmitted = dep.versions.find(isAdmittedRelease);
+  // Newest-first pages: the first admitted release found IS the newest. Not found and more
   // history unread is "not known", never "there is none".
   const admittedKnown = !!newestAdmitted || !dep.nextCursor;
-  const awaitingPromotion = owner && !updateAvailable && !!newestAdmitted && newestAdmitted.id !== prod?.versionId;
+  // Newer than prod, not merely other: prod may name a prerelease newer than every release,
+  // and offering the release under it would be a downgrade. A prod not loaded is older still.
+  const prodAt = prod ? dep.versions.findIndex((v) => v.id === prod.versionId) : -1;
+  const awaitingPromotion =
+    owner && !updateAvailable && !!newestAdmitted && (prodAt < 0 || dep.versions.indexOf(newestAdmitted) < prodAt);
   // Prod was promoted but its in-place serve failed (#321): the channel points at a version
   // the scopes are NOT running. Surface it — this is exactly the silent state the field
   // report spent a migration-journal diff to uncover.
@@ -1355,7 +1364,8 @@ export function Deployments({
                   </Button>
                   {/* Promote moves the APP's prod — every install following it — through the same
                       checkpointed promote as the app's own page; Bind moves this install alone. */}
-                  {canPromote && v.admission === 'admitted' && !chans.includes('prod') ? (
+                  {/* A prerelease is a preview or test build: production is never offered one. */}
+                  {canPromote && isAdmittedRelease(v) && !chans.includes('prod') ? (
                     <Button variant="ghost" size="sm" disabled={promoting} onClick={() => void promote(v.id)}>→ prod</Button>
                   ) : null}
                   {canManageApp && v.admission === 'admitted' && v.id !== runningPin ? (

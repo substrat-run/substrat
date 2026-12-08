@@ -1,3 +1,4 @@
+import { isPrereleaseVersion } from '@substrat-run/contracts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Checkbox, Input, Select, Skeleton, SkeletonRegion, Table, type TableColumn } from '@substrat-run/ui/wa';
 import {
@@ -135,14 +136,15 @@ export function versionColumns(
         const here = channelsFor(d, v.id);
         return (
           <span style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            {/* Only an ADMITTED version can be promoted. */}
+            {/* Only an ADMITTED RELEASE can be promoted: a prerelease is a preview or test build. */}
             {channels.map((ch) =>
               here.includes(ch) ? null : (
                 <Button
                   key={ch}
                   variant="ghost"
                   size="sm"
-                  disabled={v.admission !== 'admitted' || busy}
+                  disabled={v.admission !== 'admitted' || isPrereleaseVersion(v.version) || busy}
+                  title={isPrereleaseVersion(v.version) ? 'A prerelease is a preview or test build; production moves to releases alone.' : undefined}
                   onClick={() => onPromote(v.id, ch)}
                 >
                   → {ch}
