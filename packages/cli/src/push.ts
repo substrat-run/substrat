@@ -71,6 +71,8 @@ import {
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
+  SOURCE_SNAPSHOT_HEADER,
+  SOURCE_SNAPSHOT_LAST,
   sourceDeployAccepted,
   sourceDeployProgress,
   publicReadDeclarationOf,
@@ -2527,11 +2529,19 @@ export async function uploadSource(
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
   console.log(`submitting source → ${url}`);
-  // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes.
-  const sent = JSON.stringify(input);
+  // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes. The snapshot
+  // is written last and the header says so, so the control plane can decide the push by the fields
+  // before it and stream the snapshot on to the builder rather than hold it; one that reads the
+  // body whole reads it in any order, and ignores the header.
+  const { snapshot, ...scalars } = input;
+  const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
   // #2951: asked for, the platform accepts the build and answers 202 at once; a platform that cannot
   // ignores the preference and answers once it has built, so the rest of this reads either answer.
-  const headers = { 'content-type': 'application/json', ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}) };
+  const headers = {
+    'content-type': 'application/json',
+    ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
+    ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}),
+  };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
   for (let attempt = 1; ; attempt++) {
     const res = await plane.request(path, { method: 'POST', headers, body: sent });

@@ -100,19 +100,63 @@ export const repositoryAssociationResult = z.object({
 });
 export type RepositoryAssociationResult = z.infer<typeof repositoryAssociationResult>;
 
-export const sourceBuildRequest = z.object({
+const sourceBuildFields = {
   version: z.string().min(1).max(100),
   name: z.string().min(1).max(200).optional(),
   origin: versionOrigin.optional(),
-  snapshot: sourceSnapshot.optional(),
   revision: z.string().regex(/^[0-9a-f]{40}$/).optional(),
   tenant: z.string().min(1).optional(),
   allowFork: z.boolean().default(false),
   allowUnservedUi: z.boolean().default(false),
   allowUnsweptSchedules: z.boolean().default(false),
   requireDataLossCheck: z.boolean().default(false),
-}).strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
+};
+
+export const sourceBuildRequest = z.object({ ...sourceBuildFields, snapshot: sourceSnapshot.optional() })
+  .strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
 export type SourceBuildRequest = z.infer<typeof sourceBuildRequest>;
+
+/**
+ * Every field of a build request but its snapshot: what the control plane decides a push by (who
+ * it acts for, which app, which version) and judges without holding the snapshot when the client
+ * sends the snapshot last (`SOURCE_SNAPSHOT_HEADER`).
+ */
+export const sourceBuildScalars = z.object(sourceBuildFields).strict();
+export type SourceBuildScalars = z.infer<typeof sourceBuildScalars>;
+
+/** A parsed request's scalars, in the shape `sourceBuildScalars` parses to. */
+export function sourceBuildScalarsOf(request: SourceBuildRequest): SourceBuildScalars {
+  const { snapshot: _snapshot, ...scalars } = request;
+  return scalars;
+}
+
+/** Whether two sets of scalars say the same thing, key order aside. */
+export function sameSourceBuildScalars(a: SourceBuildScalars, b: SourceBuildScalars): boolean {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([k, v]) => [k, canonical(v)]));
+    }
+    return value;
+  };
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/**
+ * A client that writes `snapshot` as the request's last key says so with this header set to
+ * `SOURCE_SNAPSHOT_LAST`. The control plane then parses only the scalars before the snapshot and
+ * streams the body on to the builder, checking its shape as it passes, instead of holding the
+ * snapshot, which runs to tens of MB, parsed. A request without the header is read whole, as before.
+ */
+export const SOURCE_SNAPSHOT_HEADER = 'x-substrat-snapshot';
+export const SOURCE_SNAPSHOT_LAST = 'last';
+
+/**
+ * The largest request body streamed on with its snapshot last: the snapshot's own cap
+ * (`SOURCE_BYTES_MAX`, its files' base64) and room for its paths, the JSON around them and the
+ * scalars. The builder still holds the base64 to `SOURCE_BYTES_MAX` when it parses the request.
+ */
+export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
 
 /** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
@@ -275,6 +319,15 @@ export interface SourceBuildService {
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
    */
   accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  /**
+   * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
+   * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the
+   * stream, so the builder never reads a whole one), and `scalars` what the caller parsed from the
+   * bytes before the snapshot and judged the push by. The builder parses the same bytes and refuses
+   * a request whose scalars differ from these. Optional: a service without it is sent the body read
+   * whole (`build`).
+   */
+  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
   /** Null when the tenant's builder holds no record of that build. */
   record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;

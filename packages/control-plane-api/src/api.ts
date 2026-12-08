@@ -1,4 +1,4 @@
-import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -6,6 +6,7 @@ import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelea
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -893,6 +894,8 @@ export interface ControlPlaneApiOptions {
   sourceBuilds?: SourceBuildService;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
+  /** The largest request body streamed with its snapshot last: `SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
+  sourceRequestBytesMax?: number;
   /**
    * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
    * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
@@ -2642,6 +2645,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
+  const sourceRequestBytesMax = options.sourceRequestBytesMax ?? SOURCE_REQUEST_BYTES_MAX;
   const copyMaxBytes = options.copyMaxBytes ?? COPY_MAX_BYTES;
 
   /** The stores of the version the scope's deployment runs (`scopeStoresOf`, #2207). */
@@ -14836,64 +14840,99 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // builder as it came rather than serialised again, since the parsed snapshot, its
       // serialisation and their encoding at once took a push of about 34 MB past this worker's
       // memory limit.
-      let received: string | undefined = await c.req.raw.text();
-      const { request: input, submittedBytes } = judgedSourceBuildRequest(received);
-      const { tenant: pin, allowFork } = input;
-      const bare = c.req.param('slug');
-      let sourceSlug = bare;
-      let sourceTenant: string | null = null;
-      if (p.kind === 'builder') {
-        if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
-          return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
-        }
-        sourceTenant = p.tenantId;
-        sourceSlug = effectiveSlug(p, bare);
-      } else if (pin) {
-        const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
-        if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
-        sourceTenant = tenant.id;
-        sourceSlug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
+      //
+      // A client that sends the snapshot last says so (`SOURCE_SNAPSHOT_HEADER`), and then not even
+      // the body is held: only the scalars before the snapshot are read and parsed here, every
+      // decision below is made on them, and the body streams through to the builder, its shape
+      // checked as it passes (`streamedSourceBody`). The builder parses the same bytes and refuses a
+      // request whose scalars differ from the ones judged here. A small snapshot whose client asked
+      // for the build to be accepted is still read whole, since an accepted build keeps it.
+      const sourceBuilds = options.sourceBuilds;
+      const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
+      const streams = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST && sourceBuilds.buildStream !== undefined &&
+        !(acceptable && declaredBytes <= acceptedSourceBytesMax);
+      if (streams && declaredBytes > sourceRequestBytesMax) {
+        return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
       }
-      const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
-      if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
-      sourceTenant ??= owner ?? null;
-      verticalSlug.parse(sourceSlug);
-      if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
-      requestedVersion = input.version;
-      // #2951: a client that asks for it (`Prefer: respond-async`) has the build accepted and is
-      // answered at once, then follows it at the progress route below; the builder publishes the
-      // release through `publishRelease` once built, as it does a staff-accepted build's. Everything
-      // above, the pin and ownership checks, has been judged for the caller by then. A preference is
-      // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
-      // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
-      // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
-      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC) && submittedBytes <= acceptedSourceBytesMax) {
-        // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
-        const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
+      let streamed: StreamedSourceBody | undefined;
+      let received: string | undefined;
+      let input: SourceBuildRequest;
+      let submittedBytes: number;
+      if (streams) {
+        streamed = await streamedSourceBody(c.req.raw.body, sourceRequestBytesMax);
+        input = streamed.scalars;
+        // Never accepted: the builder keeps an accepted build's snapshot, which was not read here.
+        submittedBytes = Number.POSITIVE_INFINITY;
+      } else {
+        received = await c.req.raw.text();
+        ({ request: input, submittedBytes } = judgedSourceBuildRequest(received));
+      }
+      try {
+        const { tenant: pin, allowFork } = input;
+        const bare = c.req.param('slug');
+        let sourceSlug = bare;
+        let sourceTenant: string | null = null;
+        if (p.kind === 'builder') {
+          if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
+            return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
+          }
+          sourceTenant = p.tenantId;
+          sourceSlug = effectiveSlug(p, bare);
+        } else if (pin) {
+          const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
+          if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
+          sourceTenant = tenant.id;
+          sourceSlug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
+        }
+        const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
+        if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+        sourceTenant ??= owner ?? null;
+        verticalSlug.parse(sourceSlug);
+        if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
+        requestedVersion = input.version;
+        // #2951: a client that asks for it (`Prefer: respond-async`) has the build accepted and is
+        // answered at once, then follows it at the progress route below; the builder publishes the
+        // release through `publishRelease` once built, as it does a staff-accepted build's. Everything
+        // above, the pin and ownership checks, has been judged for the caller by then. A preference is
+        // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
+        // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
+        // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
+        if (sourceBuilds.accept && received !== undefined && sourceTenant && acceptable && submittedBytes <= acceptedSourceBytesMax) {
+          // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
+          const accepting = sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
+          received = undefined;
+          const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
+          const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
+            (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
+          c.header('Preference-Applied', RESPOND_ASYNC);
+          return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
+        }
+        const buildTenant = sourceTenant ?? 'platform';
+        const building = streamed
+          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
+          : sourceBuilds.build(buildTenant, sourceSlug, input, received);
         received = undefined;
-        const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
-        const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
-          (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
-        c.header('Preference-Applied', RESPOND_ASYNC);
-        return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
-      }
-      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input, received);
-      received = undefined;
-      built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
-      // A metering failure never fails the deploy: the release is built and the caller wants it.
-      if (built.usage && sourceTenant) {
-        try {
-          await c.var.admin.recordBuildUsage({ ...built.usage, tenantId: sourceTenant as TenantId, vertical: sourceSlug, at: new Date().toISOString() });
-        } catch (e) {
-          console.error('source-build.usage-unrecorded', { buildId: built.usage.buildId }, e);
+        built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
+        // A metering failure never fails the deploy: the release is built and the caller wants it.
+        if (built.usage && sourceTenant) {
+          try {
+            await c.var.admin.recordBuildUsage({ ...built.usage, tenantId: sourceTenant as TenantId, vertical: sourceSlug, at: new Date().toISOString() });
+          } catch (e) {
+            console.error('source-build.usage-unrecorded', { buildId: built.usage.buildId }, e);
+          }
         }
+        form = built.form;
+        // Addressing is the authenticated caller's, never a field emitted by project code.
+        form.delete('tenant');
+        if (pin) form.set('tenant', pin);
+        form.delete('allowFork');
+        if (allowFork) form.set('allowFork', '1');
+      } finally {
+        // A push answered without a build (a refused pin, a reserved name) still reads its body to
+        // the end, so its client reads that answer rather than a connection closed under its upload.
+        await streamed?.discard();
       }
-      form = built.form;
-      // Addressing is the authenticated caller's, never a field emitted by project code.
-      form.delete('tenant');
-      if (pin) form.set('tenant', pin);
-      form.delete('allowFork');
-      if (allowFork) form.set('allowFork', '1');
     } else {
       return refuseStatus(c, 501, 'platform source builds are not configured');
     }

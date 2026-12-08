@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlPlaneUsageError } from '@substrat-run/control-plane-client';
+import { SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST } from '@substrat-run/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
 import { printInstalls } from '../src/installs.js';
@@ -576,6 +577,17 @@ describe('the source submission', () => {
     expect(seen[0]).toMatchObject({ url: `${CP}/verticals/acme%2Fcrm/deploy`, method: 'POST', headers: { ...HEADER, ...JSON_TYPE } });
     expect(JSON.parse(seen[0]!.body as string)).toEqual(f);
     expect(out[0]).toBe(`submitting source → ${CP}/verticals/acme%2Fcrm/deploy`);
+  });
+
+  it('writes a snapshot as the last key and says so, so the platform can stream it on unparsed', async () => {
+    const snapshot = { directory: '.', files: [{ path: 'package.json', base64: 'e30=', executable: false }] };
+    plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }), json({ id: 'v2', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }));
+    const { revision: _, ...rest } = source();
+    await uploadSource(target, { snapshot, ...rest });
+    expect(Object.keys(JSON.parse(seen[0]!.body as string)).at(-1)).toBe('snapshot');
+    expect(seen[0]!.headers).toMatchObject({ [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST });
+    await uploadSource(target, source());
+    expect(seen[1]!.headers).not.toHaveProperty(SOURCE_SNAPSHOT_HEADER);
   });
 
   it('prints the problem document of a refusal, and nudges a stale CLI off it', async () => {
