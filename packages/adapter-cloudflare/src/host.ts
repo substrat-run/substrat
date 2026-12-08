@@ -14928,6 +14928,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * B5 (owner decision 2026-12-08): whether a store call's proof is one `scopeId`'s door spent for
+   * `binding` and `operation`, inside its minute, confirmed once (`confirmStoreProof`). The router asks
+   * it through `/internal/store-proof-confirm` before it signs the call to the store. Throws the door's
+   * `store_proof_refused` otherwise.
+   */
+  async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
+    unwrapReply(await this.scopeStub(scopeId).storeProofConfirmReply(input.proof, input.binding, input.operation));
+  }
+
+  /**
    * #2447: refuse a role set a CP-less provision or restore defines on `scopeId` for `tenantId`
    * (`reservedRoleSetRefusal`), against this host's reservations joined with the scope class's,
    * and the roles the scope stores for the tenant now with their seats there. Answers the reserved

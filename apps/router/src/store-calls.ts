@@ -3,6 +3,7 @@ import {
   isPlatformStoreCode,
   issueScopeStoreEnvelope,
   nextTraceparent,
+  PLATFORM_SECRET_HEADER,
   PLATFORM_STORE_CODE,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -11,8 +12,11 @@ import {
   scopeStoreBodyBytes,
   scopeStoreObjectName,
   scopeStoreScriptName,
+  STORE_PROOF_CONFIRM_PATH,
   storeCallRequest,
   storeAnswerOf,
+  storeProofConfirmAnswer,
+  storeProofConfirmOn,
   TRACEPARENT_HEADER,
   type StoreCallRequest,
   type StoreResponse,
@@ -35,6 +39,12 @@ export interface StoreCallCaller {
    * Absent (an egress worker or a dispatch that predates it) or null records none.
    */
   readonly signIn?: { readonly issuer: string; readonly clientId: string } | null;
+  /**
+   * B5: the deployment the call came from, which the router set on the dispatch and the egress worker
+   * passes on, so the scope can be asked whether the proof is live. Absent (an egress worker or a
+   * dispatch that predates it) or null: the scope cannot be asked.
+   */
+  readonly deploymentRef?: string | null;
 }
 
 /**
@@ -65,6 +75,18 @@ export interface StoreCallEnv {
   readonly DISPATCH?: {
     get(scriptName: string): { fetch(request: Request): Promise<Response> };
   };
+  /** B5: `on` asks the scope whether the call's proof is live before the call is signed. See the router's `Env`. */
+  readonly STORE_PROOF_CONFIRM?: string;
+  /** The platform credential every `/internal` call presents; the ask to the scope carries it. */
+  readonly PLATFORM_SECRET?: string;
+  /**
+   * The router's own signature on the ask, as on every call it makes into a deployment (`routerCall`,
+   * the platform row). Absent (a test), the ask goes with the platform credential alone.
+   */
+  readonly signCall?: (
+    unsigned: () => Request,
+    claims: { readonly aud: string; readonly tenantId: string; readonly scopeId: string; readonly vertical: string },
+  ) => Promise<Request>;
 }
 
 /**
@@ -107,8 +129,9 @@ export async function handleStoreCall(
   // key. What this checks is that it is there and well formed. Whether it is live, and names this
   // scope, binding, operation and principal, is decided where the scope's record is: the host's door
   // in the app's own worker, which spent it before this call was sent (`proofCheckedStoreInvoke`).
-  // The router cannot read that record, so a call that skipped the door with a made-up proof is not
-  // caught here; one that skipped it with none is. See the PR for the signer this check is waiting on.
+  // The router cannot read that record. With `STORE_PROOF_CONFIRM` on it asks the scope (B5, below),
+  // so a call that skipped the door, with a made-up proof or one already used, is refused here too;
+  // off, only a call with none is.
   if (request.proof === undefined) {
     return refused(
       403,
@@ -122,6 +145,11 @@ export async function handleStoreCall(
   }
   if (!env.DISPATCH) {
     return unavailable('this router cannot dispatch scope stores');
+  }
+  // B5: asked before a person's token sends the router to an issuer, and before anything is signed.
+  if (storeProofConfirmOn(env.STORE_PROOF_CONFIRM)) {
+    const unconfirmed = await confirmProof(env, env.DISPATCH, caller, request, request.proof);
+    if (unconfirmed) return unconfirmed;
   }
   const objectName = scopeStoreObjectName(caller.tenantId, caller.vertical, request.scopeId, request.binding);
   const scriptName = scopeStoreScriptName(caller.vertical, declared.driver);
@@ -183,6 +211,68 @@ export async function handleStoreCall(
     return unavailable('the scope store could not be reached');
   }
   return storeAnswer(scriptName, response);
+}
+
+/**
+ * B5 (owner decision 2026-12-08): ask the scope the call names, through the deployment it came from,
+ * whether `proof` is one that scope's door spent for this binding and operation, inside its minute.
+ * The scope confirms it once (`confirmStoreProof`), so a proof cannot be sent through here twice. The
+ * ask carries the platform credential every `/internal` call presents and the router's own
+ * signature: no new key. Fails closed: a scope that cannot be asked refuses the call, unsent.
+ */
+async function confirmProof(
+  env: StoreCallEnv,
+  dispatch: NonNullable<StoreCallEnv['DISPATCH']>,
+  caller: StoreCallCaller,
+  request: StoreCallRequest,
+  proof: string,
+): Promise<StoreCallRefusal | undefined> {
+  const deploymentRef = caller.deploymentRef;
+  if (!deploymentRef) {
+    console.warn('scope store call refused: the dispatch names no deployment to confirm its proof with');
+    return unavailable("this store call's proof cannot be confirmed: its dispatch names no deployment to ask");
+  }
+  if (!env.PLATFORM_SECRET) {
+    console.warn('scope store call refused: STORE_PROOF_CONFIRM is on and PLATFORM_SECRET is not set');
+    return unavailable('this router is not configured to confirm store proofs');
+  }
+  const secret = env.PLATFORM_SECRET;
+  const body = JSON.stringify({ scopeId: request.scopeId, proof, binding: request.binding, operation: request.operation });
+  const unsigned = (): Request =>
+    new Request(`https://vertical${STORE_PROOF_CONFIRM_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: secret, 'x-substrat-vertical': caller.vertical },
+      body,
+    });
+  let response: Response;
+  try {
+    const ask = env.signCall
+      ? await env.signCall(unsigned, { aud: deploymentRef, tenantId: caller.tenantId, scopeId: request.scopeId, vertical: caller.vertical })
+      : unsigned();
+    response = await dispatch.get(deploymentRef).fetch(ask);
+  } catch (error) {
+    console.warn(`scope store proof confirm at ${deploymentRef} failed: ${dispatchFailure(error)}`);
+    return unavailable("the scope could not be asked whether this store call's proof is live");
+  }
+  if (response.status === 403) {
+    await response.body?.cancel();
+    return refused(
+      403,
+      PLATFORM_STORE_CODE.proofRequired,
+      `store call refused: '${request.operation}' carries no live proof its scope's door spent for it. ` +
+        'An operation mints one with ctx.storeProof, and the store door spends it on one call (K-64).',
+    );
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    console.warn(`scope store proof confirm at ${deploymentRef} answered ${response.status}`);
+    return unavailable("the scope could not confirm this store call's proof");
+  }
+  if (!storeProofConfirmAnswer.safeParse(await response.json().catch(() => null)).success) {
+    console.warn(`scope store proof confirm at ${deploymentRef} answered outside the confirm shape`);
+    return unavailable("the scope could not confirm this store call's proof");
+  }
+  return undefined;
 }
 
 /** The runtime's fetch, called rather than handed on (workerd checks the receiver). Stable, so its key cache is too. */

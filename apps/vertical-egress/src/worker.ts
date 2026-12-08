@@ -169,6 +169,12 @@ export interface OutboundPolicy {
    * it. Absent (a router that predates it) or null, a call naming a person is refused.
    */
   signIn?: { issuer: string; clientId: string } | null;
+  /**
+   * B5: the deployment the router dispatched, set beside `stores`. Passed back with a store call, so
+   * the router can ask that deployment's scope whether the call's proof is live. Absent (a router that
+   * predates it): passed on as null, and a router asking refuses the call.
+   */
+  deploymentRef?: string | null;
 }
 
 export interface Env extends InjectionEnv {
@@ -850,6 +856,8 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
         scopeId: policy.scope,
         stores: policy.stores ?? null,
         signIn: policy.signIn ?? null,
+        // B5: the deployment the router dispatched, which it asks whether the call's proof is live.
+        deploymentRef: policy.deploymentRef ?? null,
       },
       parsed.data,
       ...(trace.traceparent ? [trace] : []),

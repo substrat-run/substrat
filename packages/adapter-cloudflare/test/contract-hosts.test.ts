@@ -893,7 +893,7 @@ scopeStoreContractSuite('adapter-cloudflare', async (scopeStores) => {
 // default checker, so a denied mint is a real denial. No clock (#956): the expiry is the pure host's.
 storeProofContractSuite('adapter-cloudflare', async (scopeStores) => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, scopeStores });
-  return { host, cleanup: async () => host.close() };
+  return { host, confirm: (scope, input) => host.storeProofConfirmLocal(scope, input), cleanup: async () => host.close() };
 });
 
 findingsContractSuite('adapter-cloudflare', async () => {

@@ -81,6 +81,7 @@ import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeoH
 import { wireAuthRecord } from '../src/control-plane.js';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH } from '../src/vertical-connector.js';
 import { BROKER_RELAY_PATH } from '../src/broker-relay.js';
+import { STORE_PROOF_CONFIRM_PATH } from '../src/scope-store-proof.js';
 
 interface Vector {
   readonly name: string;
@@ -1079,8 +1080,8 @@ describe('wireEndpoint: which envelope an endpoint accepts', () => {
     expect(wireEndpoint('/internal/vertical-invoke')).toEqual({ kind: 'call', issuers: ['platform', 'router'] });
   });
 
-  it('admits the router on the connector call and probe paths and the broker relay, spelled as their modules name them', () => {
-    for (const path of [CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, BROKER_RELAY_PATH]) {
+  it('admits the router on the connector call and probe paths, the broker relay and the store proof ask, spelled as their modules name them', () => {
+    for (const path of [CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, BROKER_RELAY_PATH, STORE_PROOF_CONFIRM_PATH]) {
       expect(wireEndpoint(path)).toEqual({ kind: 'call', issuers: ['platform', 'router'] });
       expect(wireEndpoint(`${path}/`)).toEqual({ kind: 'call', issuers: ['platform'] });
     }
@@ -1401,7 +1402,7 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     // K-74 (#3469): a broker relay names its sending app and scope as the caller, as a peer call does.
     expect(wireCallerShapeOf('router', 'call', BROKER_RELAY_PATH)).toBe('peer');
     expect(wireCallerShapeOf('platform', 'call', BROKER_RELAY_PATH)).toBe('platform');
-    for (const target of ['/internal/connector-call', '/internal/connector-probe', '/internal/vertical-invoke/', '/INTERNAL/vertical-invoke', `${BROKER_RELAY_PATH}/`]) {
+    for (const target of ['/internal/connector-call', '/internal/connector-probe', '/internal/vertical-invoke/', '/INTERNAL/vertical-invoke', `${BROKER_RELAY_PATH}/`, STORE_PROOF_CONFIRM_PATH]) {
       expect(wireCallerShapeOf('router', 'call', target), target).toBe('platform');
     }
     expect(wireCallerShapeOf('platform', 'call', '/internal/vertical-invoke')).toBe('platform');

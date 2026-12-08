@@ -6,6 +6,7 @@ import {
   scopeId,
   tenantId,
   type PrincipalId,
+  type ScopeId,
   type StoreProof,
 } from '@substrat-run/contracts';
 import { ulid, type ScopeHost, type ScopeStoreRunner } from '@substrat-run/kernel';
@@ -29,15 +30,16 @@ const reasonOf = (e: unknown): unknown => (e as { extensions?: { reason?: unknow
  * `advance`, where a fixture has a clock it moves (the pure host), holds the expiry; the Durable
  * Object host takes no clock (#956), so there the expiry is held by the pure host alone, as
  * `grantExpiryContractSuite` is.
+ *
+ * `confirm` is the host's `storeProofConfirmLocal`: the router's ask (B5) whether a proof is one the
+ * scope's door spent, which `/internal/store-proof-confirm` answers.
  */
 export function storeProofContractSuite(
   adapterName: string,
-  makeFixture: (scopeStores: { runners: { binding: string; runner: ScopeStoreRunner }[] }) => Promise<
-    ScopeHostFixture & { advance?: (ms: number) => void }
-  >,
+  makeFixture: (scopeStores: { runners: { binding: string; runner: ScopeStoreRunner }[] }) => Promise<StoreProofFixture>,
 ): void {
   describe(`store proofs (#2996, K-64): ${adapterName}`, () => {
-    let fixture: ScopeHostFixture & { advance?: (ms: number) => void };
+    let fixture: StoreProofFixture;
     let host: ScopeHost;
     const staff = platformActorId.parse(ulid());
     const tenant = tenantId.parse(ulid());
@@ -133,6 +135,37 @@ export function storeProofContractSuite(
       expect(await count()).toBe(before);
     });
 
+    it("the router's ask (B5) confirms once a proof the door spent, for its binding and operation, and never spends one", async () => {
+      const ask = (proof: StoreProof | string, scope = s1, operation = 'increment', binding = 'GRAPH') =>
+        refusal(fixture.confirm(scope, { proof: typeof proof === 'string' ? proof : proof.proof, binding, operation }));
+      const refusedAsk = async (attempt: Promise<unknown>, name: string) => {
+        const refused = await attempt;
+        expect(errorCodeOf(refused), name).toBe('forbidden');
+        expect(reasonOf(refused), name).toBe('store_proof_refused');
+      };
+      // Minted and not yet spent: the door has not sent it, so the router is not to send it either.
+      const unspent = await mint(alice, 'increment');
+      await refusedAsk(ask(unspent), 'unspent');
+      await refusedAsk(ask('sbsp_' + 'A'.repeat(43)), 'made up');
+      // The ask spent nothing: the door still makes the call with it, and then the ask confirms it.
+      const before = (await read()) as number;
+      expect(await (await store(alice)).invoke('increment', { by: 1 }, unspent)).toBe(before + 1);
+      await refusedAsk(ask(unspent, s2), 'another scope');
+      await refusedAsk(ask(unspent, s1, 'read'), 'another operation');
+      await refusedAsk(ask(unspent, s1, 'increment', 'A'), 'another binding');
+      expect(await ask(unspent)).toBeUndefined();
+      await refusedAsk(ask(unspent), 'confirmed already');
+    });
+
+    it("the router's ask refuses a spent proof past its minute (a host whose clock the test moves)", async () => {
+      if (!fixture.advance) return;
+      const proof = await mint(alice, 'increment');
+      await (await store(alice)).invoke('increment', { by: 1 }, proof);
+      fixture.advance(61_000);
+      const refused = await refusal(fixture.confirm(s1, { proof: proof.proof, binding: 'GRAPH', operation: 'increment' }));
+      expect(reasonOf(refused)).toBe('store_proof_refused');
+    });
+
     it('a proof past its expiry is refused (a host whose clock the test moves)', async () => {
       if (!fixture.advance) return;
       const proof = await mint(alice, 'increment');
@@ -142,3 +175,9 @@ export function storeProofContractSuite(
     });
   });
 }
+
+/** What the suite is handed: a host, a clock it may move, and the host's answer to the router's ask. */
+export type StoreProofFixture = ScopeHostFixture & {
+  advance?: (ms: number) => void;
+  confirm: (scopeId: ScopeId, input: { proof: string; binding: string; operation: string }) => Promise<void>;
+};

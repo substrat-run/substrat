@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { storeCatalogOperation } from './deploy.js';
+import { scopeId } from './ids.js';
 
 /**
  * Store calls under K-64 (#2996): a permission key per store operation, and a proof an operation
@@ -49,6 +50,49 @@ export interface StoreProof {
   /** ISO 8601. After it, the store's door refuses the proof. */
   readonly expiresAt: string;
 }
+
+/**
+ * B5 (owner decision 2026-12-08): the router asks the scope a store call names whether its proof is
+ * one that scope's door spent, before it signs the call to the store. The host's door runs in the
+ * app's own worker, so an app that skipped it could send the router a proof it made up, or one it
+ * already used. The router cannot read the scope's record, so it asks the scope, through the
+ * deployment it dispatched, with the platform credential it already presents on every `/internal`
+ * call: one round trip, and no new key.
+ *
+ * The ask does not spend the proof: the door did that, on the scope's queue, before the call left.
+ * It confirms a spent proof once, for the binding and operation the call names, inside the proof's
+ * minute, and takes its row with it, so the same proof cannot be sent through the router twice.
+ * Every refusal is the door's `store_proof_refused`, so a caller learns nothing about which part was
+ * wrong. A platform signer the router verifies without asking comes once the supervisor runs scope
+ * code (§7); this is the step before it.
+ */
+export const STORE_PROOF_CONFIRM_PATH = '/internal/store-proof-confirm';
+
+/** What the router sends the scope's deployment at {@link STORE_PROOF_CONFIRM_PATH}. */
+export const storeProofConfirmBody = z
+  .object({
+    scopeId,
+    proof: storeProofSecret,
+    binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
+    operation: z.string().min(1).max(128),
+  })
+  .strict();
+export type StoreProofConfirmBody = z.infer<typeof storeProofConfirmBody>;
+
+/** What the deployment answers a confirmed proof. A refusal is a 403 problem document. */
+export const storeProofConfirmAnswer = z.object({ confirmed: z.literal(true) });
+
+/**
+ * The router's setting for the ask above. Exactly `on` (around whitespace) asks the scope before
+ * every store call it signs; unset or anything else keeps today's check that a proof is present.
+ * Off by default, and off on every environment until a person turns it on: every deployment that
+ * makes store calls must serve {@link STORE_PROOF_CONFIRM_PATH} first, since a call whose scope
+ * cannot be asked is refused rather than sent unconfirmed.
+ */
+export const STORE_PROOF_CONFIRM_SETTING = 'STORE_PROOF_CONFIRM';
+
+/** Whether the router's {@link STORE_PROOF_CONFIRM_SETTING} value turns the ask on. */
+export const storeProofConfirmOn = (value: unknown): boolean => typeof value === 'string' && value.trim() === 'on';
 
 /** A scope-store binding, as `runtimeNeeds.scopeStores[].binding` spells it. */
 const STORE_BINDING = /^[A-Z][A-Z0-9_]*$/;
