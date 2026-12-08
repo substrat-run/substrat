@@ -1933,7 +1933,8 @@ export const SIGN_IN_TAINT_MS = 10 * 60_000;
 /**
  * #4134: the mark of a detached hold, the one `beginScopeSignIn` answers a delivery into a version the
  * scope does not serve. It holds nobody back; its row (`scope_sign_in_detached`) only makes that version,
- * once served, record null while the delivery may still land in it.
+ * once served, record null while the delivery may still land in it, and a move onto that version clears
+ * the sign-in recorded (`moveScopeRow`), so the router trusts none whether or not a later delivery records.
  */
 const DETACHED_SIGN_IN_HOLD = 'detached:';
 
@@ -6567,6 +6568,14 @@ export class ControlPlaneDO extends DurableObject {
         ...(cond.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)),
       );
       if (moved.rowsWritten === 0) return false;
+      if (set.versionId !== undefined && tenant !== undefined && this.detachedInFlight(scopeId, set.versionId)) {
+        // #4134: the version now served may still take a detached delivery's late write: trust no recorded sign-in.
+        const before = this.recordedSignIn(tenant, scopeId)?.signIn ?? null;
+        if (before !== null) {
+          this.writeSignIn(tenant, scopeId, null);
+          if (audit) this.recordAdmin(detachedClearAudit(audit, before));
+        }
+      }
       if (cond.confirmMove) {
         this.confirmCopyMove(tenant!, scopeId, cond.confirmMove, now);
         if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant;
@@ -6604,6 +6613,17 @@ export class ControlPlaneDO extends DurableObject {
           ...(cond.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)),
         ).toArray().length > 0;
         if (!held) return false;
+      }
+      if (set.versionId !== undefined && this.detachedInFlight(scopeId, set.versionId)) {
+        // #4134: cleared before the move, in this step, so a clear that fails moves nothing, and a move
+        // that then fails leaves the record cleared, which only fails closed.
+        const before = (await this.recordedSignInFirst(tenantId, scopeId))?.signIn ?? null;
+        if (before !== null) {
+          await this.scopeFirst<boolean>(tenantId, {
+            kind: 'signIn', scopeId, signIn: null,
+            audit: (audit ? detachedClearAudit(audit, before) : null) as unknown as ScopeAdminEntry | null,
+          });
+        }
       }
       return this.scopeFirst<boolean>(tenantId, {
         kind: 'move', scopeId, set,
@@ -9783,6 +9803,14 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
 /** K-67: two recorded sign-ins (or none) are the same. */
 /** K-67: a sign-in delivery's hold, or why none was taken. */
 type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' };
+
+/**
+ * #4134: the admin row of a sign-in a move cleared because the version it serves now may still take a
+ * detached delivery's late write: the move's own entry, as a `recordScopeSignIn` from the record to none.
+ */
+function detachedClearAudit(audit: AdminEntryInput, before: ScopeSignIn): AdminEntryInput {
+  return { ...audit, id: ulid(), action: 'recordScopeSignIn', before: { signIn: before }, after: { signIn: null } };
+}
 
 /** K-67: what a scope records, and (#4134) the version it is bound to. */
 type RecordedSignIn = { signIn: ScopeSignIn | null; versionId: string | null };

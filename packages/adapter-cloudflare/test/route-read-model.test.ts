@@ -520,6 +520,62 @@ describe('#3395: the routing read model', () => {
     });
   });
 
+  it('clears the recorded sign-in when a bind serves a version a detached delivery may still land in, with no later record needed (#4134)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string, versionId?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
+        abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
+        bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null,
+          expectedErasureEpoch?: number, confirmMove?: unknown, servingRef?: string, expectedServing?: unknown, audit?: unknown): Promise<boolean>;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [v1, v2] = [`${w.vertical}-v1`, `${w.vertical}-v2`];
+      const A = { issuer: 'https://issuer.example.com', clientId: 'a' };
+      const B = { ...A, clientId: 'b' };
+      const audit = (action: string, signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action, tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = (signIn: SignIn, version: string) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit('recordScopeSignIn', null), version);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const lastSignInAudit = () => {
+        const row = sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ? ORDER BY rowid DESC LIMIT 1`, w.scope).one();
+        return { before: JSON.parse(String(row['before'])), after: JSON.parse(String(row['after'])) };
+      };
+
+      // B is recorded while v2 serves; a delivery of A into v1 begins detached.
+      sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?`, v2, w.scope);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v2), v2)).toBe(true);
+      expect(recorded()).toEqual(B);
+      const lost = begin(A, v1);
+      // The scope is bound back to v1 before A times out: B is cleared in the bind, audited, since A may land in v1 late.
+      expect(await dir.bindScopeVersion(w.scope, v1, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(lastSignInAudit()).toEqual({ before: { signIn: B }, after: { signIn: null } });
+      // A times out and is abandoned, and a follow-up delivery of B fails before its record: B is not trusted again.
+      dir.abandonScopeSignIn(w.tenant, w.scope, lost);
+      dir.abandonScopeSignIn(w.tenant, w.scope, begin(B, v1));
+      expect(recorded()).toBeNull();
+      // A bind onto a version with no detached delivery in flight leaves the record alone.
+      sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      sql.exec(`UPDATE scope_sign_in_holds SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v1), v1)).toBe(true);
+      expect(recorded()).toEqual(B);
+      expect(await dir.bindScopeVersion(w.scope, v2, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
+      expect(recorded()).toEqual(B);
+    });
+  });
+
   it('never publishes a residency-pinned route, and the directory still answers it (K-36)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory;
