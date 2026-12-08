@@ -40,10 +40,14 @@ const stripFrontmatter = (raw: string): string =>
  *
  * It is right on a web page and wrong in a single file, where the next chapter is
  * the next thing on the page — a "Next" link there tells the reader to jump to
- * where they already are.
+ * where they already are. The Swedish edition's chapters end the same way, in
+ * Swedish: `**Nästa:**`, and `*Där slutar boken.*` on the last one.
  */
 const stripNextLink = (body: string): string =>
-  body.replace(/\n---\n+\s*(\*\*Next:\*\*|\*That is the end of the book\.)[\s\S]*$/, '\n');
+  body.replace(
+    /\n---\n+\s*(\*\*Next:\*\*|\*That is the end of the book\.|\*\*Nästa:\*\*|\*Där slutar boken\.)[\s\S]*$/,
+    '\n',
+  );
 
 /**
  * Push every heading down one level, so the concatenated book has ONE `h1` (its

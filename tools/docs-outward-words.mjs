@@ -28,6 +28,10 @@
  * `description:` (`tools/docs-structure.mjs`), so it is read at those sources. `PENDING_DOCS` names a directory still to convert, read by nobody
  * until the PR that converts it deletes its entry.
  *
+ * The builder studio's skills (`apps/builder/skills/`) are read the same way: they are the
+ * prompt its model builds from, and the model writes what it reads into a builder's concept
+ * and screens.
+ *
  * Mentioning a retired word is not using it: a word in italics or quotes (`*vertical*`,
  * "engine") passes, which is how the glossary names what it retires. So do the senses
  * D-75 does not retire — *vertical SaaS* and *vertical software* (a market), a search or
@@ -49,6 +53,7 @@ export const DATED = ['changelog', 'book'];
 
 /** The repository's docs, and what under it is a dated record or rendered from one. */
 const REPO_DOCS = join(ROOT, 'docs');
+const BUILDER_SKILLS = join(ROOT, 'apps/builder/skills');
 export const DATED_DOCS = ['decisions', 'rfc', 'briefs', 'DECISIONS.md'];
 
 /** Directories under docs/ still to convert: the PR that converts one deletes it here. */
@@ -244,10 +249,15 @@ export function livingDocs(docs = REPO_DOCS) {
   return pagesUnder(docs, [...DATED_DOCS, ...PENDING_DOCS]);
 }
 
+/** The builder studio's skills: every `.md` the studio's model reads as its prompt. */
+export function builderSkills(skills = BUILDER_SKILLS) {
+  return pagesUnder(skills, []);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const check = process.argv.includes('--check');
   let total = 0;
-  for (const path of [...livingPages(), ...livingDocs()]) {
+  for (const path of [...livingPages(), ...livingDocs(), ...builderSkills()]) {
     for (const o of offences(readFileSync(path, 'utf8'))) {
       total += 1;
       console.log(`${relative(ROOT, path)}:${o.line}: "${o.word}" — ${o.text.slice(0, 140)}`);
@@ -255,12 +265,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   if (total === 0) {
     console.log(
-      'docs-outward-words: the manual and docs/ say app, module and driver (D-75)' +
+      'docs-outward-words: the manual, docs/ and the builder skills say app, module and driver (D-75)' +
         (PENDING_DOCS.length ? `, less docs/${PENDING_DOCS.join(', docs/')} still to convert.` : '.'),
     );
   } else {
     console.log(
-      `\ndocs-outward-words: ${total} retired word(s) in the prose of the manual or docs/. D-75: outward, a vertical ` +
+      `\ndocs-outward-words: ${total} retired word(s) in the prose of the manual, docs/ or the builder skills. D-75: outward, a vertical ` +
         'is an app, an engine is a module published for reuse, a store kind is a driver. Keep the ' +
         'code\'s word inside a code span, or name the word in italics to mention it.',
     );
