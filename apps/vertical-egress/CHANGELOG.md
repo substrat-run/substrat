@@ -1,5 +1,20 @@
 # @substrat-run/vertical-egress
 
+## 0.2.108
+
+### Patch Changes
+
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+
 ## 0.2.107
 
 ### Patch Changes

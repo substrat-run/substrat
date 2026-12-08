@@ -1,5 +1,12 @@
 # @substrat-run/builder-generator
 
+## 0.12.61
+
+### Patch Changes
+
+- f669f0a: The builder's model prompt, tool descriptions and skills say app, module, scope, store and dependency.
+  - @substrat-run/builder-workspace@0.14.25
+
 ## 0.12.60
 
 ### Patch Changes

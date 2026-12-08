@@ -1,5 +1,37 @@
 # @substrat-run/builder
 
+## 0.16.25
+
+### Patch Changes
+
+- f669f0a: The builder's model prompt, tool descriptions and skills say app, module, scope, store and dependency.
+- Updated dependencies [f669f0a]
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [87cefa0]
+- Updated dependencies [072f479]
+- Updated dependencies [5f8679a]
+- Updated dependencies [d38d8d2]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+- Updated dependencies [1b1a5e5]
+- Updated dependencies [1ce79a1]
+  - @substrat-run/builder-generator@0.12.61
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/control-plane-api@0.251.0
+  - @substrat-run/adapter-cloudflare@0.251.0
+  - @substrat-run/cli@0.85.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.25
+  - @substrat-run/model-providers@0.6.29
+
 ## 0.16.24
 
 ### Patch Changes
