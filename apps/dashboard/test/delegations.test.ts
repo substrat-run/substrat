@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scopeId, type ManifestDelegation } from '@substrat-run/contracts';
+import { delegationGrants, scopeId, type ManifestDelegation } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import {
   delegationGrantsFor,
@@ -83,6 +83,19 @@ describe('the grants a host declares', () => {
       issuerOfApp: new Map([[todo.app_scope_id, ISSUER_A]]),
     });
     expect(grants).toEqual([{ actor: todo.app_scope_id, permissions: ['note:read'] }]);
+  });
+
+  it("delivers the person's own keys as the form, which the issuer's grant schema admits (#3360)", () => {
+    const todo = row({ vertical_slug: 'todo' });
+    const { grants } = delegationGrantsFor({
+      declared: [{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }],
+      hostIssuerScopeId: ISSUER_A,
+      apps: [todo],
+      tenantSlug: null,
+      issuerOfApp: new Map([[todo.app_scope_id, ISSUER_A]]),
+    });
+    expect(grants).toEqual([{ actor: todo.app_scope_id, permissions: 'own', channels: ['mcp', 'peer'] }]);
+    expect(delegationGrants.safeParse(grants).success).toBe(true);
   });
 });
 

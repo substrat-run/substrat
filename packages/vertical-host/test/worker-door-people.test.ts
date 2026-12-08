@@ -343,6 +343,8 @@ describe('a dependent takes a call made for a person (#3161)', () => {
     ['no delegation at all', []],
     ['one for the master off the peer channel', [{ actor: 'todo', permissions: ['notes:read'] }]],
     ['one for another app', [{ actor: 'stranger', permissions: ['notes:read'], channels: ['peer'] }]],
+    // #3360: the person's own keys never reach the peer door, which has no per-tool gate.
+    ["the person's own keys for the master", [{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }]],
   ] as const)('with %s declared, a call from the master is token-refused before anything is asked', async (_label, delegations) => {
     identity = { mode: 'oidc', issuer: ISSUER, clientId: 'notes-client' };
     const { door, host } = dependent(undefined, undefined, { ...PEOPLE, delegations });

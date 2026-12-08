@@ -18,6 +18,7 @@ import {
   unkeyedScopeStoreOffences,
   declaredOwnerGrants,
   delegationOffences,
+  OWN_KEYS,
   reservedDelegationMessage,
   ownerGrantSets,
   reservedKeyMessage,
@@ -661,7 +662,8 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
       // #3161: the delegations, so the control plane can hold registry.delegations to them and tell
       // "delegates to nobody" from an older CLI. Sent on every module, empty when it delegates nothing.
       delegations: (manifest.delegations ?? []).map(({ actor, permissions, channels }) => ({
-        actor, permissions: [...permissions], ...(channels ? { channels: [...channels] } : {}),
+        // #3360: the person's own keys are a form, sent as it is: spread, `'own'` would be three letters.
+        actor, permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
       })),
     })),
     envSpec: spec,

@@ -69,7 +69,7 @@ export interface DevPeopleOptions {
    * the token's `scope` says; with no such entry, `delegated` refuses every token. As the hosted
    * door's `people.delegations`.
    */
-  delegations?: readonly { actor: string; permissions: readonly string[]; channels?: readonly string[] }[];
+  delegations?: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
   /** A SQLite database of the dev server's own: `new Database(join(dataDir, 'people.sqlite'))`. */
   db: DevSqliteDatabase;
   /** Usually the `SqliteScopeHost` the dev server runs on. */
@@ -192,7 +192,10 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
       if (opts.master === undefined) return { refused: 'not-master' };
       // This vertical's own declaration caps the call, before the token is read (absent `channels`
       // is `mcp` alone). A caller other than the master is `admitDelegated`'s to refuse.
-      const entries = (opts.delegations ?? []).filter((d) => d.actor === opts.master && (d.channels ?? []).includes('peer'));
+      // The person's own keys (#3360) never reach the peer door, as the issuer refuses a peer exchange for them.
+      const entries = (opts.delegations ?? []).filter(
+        (d): d is typeof d & { permissions: readonly string[] } => d.actor === opts.master && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
+      );
       if (call.callerVertical === opts.master && entries.length === 0) return { refused: 'token-refused' };
       const ceiling = new Set(entries.flatMap((d) => d.permissions));
       const verify = opts.login.resolveOnBehalf;
