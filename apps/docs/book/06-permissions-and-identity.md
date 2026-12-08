@@ -15,22 +15,22 @@ your identity vendor is a model you cannot reason about, version, diff, or take 
 
 ## Authenticate: the neutral seam
 
-A vertical is an OIDC relying party. Sign-in is a redirect to an issuer and back; the
-vertical runs no credential store, holds no passwords, and implements no reset flow.
+An app is an OIDC relying party. Sign-in is a redirect to an issuer and back; the
+app runs no credential store, holds no passwords, and implements no reset flow.
 
 What comes back is a `sub` — a subject identifier from the issuer. That is not yet
 anything. The per-tenant identity directory maps `sub` → `PrincipalId`, and a `sub` with
 no mapping is a person who has authenticated perfectly and may do **nothing**. The two
 halves are genuinely independent: proving who you are gets you no authority at all.
 
-The mapping is made at the vertical's door (chapter 3), in one of a few ways: the owner
+The mapping is made at the app's door (chapter 3), in one of a few ways: the owner
 takes the owner seat, an invited person is admitted by the address the issuer verified, or a
 plugin asks the app that owns its people (chapter 8). Only once the door has a principal does
-the vertical's own join run, on that person's first arrival; a join gives a principal its
+the app's own join run, on that person's first arrival; a join gives a principal its
 record and shapes, it does not map a login. None of this happens inside an operation, and none
 of it is decided by an address the caller typed.
 
-Every demo vertical in the repo is OIDC-only, and the local development story is a real
+Every demo app in the repo is OIDC-only, and the local development story is a real
 OIDC provider (`@substrat-run/dev-issuer`) whose only shortcut is that `/authorize` lists
 names instead of asking for a password. So the local login *is* the production round-trip,
 and changing issuer is a change of `OIDC_ISSUER` rather than a change of code. There is no
@@ -77,6 +77,11 @@ host.admin.grant({
 });
 ```
 
+An app that declares scope types (chapter 2) also says which roles each type holds. A role a
+type does not hold is refused at every door that seats a role in a scope of that type, so a
+patient role cannot be given out in a clinic's home scope. A type can name the role its owner is
+seated in, and provisioning and the owner hand-over seat that one on a scope of that type.
+
 Entity-narrowed grants are how a customer, a board member or a subcontractor sees only
 *their* things inside a shared scope. A grant can also target an organization, and members
 reach it through membership.
@@ -99,7 +104,7 @@ Internally the checker compiles those three things into relationship tuples
    runtime by `ctx.link`; entity-narrowed grants flow along them, depth-capped.
 4. **Org membership** — grants to an organization reach its members.
 
-No negation. No configurable rewrite rules. Verticals never see or author tuples.
+No negation. No configurable rewrite rules. Apps never see or author tuples.
 
 One thing sits outside the algebra and above it. A call another app makes **as a person**
 carries a delegation, and the delegated keys are a ceiling applied to every decision: the
@@ -119,6 +124,14 @@ inside its serialization domain. Tenant-level facts — role definitions, role a
 tenant grants, org membership (rules 1 and 4) — are tenant-wide, so the control-plane
 directory is their authority.
 
+Which directory is changing. The one object that holds every tenant's rows is splitting into a
+small global registry and **one directory object per tenant**. Roles, memberships, grants,
+entitlements, identity links and connections are already mirrored into each tenant's own object,
+backfilled and compared, and a tenant can be cut over to read and write them there first. Every
+one of those steps is behind a switch that is off by default, and a cut-over is refused for a
+tenant whose comparison never read the tables it would freeze. Until a tenant is cut over, the
+shared directory is the authority, and nothing about how a check is answered changes either way.
+
 But **the checker never reads the directory on a request.** The control plane *projects*
 those facts into scope-local tables (`_substrat_roles`, `_substrat_tenant_tuples`) at
 **write** time, and the checker reads the projection exactly as it reads scope tuples.
@@ -128,8 +141,8 @@ those facts into scope-local tables (`_substrat_roles`, `_substrat_tenant_tuples
 
 Cost moves from the read path (every request) to the write path (rare role and grant
 changes), which is the correct direction for a read-heavy multi-tenant system. And it is
-what makes a scope genuinely isolated: a vertical can run as its own Worker with **no
-control-plane binding at all**, which is the shape a customer-pushed vertical ships in.
+what makes a scope genuinely isolated: an app can run as its own Worker with **no
+control-plane binding at all**, which is the shape a customer-pushed app ships in.
 
 The consistency consequence is small and one-directional. Scope-level grants and roles stay
 synchronous and immediately consistent — the checker runs in the scope's own serialization
@@ -142,14 +155,14 @@ byte the normal deny path. Missing data can only ever remove authority, never gr
 
 ## Keys only the platform may hold
 
-Some keys are not a person's to hold. An engine's own scheduled work runs as a system
-principal, and the assistant engine's `assistant:run` is what lets a run write the assistant's
+Some keys are not a person's to hold. A published module's own scheduled work runs as a system
+principal, and the assistant published module's `assistant:run` is what lets a run write the assistant's
 side of a conversation. If a person could hold it, they could append events to their own
 thread that the record then attributes to the assistant.
 
 That used to be a line in a lint tool's table. It is now a fact the key declares about
 itself, `holder: 'system'` on its manifest entry, and one module marking a key is enough,
-so a vertical cannot lift an engine's reservation by declaring the same key again. Because
+so an app cannot lift a published module's reservation by declaring the same key again. Because
 it is a declaration, it can be enforced everywhere a key could be handed out:
 
 - **`substrat push`** refuses a role, an entity-grant shape or an owner grant carrying a
@@ -165,7 +178,7 @@ it is a declaration, it can be enforced everywhere a key could be handed out:
 
 Nothing already seated is revoked. `PERMISSIONS.md` gains a column marking each reserved
 key, so dropping a reservation shows as a line in the reviewed diff. The host also now takes
-the `permissions` value the vertical declares and **refuses to register a module that value
+the `permissions` value the app declares and **refuses to register a module that value
 leaves out**, which closes the gap where the list a reviewer read was not the list the host
 ran.
 
@@ -282,7 +295,7 @@ covers each mode's limits.
 directory under its scope with the address it names, and the door admits the person whose
 issuer verified that address (chapter 3), with the same judgements a link's exchange makes:
 expiry, withdrawal, single use, and the invited principal's holdings unchanged since it was
-written. It expires after 14 days unless the vertical opts out. Wherever an address decides
+written. It expires after 14 days unless the app opts out. Wherever an address decides
 identity or invite access, the issuer must assert `email_verified: true`, and a link that
 names an address opens only for a session whose issuer verified that same address. That
 refuses more than it used to, on purpose: without it, anyone could sign up unverified and use
@@ -313,7 +326,7 @@ signed-in person.
 ## The permission checkpoint
 
 New permission keys and role definitions are one of the two things an agent may never
-self-approve. The mechanism: each vertical exports `MODULES` and `ROLES` from its seed,
+self-approve. The mechanism: each app exports `MODULES` and `ROLES` from its seed,
 `pnpm lint:permissions` renders `demos/*/PERMISSIONS.md` from those same objects, the file
 is checked in, and CI re-emits with `--check`.
 
@@ -321,9 +334,10 @@ So a widened role cannot merge without appearing in the PR diff as a table of ke
 description → which roles hold it. The file has grown to cover every way authority is handed
 out, not only roles: which key each operation checks, the keys reserved to a system
 principal, the peers and delegations another app holds, the keys a provider connection
-lands with, and which entities accept upload links. CI going red is what makes the reading
+lands with, which entities accept upload links, the scope types with the roles and keys each one
+holds, and the key each store operation is called under. CI going red is what makes the reading
 unskippable; it is not itself the approval. A human reads the diff.
 
 ---
 
-**Next:** [Engines, verticals, composition →](/book/07-engines-and-verticals)
+**Next:** [Published modules, apps, composition →](/book/07-engines-and-verticals)

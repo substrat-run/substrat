@@ -51,6 +51,11 @@ whatever the setting says.
 | `substrat push [dir]` | Build the app and push a version — **admitted** for a private app, **pending** for a listed one. No flags needed from inside the project. |
 | `substrat promote <slug> --version <id>` | Point **`prod`** (the only channel) at a version. `--channel` defaults to `prod`. |
 | `substrat versions <slug>` | List an app's versions + whether `prod` points at each. |
+| `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
+| `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
+| `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
+| `substrat environment ls\|add\|rm\|serve\|effects\|record\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
+| `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
 | `substrat scope bind <scopeId> --version <id>` | Pin **one** scope to a version of the same app — the per-scope rollout primitive (canary, test env). |
@@ -99,7 +104,7 @@ regenerating the file:
 
 | Variable | Effect |
 |---|---|
-| `SUBSTRAT_TEST_SCOPE_ID` | Every merge rebinds that scope to the just-built version — the [long-lived test environment](/guide/environments-and-previews#a-long-lived-test-environment). |
+| `SUBSTRAT_TEST_SCOPE_ID` | Every merge pushes a prerelease build and runs [`scope bind`](#scope-bind) `<that scope> --version <it> --snapshot`: one long-lived scope follows the branch, with a snapshot before a bind that crosses a migration. It does not serve a [named environment](/guide/environments-and-previews#tracking-main): that recipe's `environment serve` (its own script, its own checkpoints) is a step you add to the job. A bind into a named environment's preview is refused when the version changes its permissions or migrations. |
 | `SUBSTRAT_PER_BUILD_PREVIEW` | Set to `1` and each PR push also mints a frozen [per-build URL](/guide/environments-and-previews#sticky-per-pr-and-per-build-urls) alongside the sticky one. |
 
 The command is **offline** — it never authenticates and never calls the control plane — so it
@@ -156,10 +161,31 @@ written from the declarations the rest of the project is emitted from.
 }
 ```
 
-`out`, `model`, `operations` and `ownerRole` are required. `join` (the operation a person's first
-arrival runs with `{ displayName }`), `world` (a module exporting `WORLD`, the sample a seeded
-preview holds), `document` (a module exporting `API_DOCUMENT`), `attachments` and `routes` (a module
-exporting `mountRoutes`, the project's own routes beside its operations) are optional.
+`out`, `model`, `operations` and `ownerRole` are required. The rest are optional:
+
+| Field | What it adds |
+|---|---|
+| `join` | the operation a person's first arrival runs, with `{ displayName }` |
+| `world` | a module exporting `WORLD`, the sample a seeded preview and `substrat serve` seat |
+| `document` | a module exporting `API_DOCUMENT`, served at `/api/openapi.json` and rendered at `/api/docs` beside the app's event contract |
+| `attachments` | `true`: the door serves and removes files at `/api/attachments/:id` |
+| `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
+| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section |
+| `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
+| `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
+| `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
+| `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
+| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+
+**Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
+owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
+runs `record`, an operation that takes no input, as them. Sign-up runs last, so an invite still
+decides the role it was sent with. The role must be one the provision module defines, never the
+owner's or a service account's, and a plugin that takes its people from another app opens none.
+It is off unless declared: a tenant cannot open it. With `setting`, a non-secret key the provision
+module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
+`open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
+shut, while whoever is already bound still signs in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -837,6 +863,38 @@ Full workflow — sticky-per-PR + per-build URLs,
 a long-lived test environment, the release candidate — in
 [Environments & previews](/guide/environments-and-previews).
 
+### `environment`
+
+```bash
+substrat environment ls                          # production, then each named environment
+substrat environment add test                    # name the pinned preview tagged 'test'
+substrat environment serve test --version <id>   # serve a version on the environment's own script
+substrat environment effects test own-connections   # or 'none': connections of its own, or inert
+substrat environment rm test                     # take the name off; the preview stays
+substrat environment rm test --delete-data       # reap it, and delete its own script
+```
+
+Production is every app's environment and is never stored. A **named environment** is a name over a
+pinned preview: create one with `substrat preview create . --tag test --ttl none`, then `add` it.
+
+`serve` serves a version on the environment's own script, in place: the first serve moves the
+environment's data there once, and later ones (and `preview create --tag <name>`) move only the
+version. A permission or migration change against what the environment serves is refused until
+acknowledged on this command (`--ack-permissions`, `--ack-migrations`, `--review <token>`);
+production's acknowledgement does not count. `rm --delete-data` reaps the preview first and then
+deletes the script the environment served from, which cannot be undone. If another scope, a copy or
+a rollback point (one left on a script kept for a newer major included) still needs that script, the
+whole removal is refused before anything is reaped; run it again once that is cleared. A script that
+cannot go after the reap (storage that could not be wiped) is kept, and the answer names it. Without
+`--delete-data`, an environment that serves from its own script keeps its name.
+
+`effects` gives the environment connections of its own (a provider's sandbox account) or takes that
+back; it never uses production's. `record <name> <app> <file>|--remove` and
+`pair <name> <app> <env>|--remove` decide what the environment's calls to another app reach when
+that app has no environment of the same name; both are answered only once the platform switches them on. Every
+subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &
+previews](/guide/environments-and-previews#named-environments).
+
 ### `scope bind`
 
 ```bash
@@ -845,8 +903,8 @@ substrat scope bind <scopeId> --version <versionId> [--snapshot]
 
 Pins **one** scope to a version of the same app — the per-scope rollout primitive. A prod
 promote cascades every tenant scope; `scope bind` moves a single one, which is how you canary
-*tenant A first* or advance a long-lived [test environment](/guide/environments-and-previews#a-long-lived-test-environment)
-on each merge. `--snapshot` forks the scope's data before a migration-crossing bind (the rollback
+*tenant A first* or advance a long-lived test scope on each merge (the generated workflow's
+[`SUBSTRAT_TEST_SCOPE_ID`](#init) step). `--snapshot` forks the scope's data before a migration-crossing bind (the rollback
 point). A scope that runs on its bound version's own deployment, such as a preview or a test
 environment forked from one, has its data copied before binding when routing moves between distinct
 version deployments and the host has a per-version resolver. Unchanged routing and co-located
@@ -879,13 +937,13 @@ migrations with a new token. `--ack-migrations` without a token is refused; see
 ### `scope domain`
 
 ```bash
-substrat scope domain <scopeId> --domain crm-test.ahero.se [--surface app]
+substrat scope domain <scopeId> --domain test.app.example.com [--surface app]
 ```
 
 Binds a **custom domain** to any scope you own — not just a prod app, but a preview or a long-lived
 test environment. The hostname resolves to the *scope*, and the router serves whatever version that
-scope is bound to, so a custom domain on a [pinned test preview](/guide/environments-and-previews#a-long-lived-test-environment)
-gives it a stable address like `crm-test.ahero.se`. It walks the same DNS-validation + certificate
+scope is bound to, so a custom domain on a [pinned test preview](/guide/environments-and-previews#tracking-main)
+gives it a stable address like `test.app.example.com`. It walks the same DNS-validation + certificate
 issuance as a prod domain (`verifying` → `active`); publish the CNAME/TXT it prints, then
 [`substrat hostnames verify <hostname>`](#hostnames) re-polls. A scope carrying a bound domain is
 protected from reaping while it resolves.
@@ -895,8 +953,8 @@ protected from reaping while it resolves.
 ```bash
 substrat hostnames helpdesk                    # list an install's hostname bindings
 substrat hostnames bind helpdesk --surface app [--domain d] [--scope <id>]
-substrat hostnames verify crm-test.ahero.se    # re-poll a custom domain's DNS/cert issuance
-substrat hostnames unbind crm-test.ahero.se    # remove a binding
+substrat hostnames verify test.app.example.com    # re-poll a custom domain's DNS/cert issuance
+substrat hostnames unbind test.app.example.com    # remove a binding
 ```
 
 The install-addressed view of the hostname map. `hostnames bind` attaches a hostname to a named

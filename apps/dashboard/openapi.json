@@ -10016,6 +10016,16 @@
                         }
                       ]
                     },
+                    "runningVersionId": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "nextCursor": {
                       "anyOf": [
                         {

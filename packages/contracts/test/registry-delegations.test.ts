@@ -192,25 +192,33 @@ describe("the person's own keys as a declaration (#3360)", () => {
   });
 
   it('itemises a move onto the form as a widening and off it as a narrowing, in words a reader can act on', () => {
-    const reg = (permissions?: string[] | 'own'): RegistryLike => ({
+    const reg = (permissions?: string[] | 'own', channels: ('mcp' | 'peer')[] = BOTH): RegistryLike => ({
       permissions: KEYS,
       roles: [],
       entityGrants: [],
-      ...(permissions ? { delegations: [{ actor: 'todo', permissions, channels: BOTH }] } : {}),
+      ...(permissions ? { delegations: [{ actor: 'todo', permissions, channels }] } : {}),
     });
     const listed = reg(['notes:read']);
     const own = reg('own');
-    const onto = diffRegistries(listed, own);
-    expect(onto.delegationChanges).toEqual([
+    // Over the MCP endpoint alone, the move only widens.
+    const mcpOnto = diffRegistries(reg(['notes:read'], ['mcp']), reg('own', ['mcp']));
+    expect(mcpOnto.delegationChanges).toEqual([
       { actor: 'todo', added: [], removed: [], addedChannels: [], removedChannels: [], isNew: false, isGone: false, ownKeys: 'gained', listed: ['notes:read'] },
     ]);
-    expect(registryDirection(onto)).toBe('adds');
-    expect(delegationNote(onto.delegationChanges[0]!)).toBe(
+    expect(registryDirection(mcpOnto)).toBe('adds');
+    expect(delegationNote(mcpOnto.delegationChanges[0]!)).toBe(
       "todo acting for a person here: now with the person's own keys (every key they hold here), in place of notes:read (a ceiling over the person's own keys, never a grant)",
     );
+    // With `peer` declared on both sides the channels are unchanged, but the own keys reach no peer
+    // call, so the acting app's peer calls end: that is a narrowing beside the widening.
+    const onto = diffRegistries(listed, own);
+    expect(onto.delegationChanges[0]).toMatchObject({ ownKeys: 'gained', peerCalls: 'lost', addedChannels: [], removedChannels: [] });
+    expect(registryDirection(onto)).toBe('mixed');
+    expect(delegationNote(onto.delegationChanges[0]!)).toMatch(/its peer calls are refused, since the person's own keys reach none/);
     const off = diffRegistries(own, listed);
-    expect(off.delegationChanges[0]).toMatchObject({ ownKeys: 'lost', listed: ['notes:read'], added: [], removed: [] });
-    expect(registryDirection(off)).toBe('removes');
+    expect(off.delegationChanges[0]).toMatchObject({ ownKeys: 'lost', peerCalls: 'gained', listed: ['notes:read'], added: [], removed: [] });
+    expect(registryDirection(off)).toBe('mixed');
+    expect(registryDirection(diffRegistries(reg('own', ['mcp']), reg(['notes:read'], ['mcp'])))).toBe('removes');
     const fresh = diffRegistries(reg(), own);
     expect(fresh.delegationChanges[0]).toMatchObject({ isNew: true, ownKeys: 'gained', added: [] });
     expect(registryDirection(fresh)).toBe('adds');

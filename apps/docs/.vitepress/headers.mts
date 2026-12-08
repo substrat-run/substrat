@@ -56,6 +56,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
+import { EDITIONS } from './editions.mjs';
 
 /** Inline `<script>` — one with a `src` is a fetch, governed by the origin list instead. */
 const INLINE_SCRIPT = /<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g;
@@ -312,13 +313,17 @@ export function emitHeaders(outDir: string, srcDir: string, siteWideWidget?: str
     // Safari decides whether to offer "Open in Books" from the content type alone, so
     // without this line the file downloads as an anonymous blob on the one device most
     // likely to want it.
-    '/book.epub',
-    '  Content-Type: application/epub+zip',
+    //
     // The site names the file `book.epub`, which is right in a URL and poor in a phone's
     // Files app next to everything else called book-something. Books takes its library
     // title from the package metadata either way, so this only ever names the download.
-    '  Content-Disposition: attachment; filename="substrat-end-to-end.epub"',
-    '',
+    // One rule per language edition (editions.mts), each with its own download name.
+    ...EDITIONS.flatMap((edition) => [
+      `/${edition.epub}`,
+      '  Content-Type: application/epub+zip',
+      `  Content-Disposition: attachment; filename="${edition.download}"`,
+      '',
+    ]),
   ].join('\n');
   writeFileSync(resolve(outDir, '_headers'), body);
   return policy;

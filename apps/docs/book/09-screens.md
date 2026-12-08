@@ -4,9 +4,9 @@ Every chapter so far has stopped at the API. This one is the other side of it: w
 person's browser talks to, and what the platform does and does not supply for drawing it.
 
 The short version has not changed since the first edition. **Substrat has no opinion about
-your UI.** A vertical's declared model is the contract, the platform serves it over HTTP, and
+your UI.** An app's declared model is the contract, the platform serves it over HTTP, and
 anything that speaks HTTP can be the front end: React, Vue, Svelte, plain HTML, a phone app.
-Nothing in the kernel, the engines or `substrat push` knows which.
+Nothing in the kernel, the published modules or `substrat push` knows which.
 
 What has changed is that "no opinion about the UI" no longer means "nothing for the UI". The
 platform now publishes a small set of web components for the parts of a business app's screens
@@ -15,11 +15,11 @@ keeps them honest. They are optional, one element at a time.
 
 ## What the browser talks to
 
-A deployed vertical's worker serves three things to a browser, all from the same origin.
+A deployed app's worker serves three things to a browser, all from the same origin.
 
-**The app's own files.** If the vertical has an `app/`, its build output is declared in
+**The app's own files.** If the app has an `app/`, its build output is declared in
 `substrat.runtimeNeeds.assets`, with the build command beside it. The platform serves those
-bytes as static assets, verified by their content address. A vertical that has an `app/` and
+bytes as static assets, verified by their content address. An app that has an `app/` and
 does not declare it serves its API and answers 404 on `/`, with every local gate green, which is
 why `substrat push` refuses the combination.
 
@@ -34,11 +34,13 @@ would bind nobody.
 **The declared operations**, mounted by `mountOperations` in three forms with no extra
 declaration. They are served as REST routes with an `openapi.json`, as an MCP server at
 `/api/mcp`, and as an API reference page at `/api/docs`. That page and its renderer are bundled
-and self-hosted, and it reads the specification through the app's existing session.
+and self-hosted, and it reads the specification through the app's existing session. It offers the
+app's event contract beside the HTTP API, one document switch away, so what a consumer of the
+app's events receives is readable where its routes are.
 
 ## The generated client
 
-The browser does not hand-write requests either. A vertical that names `substrat.client` in its
+The browser does not hand-write requests either. An app that names `substrat.client` in its
 `package.json` gets `app/src/api.generated.ts`, generated from `spec/model.ts` and held to it by a
 `--check` in CI. Everything in it is a fact the model already states: the entity interfaces, the
 paths and methods, the request bodies, the walk along a paged read's `Link` header.
@@ -57,9 +59,9 @@ a request is made as, and how your screens present an error.
 
 ## Why web components
 
-Framework-free is the point, not a compromise. A vertical's screens may be React today and
+Framework-free is the point, not a compromise. An app's screens may be React today and
 something else next year, and a screen a model generates may be in whatever the model reached
-for. A component that only one framework can host would make that choice for the vertical, and
+for. A component that only one framework can host would make that choice for the app, and
 the platform has no business making it.
 
 So `@substrat-run/elements` is [Lit](https://lit.dev) on [Web Awesome](https://webawesome.com)'s
@@ -86,8 +88,9 @@ The elements exist for a specific list of problems. Each of them is easy to get 
 and wrong in a way that surfaces months later.
 
 - **Telling states apart.** A `403` is a wall with an explanation, not an empty list. "No
-  matches" is a different message from "nothing here". A refused action keeps its rows on screen
-  rather than clearing them.
+  matches" is a different message from "nothing here", and so is a list that has not loaded yet
+  or whose read failed: an empty state is a claim about the data, and neither of those is a reason
+  to make it. A refused action keeps its rows on screen rather than clearing them.
 - **Reading a list properly.** Sorting, filtering, search and paging happen on the server, and
   paging stays a keyset walk, so an insert or a delete elsewhere does not shift a page and
   make a row drop or repeat, as an offset would. That holds while a row's sort value stays put
@@ -102,6 +105,10 @@ and wrong in a way that surfaces months later.
 - **Keyboards, screen readers, narrow screens.** Anything a drag can do has a keyboard or a
   button, every move is announced, and columns give way in a declared order when the frame runs
   out of room.
+- **Words in your language.** Every word an element shows or announces can be replaced. It is
+  resolved from the element's own labels, then the component library's translation registry for
+  the page's language, then English. The board's test drives each state a keyboard reaches with
+  every label replaced, and refuses any English left over.
 
 None of those is about appearance, and all of them are about the gap between what the API knows
 and what the screen claims.
@@ -154,11 +161,11 @@ renders into, so a React component can own a cell and your page's CSS still appl
 ## A board is a lifecycle you can drag
 
 `<sub-kanban>` draws cards in columns, one column per state, moved by drag or by keyboard. It is
-the one element whose rules come straight out of an engine's invariant, and that makes it worth a
-section.
+the one element whose rules come straight out of a module's invariant, and that makes it worth
+a section.
 
 The board asks the screen one question, `canDrop(card, from, to)`, and the right answer is the
-lifecycle's own transition table: the same table the vertical's model declares and
+lifecycle's own transition table: the same table the app's model declares and
 `assertTransition` enforces (chapter 4). While a card is held, columns it cannot move to are
 dimmed, and the one under it says why. So the screen shows the rule before the person breaks it,
 and the operation still refuses it if they find another way.
@@ -173,15 +180,15 @@ Escape cancels, and every step is announced.
 
 **`<sub-assistant>`** draws a conversation with an assistant: the transcript and the box to type
 in, nothing around it. It reads from an `AssistantModel`, which any source can feed. The source
-can be the assistant engine's numbered log from chapter 7, or something else with the same
+can be the assistant module's numbered log from chapter 7, or something else with the same
 shape. The dashboard's Ask is drawn through it. The element loads no Web Awesome component of
 its own, so it costs little on a page that has none.
 
-**`<sub-user-menu>`** is the account menu Web Awesome does not have: the avatar, the vertical's
+**`<sub-user-menu>`** is the account menu Web Awesome does not have: the avatar, the app's
 own items in slots, then "Switch user" and "Sign out", which it owns because it knows the door's
 routes. Signed out, it draws "Sign in". Before the first session read, it draws an empty circle
 rather than a guess. Its `account-url` is where a person goes to see every app they belong to,
-which a vertical cannot list itself (chapter 8): the auth server's own account page.
+which an app cannot list itself (chapter 8): the auth server's own account page.
 
 ## The platform draws its own consoles with them
 
@@ -191,6 +198,9 @@ Awesome's tokens onto the platform's own, light and dark.
 
 That is not housekeeping. These two apps are the largest users of the entity table, and a sort,
 a filter or a column picker that is wrong there is wrong on a screen somebody uses every day.
+The dashboard is also the evidence for narrow screens: below a tablet's width its sidebar becomes
+a drawer and its tables stack, with each value labelled where the header row can no longer say
+what it is.
 
 The same package is where a generated app starts. `packages/portal-starter` is a small app shell,
 Lit over the elements, with themes, a user menu, hash routing and one entity table. The builder

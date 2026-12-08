@@ -113,6 +113,13 @@ export interface RegistryDiff {
      */
     ownKeys?: 'gained' | 'lost';
     listed?: string[];
+    /**
+     * #3360: the delegation's direct peer calls, when a move between the forms changed them while
+     * `peer` stayed declared. The person's own keys reach no peer call (every peer door refuses the
+     * form, and `peer` beside it admits only the person exchange), so a key list naming `peer`
+     * moving onto them has `lost` its peer calls, and the reverse has `gained` them.
+     */
+    peerCalls?: 'gained' | 'lost';
   }>;
   /**
    * #2993 part 4: the declared scope types that changed, one entry per type (`scopeTypeNote` says
@@ -225,6 +232,8 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
     // A new own-form delegation has `gained` them; a vanishing one is `isGone`, never `lost`.
     const ownKeys = isOwn(after) && !isOwn(before) ? 'gained' : moved ? 'lost' : undefined;
     const listed = moved ? (isOwn(after) ? listOf(before) : listOf(after)) : undefined;
+    // `peer` on both sides: the channel diff is empty, but whether it reaches a peer call moved.
+    const peerCalls = moved && channelsOf(before).includes('peer') && channelsOf(after).includes('peer') ? (isOwn(after) ? 'lost' : 'gained') : undefined;
     const change = {
       actor,
       added: moved ? [] : gained(listOf(before), listOf(after)),
@@ -235,6 +244,7 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
       isGone: !!before && !after,
       ...(ownKeys ? { ownKeys } : {}),
       ...(listed ? { listed } : {}),
+      ...(peerCalls ? { peerCalls } : {}),
     } as RegistryDiff['delegationChanges'][number];
     if (change.added.length || change.removed.length || change.addedChannels.length || change.removedChannels.length || change.isNew || change.isGone || moved) {
       delegationChanges.push(change);
@@ -271,6 +281,8 @@ export function delegationNote(c: RegistryDiff['delegationChanges'][number]): st
     ...(c.removed.length ? [`no longer with ${c.removed.join(', ')}`] : []),
     ...(c.addedChannels.length ? [`now also over ${c.addedChannels.join(', ')}`] : []),
     ...(c.removedChannels.length ? [`no longer over ${c.removedChannels.join(', ')}`] : []),
+    ...(c.peerCalls === 'lost' ? [`its peer calls are refused, since the person's own keys reach none (\`peer\` stays for the person exchange)`] : []),
+    ...(c.peerCalls === 'gained' ? ['its peer calls are admitted again, with the listed keys'] : []),
   ];
   return `${c.actor} acting for a person here: ${parts.join('; ')} (${ceiling})`;
 }
@@ -443,7 +455,7 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.roleChanges.some((r) => r.isNew || r.added.length > 0) ||
     d.grantChanges.some((g) => g.isNew || g.added.length > 0 || !!g.bind?.to) ||
     // #3161: another app gaining a key or a channel to act for the people here.
-    d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0 || c.ownKeys === 'gained') ||
+    d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0 || c.ownKeys === 'gained' || c.peerCalls === 'gained') ||
     // #2993 part 4: a type, or a role or store on one, arriving.
     d.scopeTypeChanges.some((t) => t.isNew || t.addedRoles.length > 0 || t.addedStores.length > 0 || t.addedModules.length > 0);
   const removes =
@@ -451,7 +463,7 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.reservationChanges.some((c) => c.reserved) ||
     d.roleChanges.some((r) => r.isGone || r.removed.length > 0) ||
     d.grantChanges.some((g) => g.isGone || g.removed.length > 0 || g.retired.length > 0 || !!g.bind?.from) ||
-    d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0 || c.ownKeys === 'lost') ||
+    d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0 || c.ownKeys === 'lost' || c.peerCalls === 'lost') ||
     d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0);
   // A description re-worded, or a holder moved (a grant shape's or a role's), is a change that is
   // neither: it keeps a diff from being "only".
