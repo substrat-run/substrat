@@ -38,9 +38,24 @@ import { PLATFORM_EGRESS_DENY, platformEgressDeny } from '@substrat-run/contract
 /** Where a deployment names the platform's own base domains, comma-separated: what the gate denies besides the fixed list. */
 export const EGRESS_GATE_PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
 
+/**
+ * The tenant a supervised scope's own exit (`SubstratFacetEgress`, `facet-egress.ts`) names on a
+ * facet's call, for a gate whose props name no tenant: a gate in a platform worker, bound to the
+ * app's script with static props. It is a **claim**: until no code the app wrote runs in the script's
+ * isolate (broker RFC §6.4), app code there could send any tenant to the gate's binding. So it keys
+ * the rate limit and the log line alone, and the log says it was claimed; what the gate judges, and
+ * what any meter bills, reads only the props an upload set (owner decision 2026-12-08). The gate
+ * removes it before a call goes on, so it never leaves the platform.
+ */
+export const EGRESS_CLAIMED_TENANT_HEADER = 'x-substrat-egress-tenant';
+
 /** The caller, as the loader names it in the entrypoint's props. */
 export interface EgressGateProps {
-  readonly tenant: string;
+  /**
+   * The calling tenant, when the props can name it (a loader in the same script). A gate bound with
+   * static props at upload has none, and reads the claimed tenant (`EGRESS_CLAIMED_TENANT_HEADER`).
+   */
+  readonly tenant?: string;
   readonly app: string;
   readonly version: string;
   /** The version's declared outbound hosts (D-46); `null` for a version pushed before it declared any. */
@@ -52,6 +67,8 @@ export interface EgressGateLine {
   substrat: 'egress-gate';
   verdict: EgressGateVerdict['verdict'] | 'no-caller' | 'no-deny-list';
   tenant: string | null;
+  /** The tenant is the call's claim (`EGRESS_CLAIMED_TENANT_HEADER`), never the props'. */
+  tenantClaimed?: true;
   app: string | null;
   version: string | null;
   host: string;
@@ -77,7 +94,7 @@ const isProps = (p: unknown): p is EgressGateProps => {
   if (typeof p !== 'object' || p === null) return false;
   const { tenant, app, version, hosts } = p as Record<string, unknown>;
   return (
-    typeof tenant === 'string' &&
+    (tenant === undefined || typeof tenant === 'string') &&
     typeof app === 'string' &&
     typeof version === 'string' &&
     (hosts === null || (Array.isArray(hosts) && hosts.every((h) => typeof h === 'string')))
@@ -114,17 +131,23 @@ export async function gateEgress(request: Request, props: unknown, options: Egre
     log({ substrat: 'egress-gate', verdict: 'no-caller', tenant: null, app: null, version: null, host, method });
     return refusal('no-caller', 'the gate was reached without a caller its loader named, so nothing is sent');
   }
+  // The tenant the props name, else the one the call claims: for the rate limit and the log alone.
+  // The claim never leaves: it is removed whichever tenant is used.
+  const claimed = request.headers.get(EGRESS_CLAIMED_TENANT_HEADER);
+  if (claimed !== null) (request = new Request(request)).headers.delete(EGRESS_CLAIMED_TENANT_HEADER);
+  const who = props.tenant === undefined && claimed !== null ? { tenant: claimed, tenantClaimed: true as const } : { tenant: props.tenant ?? null };
+  const line = { substrat: 'egress-gate' as const, ...who, app: props.app, version: props.version, host, method };
   const platformDeny = denyListOf(options, env);
   if (platformDeny === null) {
-    log({ substrat: 'egress-gate', verdict: 'no-deny-list', tenant: props.tenant, app: props.app, version: props.version, host, method });
+    log({ ...line, verdict: 'no-deny-list' });
     return refusal('no-deny-list', "the gate's deployment names none of the platform's domains, so its deny list is incomplete and nothing is sent");
   }
   const verdict = judgeEgress(
     { hostname: host, method },
     { platformDeny, appHosts: props.hosts },
-    options.limiter ? { limiter: options.limiter, key: { tenant: props.tenant, app: props.app } } : undefined,
+    options.limiter ? { limiter: options.limiter, key: { tenant: who.tenant ?? '', app: props.app } } : undefined,
   );
-  log({ substrat: 'egress-gate', verdict: verdict.verdict, tenant: props.tenant, app: props.app, version: props.version, host, method });
+  log({ ...line, verdict: verdict.verdict });
   if (!verdict.allowed) return refusal(verdict.verdict, verdict.detail);
   return options.forward(request);
 }
