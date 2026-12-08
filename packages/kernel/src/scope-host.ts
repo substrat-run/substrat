@@ -3105,6 +3105,16 @@ export interface HostAdmin {
    */
   abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
 
+  /**
+   * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
+   * issuer the router verifies a person's token against, and so the one a person's store actor was
+   * signed under. An erasure reads it to find that actor. Audited as a read of the scope's record.
+   * `not_found` for a scope the tenant does not hold, or one reaped.
+   *
+   * Optional, with `recordScopeSignIn`: a host that records none has none to read.
+   */
+  scopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeSignIn | null>;
+
   /** Keep a preview alive only while the same copy move and scope state are pending.
    * Returns false when another poll changed the expiry or the move was settled. Audited on change. */
   keepAlivePendingScopeCopy(

@@ -11038,6 +11038,13 @@ export class CloudflareScopeHost implements ScopeHost {
       abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
         await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
       },
+      scopeSignIn: async (actor, tenantId, scopeId) => {
+        const row = await this.cp.getScopeRecord(tenantId, scopeId);
+        const found = row !== undefined && row.status !== 'reaped';
+        await this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, found ? 1 : 0);
+        if (!found) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        return row.sign_in_issuer && row.sign_in_client_id ? scopeSignIn.parse({ issuer: row.sign_in_issuer, clientId: row.sign_in_client_id }) : null;
+      },
       keepAlivePendingScopeCopy: async (actor, tenantId, scopeId, moveId, status, expectedExpiresAt, expiresAt) => {
         return this.cp.keepAlivePendingScopeCopy(
           tenantId, scopeId, moveId, status, expectedExpiresAt, expiresAt,

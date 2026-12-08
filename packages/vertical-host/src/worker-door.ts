@@ -671,7 +671,7 @@ export interface WorkerDoor<E extends object> {
   /** Spread into `mountPlatformSurface`, so what the platform delivers lands in the directory. */
   platform: DoorHooks<E> &
     Required<Pick<PlatformSurfaceDeps<E>, 'peerClient'>> &
-    Pick<PlatformSurfaceDeps<E>, 'delegatedPeer' | 'erasePerson'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
+    Pick<PlatformSurfaceDeps<E>, 'delegatedPeer' | 'erasePerson' | 'loginsOf'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
 }
 
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
@@ -1384,6 +1384,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(deps.members ? { members: membersHook({ roles: deps.members.roles, directory: deps.directory }) as MembersHook<E> } : {}),
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
       ...(people ? { delegatedPeer: delegatedPeer(people) } : {}),
+      // K-67: the logins a person signs in with here, which an erasure turns into their store actors.
+      loginsOf: (env: E, node: DoorNode, principal: PrincipalId, limit: number) =>
+        deps.directory(env, node).loginsOf(node.scopeId, principal, limit),
       // K-63 (#3624): the master erased a person; their rows here go, through the same seat verbs.
       ...(people
         ? {

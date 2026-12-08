@@ -402,6 +402,8 @@ function problem(c: Context, answer: ApiError, carried?: Readonly<Record<string,
 
 /** The most sign-ins one subject erasure may name (K-67): each is one actor per held key, in every store. */
 const SUBJECT_SIGN_INS_MAX = 8;
+/** The most person actors one store erasure names (`storeEraseInput`'s `actors`). */
+const STORE_ERASE_ACTORS_MAX = 64;
 
 /**
  * A subject erasure's optional body (K-67): the person's sign-ins, each the issuer and the `sub` the
@@ -5408,6 +5410,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     scope: { tenantId?: TenantId; vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<VerticalClient | undefined> => (await deploymentForScope(c, scope))?.client;
 
+  /**
+   * K-67: the store actors a subject erasure that names no sign-in erases (`storePersonActors`), found
+   * rather than named: the issuer the directory records for the scope, and each login (`sub`) the
+   * scope's deployment binds to the subject, under every actor key held. Undefined when there is
+   * nothing to find: no key held, or no sign-in recorded, so the router signed no person for the scope
+   * under it. Refuses (503), before anything is erased, when the keys are unusable, the deployment
+   * cannot be reached or answers no logins, or there are more actors than one store erasure takes.
+   * The logins are used here and kept nowhere: not on the receipt, the audit or a log line.
+   */
+  const foundStoreActors = async (c: ReqCtx, scope: Scope, subjectId: string): Promise<string[] | undefined> => {
+    const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
+    if (keys === null) throw new ControlPlaneError(503, 'the store actor keys this control plane holds are not usable; nothing was erased');
+    if (!keys || keys.length === 0 || !c.var.admin.scopeSignIn) return undefined;
+    const signIn = await c.var.admin.scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
+    if (!signIn) return undefined;
+    const unfound = (why: string) =>
+      new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); nothing was erased. Name them in the body ({ signIns }) to erase without the lookup`);
+    const deployment = await verticalForScope(c, scope);
+    if (!deployment) throw unfound('no deployment resolves for the scope');
+    let subs: string[];
+    try {
+      subs = await deployment.personLogins({ tenantId: scope.tenantId, scopeId: scope.id, principal: subjectId });
+    } catch (e) {
+      throw unfound(e instanceof Error ? e.message : String(e));
+    }
+    if (subs.length === 0) return undefined;
+    const actors = [...new Set((await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat())];
+    if (actors.length > STORE_ERASE_ACTORS_MAX) throw unfound(`${actors.length} store actors, more than one store erasure takes`);
+    return actors;
+  };
+
   /** What `managed-sign-in.ts` needs, for this request (#3261). */
   const managedSignInDeps = (c: ReqCtx): ManagedSignInDeps => ({
     admin: c.var.admin,
@@ -9486,6 +9519,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         501,
         `scope ${scopeId}'s store '${unerasable.binding}' runs driver '${unerasable.driver}', which cannot erase a subject yet; nothing was erased`,
       );
+    }
+    // K-67: an erasure that names no sign-in finds the person's own, where a store may hold a session
+    // bound to them: the issuer the directory records for the scope (which the router verified the
+    // person against), and each login the app's identity directory binds to the subject there. Only
+    // with a store to ask, a key held and a sign-in recorded; otherwise the erasure is as it was. A
+    // lookup that fails refuses before anything is erased: naming the sign-ins in the body skips it.
+    if (!named.signIns && reach && reach.stores.length > 0) {
+      actors = await foundStoreActors(c, scope, subjectId);
     }
     /**
      * L19: a bind, promote, rollback or serving re-upload that lands while the stores are erased
