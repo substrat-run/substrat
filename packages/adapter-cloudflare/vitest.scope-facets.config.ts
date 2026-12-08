@@ -49,6 +49,9 @@ writeFileSync(
         // #3466: a supervised scope that takes signed relays, and the broker they reach.
         { name: 'SIGNED_RELAY_SCOPE', class_name: 'SignedRelayScopeDO' },
         { name: 'SIGNED_RELAY_BROKER', class_name: 'SignedRelayBrokerDO' },
+        // A supervised scope whose checks read the directory through its supervisor.
+        { name: 'DIRECTORY_SCOPE', class_name: 'DirectoryScopeDO' },
+        { name: 'FACET_DIRECTORY', class_name: 'FacetDirectoryDO' },
       ],
     },
     migrations: [
@@ -58,6 +61,7 @@ writeFileSync(
       { tag: 'v4', new_sqlite_classes: ['UnconfirmedScopeDO'] },
       { tag: 'v5', new_sqlite_classes: ['StandaloneScopeDO'] },
       { tag: 'v6', new_sqlite_classes: ['CredentialOnlyScopeDO', 'LocalServeScopeDO'] },
+      { tag: 'v7', new_sqlite_classes: ['DirectoryScopeDO', 'FacetDirectoryDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {
