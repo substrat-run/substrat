@@ -11,6 +11,7 @@ import { MCP_LINE_RESOURCE_HEADER, MCP_LINE_URL, mcpResourceOf } from '@substrat
 import type { FetchLike } from '@substrat-run/kernel';
 import { mountOperations } from '../src/operations-routes.js';
 import { mcpScopeOptions, mountMcp, type McpDelegation } from '../src/mcp.js';
+import { appsSearch } from '../src/mcp-apps.js';
 
 const HUB = 'https://hub.acme.example';
 const CRM = mcpResourceOf('https://crm.acme.example', '/api/mcp');
@@ -156,5 +157,29 @@ describe("the person's other apps on the master's MCP endpoint (#3360)", () => {
         apps: { routes: () => [], token: async () => '' },
       }),
     ).toThrow(/an operation's tool is named apps_search, which `apps` lists/);
+  });
+
+  it('ranks every app together before the limit, and keeps a name two apps share apart', async () => {
+    // Two apps' own lists: billing's tool names "invoices" only in its summary, ledger's in its name.
+    const lists: Record<string, { name: string; description: string }[]> = {
+      'https://billing.test/api/mcp': [{ name: 'billing_report', description: 'Monthly invoices report' }, { name: 'shared_ping', description: 'Ping' }],
+      'https://ledger.test/api/mcp': [{ name: 'ledger_invoices', description: 'All entries' }, { name: 'shared_ping', description: 'Ping' }],
+    };
+    const line = {
+      routes: async () => [
+        { app: 'billing', resource: 'https://billing.test/api/mcp' },
+        { app: 'ledger', resource: 'https://ledger.test/api/mcp' },
+      ],
+      token: async (resource: string) => `tok:${resource}`,
+      fetch: (async (_url: string, init?: { headers?: unknown }) => {
+        const tools = lists[(init?.headers as Record<string, string>)[MCP_LINE_RESOURCE_HEADER]!]!.map((t) => ({ ...t, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }));
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools } }));
+      }) as unknown as FetchLike,
+      protocolVersion: '2025-06-18',
+    };
+    const search = async (args: Record<string, unknown>) => JSON.parse(((await appsSearch(line, { arguments: args })) as any).content[0].text);
+    // The name match in the SECOND app takes the one slot over the first app's summary match.
+    expect(await search({ query: 'invoices', limit: 1 })).toMatchObject({ total: 2, results: [{ app: 'ledger', id: 'ledger_invoices' }] });
+    expect((await search({ query: 'ping' })).results.map((r: { app: string; id: string }) => `${r.app}/${r.id}`)).toEqual(['billing/shared_ping', 'ledger/shared_ping']);
   });
 });

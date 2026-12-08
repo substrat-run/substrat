@@ -183,7 +183,10 @@ export async function appsSearch(line: McpAppsLine, params: Record<string, unkno
   }
   const searched = only === undefined ? routes : routes.filter((r) => r.app === only);
   const answers = await Promise.all(searched.map(async (route) => ({ route, answer: await overLine(line, route, 'tools/list', {}) })));
-  const matches: { app: string; tool: McpSearchable }[] = [];
+  // Every app's tools in ONE index, ranked together before the limit cuts, so the best match wins
+  // the slot whichever app lists it. Each entry is keyed by its app and its name, so a name two
+  // apps share is two entries; the key also breaks a tie, by app and then by name.
+  const pooled: (McpSearchable & { app: string; tool: McpSearchable })[] = [];
   const unavailable: { app: string; reason: string }[] = [];
   for (const { route, answer } of answers) {
     if ('reason' in answer) {
@@ -191,10 +194,9 @@ export async function appsSearch(line: McpAppsLine, params: Record<string, unkno
       continue;
     }
     // The app's own list is what this person may call there: its mount filtered it (#3360 step 1).
-    const listed = listedToolsOf(answer.result);
-    const ranked = keywordToolIndex(listed).rank(query, new Set(listed.map((t) => t.name)));
-    for (const tool of ranked) matches.push({ app: route.app, tool });
+    for (const tool of listedToolsOf(answer.result)) pooled.push({ ...tool, name: JSON.stringify([route.app, tool.name]), app: route.app, tool });
   }
+  const matches = keywordToolIndex(pooled).rank(query, new Set(pooled.map((t) => t.name)));
   const results = matches.slice(0, limit).map(({ app, tool }) => {
     const { output: _output, ...match } = searchMatchOf(tool, undefined);
     return { app, ...match };
