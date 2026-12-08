@@ -731,6 +731,19 @@ export function defineScopeSupervisorDO(
 
     // -- the supervisor's own table ---------------------------------------------------------
 
+    /**
+     * The pinned tenant, once read: the pin is written once and never cleared, so after the first
+     * non-null read every later one (the isolate id, each handle, each scope-work point) is served
+     * here instead of costing a billed row read. Null is not cached, so a scope not pinned yet reads
+     * the marker until `#pinTenant` writes it.
+     */
+    #pinned: string | null = null;
+
+    #tenant(): string | null {
+      if (this.#pinned === null) this.#pinned = this.#read(KEY_TENANT);
+      return this.#pinned;
+    }
+
     #read(key: string): string | null {
       const row = this.ctx.storage.sql
         .exec(`SELECT value FROM _substrat_supervisor WHERE key = ?`, key)
@@ -770,7 +783,7 @@ export function defineScopeSupervisorDO(
 
     /** `(release, tenant, app)`, or this object alone until the facet has reported its tenant. */
     #isolateId(): string {
-      const tenant = this.#read(KEY_TENANT);
+      const tenant = this.#tenant();
       return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
     }
 
@@ -786,7 +799,7 @@ export function defineScopeSupervisorDO(
       return {
         switches,
         handle: new ScopePlatform({
-          tenant: () => this.#read(KEY_TENANT),
+          tenant: () => this.#tenant(),
           callTenant,
           scopeId: this.ctx.id.name ?? null,
           objectId: this.ctx.id.toString(),
@@ -805,7 +818,7 @@ export function defineScopeSupervisorDO(
             const standalone =
               env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
               !env.CONTROL_PLANE_URL &&
-              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#read(KEY_TENANT), this.ctx.id.name));
+              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#tenant(), this.ctx.id.name));
             return standalone ? { environment: undefined, standalone: true } : null;
           },
           brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,
@@ -934,7 +947,7 @@ export function defineScopeSupervisorDO(
      * per object (`unbound-<id>`), which shares with no other scope at all.
      */
     #pinTenant(reported: string | null, platformTenant: string | undefined): void {
-      const pinned = this.#read(KEY_TENANT);
+      const pinned = this.#tenant();
       if (pinned !== null) {
         if (reported !== null && reported !== pinned) {
           console.error(`substrat: scope facet reported tenant '${reported}', pinned '${pinned}'; kept`);
@@ -947,6 +960,7 @@ export function defineScopeSupervisorDO(
         return;
       }
       this.#write(KEY_TENANT, platformTenant);
+      this.#pinned = platformTenant;
     }
 
     /** One call into the facet, under the pre-arm. */
@@ -1045,7 +1059,7 @@ export function defineScopeSupervisorDO(
       const failure = (code: 'forbidden' | 'unavailable', message: string) => ({
         refused: { result: null, platformRequests: 0, failure: toWireFailure(substratError(code, message)) },
       });
-      const tenantId = this.#read(KEY_TENANT);
+      const tenantId = this.#tenant();
       const scopeId = this.ctx.id.name;
       if (tenantId === null || !scopeId) {
         return failure('unavailable', 'scope supervisor: a peer call refused for now: no tenant is pinned for this scope yet');
@@ -1130,7 +1144,7 @@ export function defineScopeSupervisorDO(
       if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_RELAY)) {
         throw new Error('scope supervisor: a signed relay refused: this deployment does not take relays at the supervisor');
       }
-      const tenantId = this.#read(KEY_TENANT);
+      const tenantId = this.#tenant();
       const scopeId = this.ctx.id.name;
       if (tenantId === null || !scopeId) {
         throw new Error('scope supervisor: a signed relay refused for now: no tenant is pinned for this scope yet');
