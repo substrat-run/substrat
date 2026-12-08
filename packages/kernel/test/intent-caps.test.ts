@@ -3,9 +3,15 @@
  * contract suite holds the adapters to it on a live and a shadow scope; this holds every other
  * combination, the switch left off among them.
  */
+import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import {
+  assertBrokerLiveRoom,
   assertPlatformRequestRoom,
+  brokerLiveRoomRefusal,
+  MAX_PENDING_BROKER_LIVE_BYTES,
+  PENDING_INTENT_LOAD_SQL,
+  pendingIntentLoadOf,
   intentCapsLifted,
   isPlatformRequestRefusal,
   MAX_PENDING_BROKER_LIVE_REQUESTS,
@@ -38,5 +44,43 @@ describe('the broker-live ceiling', () => {
     }
     expect(isPlatformRequestRefusal(refusal)).toBe(true);
     expect((refusal as Error).message).toBe('too many pending platform requests (256); retry once some have drained');
+  });
+});
+
+describe('the broker-live byte budget', () => {
+  it('counts UTF-8 bytes of every growing column of pending rows only, on a real SQLite', () => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
+      requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT, last_failure TEXT, result TEXT, requested_at TEXT NOT NULL, settled_at TEXT)`);
+    const insert = db.prepare(
+      `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, last_error, result, requested_at) VALUES (?, 'k', ?, ?, ?, ?, ?, 't')`,
+    );
+    // 'é' is two bytes and one character: the budget is the bytes the read carries.
+    insert.run('a', '"éé"', '{}', 'pending', 'err', null);
+    insert.run('b', '"x"', '{}', 'pending', null, '{"r":1}');
+    insert.run('c', '"a very large settled payload"', '{}', 'done', null, null);
+    expect(pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown })).toEqual({
+      rows: 2,
+      bytes: 6 + 2 + 3 + (3 + 2 + 7),
+    });
+    db.prepare(`UPDATE _substrat_platform_requests SET status = 'done'`).run();
+    expect(pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown })).toEqual({ rows: 0, bytes: 0 });
+    db.close();
+  });
+
+  it('refuses a row that would take the pending bytes past the budget, as the marked refusal', () => {
+    const near = { rows: 1, bytes: MAX_PENDING_BROKER_LIVE_BYTES - 4 };
+    expect(brokerLiveRoomRefusal(near, '"é"')).toBeNull();
+    expect(brokerLiveRoomRefusal(near, '"éé"')).toBe(`pending platform requests too large (${MAX_PENDING_BROKER_LIVE_BYTES + 2} bytes)`);
+    expect(brokerLiveRoomRefusal({ rows: MAX_PENDING_BROKER_LIVE_REQUESTS, bytes: 0 }, '1')).toBe('too many pending platform requests (256)');
+    let refusal: unknown;
+    try {
+      assertBrokerLiveRoom(near, '"éé"');
+    } catch (err) {
+      refusal = err;
+    }
+    expect(isPlatformRequestRefusal(refusal)).toBe(true);
+    expect((refusal as Error).message).toMatch(/too large .*; retry once some have drained$/);
   });
 });

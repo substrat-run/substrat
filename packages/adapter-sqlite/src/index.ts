@@ -348,7 +348,9 @@ import {
   assertPlatformRequestRoom,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
-  MAX_PENDING_BROKER_LIVE_REQUESTS,
+  assertBrokerLiveRoom,
+  PENDING_INTENT_LOAD_SQL,
+  pendingIntentLoadOf,
   isUnreachableParent,
   heldPurgePass,
   purgeDueAt,
@@ -1543,7 +1545,7 @@ export interface SqliteScopeHostOptions {
   processResume?: boolean;
   /**
    * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way to
-   * `MAX_PENDING_BROKER_LIVE_REQUESTS` (the ceiling that bounds the drain's unpaged read)
+   * the broker-live ceiling and byte budget (`brokerLiveRoomRefusal`, which bound the drain's unpaged read)
    * while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
    * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
    * object's `SUBSTRAT_INTENT_CAPS=broker`. Default unset: the cap refuses as it always did.
@@ -17285,19 +17287,24 @@ export class SqliteScopeHost implements ScopeHost {
         // Backpressure (platform-intents.md): refuse when the scope already holds too many pending
         // intents, so a stuck or runaway vertical cannot flood the platform drain. B18: a scope whose
         // intents its broker owns has the broker's back-pressure instead, and refuses only at the
-        // ceiling that bounds the drain's unpaged read. Both count every pending row here.
-        const pending = (
-          rt.db
-            .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
-            .get() as { c: number }
-        ).c;
-        assertPlatformRequestRoom(
-          pending,
-          undefined,
-          this.intentCapsLiftedFor(rt) ? MAX_PENDING_BROKER_LIVE_REQUESTS : undefined,
-        );
+        // ceiling and byte budget that bound the drain's unpaged read, this row's stored text included.
+        const payloadText = JSON.stringify(input.payload ?? null);
+        const requestedByText = JSON.stringify(overrideActor ?? actorOf(subject));
+        const stampText = stamp ? JSON.stringify(stamp) : null;
+        if (this.intentCapsLiftedFor(rt)) {
+          assertBrokerLiveRoom(
+            pendingIntentLoadOf(rt.db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown } | undefined),
+            payloadText + requestedByText + (stampText ?? ''),
+          );
+        } else {
+          const pending = (
+            rt.db
+              .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
+              .get() as { c: number }
+          ).c;
+          assertPlatformRequestRoom(pending);
+        }
         const id = platformRequestId.parse(rt.mintIntentId());
-        const requestedBy = overrideActor ?? actorOf(subject);
         rt.db
           .prepare(
             `INSERT INTO _substrat_platform_requests
@@ -17307,9 +17314,9 @@ export class SqliteScopeHost implements ScopeHost {
           .run(
             id,
             input.kind,
-            JSON.stringify(input.payload ?? null),
-            JSON.stringify(requestedBy),
-            stamp ? JSON.stringify(stamp) : null,
+            payloadText,
+            requestedByText,
+            stampText,
             at,
           );
         if (signals) signals.platformRequests += 1;

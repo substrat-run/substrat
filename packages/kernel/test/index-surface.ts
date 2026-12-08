@@ -257,7 +257,8 @@ export const INDEX_VALUE_EXPORTS = [
   'MARKUP_INSERT_SQL',
   'MARKUP_SELECT_FOR_TENANT_SQL',
   'MARKUP_SELECT_SQL',
-  // B18: the one ceiling a scope whose caps are lifted still refuses at, over every pending row.
+  // B18: the byte budget and row ceiling a scope whose caps are lifted still refuses at.
+  'MAX_PENDING_BROKER_LIVE_BYTES',
   'MAX_PENDING_BROKER_LIVE_REQUESTS',
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
@@ -310,6 +311,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
   'PENDING_COPY_KEEP_ALIVE_SQL',
+  // B18: a scope's pending rows and bytes, the one statement both adapters judge the budget by.
+  'PENDING_INTENT_LOAD_SQL',
   'PLATFORM_REQUEST_COLUMNS',
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
@@ -505,6 +508,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  // B18: the broker-live ceiling and budget as the cap's marked refusal.
+  'assertBrokerLiveRoom',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -578,6 +583,8 @@ export const INDEX_VALUE_EXPORTS = [
   'brokerIdsOf',
   // #3474: a broker's counts as the lake rows both adapters' brokers ship.
   'brokerLakeRows',
+  // B18: why a broker-live scope has no room for one more row, or null.
+  'brokerLiveRoomRefusal',
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
@@ -1051,6 +1058,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerSubjectRef',
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
+  'pendingIntentLoadOf',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch

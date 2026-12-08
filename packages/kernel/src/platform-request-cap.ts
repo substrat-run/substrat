@@ -89,6 +89,60 @@ export const INTENT_CAPS_BROKER = 'broker';
  */
 export const MAX_PENDING_BROKER_LIVE_REQUESTS = 256;
 
+/**
+ * B18: the byte budget beside {@link MAX_PENDING_BROKER_LIVE_REQUESTS}. A payload may be any size, so
+ * a row ceiling alone does not bound the pending read: that read returns every pending row in one
+ * Durable Object RPC, whose message limit is 32 MiB, and past it neither the broker's kick nor the
+ * pass can list or settle a single row. Half of that limit leaves headroom for the envelope and the
+ * hops after it. Counted over every pending row's stored columns ({@link PENDING_INTENT_LOAD_SQL}),
+ * the new row's payload included. Goes with the row ceiling once the drain reads in pages.
+ */
+export const MAX_PENDING_BROKER_LIVE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * B18: what a scope's pending read would carry: how many pending rows, and their stored bytes, every
+ * column the read returns that can grow (`CAST … AS BLOB`, so UTF-8 bytes, not characters). One scan
+ * of the pending rows, which the row ceiling keeps short. Both adapters run this exact statement.
+ */
+export const PENDING_INTENT_LOAD_SQL = `SELECT COUNT(*) AS c, COALESCE(SUM(
+    LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
+    + COALESCE(LENGTH(CAST(impersonation AS BLOB)), 0) + COALESCE(LENGTH(CAST(last_error AS BLOB)), 0)
+    + COALESCE(LENGTH(CAST(last_failure AS BLOB)), 0) + COALESCE(LENGTH(CAST(result AS BLOB)), 0)
+  ), 0) AS b
+  FROM _substrat_platform_requests WHERE status = 'pending'`;
+
+/** B18: a scope's pending load, as {@link PENDING_INTENT_LOAD_SQL} reads it. */
+export interface PendingIntentLoad {
+  readonly rows: number;
+  readonly bytes: number;
+}
+
+/** B18: the load out of {@link PENDING_INTENT_LOAD_SQL}'s one row. */
+export function pendingIntentLoadOf(row: { c: unknown; b: unknown } | undefined): PendingIntentLoad {
+  return { rows: Number(row?.c ?? 0), bytes: Number(row?.b ?? 0) };
+}
+
+/**
+ * B18: why a scope whose caps are lifted has no room for one more pending row carrying `adding` (its
+ * serialized payload), or null when it has: the row ceiling, then the byte budget, the new row
+ * included.
+ */
+export function brokerLiveRoomRefusal(load: PendingIntentLoad, adding: string): string | null {
+  if (load.rows >= MAX_PENDING_BROKER_LIVE_REQUESTS) return `too many pending platform requests (${load.rows})`;
+  const bytes = load.bytes + new TextEncoder().encode(adding).length;
+  if (bytes > MAX_PENDING_BROKER_LIVE_BYTES) return `pending platform requests too large (${bytes} bytes)`;
+  return null;
+}
+
+/** B18: {@link brokerLiveRoomRefusal} as the cap's own refusal: marked, so a purge pass reads it as "not yet". */
+export function assertBrokerLiveRoom(load: PendingIntentLoad, adding: string, retry = 'retry once some have drained'): void {
+  const reason = brokerLiveRoomRefusal(load, adding);
+  if (reason === null) return;
+  const refusal = new Error(`${reason}; ${retry}`);
+  refusals.add(refusal);
+  throw refusal;
+}
+
 /** What a scope knows, synchronously, about where its intents go: the facts {@link intentCapsLifted} reads. */
 export interface IntentCapsFacts {
   /** The scope's switch ({@link INTENT_CAPS_BINDING}) reads {@link INTENT_CAPS_BROKER}. */

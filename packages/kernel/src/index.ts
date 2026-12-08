@@ -692,15 +692,20 @@ export {
 } from './platform-request-query.js';
 export type { PlatformRequestRawRow } from './platform-request-query.js';
 export {
+  assertBrokerLiveRoom,
   assertPlatformRequestRoom,
+  brokerLiveRoomRefusal,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
+  MAX_PENDING_BROKER_LIVE_BYTES,
   MAX_PENDING_BROKER_LIVE_REQUESTS,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  PENDING_INTENT_LOAD_SQL,
+  pendingIntentLoadOf,
 } from './platform-request-cap.js';
-export type { IntentCapsFacts } from './platform-request-cap.js';
+export type { IntentCapsFacts, PendingIntentLoad } from './platform-request-cap.js';
 export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,
