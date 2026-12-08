@@ -1,0 +1,286 @@
+/**
+ * Track B (broker RFC §6.6, #3466): moving an existing scope's data into a facet, and back, in the
+ * order the `scope-facet-move` spike found (`docs/architecture/scope-facets.md` §6).
+ *
+ * A scope as an object (`defineScopeDO`) and a scope behind a supervisor (`defineScopeSupervisorDO`)
+ * keep their rows in two databases, so a move is a copy, never in place. In an app that runs both, the
+ * supervisor is exported under a class name of its own, so the same scope id names one object in
+ * each class and the supervisor's own storage starts empty (its forward fence admits it).
+ *
+ * **The order.** One function runs it both ways (`copyAndSeal`):
+ *
+ * 1. **Copy** by the platform's paged copy with a capture (#2450): pages from the source, staged into
+ *    the target under the same scope id, then the change batches until the final one, then the load.
+ * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count) and the newest outbox
+ *    id on both sides (`moveCheck`).
+ * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
+ *    write revision. A write that landed after the final batch moves the revision, the wipe is refused
+ *    and the source keeps that write as a kept copy. The kept marker is released and the order starts
+ *    again at 1, whose load replaces what the target holds. Nothing routes to the target until a wipe
+ *    has succeeded, so a refused wipe loses nothing.
+ * 4. **Move the route**: the per-scope record of the class (`ScopeClassRecord`), which the caller
+ *    writes once this function answers. From the wipe until then a request that still reaches the
+ *    source is refused ("routed before the move"), never taken.
+ *
+ * A rollback is the same function the other way: from the supervisor into **the scope's own
+ * object-form object** (the only one its id names), whose tombstone the load replaces, then the
+ * facet's copy tombstoned, fenced, then the record cleared.
+ *
+ * **The record.** Kept in the object form's own object, in its key-value storage (the runtime's
+ * `_cf_KV`, which no load drops and no dump or module statement reaches), so it survives the load a
+ * rollback makes into that object. A route reads it there on every call (`CloudflareScopeHost`'s
+ * routed stub). Until it is written, a tombstone naming the supervised class answers for it, so the
+ * moment between the wipe and the record's write routes to the facet too.
+ *
+ * Off by default, twice: a host routes and moves only when given the supervised namespace
+ * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
+ * with `SUBSTRAT_SCOPE_SUPERVISED` bound. No environment sets either.
+ */
+import type {
+  ScopeDumpChange,
+  ScopeDumpChanges,
+  ScopeDumpPage,
+  ScopeDumpPageTable,
+  ScopeId,
+  TenantId,
+} from '@substrat-run/contracts';
+import { ulid, type CarriedAway, type KeptCopy, type LoadMarker } from '@substrat-run/kernel';
+import { unwrapReply, type DoReply } from './do-reply.js';
+
+/** Which class serves a scope in an app that runs both. */
+export type ScopeClass = 'object' | 'supervised';
+
+/** The switch a scope's own wake reads before it moves itself: `on`, or nothing moves. */
+export const SCOPE_FACET_MOVE_SWITCH = 'SUBSTRAT_SCOPE_FACET_MOVE';
+/** The binding naming the supervisor class a scope moves into, in an app that runs both. */
+export const SCOPE_SUPERVISED_BINDING = 'SUBSTRAT_SCOPE_SUPERVISED';
+
+/** The object form's key-value key holding the record of the class. */
+export const SCOPE_CLASS_KEY = 'substrat:scope-class';
+/** The object form's key-value key holding a registered move, until it is done. */
+export const FACET_MOVE_KEY = 'substrat:facet-move';
+
+/**
+ * What a class move writes as a tombstone's `to`: never a script name, which cannot hold a colon,
+ * so a carry's tombstone (#1722) is never read as a class move.
+ */
+export const CLASS_MOVE_PREFIX = 'scope-class:';
+export const classMoveTarget = (to: ScopeClass): string => `${CLASS_MOVE_PREFIX}${to}`;
+
+/** The per-scope record of the class, in the object form's own object. Absent: the object form. */
+export interface ScopeClassRecord {
+  class: 'supervised';
+  /** When the route moved (ISO 8601). */
+  since: string;
+}
+
+/** A move registered on a scope, run by the scope's own wake (K-69: register once, perform on wake). */
+export interface FacetMoveRegistration {
+  scopeId: string;
+  requestedAt: string;
+  /** Wakes that tried and did not finish. */
+  attempts: number;
+  lastError?: string;
+  lastTriedAt?: string;
+}
+
+/** How long a wake waits after a failed move before it tries again, by attempts so far, ms. */
+export const FACET_MOVE_BACKOFF_MS: readonly number[] = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000];
+export const facetMoveBackoffMs = (attempts: number): number =>
+  FACET_MOVE_BACKOFF_MS[Math.min(Math.max(attempts - 1, 0), FACET_MOVE_BACKOFF_MS.length - 1)]!;
+
+/** What a scope answers for the check: what a dump of it moves, its newest outbox id, and its tombstone. */
+export interface FacetMoveCheck {
+  tables: { name: string; rows: number }[];
+  newestOutbox: string | null;
+  /** The tombstone's `to` when this store was wiped by a carry or a move (#1722), else null. */
+  carriedAwayTo: string | null;
+  /** The write revision the counts were read at. */
+  revision: string | null;
+}
+
+/** A load's answer, as the scope class gives it (refusals as values, #1722). */
+type CheckedLoadAnswer =
+  | { refused: 'changed' | 'kept' | 'lapsed' }
+  | { refused: 'tenant' | 'roles'; message: string }
+  | { refused: false; tables?: number };
+
+/**
+ * The scope RPC a move needs of each side: the object form's object, the supervisor's (which
+ * forwards each to its facet), or the object form itself when its own wake runs the move.
+ */
+export interface FacetMoveSide {
+  exportDumpPage(cursor: string | null, opts?: { stamp?: boolean; maxBytes?: number; capture?: string }): Promise<DoReply<ScopeDumpPage>>;
+  exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number }): Promise<DoReply<ScopeDumpChanges>>;
+  endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
+  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
+  commitStagedDumpChecked(
+    stageId: string,
+    destScopeId: ScopeId,
+    opts: { sourceScopeId?: ScopeId; exact?: boolean; markCopy?: boolean; provisionedFor?: TenantId },
+  ): Promise<CheckedLoadAnswer>;
+  discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
+  wipeCarried(
+    scopeId: ScopeId,
+    expectLoadStamp: string | null,
+    carriedAway: CarriedAway,
+    opts?: { expectRevision?: string | null },
+  ): Promise<boolean>;
+  keptCopy(): Promise<KeptCopy | null>;
+  releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
+  loadMarker(): Promise<LoadMarker>;
+  moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+}
+
+/** A move that did not finish. The source still serves the scope, whole. */
+export class FacetMoveError extends Error {
+  override readonly name = 'FacetMoveError';
+}
+
+export interface CopyAndSealInput {
+  scopeId: ScopeId;
+  /** The tenant the scope was provisioned for: the target's receipt. */
+  tenantId: TenantId;
+  from: FacetMoveSide;
+  to: FacetMoveSide;
+  /** The class the scope moves to: written into the source's tombstone. */
+  toClass: ScopeClass;
+  /** Run once before each load: the host's orphan-attachment fence (#2314). */
+  beforeLoad?: () => Promise<void>;
+  /** Each attempt: copy, check, fenced wipe. Default 3. */
+  attempts?: number;
+  /** A smaller page than the exporter's default, for a test that wants several. */
+  maxBytes?: number;
+}
+
+export interface CopyAndSealAnswer {
+  /** The attempt that sealed (1 is the first). */
+  attempt: number;
+  /** Pages and change batches the sealing attempt moved. */
+  pages: number;
+  batches: number;
+  check: FacetMoveCheck;
+  /** True when the source was already a tombstone of this move: nothing was copied again. */
+  alreadySealed?: true;
+}
+
+const MAX_PAGES = 100_000;
+const MAX_BATCHES = 1_000;
+
+/** Do two checks agree: the same rows per table, and the same newest outbox id. */
+export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
+  if (a.newestOutbox !== b.newestOutbox) return false;
+  const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
+  const x = rows(a);
+  const y = rows(b);
+  if (x.size !== y.size) return false;
+  for (const [name, n] of x) if (y.get(name) !== n) return false;
+  return true;
+}
+
+/** The tables whose counts differ, for a refusal's text. */
+function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
+  const names = [...new Set([...a.tables.map((t) => t.name), ...b.tables.map((t) => t.name)])].sort();
+  const at = (c: FacetMoveCheck, n: string) => c.tables.find((t) => t.name === n)?.rows ?? 0;
+  const tables = names.filter((n) => at(a, n) !== at(b, n)).map((n) => `${n} ${at(a, n)}→${at(b, n)}`);
+  const outbox = a.newestOutbox !== b.newestOutbox ? [`newest outbox ${a.newestOutbox}→${b.newestOutbox}`] : [];
+  return [...tables, ...outbox].join(', ');
+}
+
+/** Release the kept copy a refused wipe left on the source, at the revision read now. */
+async function releaseKept(from: FacetMoveSide): Promise<void> {
+  for (let tries = 0; tries < 5; tries++) {
+    if (!(await from.keptCopy())) return;
+    const marker = await from.loadMarker();
+    const out = await from.releaseKeptCopy(marker.revision, false, marker.loadStamp);
+    if ('released' in out || out.refused === 'not-kept') return;
+  }
+  throw new FacetMoveError('the source kept a write the copy missed, and its kept-copy marker kept moving; nothing was sealed');
+}
+
+/**
+ * Copy one scope from `from` to `to` under the same id, check it, and tombstone the source fenced
+ * on what the copy read. Answers once the source is sealed; throws `FacetMoveError` with the
+ * source still serving otherwise. The caller moves the route.
+ */
+export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealAnswer> {
+  const { scopeId, tenantId, from, to, toClass } = input;
+  const sealedTo = classMoveTarget(toClass);
+  const attempts = input.attempts ?? 3;
+  const pageOpts = input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {};
+  let lastReason = '';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    // A source this move already sealed (a retry after the answer was lost): nothing to copy again.
+    const sourceNow = unwrapReply(await from.moveCheck());
+    if (sourceNow.carriedAwayTo === sealedTo) {
+      return { attempt, pages: 0, batches: 0, check: unwrapReply(await to.moveCheck()), alreadySealed: true };
+    }
+    if (sourceNow.carriedAwayTo !== null) {
+      throw new FacetMoveError(`the source is a tombstone of another move (to ${sourceNow.carriedAwayTo}); nothing was copied`);
+    }
+    await releaseKept(from);
+
+    // 1. Copy.
+    const copyId = ulid();
+    const stageId = ulid();
+    let seq = 0;
+    let pages = 0;
+    let batches = 0;
+    let cursor: string | null = null;
+    let loadStamp: string | null = null;
+    let revision: string | null = null;
+    let final = false;
+    let loaded = false;
+    try {
+      do {
+        const page: ScopeDumpPage = unwrapReply(await from.exportDumpPage(cursor, { ...pageOpts, stamp: true, capture: copyId }));
+        if (pages === 0) loadStamp = page.loadStamp ?? null;
+        unwrapReply(await to.stageDumpPage(stageId, seq++, page.tables));
+        cursor = page.next;
+        pages++;
+      } while (cursor !== null && pages < MAX_PAGES);
+      if (cursor !== null) throw new FacetMoveError(`the scope did not fit in ${MAX_PAGES} pages; nothing was loaded`);
+      for (; !final && batches < MAX_BATCHES; batches++) {
+        const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, pageOpts));
+        unwrapReply(await to.stageDumpChanges(stageId, seq++, changes.tables));
+        final = changes.final;
+        revision = changes.revision;
+      }
+      if (!final) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
+      if (input.beforeLoad) await input.beforeLoad();
+      const out = await to.commitStagedDumpChecked(stageId, scopeId, {
+        sourceScopeId: scopeId,
+        exact: true,
+        markCopy: false,
+        provisionedFor: tenantId,
+      });
+      if (out.refused !== false) {
+        const message = 'message' in out ? `: ${out.message}` : '';
+        throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
+      }
+      loaded = true;
+    } finally {
+      if (!final) await from.endDumpCapture(copyId).catch(() => undefined);
+      if (!loaded) await to.discardStagedDump(stageId).catch(() => undefined);
+    }
+
+    // 2. Check.
+    const a = unwrapReply(await from.moveCheck());
+    const b = unwrapReply(await to.moveCheck());
+    if (!checksAgree(a, b)) {
+      // A write after the final batch is a reason to copy again; anything else is a fault.
+      if (a.revision !== revision) {
+        lastReason = `a write landed after the final batch (${checkDiff(a, b)})`;
+        continue;
+      }
+      throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
+    }
+
+    // 3. Tombstone the source, fenced on what the copy read.
+    const sealed = await from.wipeCarried(scopeId, loadStamp, { to: sealedTo, at: new Date().toISOString() }, { expectRevision: revision });
+    if (sealed) return { attempt, pages, batches, check: b };
+    lastReason = 'a write landed after the final batch, so the fenced tombstone was refused';
+  }
+  throw new FacetMoveError(`the scope was not sealed after ${attempts} attempts (${lastReason}); the source still serves it`);
+}

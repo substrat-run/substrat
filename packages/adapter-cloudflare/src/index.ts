@@ -51,6 +51,22 @@ export {
   LIVE_RESUME_HEADER,
   SUPERVISOR_MARKER_TABLE,
 } from './scope-facets.js';
+// Track B: an existing scope moved into a facet and back, behind switches set in no environment.
+export {
+  copyAndSeal,
+  checksAgree,
+  classMoveTarget,
+  FacetMoveError,
+  SCOPE_FACET_MOVE_SWITCH,
+  SCOPE_SUPERVISED_BINDING,
+  type CopyAndSealAnswer,
+  type CopyAndSealInput,
+  type FacetMoveCheck,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+  type ScopeClass,
+  type ScopeClassRecord,
+} from './scope-facet-move.js';
 // Track B (#3466): the delivery broker as a facet behind its supervisor, switched — nothing exports
 // them from a deployed script, and the uploader supplies the broker as an object.
 export {

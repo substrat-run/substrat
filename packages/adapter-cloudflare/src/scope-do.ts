@@ -420,6 +420,18 @@ import {
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
+import {
+  FACET_MOVE_KEY,
+  SCOPE_CLASS_KEY,
+  classMoveTarget,
+  copyAndSeal,
+  facetMoveBackoffMs,
+  type FacetMoveCheck,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+  type ScopeClass,
+  type ScopeClassRecord,
+} from './scope-facet-move.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
@@ -750,6 +762,17 @@ export interface ScopeDoEnv {
   SUBSTRAT_PROCESS_RESUME?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
   SWEEPER?: DurableObjectNamespace;
+  /**
+   * Track B (`scope-facet-move.ts`): `on` lets a scope as an object move itself into a facet on its
+   * own wake, once a move is registered on it (`requestFacetMove`). Unset (the default), a registered
+   * move stays inert. Set in no environment.
+   */
+  SUBSTRAT_SCOPE_FACET_MOVE?: string;
+  /**
+   * Track B: the supervisor class a scope moves into, in an app that runs both classes: the scope
+   * supervisor exported under a class name of its own beside the object form. Bound by no upload.
+   */
+  SUBSTRAT_SCOPE_SUPERVISED?: DurableObjectNamespace;
 }
 
 /**
@@ -4778,6 +4801,10 @@ function scopeClass(
      * made due. Each re-arms for what it has next, earliest wins.
      */
     async alarm(): Promise<void> {
+      // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
+      // own, and a move registered on this scope runs first, on this wake.
+      // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
+      if (runtime === 'object' && this.env.SUBSTRAT_SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       await this.armLiveExpiry();
       await this.runScopeWake();
       await this.retryHandoff();
@@ -11617,6 +11644,158 @@ function scopeClass(
             this.sql.exec(`UPDATE _substrat_meta SET value = ? WHERE key = ?`, JSON.stringify(settled), KEPT_DIVERGENT_KEY);
           }
         });
+        return false;
+      }
+    }
+
+    // -- Track B: an existing scope moved into a facet, and back (`scope-facet-move.ts`) -------
+
+    /**
+     * What a move checks on each side: the rows a dump of this store moves, per table (the count
+     * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
+     * this store, and the write revision all of it was read at. Reads only.
+     */
+    moveCheck(): Promise<DoReply<FacetMoveCheck>> {
+      return replyOf(() => {
+        const defs = this.dumpTableDefs();
+        const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
+        const counted = countDumpRows(
+          reader,
+          defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
+          { base: (name) => dumpRowFilter(name) },
+        );
+        const newest = this.sql.exec(`SELECT id FROM _substrat_outbox ORDER BY id DESC LIMIT 1`).toArray()[0] as
+          | { id: string }
+          | undefined;
+        const away = this.metaValue(CARRIED_AWAY_KEY);
+        return {
+          tables: counted.tables.map(({ name, rows }) => ({ name, rows })),
+          newestOutbox: newest?.id ?? null,
+          carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
+          revision: this.metaValue(WRITE_REVISION_KEY),
+        };
+      });
+    }
+
+    /** The record of the class is the object form's: a facet's storage holds no other class. */
+    private assertObjectForm(door: string): void {
+      if (runtime !== 'object') {
+        throw new Error(`scope: '${door}' is the object form's door; a facet keeps no record of which class serves its scope`);
+      }
+    }
+
+    /**
+     * Which class serves this scope, in an app that runs both (`scope-facet-move.ts`): the record in
+     * this object's key-value storage, which no load drops. With none, a tombstone a move to the
+     * supervisor wrote answers for it (the moment between the wipe and the record's write), and
+     * anything else is this object.
+     */
+    async scopeClassHere(): Promise<ScopeClass> {
+      this.assertObjectForm('scopeClassHere');
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class === 'supervised') return 'supervised';
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised') ? 'supervised' : 'object';
+    }
+
+    /**
+     * Move the route (`scope-facet-move.ts`). `supervised` only once this store is a move's sealed
+     * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
+     * scope (a rollback's load landed here), never over a tombstone, so it never routes to one.
+     */
+    async setScopeClassHere(to: ScopeClass): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' }> {
+      this.assertObjectForm('setScopeClassHere');
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      if (to === 'supervised') {
+        const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+        if (record?.class === 'supervised') return { class: 'supervised' };
+        if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
+        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+        // A move the platform ran settles one this scope's wake still owed.
+        await this.ctx.storage.delete(FACET_MOVE_KEY);
+        return { class: 'supervised' };
+      }
+      if (away !== null) return { refused: 'no-rows' };
+      await this.ctx.storage.delete(SCOPE_CLASS_KEY);
+      return { class: 'object' };
+    }
+
+    /**
+     * Register a move of this scope into a facet, run by its own wake (K-69: register once, perform
+     * when the scope wakes). Arms the alarm now. Inert unless `SUBSTRAT_SCOPE_FACET_MOVE=on` with the
+     * supervisor class bound; idempotent.
+     */
+    async requestFacetMove(
+      scopeId: string,
+    ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+      this.assertObjectForm('requestFacetMove');
+      if (!this.facetMoveTarget()) return { refused: 'switched-off' };
+      if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { refused: 'moved' };
+      if (!this.provisionedFor()) return { refused: 'not-provisioned' };
+      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      const registration = held ?? { scopeId, requestedAt: new Date().toISOString(), attempts: 0 };
+      if (!held) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
+      await this.armAlarmBy(Date.now());
+      return { registered: registration };
+    }
+
+    /** Where this scope's move stands: the class serving it, and a move registered and not yet done. */
+    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
+      this.assertObjectForm('facetMoveState');
+      return {
+        class: await this.scopeClassHere(),
+        registration: (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null,
+      };
+    }
+
+    /** The supervisor class a wake moves this scope into, or null while the switch is off. */
+    private facetMoveTarget(): DurableObjectNamespace | null {
+      const target = this.env.SUBSTRAT_SCOPE_SUPERVISED;
+      return this.env.SUBSTRAT_SCOPE_FACET_MOVE === 'on' && target ? target : null;
+    }
+
+    /**
+     * The alarm's first step on the object form. True when this object has nothing of its own to do:
+     * a facet serves the scope (moved, or a rollback still running), or this wake just moved it. A
+     * move that did not finish leaves the scope here, whole, records why, and retries after a backoff.
+     */
+    private async facetMoveOnWake(): Promise<boolean> {
+      if ((await this.scopeClassHere()) === 'supervised') return true;
+      const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (!registration) return false;
+      const target = this.facetMoveTarget();
+      const tenant = this.provisionedFor();
+      if (!target || !tenant) return false;
+      const scope = registration.scopeId as ScopeId;
+      try {
+        await copyAndSeal({
+          scopeId: scope,
+          tenantId: tenant as TenantId,
+          // The source is this object: its pages, its capture and its fenced wipe, run in place.
+          from: this as unknown as FacetMoveSide,
+          to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
+          toClass: 'supervised',
+        });
+        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+        await this.ctx.storage.delete(FACET_MOVE_KEY);
+        // A live read held here would hear nothing again: closed, so its client reconnects through the route.
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            ws.close(1012, 'the scope moved; reconnect');
+          } catch {
+            // Already closing.
+          }
+        }
+        return true;
+      } catch (err) {
+        const attempts = registration.attempts + 1;
+        await this.ctx.storage.put(FACET_MOVE_KEY, {
+          ...registration,
+          attempts,
+          lastError: err instanceof Error ? err.message : String(err),
+          lastTriedAt: new Date().toISOString(),
+        } satisfies FacetMoveRegistration);
+        await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
         return false;
       }
     }

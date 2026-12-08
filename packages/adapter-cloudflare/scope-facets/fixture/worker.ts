@@ -8,6 +8,8 @@ import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type Rela
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
+import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
+import { MODULES, permissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
@@ -29,6 +31,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   CREDENTIAL_ONLY_SCOPE: DurableObjectNamespace;
   /** #3466: the same, with a local serve's marker, as `substrat serve` runs a supervised broker. */
   LOCAL_SERVE_SCOPE: DurableObjectNamespace;
+  /** Track B (`scope-facet-move.ts`): the fixture app as the object form, beside the supervisor `SCOPE`. */
+  OBJECT_SCOPE: DurableObjectNamespace;
+  /** The same, with the move switch off. */
+  OBJECT_SCOPE_OFF: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -47,6 +53,24 @@ export const ScopeDO = defineScopeSupervisorDO({
 });
 
 export class ScratchDO extends DurableObject {}
+
+/**
+ * Track B (`scope-facet-move.ts`): the fixture app as the object form, the class every scope runs
+ * as today, in an app that runs both: `SCOPE`'s supervisor is the class a scope moves into, under a
+ * class name of its own, so the same scope id names one object in each. The move switch is on.
+ */
+const ObjectFormBase = defineScopeDO(MODULES, {}, { permissions });
+export class ObjectScopeDO extends ObjectFormBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+/** The same object form with the supervisor class bound and the move switch off, as it ships. */
+export class ObjectScopeOffDO extends ObjectFormBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
 
 /**
  * #3466: a supervised scope given every platform switch a facet now reaches through its supervisor,

@@ -1,0 +1,166 @@
+/**
+ * Track B (`src/scope-facet-move.ts`, scope-facets.md §6): an existing scope moved into a facet and
+ * back, in the order the `scope-facet-move` spike corrected, in local workerd.
+ *
+ * Two classes in one script: `OBJECT_SCOPE` is the object form (`defineScopeDO`), `SCOPE` the
+ * supervisor under a class name of its own. The same scope id names one object in each. The routed
+ * host reads the per-scope record of the class in the object form's object; the two direct hosts
+ * stand for a caller that still addresses one class, as a stale route would.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from '../src/host.js';
+import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
+import { copyAndSeal, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
+import type { FixtureEnv } from './fixture/worker.js';
+
+const e = env as unknown as FixtureEnv;
+const owner = principalId.parse(ulid());
+
+const hostOver = (scope: DurableObjectNamespace, supervisedScope?: DurableObjectNamespace) => {
+  const h = new CloudflareScopeHost({ scope, permissions, ...(supervisedScope ? { supervisedScope } : {}) });
+  for (const m of MODULES) h.registerModule(m);
+  return h;
+};
+/** The app that runs both classes: every call goes where the record says. */
+const routed = hostOver(e.OBJECT_SCOPE, e.SCOPE);
+/** A caller still addressing the object form, as a route read before the move would. */
+const objectOnly = hostOver(e.OBJECT_SCOPE);
+/** A caller addressing the supervisor class directly. */
+const facetOnly = hostOver(e.SCOPE);
+
+const invoke = async (h: CloudflareScopeHost, t: TenantId, s: ScopeId, op: string, input: unknown) =>
+  (await h.getScope(owner, t, s)).invoke(op, input);
+const count = (h: CloudflareScopeHost, t: TenantId, s: ScopeId) => invoke(h, t, s, 'facets/count', {});
+const side = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as unknown as FacetMoveSide;
+const objectStub = (s: ScopeId) =>
+  e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
+    setScopeClassHere(to: 'object' | 'supervised'): Promise<unknown>;
+    requestFacetMove(scopeId: string): Promise<unknown>;
+  };
+
+/** An object-form scope with two notes and one pending platform intent: a scope as it runs today. */
+async function existingScope() {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  for (const noteId of ['a', 'b']) await invoke(routed, t, s, 'facets/touch', { noteId });
+  await invoke(routed, t, s, 'facets/request', { slug: 'sibling' });
+  return { t, s };
+}
+
+/** The tables in the supervisor's own storage, which must be its marker alone. */
+const supervisorTables = (s: ScopeId) =>
+  runInDurableObject(e.SCOPE.get(e.SCOPE.idFromName(s)), async (_i, state) =>
+    (state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table'`).toArray() as { name: string }[])
+      .map((r) => r.name)
+      .filter((n) => !n.startsWith('_cf_')),
+  );
+
+describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', () => {
+  it('copies, checks, seals the source fenced, then moves the route; a stale write is refused, never taken', async () => {
+    const { t, s } = await existingScope();
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+
+    const moved = await routed.moveScopeIntoFacetLocal(s, { maxBytes: 512 });
+    expect(moved).toMatchObject({ class: 'supervised', attempt: 1 });
+    expect(moved.pages).toBeGreaterThan(1);
+    expect(moved.check.tables.find((x) => x.name === '_substrat_platform_requests')?.rows).toBe(1);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+
+    // The route reads the facet, which takes the next write; the supervisor's storage holds its marker only.
+    expect(await count(routed, t, s)).toBe(2);
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'after-move' });
+    expect(await count(facetOnly, t, s)).toBe(3);
+    expect(await supervisorTables(s)).toEqual([SUPERVISOR_MARKER_TABLE]);
+
+    // The source is a tombstone: a write that still reaches it is refused as routed before the move.
+    await expect(invoke(objectOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
+    expect(await count(routed, t, s)).toBe(3);
+  });
+
+  it('copies again when a write lands after the final batch, and keeps the write a capture caught mid-copy', async () => {
+    const { t, s } = await existingScope();
+    const from = side(e.OBJECT_SCOPE, s);
+    let midCopy = 0;
+    let late = 0;
+    // The source as the move reads it, with a person writing through the old route at the two worst moments.
+    const racing: FacetMoveSide = {
+      ...bound(from),
+      async exportDumpChanges(copyId, seq, opts) {
+        if (seq === 0 && midCopy++ === 0) await invoke(objectOnly, t, s, 'facets/touch', { noteId: 'mid-copy' });
+        return from.exportDumpChanges(copyId, seq, opts);
+      },
+      async wipeCarried(scope, stamp, away, opts) {
+        if (late++ === 0) await invoke(objectOnly, t, s, 'facets/touch', { noteId: 'after-final-batch' });
+        return from.wipeCarried(scope, stamp, away, opts);
+      },
+    };
+    const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: racing, to: side(e.SCOPE, s), toClass: 'supervised' });
+    expect(sealed.attempt).toBe(2);
+    expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
+    // Both writes are in the facet: the first by the capture, the second by the second copy.
+    expect(await count(routed, t, s)).toBe(4);
+  });
+
+  it('moves the route only past a sealed source, and back only onto rows', async () => {
+    const { t, s } = await existingScope();
+    expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ refused: 'not-sealed' });
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await count(routed, t, s)).toBe(2);
+
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await objectStub(s).setScopeClassHere('object')).toEqual({ refused: 'no-rows' });
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+  });
+
+  it("moves a scope on its own wake once a move is registered, and not while the switch is off", async () => {
+    const { t, s } = await existingScope();
+    expect(await routed.requestFacetMoveLocal(s)).toMatchObject({ registered: { scopeId: s, attempts: 0 } });
+    // The alarm is armed for now, so it may already have run; run it here if it has not.
+    await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
+    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    expect(await count(facetOnly, t, s)).toBe(2);
+    expect(await count(routed, t, s)).toBe(2);
+    // Registered again on a moved scope: refused.
+    expect(await routed.requestFacetMoveLocal(s)).toEqual({ refused: 'moved' });
+
+    const off = scopeId.parse(ulid());
+    const offHost = hostOver(e.OBJECT_SCOPE_OFF);
+    await offHost.provisionScopeLocal({ tenantId: t, scopeId: off, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    expect(await offHost.requestFacetMoveLocal(off)).toEqual({ refused: 'switched-off' });
+  });
+
+  it("rolls back into the scope's own object, the route held on the facet until the facet is sealed", async () => {
+    const { t, s } = await existingScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'written-in-the-facet' });
+
+    const back = await routed.rollbackScopeFromFacetLocal(s);
+    expect(back).toMatchObject({ class: 'object', attempt: 1 });
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    // The object form has the facet's write, and the facet is the tombstone now.
+    expect(await count(objectOnly, t, s)).toBe(3);
+    expect(await count(routed, t, s)).toBe(3);
+    await expect(invoke(facetOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
+
+    // And the scope can move again from the object it came back to.
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await count(routed, t, s)).toBe(3);
+  });
+});
+
+/** A side's methods bound to it, so a test can replace one and keep the rest. */
+function bound(stub: FacetMoveSide): FacetMoveSide {
+  const names: (keyof FacetMoveSide)[] = [
+    'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
+    'commitStagedDumpChecked', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
+    'loadMarker', 'moveCheck',
+  ];
+  return Object.fromEntries(
+    names.map((n) => [n, (...args: unknown[]) => (stub[n] as (...a: unknown[]) => unknown)(...args)]),
+  ) as unknown as FacetMoveSide;
+}
