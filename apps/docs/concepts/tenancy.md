@@ -12,9 +12,8 @@ to retrofit — which is why it's kernel-owned and first-class rather than a con
 ## The entities
 
 ::: info Target architecture
-This page describes what runs today. A scope is to get a declared type and may get a parent, and an
-app is to have a home scope for what concerns the whole tenant. None of it exists yet, so model
-several scopes as this page describes.
+This page describes what runs today. A scope is to have a declared type and may have a parent, and
+an app is to have a home scope for what concerns the whole tenant.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#1-the-model-and-its-words).
 :::
 
@@ -36,8 +35,10 @@ type Tenant = {
 type Scope = {
   id: ScopeId;           // branded ULID — globally unique, not per-tenant
   tenantId: TenantId;
-  parentScopeId: ScopeId | null; // v1: always null; the column exists so deeper
-                                 // trees are additive, not a migration
+  parentScopeId: ScopeId | null; // a child scope's parent, one level deep, same tenant and
+                                 // app; set at provisioning and fixed; null for every other scope
+  scopeType?: string;    // the declared type it was provisioned as, fixed for its life;
+                         // absent for a home scope (every scope of an app that declares none)
   slug: string;          // unique within the tenant
   kind: string;          // YOUR vocabulary: 'brf', 'branch', 'brand', 'clinic'…
   name: string;
@@ -69,6 +70,12 @@ type Scope = {
   createdAt: Instant;
 };
 ```
+
+An app that declares **scope types** provisions each scope as one of them (`scopeType`), and a
+type may hold **child** scopes one level down (`parentScopeId`). Both are fixed when the scope is
+provisioned and run on both hosts; [the architecture page](/guide/architecture#the-scope-unit-of-isolation-and-consistency) says what a type
+holds and how a child is reached. An app that declares none has one type, `home`, and every scope
+of it reads as before.
 
 Design decisions worth knowing:
 
