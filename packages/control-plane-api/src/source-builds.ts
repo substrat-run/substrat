@@ -99,6 +99,27 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
       return release(tenantId, sent, input.revision);
     },
+    // The request streams through inside the envelope, the scalars this control plane judged the
+    // push by beside it, which the builder compares with its own parse of the same bytes. The
+    // envelope's closing brace is written only once `body` ends whole, so a body its caller refused
+    // midway (`streamedSourceBody`) never reads as complete JSON to the builder.
+    buildStream(tenantId, slug, scalars, body): Promise<BuiltSource> {
+      const encoder = new TextEncoder();
+      const enveloped = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`{"slug":${JSON.stringify(slug)},"scalars":${JSON.stringify(scalars)},"request":`));
+        },
+        flush(controller) {
+          controller.enqueue(encoder.encode('}'));
+        },
+      }));
+      const sent = request(tenantId, 'build', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: enveloped,
+        // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
+        duplex: 'half',
+      } as RequestInit);
+      return release(tenantId, sent, undefined);
+    },
     async accept(tenantId, slug, input) {
       const response = await reached(tenantId, request(tenantId, 'builds', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
