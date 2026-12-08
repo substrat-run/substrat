@@ -10197,20 +10197,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw err;
     }
     // A pass's kind is its scope's, as the rollup reads it: a fork or a clean-room preview is
-    // `preview`; a scope the directory no longer names counts as live.
-    const kinds = new Map<string, UsageKind>(
+    // `preview`, any other scope `live`. A scope the directory no longer names has no kind to read: a
+    // deleted preview's row is gone while its passes stay in the lake, and calling it live would price
+    // it at the live markup. Its kind is `null` and so is its price; never a guess.
+    const kinds = new Map<string, UsageKind | null>(
       await Promise.all(
-        [...new Set(page.passes.map((p) => p.scopeId))].map(async (id): Promise<[string, UsageKind]> => {
+        [...new Set(page.passes.map((p) => p.scopeId))].map(async (id): Promise<[string, UsageKind | null]> => {
           const scopeId = scopeIdSchema.safeParse(id);
           const record = scopeId.success ? await admin.getScopeRecord(actor, tenantId, scopeId.data) : undefined;
-          return [id, record && (record.forkedFrom != null || record.kind === 'preview') ? 'preview' : 'live'];
+          if (!record) return [id, null];
+          return [id, record.forkedFrom != null || record.kind === 'preview' ? 'preview' : 'live'];
         }),
       ),
     );
     const staff = staffCaller(c);
     const passes = page.passes.map(({ scopeId, pass }) => {
-      const kind = kinds.get(scopeId) ?? 'live';
-      const priced = containerPassPriceOf(pass.instanceType, pass.durationMs, pass.startedAt.slice(0, 10), { schedule, tenantId, kind });
+      const kind = kinds.get(scopeId) ?? null;
+      // The cost does not depend on the kind; the price does, so it is withheld where the kind is unknown.
+      const priced = containerPassPriceOf(pass.instanceType, pass.durationMs, pass.startedAt.slice(0, 10), { schedule, tenantId, kind: kind ?? 'live' });
       return {
         passId: pass.passId,
         runId: pass.runId,
@@ -10228,7 +10232,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         outcome: pass.outcome,
         kind,
         egressBytes: pass.egress.reduce((sum, e) => sum + e.bytes, 0),
-        priceUsd: priced?.priceUsd ?? null,
+        priceUsd: kind ? (priced?.priceUsd ?? null) : null,
         ...(staff ? { costUsd: priced?.costUsd ?? null } : {}),
       };
     });

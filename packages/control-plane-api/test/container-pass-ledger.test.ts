@@ -161,6 +161,17 @@ describe('GET /tenants/:tenantId/container-passes (D-85)', () => {
     expect(asked.length).toBe(before);
   });
 
+  it("leaves a deleted preview's pass unpriced rather than pricing it live", async () => {
+    // A preview's directory row goes with it (`deleteSnapshot`); its passes stay in the lake.
+    const gone = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: A, scopeId: gone, forkedFrom: live, forkedAt: '2026-12-01T00:00:00.000Z' });
+    await host.deleteSnapshot(staff, A, gone);
+    const row = passEnded(5, { scope_id: gone }, { passId: 'pass-5' });
+    const ledger = apiWith(true, { query: async () => [{ ...row, payload: JSON.stringify(row.payload) }] });
+    const passes = ((await (await ledger.request(`/tenants/${A}/container-passes?${window}`, { headers: asStaff })).json()) as ContainerPassLedger).passes;
+    expect(passes).toEqual([expect.objectContaining({ passId: 'pass-5', scopeId: gone, kind: null, priceUsd: null, costUsd: '0.129024' })]);
+  });
+
   it('answers 500 with nothing in it when the engine crosses tenants', async () => {
     const leaking = apiWith(true, { query: async () => [{ ...passEnded(3, { tenant_id: B }), payload: JSON.stringify(passEnded(3).payload) }] });
     const res = await leaking.request(`/tenants/${A}/container-passes?${window}`, { headers: asStaff });

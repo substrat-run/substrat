@@ -207,7 +207,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   job, runtime and instance size, start, end, duration, outcome (`committed`, `failed` or `lost`),
   `live` or `preview`, the bytes its public reads carried, and its price: Cloudflare's list price for
   what its instance holds for its duration, times the markup in force for the team and kind on the
-  day it started. A staff caller also sees the cost. It is read from the lake, so `consistency` is
+  day it started. A pass whose scope no longer exists, such as a deleted preview's, has no kind to
+  read: its kind and its price are `null`, never priced as live. A staff caller also sees the cost. It is read from the lake, so `consistency` is
   `eventual` and a pass shows a few minutes after it ends. It is a per-pass view of the container
   usage in platform usage above, never added to it. A control plane answers `501` unless it runs with
   the pass ledger on and the lake configured.

@@ -443,11 +443,15 @@ export const containerPassLedgerEntry = z.object({
   endedAt: z.string().min(1),
   durationMs: z.number().int().nonnegative(),
   outcome: z.enum(['committed', 'failed', 'lost']),
-  /** `preview` for a pass in a preview scope (a fork, or a clean-room preview): priced at its own markup. */
-  kind: usageKind,
+  /**
+   * `preview` for a pass in a preview scope (a fork, or a clean-room preview): priced at its own markup.
+   * Null when the directory no longer names the scope (a deleted preview's row is gone, its passes are
+   * not), so its kind cannot be read; such a pass is not priced.
+   */
+  kind: usageKind.nullable(),
   /** Response bytes its public reads carried to the container, over every host. Not priced. */
   egressBytes: z.number().int().nonnegative(),
-  /** Null when no markup row is in force, or the instance type cannot be costed. */
+  /** Null when no markup row is in force, the instance type cannot be costed, or the kind is unknown. */
   priceUsd: usd.nullable(),
   costUsd: usd.nullable().optional(),
 });
