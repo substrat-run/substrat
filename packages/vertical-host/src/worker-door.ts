@@ -469,9 +469,10 @@ export interface DoorPeople {
    * entries for the master on the `peer` channel name, whatever the token's `scope` says, so a
    * narrowing lands with the version that declares it rather than when the issuer next hears of it.
    * No such entry refuses every such call. Passed in because the door has no read of the host's
-   * registered manifests.
+   * registered manifests. An entry of the person's own keys (`'own'`, #3360) caps nothing here: the
+   * peer door has no per-tool gate, so they never reach it, as the issuer refuses a peer exchange for them.
    */
-  delegations: readonly { actor: string; permissions: readonly string[]; channels?: readonly string[] }[];
+  delegations: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
 }
 
 /**
@@ -479,7 +480,9 @@ export interface DoorPeople {
  * names it there (absent `channels` is `mcp` alone, as for a delivered grant).
  */
 function peerDelegationCeiling(delegations: DoorPeople['delegations'], actor: string): ReadonlySet<string> | null {
-  const entries = delegations.filter((d) => d.actor === actor && (d.channels ?? []).includes('peer'));
+  const entries = delegations.filter(
+    (d): d is typeof d & { permissions: readonly string[] } => d.actor === actor && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
+  );
   return entries.length === 0 ? null : new Set(entries.flatMap((d) => d.permissions));
 }
 

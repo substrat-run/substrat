@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { peopleDeclaration, type PeopleDeclaration } from './people.js';
+import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
@@ -19,7 +20,7 @@ import { PUBLIC_READ_MAX_BYTES_CEILING } from './public-read.js';
 import { credentialBindingProblems, type BoundField } from './credential-binding.js';
 import { verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
 import { issuerScopes } from './machine-client.js';
-import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
+import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
 import { SCOPE_TYPE_NAME, scopeTypeMessage, scopeTypeOffences, scopeTypesDropped, scopeTypesDroppedRefusal, scopeTypesOf, type ScopeTypeDeclaration } from './scope-types.js';
 import { storeOperationKeyMessage, storeOperationKeyOffences, type StoreOperationKeys } from './scope-store-proof.js';
@@ -2092,10 +2093,13 @@ export type PermissionRegistryConnector = z.infer<typeof permissionRegistryConne
  *
  * `channels` is carried only when it is not `mcp` alone (the default a delegation grant reads for
  * an absent field), so a module writing `['mcp']` out and one leaving it off build the same row.
+ *
+ * `permissions` is {@link OWN_KEYS} when the modules declare the person's own keys (#3360): no
+ * ceiling past what the person holds here, so it is the widest row an actor can have.
  */
 export const permissionRegistryDelegation = z.object({
   actor: verticalSlug,
-  permissions: z.array(permissionKey).min(1).max(MAX_DELEGATED_PERMISSIONS),
+  permissions: z.union([z.array(permissionKey).min(1).max(MAX_DELEGATED_PERMISSIONS), z.literal(OWN_KEYS)]),
   channels: delegationChannels.optional(),
   declaredBy: z.array(moduleId).min(1),
 });
@@ -2203,15 +2207,16 @@ export const pushedPermissionRegistry = permissionRegistry
       connectors.add(c.provider);
     }
     // #3161: a delegated key is one the registry declares and does not reserve, each once, one row per actor.
+    // The person's own keys (#3360) name none: what the person holds here is all a person can hold.
     const actors = new Set<string>();
     for (const d of registry.delegations ?? []) {
       const where = `delegations '${d.actor}'`;
-      for (const p of d.permissions) {
+      for (const p of d.permissions === OWN_KEYS ? [] : d.permissions) {
         const key = keys.get(p);
         if (!key) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which the registry does not declare` });
         else if (key.holder === 'system') ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which is reserved to a system principal` });
       }
-      if (new Set(d.permissions).size !== d.permissions.length) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: lists a key more than once` });
+      if (d.permissions !== OWN_KEYS && new Set(d.permissions).size !== d.permissions.length) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: lists a key more than once` });
       if (actors.has(d.actor)) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: declared more than once` });
       actors.add(d.actor);
     }
@@ -2387,8 +2392,8 @@ export function pushedDelegationProblems(
   }
   const rows = registry.delegations ?? [];
   const same = (a: PermissionRegistryDelegation, b: PermissionRegistryDelegation) =>
-    JSON.stringify([[...a.permissions].sort(), [...(a.channels ?? [])].sort(), [...a.declaredBy].sort()]) ===
-    JSON.stringify([[...b.permissions].sort(), [...(b.channels ?? [])].sort(), [...b.declaredBy].sort()]);
+    JSON.stringify([sortedKeys(a.permissions), [...(a.channels ?? [])].sort(), [...a.declaredBy].sort()]) ===
+    JSON.stringify([sortedKeys(b.permissions), [...(b.channels ?? [])].sort(), [...b.declaredBy].sort()]);
   const problems: string[] = [];
   for (const row of rows) {
     const declared = expected.find((e) => e.actor === row.actor);
@@ -2414,7 +2419,7 @@ export function delegationsOf(manifest: {
   if (manifest.registry?.delegations) {
     return manifest.registry.delegations.map((d) => ({
       actor: d.actor,
-      permissions: [...d.permissions],
+      permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     }));
   }
@@ -2803,6 +2808,9 @@ export function scopeTypesOfManifestJson(
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */
 const DEFAULT_DELEGATION_CHANNELS = ['mcp'];
 
+/** A delegation's keys in a form two rows compare by: the list sorted, or {@link OWN_KEYS} as it is. */
+const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] | typeof OWN_KEYS => (p === OWN_KEYS ? OWN_KEYS : [...p].sort());
+
 /**
  * #3161: the modules' delegations as registry rows, one per actor. Two modules naming one actor on
  * the same channels collapse into one row holding the union of their keys and naming both: each
@@ -2811,25 +2819,36 @@ const DEFAULT_DELEGATION_CHANNELS = ['mcp'];
  * module's keys to a channel only the other consented to: `peer`, which lets the actor act for
  * anyone signed in to it, reached by keys whose module asked for `mcp` alone. A union past
  * `MAX_DELEGATED_PERMISSIONS` is refused too, since no grant could carry it.
+ *
+ * The person's own keys (#3360) merge only with the same form: two modules declaring them for one
+ * actor give one row of them. `own` beside a key list is refused, for the reason two channel sets
+ * are: one module's `own` would hand the actor every other module's keys, which only that module's
+ * list consented to.
  */
 function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'delegations'> }[]): PermissionRegistryDelegation[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { permissions: Set<string>; channels: string[]; declaredBy: string[] }>();
+  const rows = new Map<string, { own: boolean; permissions: Set<string>; channels: string[]; declaredBy: string[] }>();
   const problems: string[] = [];
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const d of m.manifest.delegations ?? []) {
       const channels = [...(d.channels ?? DEFAULT_DELEGATION_CHANNELS)].sort(cmp);
+      const own = d.permissions === OWN_KEYS;
       const row = rows.get(d.actor);
       if (!row) {
-        rows.set(d.actor, { permissions: new Set(d.permissions), channels, declaredBy: [m.manifest.id] });
+        rows.set(d.actor, { own, permissions: new Set(own ? [] : d.permissions), channels, declaredBy: [m.manifest.id] });
+      } else if (row.own !== own) {
+        problems.push(
+          `delegations '${d.actor}' (${m.manifest.id}): declares ${own ? "the person's own keys" : 'a key list'} where ${row.declaredBy.join(', ')} ` +
+            `declares ${row.own ? "the person's own keys" : 'a key list'}; one actor has one form, so declare the same form in both`,
+        );
       } else if (row.channels.join() !== channels.join()) {
         problems.push(
           `delegations '${d.actor}' (${m.manifest.id}): declares channels ${channels.join(', ')} where ${row.declaredBy.join(', ')} ` +
             `declares ${row.channels.join(', ')}; one actor has one set of channels, so declare the same channels in both`,
         );
       } else {
-        for (const p of d.permissions) row.permissions.add(p);
+        if (!own) for (const p of d.permissions) row.permissions.add(p);
         row.declaredBy.push(m.manifest.id);
       }
     }
@@ -2844,7 +2863,7 @@ function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id
     .sort(([a], [b]) => cmp(a, b))
     .map(([actor, row]) => ({
       actor: actor as PermissionRegistryDelegation['actor'],
-      permissions: [...row.permissions].sort(cmp) as PermissionRegistryDelegation['permissions'],
+      permissions: row.own ? OWN_KEYS : ([...row.permissions].sort(cmp) as PermissionRegistryDelegation['permissions']),
       ...(row.channels.join() === DEFAULT_DELEGATION_CHANNELS.join() ? {} : { channels: row.channels as PermissionRegistryDelegation['channels'] }),
       declaredBy: [...new Set(row.declaredBy)].sort(cmp) as PermissionRegistryDelegation['declaredBy'],
     }));
@@ -3330,7 +3349,7 @@ export const deployManifest = z.object({
    *  caller's half; what the TARGET allows is its own manifest's `peers`, which is where the
    *  permissions live and where the permission diff reviews them. `[]` = this vertical calls
    *  no sibling. ABSENT = a version pushed before #1706: unenforced until the next push. */
-  calls: z.array(verticalSlug).max(32).optional(),
+  calls: z.array(verticalSlug).max(PEER_CALLS_MAX).optional(),
   /** Where this vertical's people come from, when it takes them from another app of the tenant
    *  (K-63) — package.json `substrat.people`: the master it asks, which `calls` must name, and
    *  how long it keeps an answer, never above `PEOPLE_TTL_SECONDS` (300). A push declaring more
@@ -3338,6 +3357,13 @@ export const deployManifest = z.object({
    *  declares none OMITS the field, as `connectors` does. ABSENT = not a dependent, or a
    *  pre-K-63 CLI. */
   people: peopleDeclaration.optional(),
+  /** The app's ONE DEPENDENCY declaration (target §3, first slice), package.json
+   *  `substrat.dependencies` as written: one entry per other app it depends on. The CLI folds each
+   *  entry into `calls` and `people` before upload, which are what run;
+   *  this records the declaration with the version. Held to those fields by
+   *  {@link pushedDependencyProblems}, which the push routes call beside the parse. A push that
+   *  declares none OMITS the field. ABSENT = none declared, or a CLI from before it. */
+  dependencies: appDependencies.optional(),
   /** The vertical's DECLARED connectors (docs/architecture/vertical-connectors.md §5.1): the
    *  static half of its `defineConnectors` entry — the credential form, the connection's standing
    *  grants, the routed event types and which hooks it supplies. The platform resolves a

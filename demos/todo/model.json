@@ -219,6 +219,9 @@
     "todo/archive-list": {
       "derive": "archive"
     },
+    "todo/get-list": {
+      "derive": "get"
+    },
     "todo/list-invites": {
       "derive": "list"
     },

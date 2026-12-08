@@ -323,7 +323,7 @@ The mechanism is an OAuth token exchange (RFC 8693) in five steps:
 The plugin opts in by declaring it, in its manifest:
 
 ```ts
-delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write'], channels: ['peer'] }]
+delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }]
 ```
 
 The declaration travels in the permission registry, so it appears in `PERMISSIONS.md` and in a
@@ -336,11 +336,15 @@ Notes' item notes are the example worth remembering. Those operations trust the 
 asked Todo whether the person may see the item. A delegated call does not pass that door: it
 arrives already resolved. If item notes were reachable under the notepad's keys, Todo could
 write a note on any item id, or read every item note, as anyone signed in. So item notes have
-keys of their own that the delegation does not list, and through Todo they are `403`, even for
-an administrator who holds those keys.
+keys of their own, and the delegation lists one of them. Reading is delegated, because the door's
+question is put to Todo, and Todo's routes put it to themselves first: they read the list as the
+person, and only then ask Notes for its notes. Writing is not, because a write would record the
+person as author on whatever list Todo named, with nobody asked; through Todo it is `403`, even
+for an administrator who holds the key.
 
 The general rule is the same: **leave out of a delegation any operation that relies on a check
-the door made**, because a delegated call does not pass the door.
+the door made**, unless the calling app is the one the door would ask and asks itself, because a
+delegated call does not pass the door.
 
 ### What the record says
 

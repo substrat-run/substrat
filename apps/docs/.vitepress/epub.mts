@@ -347,11 +347,17 @@ th { font-weight: bold; }
  */
 export function figureRequests(srcDir: string): FigureRequest[] {
   const found: FigureRequest[] = [];
+  const seen = new Set<string>();
   // Every edition's: a translated chapter draws the same components, and one with
-  // props the English chapters never pass still gets its picture.
+  // props the English chapters never pass still gets its picture. Each distinct
+  // figure is asked for once, however many editions draw it.
   for (const edition of EDITIONS) {
     bookPages(srcDir, (name, props) => {
-      found.push({ name, props });
+      const key = figureKey(name, props);
+      if (!seen.has(key)) {
+        seen.add(key);
+        found.push({ name, props });
+      }
       return '';
     }, chaptersOf(edition), edition.base);
   }

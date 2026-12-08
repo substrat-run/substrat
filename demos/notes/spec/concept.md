@@ -46,12 +46,15 @@ access away, that member loses Notes within five minutes, and nothing has to be 
 - **Roles.** Todo answers `member` for someone with plugin access; Notes maps that to its own
   `writer` (read and write notes, on the notepad and on Todo's items). A member without access is
   known and holds nothing.
-- **Todo may act for a person here, with the notepad's keys only.** Todo calls Notes AS the person
-  signed in to it (`delegations` in the manifest, the `peer` channel): the call runs as that
-  person, capped to `note:read` and `note:write`. Item notes have keys of their own
-  (`item-note:read`, `item-note:write`) because their operations trust Notes' door to have asked
-  Todo to vouch for the list or item first, and a call made for a person does not pass that door.
-  Delegating them would let Todo write a note on any item id, or read every item note, as anyone.
+- **Todo may act for a person here, with the notepad's keys and the item-note read.** Todo calls
+  Notes AS the person signed in to it (`delegations` in the manifest, the `peer` channel): the call
+  runs as that person, capped to `note:read`, `note:write` and `item-note:read`. Item notes have keys
+  of their own (`item-note:read`, `item-note:write`) because their operations trust Notes' door to
+  have asked Todo to vouch for the list or item first, and a call made for a person does not pass
+  that door. For a read that is no loss: the vouch asks Todo, and a read Todo makes is filtered by
+  Todo's own answer, the person's read of the list there, before anything reaches a screen. A write
+  is not delegated: it would record the person as author on whatever list id Todo named, with
+  nobody asked, so it stays at Notes' own door.
 - **Only while Todo is switched on here.** Todo is declared a peer of Notes, allowlisted for
   nothing and seated with `todo-peer:admit` (reserved to it, checked by no operation). A call made
   for a person passes Todo's peer admission, so the operator's peer switch for Todo stops it.
@@ -111,7 +114,9 @@ _No lifecycle is declared: nothing here moves through stages._
 And the call Todo makes as a person (`test/delegated.test.ts`):
 
 1. Ada signs in at Todo and writes a note in Notes through Todo; Notes records her as its author.
-2. The same call cannot reach an item note, though Ada holds those keys in Notes.
+2. Todo reads item notes as Ada and as Björn, only on the lists each of them reads in Todo; a list
+   nobody shared with Björn and an id that is nothing are the same `403`. The same call cannot
+   write an item note, though Ada holds that key in Notes.
 3. Björn is refused until Ada gives him plugin access, and again once his copy expires after she
    takes it away.
 4. With Todo switched off as a peer of Notes, everyone is refused through Todo; on again, admitted.
@@ -141,4 +146,8 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
   passes Todo's peer admission, so the peer switch is the operator's lever over it as well.
 - 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
   prose only. No operation, key or role changed.
+- 2026-12-08: Todo's delegation gains `item-note:read`, the read alone, by the owner's decision on
+  the route `docs/rfc/dependent-people.md` §6 chose: Todo's screens read item notes through Todo's
+  own routes, as the person, after the person's own read of the list there. `item-note:write` stays
+  Notes'. No operation, role or other key changed.
 
