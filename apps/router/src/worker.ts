@@ -814,6 +814,12 @@ async function dispatch(
    * Absent, the route names none.
    */
   lineCaller?: RouterCallIdentity,
+  /**
+   * K-58, #3373: set to the namespace script the request is handed to, just before its `fetch`, and
+   * never for a request refused here first (one that cannot be signed, no binding), so the request
+   * line counts only what a deployment's entry was given to judge.
+   */
+  handed: { deploymentRef?: string } = {},
 ): Promise<Response> {
   const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
@@ -874,6 +880,7 @@ async function dispatch(
     return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
   }
 
+  if (aud !== null) handed.deploymentRef = aud;
   try {
     return await vertical.fetch(forwarded);
   } catch (e) {
@@ -967,8 +974,8 @@ async function serveRouted(
   // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
   // id on this router's line and the vertical's, never anything a decision reads.
   const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
-  /** K-58, #3373: set once the request is handed to a dispatch-namespace script, for the request line. */
-  let dispatchedTo: string | undefined;
+  /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
+  const handed: { deploymentRef?: string } = {};
   try {
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
@@ -980,9 +987,7 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
-    // The same choice `dispatch`'s fetcher makes: the namespace's script, when it is bound and the route names one.
-    if (target.deploymentRef && env.DISPATCH) dispatchedTo = target.deploymentRef;
-    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller);
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller, handed);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1034,7 +1039,7 @@ async function serveRouted(
       traceId: trace.traceId,
       size,
       resolution: opts.resolution,
-      ...(dispatchedTo ? { deploymentRef: dispatchedTo } : {}),
+      ...(handed.deploymentRef ? { deploymentRef: handed.deploymentRef } : {}),
     });
   }
 }

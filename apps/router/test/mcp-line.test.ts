@@ -277,10 +277,21 @@ describe('handleMcpLine (#3360)', () => {
 
   it('a delivery the router cannot sign is refused, never sent on the legacy credential', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logged: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => void logged.push(line));
+    const requestLine = () => JSON.parse(logged.find((l) => l.includes('"router":"request"'))!) as Record<string, unknown>;
     const w = world();
     const res = await handleMcpLine({ ...w.env, WIRE_ROUTER_KEY: 'not-a-key' } as Env, caller(), forward(CRM, bearer({ aud: CRM })));
     expect(res.status).toBe(503);
     expect(w.sent).toHaveLength(0);
+    // K-58, #3373: no deployment was handed it, so its line names none, and the readiness report does
+    // not count it as traffic the target's entry should have judged.
+    expect(requestLine()).toMatchObject({ status: 503 });
+    expect(requestLine()).not.toHaveProperty('deploymentRef');
+    // Its twin: the same delivery signed is handed to the deployment, and its line names it.
+    logged.length = 0;
+    expect((await handleMcpLine(world().env, caller(), forward(CRM, bearer({ aud: CRM })))).status).toBe(200);
+    expect(requestLine()).toMatchObject({ deploymentRef: 'crm-01', status: 200 });
   });
 
   it('refuses another tenant’s app and dispatches nothing', async () => {
