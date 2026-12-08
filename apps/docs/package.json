@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vitepress dev",
     "build": "vitepress build",
-    "cover": "rsvg-convert -w 1600 -h 2400 assets/book-cover.svg -o assets/book-cover.png",
+    "cover": "rsvg-convert -w 1600 -h 2400 assets/book-cover.svg -o assets/book-cover.png && rsvg-convert -w 1600 -h 2400 assets/book-cover-sv.svg -o assets/book-cover-sv.png",
     "preview": "vitepress preview",
     "cf:deploy": "vitepress build && wrangler pages deploy",
     "cf:deploy:test": "vitepress build && wrangler pages deploy --branch test",
