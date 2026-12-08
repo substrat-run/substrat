@@ -140,7 +140,7 @@ export function reconcileOnWake(
   const payload = JSON.stringify({ wokeOn: version });
   if (capsLifted) {
     const load = pendingIntentLoadOf(sql.exec(PENDING_INTENT_LOAD_SQL).toArray()[0] as { c: unknown; b: unknown } | undefined);
-    if (brokerLiveRoomRefusal(load, payload + RECONCILE_ON_WAKE_REQUESTED_BY) !== null) return 'full';
+    if (brokerLiveRoomRefusal(load, PROVISION_RECONCILE_KIND + payload + RECONCILE_ON_WAKE_REQUESTED_BY) !== null) return 'full';
   } else {
     const held = (
       sql

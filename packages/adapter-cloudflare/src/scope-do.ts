@@ -9829,13 +9829,6 @@ function scopeClass(
       const now = new Date().toISOString();
       const routed = this.revision.transactionSync(() => {
         if (!this.executorDeliveryDue(eventId, deliveryId, now)) return EXECUTOR_ROUTE_NOT_DUE;
-        // B18: while the scope's intents are its broker's, only the ceiling and byte budget on every
-        // pending row, which bound the drain's unpaged read, make a delivery wait.
-        const full = this.intentCapsLifted()
-          ? brokerLiveRoomRefusal(this.pendingIntentLoad(), payload + requestedBy) !== null
-          : this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
-        if (full) return null;
-        const id = platformRequestId.parse(this.mintIntentId());
         // K-42: the intent inherits the SOURCE EVENT's stamp rather than being written
         // unstamped. Nobody is impersonating at this moment — the drain runs long after
         // the session's invoke returned — but the intent exists BECAUSE of an event that
@@ -9845,6 +9838,14 @@ function scopeClass(
         const source = this.sql
           .exec('SELECT impersonation, tenant_id, scope_id FROM _substrat_outbox WHERE id = ?', eventId)
           .toArray()[0] as { impersonation: string | null; tenant_id: string; scope_id: string } | undefined;
+        // B18: while the scope's intents are its broker's, only the ceiling and byte budget on every
+        // pending row, which bound the drain's unpaged read, make a delivery wait. The row's every
+        // growing column counts, the kind and the inherited stamp included.
+        const full = this.intentCapsLifted()
+          ? brokerLiveRoomRefusal(this.pendingIntentLoad(), kind + payload + requestedBy + (source?.impersonation ?? '')) !== null
+          : this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
+        if (full) return null;
+        const id = platformRequestId.parse(this.mintIntentId());
         this.sql.exec(
           `INSERT INTO _substrat_platform_requests
              (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
@@ -9971,7 +9972,7 @@ function scopeClass(
       // B18: lifted, the shared cap gives way to the ceiling and byte budget on every pending row; the
       // report's own sub-cap stays.
       const full = this.intentCapsLifted()
-        ? brokerLiveRoomRefusal(this.pendingIntentLoad(), payload + requestedBy) !== null
+        ? brokerLiveRoomRefusal(this.pendingIntentLoad(), SWEEP_RUNS_KIND + payload + requestedBy) !== null
         : counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
       if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
@@ -12577,7 +12578,7 @@ function scopeClass(
           const requestedByText = JSON.stringify(requestedBy);
           const stampText = stamp ? JSON.stringify(stamp) : null;
           if (this.intentCapsLifted()) {
-            assertBrokerLiveRoom(this.pendingIntentLoad(), payloadText + requestedByText + (stampText ?? ''));
+            assertBrokerLiveRoom(this.pendingIntentLoad(), input.kind + payloadText + requestedByText + (stampText ?? ''));
           } else {
             const pending = Number(
               (

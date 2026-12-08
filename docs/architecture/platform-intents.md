@@ -91,9 +91,10 @@ A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
 `MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's. It then refuses at one
 ceiling over every pending row of any kind instead: 256 rows (`MAX_PENDING_BROKER_LIVE_REQUESTS`)
 and 16 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
-`PENDING_INTENT_LOAD_SQL`). The drain lists every pending row and its payload in one Durable Object
+`PENDING_INTENT_LOAD_SQL`). Every column the read returns that can grow counts, the kind as well as
+the payload, at every writer. The drain lists every pending row and its payload in one Durable Object
 RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
-go through that read. A payload may be any size, so a row count alone would not keep that read
+go through that read. A payload or a kind may be any size, so a row count alone would not keep that read
 under the limit, and past it neither path could settle a single row. The ceiling and the budget go
 once the drain reads in pages (#4183). The lift holds only with the platform's broker
 bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the

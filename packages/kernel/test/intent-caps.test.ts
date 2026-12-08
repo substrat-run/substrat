@@ -60,12 +60,16 @@ describe('the broker-live byte budget', () => {
     insert.run('a', '"éé"', '{}', 'pending', 'err', null);
     insert.run('b', '"x"', '{}', 'pending', null, '{"r":1}');
     insert.run('c', '"a very large settled payload"', '{}', 'done', null, null);
-    expect(pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown })).toEqual({
-      rows: 2,
-      bytes: 6 + 2 + 3 + (3 + 2 + 7),
-    });
+    const read = () => pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown });
+    // Each row: kind, payload, requested_by, then what else it holds.
+    expect(read()).toEqual({ rows: 2, bytes: 1 + 6 + 2 + 3 + (1 + 3 + 2 + 7) });
+    // Nothing bounds a kind's length, so a long one counts as surely as a long payload.
+    db.prepare(
+      `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, requested_at) VALUES ('d', ?, '1', '{}', 't')`,
+    ).run('k'.repeat(4096));
+    expect(read()).toEqual({ rows: 3, bytes: 1 + 6 + 2 + 3 + (1 + 3 + 2 + 7) + (4096 + 1 + 2) });
     db.prepare(`UPDATE _substrat_platform_requests SET status = 'done'`).run();
-    expect(pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown })).toEqual({ rows: 0, bytes: 0 });
+    expect(read()).toEqual({ rows: 0, bytes: 0 });
     db.close();
   });
 

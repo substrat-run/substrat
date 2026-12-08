@@ -98,17 +98,19 @@ export const MAX_PENDING_BROKER_LIVE_REQUESTS = 256;
  * Durable Object RPC, whose message limit is 32 MiB, and past it neither the broker's kick nor the
  * pass can list or settle a single row. Half of that limit leaves headroom for the envelope and the
  * hops after it. Counted over every pending row's stored columns ({@link PENDING_INTENT_LOAD_SQL}),
- * the new row's payload included. Goes with the row ceiling once the drain reads in pages.
+ * the new row's text included. Goes with the row ceiling once the drain reads in pages.
  */
 export const MAX_PENDING_BROKER_LIVE_BYTES = 16 * 1024 * 1024;
 
 /**
  * B18: what a scope's pending read would carry: how many pending rows, and their stored bytes, every
- * column the read returns that can grow (`CAST … AS BLOB`, so UTF-8 bytes, not characters). One scan
- * of the pending rows, which the row ceiling keeps short. Both adapters run this exact statement.
+ * column the read returns that can grow, `kind` among them, since nothing bounds its length (`CAST …
+ * AS BLOB`, so UTF-8 bytes, not characters). The rest (id, status, attempts, the instants) are fixed
+ * width. One scan of the pending rows, which the row ceiling keeps short. Both adapters run this
+ * exact statement.
  */
 export const PENDING_INTENT_LOAD_SQL = `SELECT COUNT(*) AS c, COALESCE(SUM(
-    LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
+    LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
     + COALESCE(LENGTH(CAST(impersonation AS BLOB)), 0) + COALESCE(LENGTH(CAST(last_error AS BLOB)), 0)
     + COALESCE(LENGTH(CAST(last_failure AS BLOB)), 0) + COALESCE(LENGTH(CAST(result AS BLOB)), 0)
   ), 0) AS b
@@ -126,9 +128,9 @@ export function pendingIntentLoadOf(row: { c: unknown; b: unknown } | undefined)
 }
 
 /**
- * B18: why a scope whose caps are lifted has no room for one more pending row carrying `adding` (its
- * serialized payload), or null when it has: the row ceiling, then the byte budget, the new row
- * included.
+ * B18: why a scope whose caps are lifted has no room for one more pending row carrying `adding` (every
+ * growing column it will store, concatenated: its kind, payload, requested_by and stamp), or null
+ * when it has: the row ceiling, then the byte budget, the new row included.
  */
 export function brokerLiveRoomRefusal(load: PendingIntentLoad, adding: string): string | null {
   if (load.rows >= MAX_PENDING_BROKER_LIVE_REQUESTS) return `too many pending platform requests (${load.rows})`;

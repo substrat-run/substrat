@@ -17294,7 +17294,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (this.intentCapsLiftedFor(rt)) {
           assertBrokerLiveRoom(
             pendingIntentLoadOf(rt.db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown } | undefined),
-            payloadText + requestedByText + (stampText ?? ''),
+            input.kind + payloadText + requestedByText + (stampText ?? ''),
           );
         } else {
           const pending = (
