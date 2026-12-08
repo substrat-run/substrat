@@ -566,9 +566,16 @@ describe('#3395: the routing read model', () => {
       dir.abandonScopeSignIn(w.tenant, w.scope, lost);
       dir.abandonScopeSignIn(w.tenant, w.scope, begin(B, v1));
       expect(recorded()).toBeNull();
-      // A bind onto a version with no detached delivery in flight leaves the record alone.
-      sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
-      sql.exec(`UPDATE scope_sign_in_holds SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      // A bind onto a version with no detached delivery in flight leaves the record alone. The windows end;
+      // the abandoned hold still opens one at the next begin, so that delivery records null, and the one after B.
+      const windowsEnd = () => {
+        sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+        sql.exec(`UPDATE scope_sign_in_holds SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      };
+      windowsEnd();
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v1), v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowsEnd();
       expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v1), v1)).toBe(true);
       expect(recorded()).toEqual(B);
       expect(await dir.bindScopeVersion(w.scope, v2, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
