@@ -25,6 +25,11 @@ import {
   RESERVED_LABEL_SEPARATOR,
   adminAction,
   lakeEventsInput,
+  LAKE_TEAM_WINDOW_DAYS,
+  containerPassLedger,
+  containerPassLedgerInput,
+  containerPassPriceOf,
+  type UsageKind,
   ownerTransferInput,
   memberInviteInput,
   memberRoleInput,
@@ -536,6 +541,7 @@ import {
   LAKE_TRACE_DELIVERIES_MAX,
   LakeDeliveryOutsideError,
   LakeTenantMismatchError,
+  queryContainerPasses,
   queryLakeEvents,
   queryLakeTraceDeliveries,
   queryLakeTraceEvents,
@@ -1143,6 +1149,20 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
+   * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
+   * the markup in force. Absent (the default), that route answers 501. Needs `lakeQuery`.
+   */
+  containerPassLedger?: 'on';
+  /**
+   * #4107 (D-85): make sure a script's pass-box container application exists, making it again if the
+   * operator's cleanup reaped it (`restorePassBoxApplication`). Called by a preview create once its
+   * scope is bound, for the script the preview routes to: a create names a recorded version and
+   * uploads nothing, so a reaped application would fail every pass at start. Absent (the default):
+   * nothing is checked, as before.
+   */
+  restorePassApplication?: (scriptName: string) => Promise<'created' | 'present' | 'none'>;
   /**
    * Target §11 (#3472): `'lake'` adds the broker's delivery events in the lake to a trace's answer
    * (`GET /observability/trace`, `sources.deliveries`): each retry, dead letter and pause, found by
@@ -2375,6 +2395,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
+  // D-85: the team's container passes, priced. The handler returns the price only for this credential.
+  { method: 'GET', re: /\/tenants\/[^/]+\/container-passes$/, pin: 'path' },
   // #3628: one trace in the tenant's own apps — the tenant forced through `?tenantId=`.
   { method: 'GET', re: /\/observability\/trace$/, pin: 'query' },
   // Findings (#1748): the tenant's inbox, its verdicts and its suppress rules. The dashboard
@@ -10133,6 +10155,86 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(page);
   });
 
+  // D-85: the container pass ledger, one page of a tenant's passes newest first: each `job.pass-ended`
+  // its scopes wrote, read back from the lake (`queryContainerPasses`, which holds the tenant boundary
+  // as the lake read above does) and priced on the day it started (`containerPassPriceOf`): Cloudflare's
+  // list price for what its instance provisions, times the markup in force for the tenant and the
+  // pass's kind, 100 % by default and 0 % for a preview (owner decision 2026-12-08). A per-pass reading
+  // of usage the #3316 rollup already attributes; nothing here adds to platform usage.
+  //
+  // Off unless the host turns it on (`containerPassLedger: 'on'`), and it needs the lake. Staff, and a
+  // team's own credential (TENANT_ROUTES, path-pinned), which sees the price and never the cost. A
+  // window of at most `LAKE_TEAM_WINDOW_DAYS` for everyone, since that is what bounds the scan. Usage
+  // with no person in it, like `/platform-usage`, so no access row is written.
+  app.get('/tenants/:tenantId/container-passes', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (options.containerPassLedger !== 'on' || !options.lakeQuery) {
+      return refuseStatus(c, 501, 'the container pass ledger is off on this control plane');
+    }
+    const parsed = containerPassLedgerInput.safeParse(c.req.query());
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'invalid container pass query', { errors: validationIssuesFrom(parsed.error) });
+    }
+    const q = parsed.data;
+    if (q.since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    if (Date.parse(q.until) - Date.parse(q.since) >= LAKE_TEAM_WINDOW_DAYS * 86_400_000) {
+      return refuse(c, 'validation_failed', `a container pass read spans at most ${LAKE_TEAM_WINDOW_DAYS} days`);
+    }
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const schedule = await markupScheduleFor(admin, actor, tenantId);
+    if (!schedule) return refuseStatus(c, 501, 'this control plane keeps no markup schedule');
+    const window = {
+      since: `${q.since}T00:00:00.000Z`,
+      until: new Date(Date.parse(`${q.until}T00:00:00.000Z`) + 86_400_000).toISOString(),
+    };
+    let page;
+    try {
+      page = await queryContainerPasses(options.lakeQuery, tenantId, window, { limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) });
+    } catch (err) {
+      if (err instanceof LakeQueryError) return refuseStatus(c, 502, err.message);
+      throw err;
+    }
+    // A pass's kind is its scope's, as the rollup reads it: a fork or a clean-room preview is
+    // `preview`; a scope the directory no longer names counts as live.
+    const kinds = new Map<string, UsageKind>(
+      await Promise.all(
+        [...new Set(page.passes.map((p) => p.scopeId))].map(async (id): Promise<[string, UsageKind]> => {
+          const scopeId = scopeIdSchema.safeParse(id);
+          const record = scopeId.success ? await admin.getScopeRecord(actor, tenantId, scopeId.data) : undefined;
+          return [id, record && (record.forkedFrom != null || record.kind === 'preview') ? 'preview' : 'live'];
+        }),
+      ),
+    );
+    const staff = staffCaller(c);
+    const passes = page.passes.map(({ scopeId, pass }) => {
+      const kind = kinds.get(scopeId) ?? 'live';
+      const priced = containerPassPriceOf(pass.instanceType, pass.durationMs, pass.startedAt.slice(0, 10), { schedule, tenantId, kind });
+      return {
+        passId: pass.passId,
+        runId: pass.runId,
+        scopeId,
+        app: pass.app,
+        version: pass.version,
+        module: pass.module,
+        job: pass.job,
+        instance: pass.instance,
+        runtime: pass.runtime,
+        instanceType: pass.instanceType,
+        startedAt: pass.startedAt,
+        endedAt: pass.endedAt,
+        durationMs: pass.durationMs,
+        outcome: pass.outcome,
+        kind,
+        egressBytes: pass.egress.reduce((sum, e) => sum + e.bytes, 0),
+        priceUsd: priced?.priceUsd ?? null,
+        ...(staff ? { costUsd: priced?.costUsd ?? null } : {}),
+      };
+    });
+    return c.json(containerPassLedger.parse({ since: q.since, until: q.until, passes, nextCursor: page.nextCursor, consistency: 'eventual' }));
+  });
+
   app.post('/tenants/:tenantId/scopes/:scopeId/reap', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -17120,6 +17222,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('copying' in out) {
         c.header('Retry-After', String(out.retryAfter));
         return c.json(out, 202);
+      }
+      // #4107: the bind uploaded nothing, so the script it routes to may have lost its pass-box
+      // application to the operator's cleanup. After the bind, so a cleanup that reads the scopes from
+      // here on keeps it, and one already deleting restores it itself once it reads them again.
+      if (options.restorePassApplication) {
+        const bound = await c.var.admin.getVersion(actor, out.versionId, slug);
+        const record = await c.var.admin.getScopeRecord(actor, tenantId, out.scopeId);
+        const script = record?.servingRef ?? bound?.deploymentRef;
+        if (script) {
+          try {
+            await options.restorePassApplication(script);
+          } catch (err) {
+            throw new ControlPlaneError(
+              502,
+              `preview '${body.tag}' is bound, but the container application its passes need could not be checked or made again ` +
+                `(${err instanceof Error ? err.message : String(err)}); create it again to retry`,
+            );
+          }
+        }
       }
       return c.json(out, out.reused ? 200 : 201);
     } catch (e) {

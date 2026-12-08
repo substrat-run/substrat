@@ -255,9 +255,12 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  *   try a pass. Such a pass would fail at start once the application is gone, which is the moved
  *   scope's leftover, never the live scope's.
  * - a preview a person later binds to a retired version by naming it (`POST /verticals/:slug/previews`
- *   with its `versionId`), which uploads nothing. Its passes fail at start until that script is
- *   uploaded again: nothing restores an application on a bind. That is why `retired` is a level of its
- *   own, which only the operator sets.
+ *   with its `versionId`), which uploads nothing. With the control plane's `PASS_APPLICATION_RESTORE`
+ *   on, that bind restores the application after it binds its scope (#4107), and the cleanup re-reads
+ *   the scopes after it deletes and restores any application a scope took meanwhile
+ *   (`restorePassApplications`), so whichever acts last leaves it in place. With the setting off, the
+ *   preview's passes fail at start until that script is uploaded again. Either way `retired` stays a
+ *   level of its own, which only the operator sets.
  *
  * @param {object} input
  * @param {{ complete: boolean, active: Array<{ name: string, id: string | null, namespaceId: string | null, boundBy: Array<{ namespace: string, script: string }> }> }} input.classified
@@ -389,6 +392,35 @@ export async function deletePassApplications({ fetch, account, token, applicatio
       else results.push({ name: a.name, id: a.id, ok: false, error: `DELETE answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` });
     } catch (err) {
       results.push({ name: a.name, id: a.id, ok: false, error: `DELETE failed: ${err?.message ?? err}` });
+    }
+  }
+  return results;
+}
+
+/**
+ * #4107: make each application handed again, for its namespace, as the uploader makes it
+ * (`ensurePassBoxApplication`, `packages/control-plane-api/src/wfp.ts`): the same name and the same
+ * body. A 409 is success, since the name is then held, by a preview bind's own restore. Run by the
+ * cleanup after it deleted retired applications, for those a scope took while it ran.
+ */
+export async function restorePassApplications({ fetch, account, token, applications }) {
+  const base = `https://api.cloudflare.com/client/v4/accounts/${account}`;
+  const results = [];
+  for (const a of applications) {
+    if (!a.namespaceId) {
+      results.push({ name: a.name, ok: false, error: 'it names no Durable Object namespace' });
+      continue;
+    }
+    try {
+      const res = await fetch(`${base}/containers/applications`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: a.name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: a.namespaceId } }),
+      });
+      if (res.ok || res.status === 409) results.push({ name: a.name, ok: true, ...(res.status === 409 ? { held: true } : {}) });
+      else results.push({ name: a.name, ok: false, error: `POST answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` });
+    } catch (err) {
+      results.push({ name: a.name, ok: false, error: `POST failed: ${err?.message ?? err}` });
     }
   }
   return results;

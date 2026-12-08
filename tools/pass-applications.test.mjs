@@ -149,7 +149,7 @@ const PADDING = Array.from({ length: BUILT_VERSION_WINDOW }, (_, i) => ({ id: `v
  * `ns-live` and is an old version's archive script no scope lives in, so it is retired; `ns-gone` is
  * apparently orphaned; `stray` is a dispatch script with no recorded version.
  */
-const runCleanup = (args) => {
+const runCleanup = (args, after = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'pass-apps-'));
   const log = join(dir, 'requests.log');
   const scenario = {
@@ -175,8 +175,11 @@ const runCleanup = (args) => {
   writeFileSync(stub, `
 import { appendFileSync } from 'node:fs';
 const scenario = ${JSON.stringify(scenario)};
+const after = ${JSON.stringify(after)};
 globalThis.fetch = async (url, init = {}) => {
   appendFileSync(${JSON.stringify(log)}, (init.method ?? 'GET') + ' ' + url + '\\n');
+  // A write that changes what later reads answer: what happened elsewhere while the tool ran.
+  Object.assign(scenario, after[(init.method ?? 'GET') + ' ' + url] ?? {});
   const body = scenario[url];
   return body === undefined ? new Response('not found', { status: 404 }) : Response.json(body);
 };
@@ -210,6 +213,21 @@ test('--reap-pass-applications lets --apply reap up to its level, and without --
     `DELETE ${CF}/containers/applications/app-ns-live`,
   ]);
   assert.throws(() => runCleanup(['--apply', '--reap-pass-applications', 'everything']), /takes one of orphaned, retired/);
+});
+
+test('the cleanup restores a retired application it deleted once a scope has taken its version meanwhile (#4107)', () => {
+  // A preview bound `ver-1` after the cleanup read the scopes: its next read of them finds it.
+  const bound = { entries: [{ id: 's-1', tenantId: 't-1', status: 'active', forkedFrom: null, expiresAt: null, servingRef: null, verticalVersionId: 'ver-1' }], nextCursor: null };
+  const { out, writes } = runCleanup(['--apply', '--reap-pass-applications', 'retired'], {
+    [`DELETE ${CF}/containers/applications/app-ns-live`]: { 'http://cp.test/api/scopes?limit=200': bound, [`${CF}/containers/applications`]: { success: true } },
+  });
+  assert.deepEqual(writes, [
+    SCRIPT_DELETE,
+    `DELETE ${CF}/containers/applications/app-ns-gone`,
+    `DELETE ${CF}/containers/applications/app-ns-live`,
+    `POST ${CF}/containers/applications`,
+  ]);
+  assert.match(out, /restored pass-box application substrat-passes-ns-live: a scope took its version while this ran/);
 });
 
 test("an application is retired only when every script binding it is an old version archive script no scope lives in and the studio's Run cannot reuse", () => {

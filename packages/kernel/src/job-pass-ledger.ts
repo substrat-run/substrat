@@ -29,6 +29,7 @@ import {
   JOB_PASS_ENDED_ROW_SQL,
   JOB_PASS_LOSE_SQL,
   JOB_PASS_OPEN_OF_SQL,
+  JOB_PASS_SETTLED_SQL,
   JOB_PASS_VANISHED_SQL,
 } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
@@ -143,6 +144,33 @@ export function loseVanishedJobPasses(db: JobPassSql, runId: string, owner: stri
     if (db.run(JOB_PASS_LOSE_SQL, [id]) === 0) continue;
     lost++;
     announce(db, id, stamp);
+  }
+  return lost;
+}
+
+/**
+ * Close, as `lost` at their last stamp, every open pass record whose run no longer holds its lease
+ * (`JOB_PASS_SETTLED_SQL`), and with a stamp announce each. Run in the transaction of the write that
+ * settled the runs, after it:
+ *
+ * - **A subject erasure** settles a running run its person reached (`redactSubjectJobRuns`), so the
+ *   pass working on it ends there. It is announced like a takeover's loss: the pass ran in this scope,
+ *   and nothing else will say it ended.
+ * - **A copy's load** settles every copied running run (`settleCopiedWork`). Each open record it
+ *   carried is the SOURCE's pass, which the source closes and announces itself, so the copy closes it
+ *   with no stamp: an announcement from the copy would count that pass twice. The copy's events mark
+ *   (`_substrat_copy_origin`) keeps the source's own `job.pass-ended` rows from shipping a second time
+ *   for the same reason.
+ *
+ * Returns the number closed.
+ */
+export function loseSettledJobPasses(db: JobPassSql, stamp: JobPassEndedStamp | null): number {
+  let lost = 0;
+  for (const r of db.all(JOB_PASS_SETTLED_SQL, [])) {
+    const id = String(r.id);
+    if (db.run(JOB_PASS_LOSE_SQL, [id]) === 0) continue;
+    lost++;
+    if (stamp) announce(db, id, stamp);
   }
   return lost;
 }

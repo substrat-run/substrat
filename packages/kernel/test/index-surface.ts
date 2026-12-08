@@ -937,6 +937,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   'localContainerPasses',
+  // D-85: the open records an erasure (announced) or a copy's load (silently) settled, closed as lost.
+  'loseSettledJobPasses',
   'loseVanishedJobPasses',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
