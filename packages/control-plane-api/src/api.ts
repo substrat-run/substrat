@@ -9473,10 +9473,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
+    // They are held as owed only once every check that may refuse has passed (below).
     const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
-    // Held as owed before the master's erasure commits, so a failure anywhere after this (a door, the
-    // outcomes' write, the worker) leaves each one for the scheduled pass rather than unrecorded.
-    await holdDependents({ admin: c.var.admin, actor: c.get('actor'), tenantId, subjectId, dependents }).catch(relayHostRefusal);
     const eraseAt = erasePersonAtScope({
       admin: c.var.admin,
       actor: c.get('actor'),
@@ -9529,6 +9527,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!named.signIns && reach && reach.stores.length > 0) {
       actors = await foundStoreActors(c, scope, currentRef, subjectId);
     }
+    // K-63: the dependents are held as owed here, after every refusal above and before the first
+    // destructive call below. Held before the master's erasure commits, so a failure anywhere after
+    // this (a door, the outcomes' write, the worker) leaves each one for the scheduled pass rather than
+    // unrecorded; held after the refusals, so an erasure refused with nothing erased owes nothing, since
+    // the scheduled pass asks a dependent's door without checking that the master erased.
+    await holdDependents({ admin: c.var.admin, actor: c.get('actor'), tenantId, subjectId, dependents }).catch(relayHostRefusal);
     /**
      * L19: a bind, promote, rollback or serving re-upload that lands while the stores are erased
      * would run a version whose stores this erasure did not reach. Both arms take one atomic claim
