@@ -2313,6 +2313,8 @@ interface ScopeStubRpc {
   downloadLinkResolveReply(secret: string, attachmentId: string, tenantId: TenantId, scopeId: ScopeId): Promise<DoReply<PrincipalId>>;
   /** #2996 (K-64): spend a store proof on one call; refused `forbidden` unless it is live and matches. */
   storeProofRedeemReply(secret: string, binding: string, operation: string, principal: string): Promise<DoReply<null>>;
+  /** B5: the router's ask whether a store proof is one this scope's door spent; confirmed once, refused `forbidden` otherwise. */
+  storeProofConfirmReply(secret: string, binding: string, operation: string): Promise<DoReply<null>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
