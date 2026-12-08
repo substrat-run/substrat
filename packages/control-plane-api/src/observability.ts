@@ -717,6 +717,17 @@ export interface ObservabilityReader {
    * counts cannot be read, never reading their absence as zero.
    */
   wireCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./wire-down-channel.js').WireCounts>;
+  /**
+   * K-58, #3373: for the scripts named, over a window, the requests the router dispatched to each
+   * (its `request` lines naming the `deploymentRef`) and the `wire` lines each one's entry wrote, so
+   * the readiness report can name a version whose entry wrote nothing where the router routed
+   * traffic. Optional: without it the report holds `signed-only`, saying the counts cannot be read.
+   */
+  wireDeploymentCounts?(input: {
+    readonly since: string;
+    readonly until: string;
+    readonly deploymentRefs: readonly string[];
+  }): Promise<import('./wire-readiness.js').WireDeploymentCounts>;
   /** Sampled, vertical-asserted output-field counts, joined to router-owned dispatches. */
   fieldCoverage?(input: {
     tenantId: string;
