@@ -66,6 +66,9 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
   'BROKER_LAKE_BINDING',
+  // B18: the room a broker-live scope keeps for its own operations' intents, apart from routed deliveries.
+  'BROKER_LIVE_MODULE_RESERVE_BYTES',
+  'BROKER_LIVE_MODULE_RESERVE_ROWS',
   // #3877: how many waiting deliveries a queue read returns when it names no limit.
   'BROKER_QUEUE_DEFAULT_LIMIT',
   'BROKER_TELEMETRY_BINDING',
@@ -208,6 +211,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
   'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
+  // B18 (K-74): the switch that lets a broker-live scope's pending-intent caps give way.
+  'INTENT_CAPS_BINDING',
+  'INTENT_CAPS_BROKER',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
   'IS_COPY_SQL',
@@ -254,6 +260,9 @@ export const INDEX_VALUE_EXPORTS = [
   'MARKUP_INSERT_SQL',
   'MARKUP_SELECT_FOR_TENANT_SQL',
   'MARKUP_SELECT_SQL',
+  // B18: the byte budget and row ceiling a scope whose caps are lifted still refuses at.
+  'MAX_PENDING_BROKER_LIVE_BYTES',
+  'MAX_PENDING_BROKER_LIVE_REQUESTS',
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
   'MAX_SEARCH_LIMIT',
@@ -305,6 +314,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
   'PENDING_COPY_KEEP_ALIVE_SQL',
+  // B18: a scope's pending rows and bytes, the one statement both adapters judge the budget by.
+  'PENDING_INTENT_LOAD_SQL',
   'PLATFORM_REQUEST_COLUMNS',
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
@@ -500,6 +511,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  // B18: the broker-live ceiling and budget as the cap's marked refusal.
+  'assertBrokerLiveRoom',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -573,6 +586,10 @@ export const INDEX_VALUE_EXPORTS = [
   'brokerIdsOf',
   // #3474: a broker's counts as the lake rows both adapters' brokers ship.
   'brokerLakeRows',
+  // B18: why a broker-live scope has no room for one more row, or null.
+  'brokerLiveRoomRefusal',
+  // B18: the same for a routed connector delivery, which leaves the module reserve free.
+  'brokerLiveRoutedRoomRefusal',
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
@@ -839,6 +856,8 @@ export const INDEX_VALUE_EXPORTS = [
   'installReleaseNoticeOf',
   'installsReconciledNote',
   'installsReconciledOf',
+  // B18: the one rule both adapters decide the lift by.
+  'intentCapsLifted',
   'intentPayloadCarriesSubject',
   // #3471 (A5): an intent's state for the live receiver; both adapters' scopes.
   'intentStateOf',
@@ -1048,6 +1067,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerSubjectRef',
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
+  'pendingIntentLoadOf',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch

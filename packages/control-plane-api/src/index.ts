@@ -345,6 +345,7 @@ export {
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
+export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
   snapshotStoreJobAdmission,

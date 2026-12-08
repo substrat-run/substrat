@@ -12,6 +12,8 @@ import {
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
+  INTENT_CAPS_BINDING,
+  INTENT_CAPS_BROKER,
   PASS_RECORDS_BINDING,
   PASS_RECORDS_ON,
   PROCESS_RESUME_BINDING,
@@ -175,6 +177,14 @@ export interface WfpUploaderOptions {
    * every such call is the app's. Plain text, so it follows the setting at each upload and serve.
    */
   storeCallPersonApps?: ReadonlySet<string>;
+  /**
+   * B18 (K-74): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_INTENT_CAPS` bound
+   * `broker`, so a scope of theirs that its broker serves live refuses at the broker-live ceiling (256 rows or 4 MiB) instead of the pending-intent
+   * caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
+   * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
+   * each upload and serve.
+   */
+  intentCapsBrokerApps?: ReadonlySet<string>;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -371,6 +381,12 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const issuerMailBroker = opts.issuerMailBroker;
     const bindIssuerMailBroker = issuerMailBroker && bundle.supplyBroker &&
       app?.type === 'plain_text' && 'text' in app && app.text === issuerMailBroker.app;
+    // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
+    // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
+    // the broker, so they are still the drain's however the scope was told.
+    const bindIntentCaps =
+      app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
+      (opts.intentCapsBrokerApps?.has(app.text) ?? false) && app.text !== issuerMailBroker?.app;
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -413,6 +429,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
       ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
       ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
+      ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

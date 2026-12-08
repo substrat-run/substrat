@@ -45,6 +45,7 @@ import {
   type ScopeDump,
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
+  MAX_PLATFORM_REQUEST_KIND_BYTES,
   SCOPE_TABLE_PAGE_MAX,
   type ScopeId,
   type TenantId,
@@ -640,6 +641,19 @@ export function scopeHostContractSuite(
       await expect(stub.invoke<string>('platform/request', { kind: 'provision-sibling', payload: {} })).resolves.toMatch(
         /^[0-9A-HJKMNP-TV-Z]{26}$/,
       );
+    });
+
+    it('refuses a kind longer than MAX_PLATFORM_REQUEST_KIND_BYTES UTF-8 bytes before the insert (B18)', async () => {
+      const stub = await host.getScope(alice, t1, s1);
+      const before = (await stub.invoke<PlatformRequestRow[]>('platform/read-requests')).length;
+      // Bytes, not characters: 'é' is two, so 128 of them fill the bound and 129 pass it.
+      const atBound = 'é'.repeat(MAX_PLATFORM_REQUEST_KIND_BYTES / 2);
+      await expect(stub.invoke<string>('platform/request', { kind: atBound, payload: {} })).resolves.toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+      await expect(stub.invoke('platform/request', { kind: `${atBound}é`, payload: {} })).rejects.toThrow(
+        new RegExp(`kind is at most ${MAX_PLATFORM_REQUEST_KIND_BYTES} UTF-8 bytes`),
+      );
+      const after = await stub.invoke<PlatformRequestRow[]>('platform/read-requests');
+      expect(after.length).toBe(before + 1);
     });
 
     it('rolls back a platform intent with its operation when the handler throws (K-4)', async () => {

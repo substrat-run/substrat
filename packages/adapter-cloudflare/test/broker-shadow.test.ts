@@ -10,8 +10,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerShadowContractSuite, listMod, type DriveHandler } from '@substrat-run/contract-tests';
 import {
+  BROKER_LIVE_MODULE_RESERVE_ROWS,
   BrokerStore,
   brokerName,
+  CONNECTOR_DISPATCH_REQUESTED_BY,
+  MAX_PENDING_BROKER_LIVE_REQUESTS,
   LIVE_RECEIVER,
   messagesOf,
   runDeliveryPass,
@@ -275,4 +278,49 @@ it.runIf(__PROBE_BROKER_SHADOW__)('probe: rows written per message in shadow and
   });
   console.log(JSON.stringify({ probe: 'broker-shadow-rows-per-message', N, ...report }));
   expect(report.shadowEvent.accept).toBeGreaterThan(0);
+});
+
+/**
+ * B18 review: a lifted scope counts routed connector deliveries and its own intents against one
+ * ceiling, so a provider outage that leaves deliveries pending must not fill the room a module's
+ * `ctx.requestPlatform` needs (#3365 gave them rooms of their own). Routing stops at the reserve,
+ * and is not an attempt; a module intent is still admitted. Routing exists on this adapter alone.
+ * The room is filled in one SQL batch rather than through 224 calls.
+ */
+describe('a broker-live scope keeps room for its own intents beside a connector backlog (B18)', () => {
+  it('routes no delivery into the module reserve, and a module intent still finds room', async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    // No control plane binding: the hosted shape, which routes a connector delivery as an intent.
+    const host = new CloudflareScopeHost({ scope: env.SHADOW_BROKER_SCOPE });
+    host.registerConnector('signer', 'test.order-placed', async () => undefined, { provider: 'signer' });
+    await host.provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: 'office-admin', permissions: [], source: 'vertical' }],
+      ownerRoleKey: 'office-admin',
+    });
+    await scopeOf(env.SHADOW_BROKER_SCOPE, s).applyDeliveryMode(t, s, 'live');
+    const routedRoom = MAX_PENDING_BROKER_LIVE_REQUESTS - BROKER_LIVE_MODULE_RESERVE_ROWS;
+    await runInDurableObject(env.SHADOW_BROKER_SCOPE.get(env.SHADOW_BROKER_SCOPE.idFromName(s)), (_i, state: DurableObjectState) => {
+      for (let i = 0; i < routedRoom; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+           VALUES (?, 'connector:signer', '{}', ?, NULL, 'pending', 0, ?)`,
+          ulid(),
+          CONNECTOR_DISPATCH_REQUESTED_BY,
+          new Date().toISOString(),
+        );
+      }
+    });
+
+    const scope = await host.getScope(owner, t, s);
+    await scope.invoke('ordered/place', { orderId: ulid() });
+    // The delivery finds the routed room full and waits, rather than taking the module's reserve.
+    expect(await host.drainDue(t, s)).toMatchObject({ routedToPlatform: 0, awaitingRoom: 1, deadLettered: 0 });
+    // The module's own intent is admitted beside the backlog.
+    await expect(scope.invoke<string>('platform/request', { kind: 'provision-sibling', payload: {} })).resolves.toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+  });
 });

@@ -915,7 +915,8 @@ export class ShadowDeliveryBrokerDO extends ShadowDeliveryBrokerBase {
 }
 export class ShadowBrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { SHADOW_DELIVERY_BROKER: DurableObjectNamespace }) {
-    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+    // B18: the intent-caps switch, for the suite's lifted and kept caps; on this class alone.
+    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP, SUBSTRAT_INTENT_CAPS: 'broker' });
   }
 }
 

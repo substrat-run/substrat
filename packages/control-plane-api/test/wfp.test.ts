@@ -35,6 +35,7 @@ async function metadataOf(
     passRecords?: 'on';
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
+    intentCapsBrokerApps?: ReadonlySet<string>;
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -60,6 +61,7 @@ async function metadataOf(
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
+    ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -232,6 +234,24 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('other/todo', selected)).toEqual([]);
     expect(await switched(undefined, selected)).toEqual([]);
     expect(await switched('acme/todo')).toEqual([]);
+  });
+
+  it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string>) => {
+      const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { intentCapsBrokerApps: apps } : {}),
+        issuerMailBroker: { app: 'acme/auth-server', service: 'control-plane' },
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_INTENT_CAPS');
+    };
+    const selected = new Set(['acme/todo', 'acme/auth-server']);
+    expect(await switched('acme/todo', selected)).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
+    expect(await switched('other/todo', selected)).toEqual([]);
+    expect(await switched(undefined, selected)).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
+    expect(await switched('acme/auth-server', selected)).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {

@@ -79,8 +79,38 @@ contract is **untouched**.
 
 While an app runs broker-live, the scheduled pass leaves young intents with the broker even if the
 scope's wake has not asked for a drain. Outside that broker window, the usual K-69 scope-wake check
-applies. Both holds yield when the pending journal reaches half its cap so the scope can keep
-accepting intents during delivery trouble.
+applies. Both holds yield once the scope holds 16 pending rows (`PLATFORM_REQUEST_HOLD_CEILING`, half
+of the 32-intent cap) so the scope can keep accepting intents during delivery trouble. The number is
+fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
+not from half of its 256 ceiling.
+
+The caps can be lifted app by app (B18, owner decision 2026-12-08). The control plane's
+`VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
+on their scripts; nothing is fleet-wide and the issuer whose mail the broker carries is never bound.
+A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
+`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's. It then refuses at one
+ceiling over every pending row of any kind instead: 256 rows (`MAX_PENDING_BROKER_LIVE_REQUESTS`)
+and 4 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
+`PENDING_INTENT_LOAD_SQL`). Every column the read returns that can grow counts, the kind as well as
+the payload, at every writer. The drain lists every pending row and its payload in one Durable Object
+RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
+go through that read. A payload may be any size, so a row count alone would not keep that read
+bounded, and past its limits neither path could settle a single row. The budget is sized for the
+read's largest form, not its stored one: the app's pending route serializes the list with
+`c.json()` and the control plane's `VerticalClient` buffers the body with `res.text()`. JSON escapes
+a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
+the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
+(#4193). A kind is a handler's name, so `ctx.requestPlatform` refuses one over 256 UTF-8 bytes
+(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. A kind the
+platform builds itself, such as a `connector:` delivery's, does not pass that parse; it is counted
+toward the budget like any other column, not capped. The ceiling and
+the budget go once the drain reads in pages bounded by encoded size (#4183). The lift holds only with the platform's broker
+bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
+scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
+call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
+the refusal unchanged, and so does every scope while the setting is unset, which is the default.
+The drain kick and the pass are unchanged: a crowded scope's young intents are still run by the
+drain itself, which only drains more.
 
 A `provision-reconcile` intent settled while its app runs broker-live includes `deliveryPath` in its
 journal result. `broker-kick` means the drain ran with a broker's kick and `drain` means the ordinary
@@ -539,7 +569,11 @@ window cost one drain and a trailing one.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
-delivery that finds the room full is not an attempt. It stays due, and the call, the scope's sweeper
+scope whose caps are lifted (B18, above) counts every pending row against one ceiling and byte budget,
+so a routed delivery there stops short of a reserve kept for the app's own intents:
+`BROKER_LIVE_MODULE_RESERVE_ROWS` (32) rows and `BROKER_LIVE_MODULE_RESERVE_BYTES` (1 MiB), so a
+connector backlog still never refuses `ctx.requestPlatform`. A delivery that finds the room full is
+not an attempt. It stays due, and the call, the scope's sweeper
 pass and a connection being connected or rotated each ask for a drain. Staff re-drive a `failed`
 connector intent or a dead-lettered executor delivery with `POST /tenants/:t/scopes/:s/redrive`,
 which is audited as `redriveDelivery`.
@@ -653,7 +687,8 @@ every scope, so the idle cost falls only when that lands.
   the request `failed` with a clear `last_error`** — never a silent drop. The kernel stays agnostic
   (opaque `kind`/`payload`), mirroring the outbox.
 - **Backpressure.** Two bounds for v1: `ctx.requestPlatform` **refuses when the scope already has N
-  pending requests** (the operation fails, surfacing to the user), and the drain processes a
+  pending requests** (the operation fails, surfacing to the user; a broker-live scope of an app
+  whose caps are lifted refuses at 256 pending rows or 4 MiB instead, B18), and the drain processes a
   **bounded batch per scope per pass**. For `provision-sibling` specifically, the per-plan site
   quota (the M1 gate) is the real limiter. Sophisticated per-tenant rate limiting is deferred.
 - **Ordering.** **Unordered** per scope (each request is independent + idempotent). Site creation

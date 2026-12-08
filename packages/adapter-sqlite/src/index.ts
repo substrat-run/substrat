@@ -348,6 +348,11 @@ import {
   entityStateMigrations,
   assertNoCallerPurge,
   assertPlatformRequestRoom,
+  INTENT_CAPS_BROKER,
+  intentCapsLifted,
+  assertBrokerLiveRoom,
+  PENDING_INTENT_LOAD_SQL,
+  pendingIntentLoadOf,
   isUnreachableParent,
   heldPurgePass,
   purgeDueAt,
@@ -1541,6 +1546,14 @@ export interface SqliteScopeHostOptions {
    * is the scope object's `SUBSTRAT_PROCESS_RESUME=on`. Default off: a process behaves as v0.
    */
   processResume?: boolean;
+  /**
+   * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way to
+   * the broker-live ceiling and byte budget (`brokerLiveRoomRefusal`, which bound the drain's unpaged read)
+   * while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
+   * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
+   * object's `SUBSTRAT_INTENT_CAPS=broker`. Default unset: the cap refuses as it always did.
+   */
+  intentCaps?: typeof INTENT_CAPS_BROKER;
   /**
    * Wrap each per-tenant attachment store this host opens (#2314): the per-tenant directory it
    * would use is handed in with its ref, and what comes back is used instead. For a deployment
@@ -2899,6 +2912,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly passRecords: boolean;
   /** Process v1: `SqliteScopeHostOptions.processResume`. */
   private readonly processResume: boolean;
+  /** B18: `SqliteScopeHostOptions.intentCaps`. */
+  private readonly intentCaps: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly fetchImpl: FetchLike;
@@ -2950,6 +2965,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.containerPasses = options.containerPasses;
     this.passRecords = options.passRecords === true;
     this.processResume = options.processResume === true;
+    this.intentCaps = options.intentCaps === INTENT_CAPS_BROKER;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
@@ -9618,6 +9634,25 @@ export class SqliteScopeHost implements ScopeHost {
     } catch (err) {
       console.error('substrat: delivery telemetry failed; the handoff continues', err);
     }
+  }
+
+  /**
+   * B18 (K-74): whether this scope's pending-intent cap gives way to the broker-live ceiling, by the kernel's one rule over
+   * what this host holds: its switch, its broker, the scope's mode and the environment its handoff
+   * goes to (`deliveryEnvironmentIn`, the directory's read the handoff makes). A scope that hands off
+   * nothing (a preview, a fork) keeps the cap.
+   */
+  private intentCapsLiftedFor(rt: ScopeRuntime): boolean {
+    const mode = this.deliveryModes.get(`${rt.tenantId}/${rt.scopeId}`)?.mode ?? null;
+    if (!this.intentCaps || !this.deliveryBroker || mode !== 'live') return false;
+    const environment = deliveryEnvironmentIn(switchSqlOf(this.directory), rt.tenantId, rt.scopeId);
+    if (environment === null) return false;
+    return intentCapsLifted({
+      switched: this.intentCaps,
+      broker: true,
+      mode,
+      environment: environment === PRODUCTION_ENVIRONMENT ? null : environment,
+    });
   }
 
   /**
@@ -17297,15 +17332,26 @@ export class SqliteScopeHost implements ScopeHost {
         // module code's — its drain handler writes schedule verdicts the dashboard trusts.
         assertModuleEnqueueableKind(input.kind);
         // Backpressure (platform-intents.md): refuse when the scope already holds too many pending
-        // intents, so a stuck or runaway vertical cannot flood the platform drain.
-        const pending = (
-          rt.db
-            .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
-            .get() as { c: number }
-        ).c;
-        assertPlatformRequestRoom(pending);
+        // intents, so a stuck or runaway vertical cannot flood the platform drain. B18: a scope whose
+        // intents its broker owns has the broker's back-pressure instead, and refuses only at the
+        // ceiling and byte budget that bound the drain's unpaged read, this row's stored text included.
+        const payloadText = JSON.stringify(input.payload ?? null);
+        const requestedByText = JSON.stringify(overrideActor ?? actorOf(subject));
+        const stampText = stamp ? JSON.stringify(stamp) : null;
+        if (this.intentCapsLiftedFor(rt)) {
+          assertBrokerLiveRoom(
+            pendingIntentLoadOf(rt.db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown } | undefined),
+            input.kind + payloadText + requestedByText + (stampText ?? ''),
+          );
+        } else {
+          const pending = (
+            rt.db
+              .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
+              .get() as { c: number }
+          ).c;
+          assertPlatformRequestRoom(pending);
+        }
         const id = platformRequestId.parse(rt.mintIntentId());
-        const requestedBy = overrideActor ?? actorOf(subject);
         rt.db
           .prepare(
             `INSERT INTO _substrat_platform_requests
@@ -17315,9 +17361,9 @@ export class SqliteScopeHost implements ScopeHost {
           .run(
             id,
             input.kind,
-            JSON.stringify(input.payload ?? null),
-            JSON.stringify(requestedBy),
-            stamp ? JSON.stringify(stamp) : null,
+            payloadText,
+            requestedByText,
+            stampText,
             at,
           );
         if (signals) signals.platformRequests += 1;
