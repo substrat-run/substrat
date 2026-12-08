@@ -3893,6 +3893,8 @@ export { eventContractOf, type EventContractModule } from './api-docs.js';
 export { requestConnectUrl, ConnectUrlRequestError } from './connect-url.js';
 // K-58 step 6 (#3374): the platform's page for a consent round the operation asked for by writing.
 export { connectRequestUrl } from '@substrat-run/contracts';
+// #3374 (b), #3476: and the platform's form for a pasted credential, the write-only door.
+export { connectCredentialUrl } from '@substrat-run/contracts';
 export type { ConnectUrlRequest } from './connect-url.js';
 export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';

@@ -2,6 +2,12 @@ import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { connectRequestResponse } from '../src/connect-request-page.js';
+import {
+  connectCredentialCookieName,
+  connectCredentialPostPaired,
+  connectCredentialResponse,
+  connectCredentialUnconfirmed,
+} from '../src/connect-credential-page.js';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -35,5 +41,120 @@ describe('the consent-request page', () => {
     expect(res.status).toBe(404);
     expect(res.headers.get('location')).toBeNull();
     expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+  });
+});
+
+/**
+ * The credential form (#3476, the write-only door) takes a key a person pastes. It must never echo
+ * one, never be framed, and never take a submission that did not come from the form it rendered.
+ */
+describe('the credential form', () => {
+  const requestId = ulid();
+  const token = 'a'.repeat(32);
+
+  it('renders an escaped form paired with its browser by a host-only cookie, and cannot be framed', async () => {
+    const res = connectCredentialResponse(
+      {
+        kind: 'form',
+        provider: 'acme-files',
+        label: 'Files <script>alert(1)</script>',
+        fields: [
+          { key: 'apiKey', label: 'API "key"', secret: true },
+          { key: 'region', label: 'Region', secret: false, optional: true },
+        ],
+      },
+      { requestId, token },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('set-cookie')).toBe(
+      `${connectCredentialCookieName(requestId)}=${token}; Max-Age=1800; Path=/; Secure; HttpOnly; SameSite=Strict`,
+    );
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    // Under no-referrer a browser sends `Origin: null` on the form's POST, which the pairing refuses:
+    // the form's document says strict-origin, in the header and in the page, and so names no path.
+    expect(res.headers.get('referrer-policy')).toBe('strict-origin');
+    const html = await res.text();
+    expect(html).toContain('<meta name="referrer" content="strict-origin">');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('Files &lt;script&gt;');
+    expect(html).toContain('name="apiKey" type="password"');
+    expect(html).toContain('name="region" type="text"');
+    expect(html).toContain(`name="_token" value="${token}"`);
+  });
+
+  it('says the app never sees the key only where no app code checks it', async () => {
+    const form = (provider: string) =>
+      connectCredentialResponse({ kind: 'form', provider, label: 'Files', fields: [{ key: 'apiKey', label: 'Key', secret: true }] }, { requestId, token }).text();
+    expect(await form('acme-files')).toContain('the app never sees it');
+    // A namespaced provider's candidate probe is the app's own connector, handed the key.
+    const namespaced = await form('files.store');
+    expect(namespaced).not.toContain('never sees');
+    expect(namespaced).toContain('own connector');
+  });
+
+  it('answers an unexpected submission failure as unconfirmed, never as nothing stored', async () => {
+    const res = connectCredentialUnconfirmed();
+    expect(res.status).toBe(503);
+    const html = await res.text();
+    expect(html).toContain('may or may not have been stored');
+    expect(html).not.toContain('Nothing was stored');
+  });
+
+  // A browser holds a redirect answering the form's POST to `form-action 'self'`, so a 303 to the app's
+  // origin is blocked: every outcome is a page, and going back is a link, the app's return escaped into it.
+  it.each([
+    ['a stored key', { kind: 'stored', location: 'https://files.acme.example/settings?subjectRef=a&b' }, 200, 'Connected'],
+    [
+      'a refusal',
+      { kind: 'refused', refusal: 'connect_credential_refused', status: 422, location: 'https://files.acme.example/settings?error=connect_credential_refused' },
+      422,
+      'did not accept this key',
+    ],
+  ] as const)('answers %s with a page linking back to the app, never a redirect, and no referrer', async (_what, answer, status, says) => {
+    const res = connectCredentialResponse(answer, { requestId, token });
+    expect(res.status).toBe(status);
+    expect(res.headers.get('location')).toBeNull();
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await res.text();
+    expect(html).toContain(says);
+    expect(html).toContain('<meta name="referrer" content="no-referrer">');
+    expect(html).toContain(`<a href="${answer.location.replace(/&/g, '&amp;')}" rel="noreferrer">Back to the app</a>`);
+  });
+
+  it('links nowhere for an outcome with no vouched-for return', async () => {
+    const refused = connectCredentialResponse({ kind: 'refused', refusal: 'connect_unknown', status: 404, location: null }, { requestId, token });
+    expect(refused.status).toBe(404);
+    expect(await refused.text()).not.toContain('<a ');
+  });
+
+  it.each([
+    ['the form it rendered, from its own origin', 'https://cp.test', true, token, true],
+    ['another origin', 'https://evil.example', true, token, false],
+    ['no origin', null, true, token, false],
+    // What a browser sends when the form's document is no-referrer: refused, so the form must not be.
+    ['an opaque origin', 'null', true, token, false],
+    ['a browser holding no cookie for the request', 'https://cp.test', false, token, false],
+    ['a token that is not the cookie', 'https://cp.test', true, 'b'.repeat(32), false],
+  ] as const)('pairs a submission from %s', (_what, origin, withCookie, sent, paired) => {
+    const headers = new Headers();
+    if (origin) headers.set('origin', origin);
+    if (withCookie) headers.set('cookie', `other=1; ${connectCredentialCookieName(requestId)}=${token}`);
+    const request = new Request(`https://cp.test/connect-credential/t/s/${requestId}`, { method: 'POST', headers });
+    expect(connectCredentialPostPaired(request, requestId, sent)).toBe(paired);
+  });
+
+  it('is mounted on the worker, renders no form while its setting is off, and stores nothing unpaired', async () => {
+    const path = `https://cp.test/connect-credential/${ulid()}/${ulid()}/${ulid()}`;
+    const open = await worker.fetch(new Request(path), env as never);
+    expect(open.status).toBe(503);
+    expect(open.headers.get('set-cookie')).toBeNull();
+    const post = await worker.fetch(
+      new Request(path, { method: 'POST', body: new URLSearchParams({ apiKey: 'pasted-value-that-goes-nowhere' }) }),
+      env as never,
+    );
+    expect(post.status).toBe(403);
+    expect(await post.text()).not.toContain('pasted-value-that-goes-nowhere');
   });
 });
