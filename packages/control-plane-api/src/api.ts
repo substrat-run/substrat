@@ -5,7 +5,8 @@ import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } fr
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes, type SourceBuildForwarding } from './source-builds.js';
+import { readSourceBody, SourceBodyAbandoned, type SourceBodyHead } from './source-build-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -883,7 +884,15 @@ export interface ControlPlaneApiOptions {
    */
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
-  sourceBuilds?: SourceBuildService;
+  sourceBuilds?: SourceBuildService & Partial<SourceBuildForwarding>;
+  /**
+   * `SOURCE_BUILD_STREAM`: the deploy route passes a source body to the builder as the builder reads
+   * it, judging every member but `snapshot` on the way (`readSourceBody`), so the control plane holds
+   * at most a read-ahead of it and never the snapshot as a value. The snapshot is then validated by the
+   * builder alone, which answers its own 400. Absent, or a build service with no `buildFrom`, ⇒ the
+   * body is parsed whole, as before.
+   */
+  sourceBuildStream?: boolean;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
   /**
@@ -14661,15 +14670,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // The snapshot can be tens of MB, and a build runs for minutes. An async frame keeps a
       // local alive across every later await, used or not, so the request is read past Hono's
       // body cache and `input` is dropped once handed over: only its scalars outlive the build.
-      let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
-      const { tenant: pin, allowFork } = input;
+      // Streamed (`SOURCE_BUILD_STREAM`), the snapshot is never a value here: the body is read as
+      // far as the members the CLI sends before its snapshot, or, for a client asking to be answered
+      // at once, far enough to judge a build that can be accepted whole, then passed to the builder
+      // as the builder reads it.
+      const asksAsync = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      let streamed = options.sourceBuildStream && options.sourceBuilds.buildFrom
+        ? await readSourceBody(c.req.raw.body, asksAsync && options.sourceBuilds.acceptFrom ? 2 * acceptedSourceBytesMax + 1024 * 1024 : 0)
+        : undefined;
+      // Staff name the workspace they push for, and one named after the snapshot, or none, is known only once it is all read.
+      if (streamed && !streamed.head && p.kind !== 'builder' && streamed.seen.tenant === undefined) await streamed.finish();
+      let input: SourceBuildRequest | undefined = streamed ? undefined : sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
+      let { tenant: pin, allowFork, version } = streamed ? streamed.head ?? streamed.seen : input!;
+      const submitted = streamed ? (streamed.head ? streamed.submittedBytes : Infinity) : submittedSourceBytes(input!);
+      const pinRefused = (named: string | undefined) => p.kind === 'builder' && named && named !== p.tenantId && named !== p.tenantSlug
+        ? `push is pinned to workspace '${named}' but this session acts for '${p.tenantSlug}'`
+        : undefined;
       const bare = c.req.param('slug');
       let sourceSlug = bare;
       let sourceTenant: string | null = null;
       if (p.kind === 'builder') {
-        if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
-          return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
-        }
+        const refused = pinRefused(pin);
+        if (refused) return refuse(c, 'forbidden', refused);
         sourceTenant = p.tenantId;
         sourceSlug = effectiveSlug(p, bare);
       } else if (pin) {
@@ -14683,26 +14705,62 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       sourceTenant ??= owner ?? null;
       verticalSlug.parse(sourceSlug);
       if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
-      requestedVersion = input.version;
+      requestedVersion = version;
       // #2951: a client that asks for it (`Prefer: respond-async`) has the build accepted and is
       // answered at once, then follows it at the progress route below; the builder publishes the
       // release through `publishRelease` once built, as it does a staff-accepted build's. Everything
       // above, the pin and ownership checks, has been judged for the caller by then. A preference is
       // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
       // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
-      // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
-      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC) && submittedSourceBytes(input) <= acceptedSourceBytesMax) {
-        const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, input);
+      // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep, and a
+      // streamed body not read whole, which is larger than that.
+      const canAccept = Boolean(streamed ? options.sourceBuilds.acceptFrom : options.sourceBuilds.accept);
+      if (canAccept && sourceTenant && asksAsync && submitted <= acceptedSourceBytesMax) {
+        const accepting = streamed
+          ? options.sourceBuilds.acceptFrom!(sourceTenant, streamed.forward(sourceSlug).body)
+          : options.sourceBuilds.accept!(sourceTenant, sourceSlug, input!);
         input = undefined;
+        streamed = undefined;
         const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
         const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
           (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
         c.header('Preference-Applied', RESPOND_ASYNC);
         return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
       }
-      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
+      let building: Promise<BuiltSource>;
+      let judged: Promise<SourceBodyHead> | undefined;
+      let lateRefusal: string | undefined;
+      if (streamed) {
+        // The members after the snapshot, a builder's pin among them, are judged as the body ends,
+        // before its last byte is passed on: a refused body reaches the builder cut short, unbuilt.
+        const forwarded = streamed.forward(sourceSlug, (head) => {
+          lateRefusal = pinRefused(head.tenant);
+          if (lateRefusal) throw new ControlPlaneError(403, lateRefusal);
+        });
+        building = options.sourceBuilds.buildFrom!(sourceTenant ?? 'platform', forwarded.body, streamed.head?.revision);
+        judged = forwarded.judged;
+      } else {
+        building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input!);
+      }
       input = undefined;
+      streamed = undefined;
+      let head: SourceBodyHead | undefined;
+      if (judged) {
+        // A builder answers only once it has read the whole body, so it is judged by then; a builder
+        // that answers or stops without reading it all is answered by its own words, below.
+        try {
+          head = await Promise.race([judged, building.then(() => undefined, () => undefined)]);
+        } catch (e) {
+          if (!(e instanceof SourceBodyAbandoned)) {
+            building.catch(() => {});
+            if (lateRefusal) return refuse(c, 'forbidden', lateRefusal);
+            throw e;
+          }
+        }
+        if (head) ({ tenant: pin, allowFork, version: requestedVersion } = head);
+      }
       built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
+      if (judged && !head) throw new ControlPlaneError(502, 'the build service answered before it read the source');
       // A metering failure never fails the deploy: the release is built and the caller wants it.
       if (built.usage && sourceTenant) {
         try {

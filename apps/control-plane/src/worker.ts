@@ -1529,6 +1529,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERSION_RETIREMENT?: string;
   /**
+   * `on` streams a source deploy's body to the builder (`sourceBuildStream` in control-plane-api):
+   * the deploy route passes it on as the builder reads it and never parses the snapshot, which the
+   * builder validates.
+   * Unset, the route parses the whole request, which held a 36 MB snapshot about four times over and
+   * put the isolate past its memory (Cloudflare 1102).
+   */
+  SOURCE_BUILD_STREAM?: string;
+  /**
    * #3374 decision (c), Q2 = A: `on` lets a person APPLY the staff re-wrap (`versionRewrap` in
    * control-plane-api). Unset, only its dry run answers.
    */
@@ -6801,6 +6809,7 @@ export default {
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        ...(env.SOURCE_BUILD_STREAM === 'on' ? { sourceBuildStream: true } : {}),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),

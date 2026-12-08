@@ -1,4 +1,4 @@
-import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildAccepted, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -29,8 +29,19 @@ export class SourceBuildInterrupted extends ControlPlaneError {
   }
 }
 
+/**
+ * A source build handed the builder's body as a stream (`SOURCE_BUILD_STREAM`, `readSourceBody`'s
+ * `forward`, which carries the slug), so the control plane never holds the snapshot as a value. The builder validates the
+ * snapshot, as it validates every request it is sent. `revision` is the pinned one a release must
+ * have been built from, when the request pinned one.
+ */
+export interface SourceBuildForwarding {
+  buildFrom(tenantId: string, body: ReadableStream<Uint8Array>, revision: string | undefined): Promise<BuiltSource>;
+  acceptFrom(tenantId: string, body: ReadableStream<Uint8Array>): Promise<SourceBuildAccepted>;
+}
+
 /** Private service transport. An absent binding fails closed; it never accepts local bundles. */
-export function sourceBuildService(service: { fetch(request: Request): Promise<Response> } | undefined, token: string | undefined): SourceBuildService {
+export function sourceBuildService(service: { fetch(request: Request): Promise<Response> } | undefined, token: string | undefined): SourceBuildService & SourceBuildForwarding {
   const request = async (tenantId: string, path: string, init?: RequestInit): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'platform source builds are not configured');
     return service.fetch(new Request(`https://builder/internal/${path}`, {
@@ -72,6 +83,19 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     form.delete('buildResult');
     return { form, ...metadata.data };
   };
+  const accepted = async (tenantId: string, sent: Promise<Response>): Promise<SourceBuildAccepted> => {
+    const response = await reached(tenantId, sent);
+    if (response.status !== 202) {
+      await failed(response, response.status >= 500 || response.ok ? 502 : response.status, 'the build service did not accept the build');
+    }
+    const answer = sourceBuildAccepted.safeParse(await response.json().catch(() => null));
+    if (!answer.success) throw new ControlPlaneError(502, 'the build service answered an accepted build in a shape this control plane does not know');
+    return answer.data;
+  };
+  /** The request a forwarded body goes in: streamed, so a chunk is released once the builder has read it. */
+  const forwarded = (body: ReadableStream<Uint8Array>): RequestInit => ({
+    method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+  } as RequestInit);
   return {
     // Not async: an async frame keeps its locals alive across every await, so `input` and its
     // serialisation would be held for the whole build. Here the request, snapshot and all, is
@@ -82,16 +106,16 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       });
       return release(tenantId, sent, input.revision);
     },
-    async accept(tenantId, slug, input) {
-      const response = await reached(tenantId, request(tenantId, 'builds', {
+    buildFrom(tenantId, body, revision): Promise<BuiltSource> {
+      return release(tenantId, request(tenantId, 'build', forwarded(body)), revision);
+    },
+    accept(tenantId, slug, input) {
+      return accepted(tenantId, request(tenantId, 'builds', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
       }));
-      if (response.status !== 202) {
-        await failed(response, response.status >= 500 || response.ok ? 502 : response.status, 'the build service did not accept the build');
-      }
-      const accepted = sourceBuildAccepted.safeParse(await response.json().catch(() => null));
-      if (!accepted.success) throw new ControlPlaneError(502, 'the build service answered an accepted build in a shape this control plane does not know');
-      return accepted.data;
+    },
+    acceptFrom(tenantId, body) {
+      return accepted(tenantId, request(tenantId, 'builds', forwarded(body)));
     },
     async record(tenantId, buildId) {
       const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`);
