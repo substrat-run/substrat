@@ -103,21 +103,31 @@ window opens only after TEST has run on the new arrangement for a period the own
 does the same steps in its environment:
 
 1. **Record where the sign-in is.** Name the tenant and app the environment's dashboard issuer runs
-   in, every client registered at it, and how the dashboard links a person to the issuer (subject,
-   address). In production, if the issuer already runs in a platform-owned tenant, steps 2 to 4 are
+   in, every client registered at it, how the dashboard links a person to the issuer (subject,
+   address), and which credentials the platform's apps accept that are not a signed session, since
+   step 4 ends every session and leaves those alone. In production, if the issuer already runs in a platform-owned tenant, steps 2 to 4 are
    skipped.
 2. **Stand up the new issuer.** Push the auth-server app to the platform-owned tenant, configured as
    the current one is: its identity providers, with its social sign-in registered through the relay
    (#1544), its branding and its languages.
 3. **Carry the people.** Copy the issuer's people with their subjects, so every link the dashboard
    holds still names the same person; if subjects cannot be kept, re-point the links in the same
-   window. TEST may instead let its few accounts sign up again, if the window's plan says so.
+   window. A subject is never given to a different person than held it at the old issuer. TEST may instead let its few accounts sign up again, if the window's plan says so.
 4. **Switch the dashboard and its fellow clients together.** Register the dashboard's client, the
    control plane's and every other client step 1 found at the new issuer, point them all at it in
    one step (the
    dashboard trusts the subject the control plane answers, so the two must never name different
-   issuers), and check sign-in, sign-out, an invite accepted, `substrat login`, a push and the
-   builder studio.
+   issuers), and **end every session in the same step**. A session the platform's apps sign
+   (`packages/oidc-rp`) names the issuer's subject and not the issuer, and lives seven days; the
+   control plane mints a builder's `substrat login` token in the same form, and the dashboard takes
+   the bare subject the control plane answers for it. Without this, a session from the old issuer
+   stays valid against the new one, and where step 3 re-pointed subjects it can lose its team access
+   or, if a subject was reused, resolve to someone else. So each of those apps rotates the key it
+   signs its sessions with, and every browser session and every CLI token is refused until its
+   holder signs in again at the new issuer. Recording the issuer in the session and refusing one
+   from another issuer would do the same without signing everyone out; that is a code change, built
+   and released before the window if it is wanted. Then check sign-in, sign-out, an invite accepted,
+   `substrat login`, a push and the builder studio.
 5. **Put the console behind the gateway.** Turn the gateway on for the console's staff surface,
    check that `substrat login`, a push and the dashboard's calls to the control plane still pass,
    have the console accept the gateway's assertion, keep the roster unchanged, then seal the break-glass credential and
@@ -130,7 +140,9 @@ does the same steps in its environment:
 Every step is a configuration switch, and nothing is deleted while the window is open.
 
 - **The dashboard** is pointed back at the old issuer, which is kept running and unchanged until the
-  window closes. An account first created at the new issuer during the window is not carried back.
+  window closes, and the apps from step 4 rotate their session keys again, so a session minted
+  against the new issuer is refused and everyone signs in at the old one. An account first created
+  at the new issuer during the window is not carried back.
 - **The console's** current OIDC sign-in stays configured until the window closes. Turning the
   gateway off restores it.
 - A failure in TEST's window stops production's: it does not open until TEST's has closed cleanly.
