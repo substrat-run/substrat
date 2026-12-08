@@ -467,8 +467,8 @@ unchanged either way, and stays accepted until K-58 step 7.
 ### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
 
 `upsertConnection` (`@substrat-run/vertical-host`) called `/internal/connections/upsert` up with the
-shared credential and the value a person had pasted into the vertical's own screen. An intent cannot
-carry that value (§3f). Decision (b), and the write-only door of broker RFC §8: the vertical writes a
+shared credential and the value a person had pasted into the app's own screen. An intent cannot
+carry that value (§3f). Decision (b), and the write-only door of broker RFC §8: the app writes a
 request that names no value, and the person types the value into a page the **platform** owns.
 
 | Helper | Kind | Replaces | Outcome events |
