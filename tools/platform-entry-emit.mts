@@ -68,9 +68,10 @@ const {
 } = await import('../packages/contracts/dist/manifest.js');
 /**
  * It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when
- * written, 14 120 once it watched its container start, #3995); this refuses one that grew a dependency.
+ * written, 14 120 once it watched its container start, #3995, 16 639 once it followed a public read's
+ * redirects itself, D-86); this refuses one that grew a dependency.
  */
-const PASS_BOX_CEILING_BYTES = 16_000;
+const PASS_BOX_CEILING_BYTES = 18_000;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 /**

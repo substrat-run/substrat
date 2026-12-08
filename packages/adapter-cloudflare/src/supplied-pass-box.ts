@@ -24,8 +24,9 @@
  * - **The public read** (D-86). Every other request the container makes, HTTP or HTTPS, is
  *   intercepted and judged by contracts' `publicReadRefusal`: a job that declares `publicRead` may
  *   `GET` and `HEAD` public addresses, with credentials stripped, the body capped at its declared
- *   maximum and each read written as an `egress` line with its host and bytes. A job that declares
- *   none reaches nothing but its door. The container has no other route out.
+ *   maximum and each read written as an `egress` line with its host and bytes. The box follows a
+ *   read's redirects itself, each hop judged by the same rule, and at most five of them (D-86). A
+ *   job that declares none reaches nothing but its door. The container has no other route out.
  *
  * The outcome never comes from the container's exit: `monitor()` resolves some twenty seconds late
  * (the spike, `spikes/container-passes`). It comes through the door, as the pass commits or fails.
@@ -38,7 +39,9 @@ import { DurableObject, WorkerEntrypoint, env as scriptEnv } from 'cloudflare:wo
 import {
   PUBLIC_READ_DROPPED_REQUEST_HEADERS,
   PUBLIC_READ_DROPPED_RESPONSE_HEADERS,
+  PUBLIC_READ_MAX_REDIRECTS,
   PUBLIC_READ_TIMEOUT_MS,
+  publicReadRedirect,
   publicReadRefusal,
 } from '@substrat-run/contracts/public-read';
 
@@ -345,15 +348,21 @@ interface EgressProps {
 
 /**
  * D-86: every request the container makes that is not its door. A job with no `publicRead` is told so;
- * one with it reads public addresses under the rule. Redirects are handed back to the container, so
- * each hop comes through here and is judged on its own. Every verdict is one `egress` line, the
- * request record Workers Logs keeps for the tenant. While pass records are on, each request that went
- * out is also counted on the pass's record, with its bytes (K-70: carried by `job.pass-ended`).
+ * one with it reads public addresses under the rule. The box follows a read's redirects itself,
+ * whatever the container's client asked for (owner decision 2026-12-08): each hop leaves with
+ * `redirect: 'manual'`, its next hop is judged by the same rule before anything is sent to it, and a
+ * response that would send the read on a sixth redirect is refused. The container gets the answer the
+ * chain ended at, under the address it asked for. Every verdict is one `egress` line, the request
+ * record Workers Logs keeps for the tenant; a followed hop is a `public-read` line of none of the
+ * container's bytes, naming where it went (`to`). While pass records are on, each request that went
+ * out is also counted on the pass's record, under its own host, with its bytes (K-70: carried by
+ * `job.pass-ended`).
  */
 export class SubstratPassEgress extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
     const props = this.ctx.props as EgressProps;
-    const url = new URL(request.url);
+    // The hop the read is at: the address the container asked for, then each redirect's.
+    let url = new URL(request.url);
     const env = this.env as unknown as Record<string, unknown>;
     let sent = false;
     // Awaited where the answer allows, so a read is on the record before the container can commit.
@@ -380,9 +389,10 @@ export class SubstratPassEgress extends WorkerEntrypoint {
           ...extra,
         }),
       );
-    const refuse = async (status: number, detail: string) => {
+    // `counted` when the request that went out is already on the record, as a redirect's hop is.
+    const refuse = async (status: number, detail: string, counted = false) => {
       line('refused', { detail });
-      await count(0);
+      if (!counted) await count(0);
       return Response.json({ type: 'about:blank', title: 'public read refused', status, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
     };
     if (props.maxBytes === null) {
@@ -393,14 +403,31 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     if (why) return refuse(403, why);
     const headers = new Headers(request.headers);
     for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
+    // One time limit for the whole chain, from its first request to its body's end.
+    const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
     let upstream: Response;
-    sent = true;
-    try {
-      upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS) });
-    } catch (err) {
-      line('failed', { detail: String(err) });
+    for (let redirects = 0; ; redirects++) {
+      sent = true;
+      try {
+        upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
+      } catch (err) {
+        line('failed', { detail: String(err) });
+        await count(0);
+        return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502, headers: { 'content-type': 'application/problem+json' } });
+      }
+      const next = publicReadRedirect({ status: upstream.status, location: upstream.headers.get('location') }, url.href);
+      if (next === null) break;
+      // A hop of the chain: its body never reaches the container, so it is a read of none of its bytes.
+      await upstream.body?.cancel();
+      line('public-read', { status: upstream.status, bytes: 0, ...('url' in next ? { to: new URL(next.url).hostname } : {}) });
       await count(0);
-      return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502, headers: { 'content-type': 'application/problem+json' } });
+      const from = url.hostname;
+      const stop = (detail: string) => refuse(403, `'${from}' answered this public read with a redirect, and it is not followed: ${detail}`, true);
+      if ('refusal' in next) return stop(next.refusal);
+      if (redirects === PUBLIC_READ_MAX_REDIRECTS) return stop(`a public read follows at most ${PUBLIC_READ_MAX_REDIRECTS} redirects, and this would be one more`);
+      const hop = publicReadRefusal({ method: request.method, url: next.url, hasBody: false }, domains);
+      if (hop) return stop(`its next hop is not a public read: ${hop}`);
+      url = new URL(next.url);
     }
     const out = new Headers(upstream.headers);
     for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
