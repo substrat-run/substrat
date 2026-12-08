@@ -112,6 +112,9 @@ Arkitekturens *layer* heter **skikt** (de tre skikten), så att det aldrig krock
 | *environment*, *production* | miljö, produktion | |
 | *repository* | kodförråd | |
 | *rollback* | återställning | |
+| *reap*, *fence* | rensa bort, spärra | Ett scope som rensats bort lämnar en gravsten (*tombstone*) i katalogen. |
+| *hosted* | driftad | Den driftade plattformen, i motsats till den lokala adaptern. |
+| *diff* | diff | Behörighetsdiffen och migreringsdiffen som en människa läser. |
 | *snapshot*, *copy* | ögonblicksbild, kopia | |
 | *control plane* | kontrollplan | |
 | *directory* | katalog | Kontrollplanets databas över tenanter och scopes. |
