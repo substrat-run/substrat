@@ -39,6 +39,7 @@ import {
   wireEnvelopeShape,
   wireCallerShape,
   wireCallerShapeOf,
+  wireCallerShapesOf,
   wirePersonActor,
   recordWireVerifiedCaller,
   wireVerifiedCallerOf,
@@ -1408,6 +1409,29 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     expect(await reason({ vector: PEER_AT_CONNECTOR, expected: { target: '/internal/connector-call' } })).toBe('caller');
     const platformAtPeer = fixture.invalid.find((v) => v.name.startsWith('version 2: the platform row at the peer'))!;
     expect(await reason({ vector: PEER, header: platformAtPeer.header, signature: platformAtPeer.signature })).toBe('caller');
+  });
+
+  it('names a caller on a route only at the MCP endpoint, as a line delivery does (K-66 amended, #4149)', async () => {
+    const key = await importWireSigningKey(fixture.keys.router.privateKeyPkcs8);
+    const person = await wirePersonActor(PERSON_TOKEN);
+    const line = { ...ROUTE_V2.input, target: '/api/mcp', callerApp: 'todo', callerScope: OTHER_ULID, actor: person };
+    const signed = await signWireEnvelope(key, line);
+    const at = (target: string) => ({ vector: ROUTE_V2, header: signed.header, signature: signed.signature, expected: { target } });
+    expect((await check(at('/api/mcp'))).verdict).toMatchObject({ ok: true, claims: { kind: 'route', callerApp: 'todo', callerScope: OTHER_ULID, actor: person } });
+    // The same envelope anywhere else is a route naming a caller, which no other target takes.
+    const elsewhere = await signWireEnvelope(key, { ...line, target: '/api/tickets' }).catch((e: unknown) => e);
+    expect(elsewhere).toBeInstanceOf(WireClaimsError);
+    expect(wireCallerShapesOf('router', 'route', '/api/tickets')).toEqual(['none']);
+    expect(wireCallerShapesOf('router', 'route', '/api/mcp?x=1')).toEqual(['none', 'peer']);
+    expect(wireCallerShapesOf('router', 'route', '/api/mcp/')).toEqual(['none']);
+    // A request off the internet to the endpoint still names none, and the platform never names one there.
+    const plain = await signWireEnvelope(key, { ...ROUTE_V2.input, target: '/api/mcp' });
+    expect((await check({ ...at('/api/mcp'), header: plain.header, signature: plain.signature })).verdict).toMatchObject({ ok: true, claims: { actor: null } });
+    expect(wireCallerShapesOf('router', 'call', '/api/mcp')).toEqual(['platform']);
+    // The receiver reads it, as it reads a peer invocation's.
+    const delivered = new Request('https://vertical/api/mcp', { method: 'POST' });
+    recordWireVerifiedCaller(delivered, signed.claims);
+    expect(wireVerifiedCallerOf(delivered)).toEqual({ iss: 'router', callerApp: 'todo', callerScope: OTHER_ULID, actor: person });
   });
 
   it('refuses an unknown kid, and rotates as version 1 does: a standby key verifies, a dropped key does not', async () => {
