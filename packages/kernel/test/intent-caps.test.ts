@@ -9,6 +9,9 @@ import {
   assertBrokerLiveRoom,
   assertPlatformRequestRoom,
   brokerLiveRoomRefusal,
+  brokerLiveRoutedRoomRefusal,
+  BROKER_LIVE_MODULE_RESERVE_BYTES,
+  BROKER_LIVE_MODULE_RESERVE_ROWS,
   MAX_PENDING_BROKER_LIVE_BYTES,
   PENDING_INTENT_LOAD_SQL,
   pendingIntentLoadOf,
@@ -111,5 +114,21 @@ describe('the broker-live byte budget', () => {
     db.prepare(`UPDATE _substrat_platform_requests SET status = 'done' WHERE id = 'r0'`).run();
     expect(brokerLiveRoomRefusal(load(), big)).toBeNull();
     db.close();
+  });
+});
+
+describe('the module reserve a routed delivery leaves free (#3365 under B18)', () => {
+  it('stops a routed delivery short of the ceiling and budget, where a module intent still fits', () => {
+    const rowsLeft = MAX_PENDING_BROKER_LIVE_REQUESTS - BROKER_LIVE_MODULE_RESERVE_ROWS;
+    const atRows = { rows: rowsLeft, bytes: 0 };
+    expect(brokerLiveRoutedRoomRefusal({ rows: rowsLeft - 1, bytes: 0 }, '1')).toBeNull();
+    expect(brokerLiveRoutedRoomRefusal(atRows, '1')).toBe(`too many pending platform requests for a routed delivery (${rowsLeft})`);
+    expect(brokerLiveRoomRefusal(atRows, '1')).toBeNull();
+
+    const bytesLeft = MAX_PENDING_BROKER_LIVE_BYTES - BROKER_LIVE_MODULE_RESERVE_BYTES;
+    const atBytes = { rows: 1, bytes: bytesLeft - 1 };
+    expect(brokerLiveRoutedRoomRefusal(atBytes, '1')).toBeNull();
+    expect(brokerLiveRoutedRoomRefusal(atBytes, '12')).toBe(`pending platform requests too large for a routed delivery (${bytesLeft + 1} bytes)`);
+    expect(brokerLiveRoomRefusal(atBytes, '12')).toBeNull();
   });
 });

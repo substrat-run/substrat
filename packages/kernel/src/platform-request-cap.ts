@@ -149,6 +149,32 @@ export function brokerLiveRoomRefusal(load: PendingIntentLoad, adding: string): 
   return null;
 }
 
+/**
+ * B18: the room a lifted scope keeps for its own operations' intents. Before the lift, routed
+ * connector deliveries had a room of their own ({@link MAX_PENDING_CONNECTOR_DISPATCHES}, #3365), so
+ * a provider outage that left them pending never refused a module's `ctx.requestPlatform`. Lifted,
+ * both count every pending row, so a routed delivery stops this far short of the ceiling and the
+ * budget: {@link MAX_PENDING_PLATFORM_REQUESTS} rows, the module cap they used to have, and a quarter
+ * of the budget. A delivery that finds no room is not an attempt: it stays due, as #3365 has it.
+ * `ctx.requestPlatform` keeps the full ceiling and budget.
+ */
+export const BROKER_LIVE_MODULE_RESERVE_ROWS = MAX_PENDING_PLATFORM_REQUESTS;
+export const BROKER_LIVE_MODULE_RESERVE_BYTES = MAX_PENDING_BROKER_LIVE_BYTES / 4;
+
+/**
+ * B18: {@link brokerLiveRoomRefusal} for a routed connector delivery, which leaves the module reserve
+ * ({@link BROKER_LIVE_MODULE_RESERVE_ROWS}, {@link BROKER_LIVE_MODULE_RESERVE_BYTES}) free.
+ */
+export function brokerLiveRoutedRoomRefusal(load: PendingIntentLoad, adding: string): string | null {
+  const rows = MAX_PENDING_BROKER_LIVE_REQUESTS - BROKER_LIVE_MODULE_RESERVE_ROWS;
+  if (load.rows >= rows) return `too many pending platform requests for a routed delivery (${load.rows})`;
+  const bytes = load.bytes + new TextEncoder().encode(adding).length;
+  if (bytes > MAX_PENDING_BROKER_LIVE_BYTES - BROKER_LIVE_MODULE_RESERVE_BYTES) {
+    return `pending platform requests too large for a routed delivery (${bytes} bytes)`;
+  }
+  return null;
+}
+
 /** B18: {@link brokerLiveRoomRefusal} as the cap's own refusal: marked, so a purge pass reads it as "not yet". */
 export function assertBrokerLiveRoom(load: PendingIntentLoad, adding: string, retry = 'retry once some have drained'): void {
   const reason = brokerLiveRoomRefusal(load, adding);

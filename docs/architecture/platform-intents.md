@@ -512,8 +512,11 @@ window cost one drain and a trailing one.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
-scope whose caps are lifted (B18, above) waits only at its ceiling and byte budget on every pending row. A
-delivery that finds the room full is not an attempt. It stays due, and the call, the scope's sweeper
+scope whose caps are lifted (B18, above) counts every pending row against one ceiling and byte budget,
+so a routed delivery there stops short of a reserve kept for the app's own intents:
+`BROKER_LIVE_MODULE_RESERVE_ROWS` (32) rows and `BROKER_LIVE_MODULE_RESERVE_BYTES` (1 MiB), so a
+connector backlog still never refuses `ctx.requestPlatform`. A delivery that finds the room full is
+not an attempt. It stays due, and the call, the scope's sweeper
 pass and a connection being connected or rotated each ask for a drain. Staff re-drive a `failed`
 connector intent or a dead-lettered executor delivery with `POST /tenants/:t/scopes/:s/redrive`,
 which is audited as `redriveDelivery`.

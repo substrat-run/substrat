@@ -537,6 +537,7 @@ import {
   intentCapsLifted,
   assertBrokerLiveRoom,
   brokerLiveRoomRefusal,
+  brokerLiveRoutedRoomRefusal,
   PENDING_INTENT_LOAD_SQL,
   pendingIntentLoadOf,
   type PendingIntentLoad,
@@ -9838,11 +9839,13 @@ function scopeClass(
         const source = this.sql
           .exec('SELECT impersonation, tenant_id, scope_id FROM _substrat_outbox WHERE id = ?', eventId)
           .toArray()[0] as { impersonation: string | null; tenant_id: string; scope_id: string } | undefined;
-        // B18: while the scope's intents are its broker's, only the ceiling and byte budget on every
-        // pending row, which bound the drain's unpaged read, make a delivery wait. The row's every
-        // growing column counts, the kind and the inherited stamp included.
+        // B18: while the scope's intents are its broker's, the ceiling and byte budget on every pending
+        // row, which bound the drain's unpaged read, make a delivery wait, short of the reserve kept for
+        // the module's own intents (`BROKER_LIVE_MODULE_RESERVE_*`), so a connector backlog still never
+        // refuses `ctx.requestPlatform` (#3365). The row's every growing column counts, the kind and the
+        // inherited stamp included.
         const full = this.intentCapsLifted()
-          ? brokerLiveRoomRefusal(this.pendingIntentLoad(), kind + payload + requestedBy + (source?.impersonation ?? '')) !== null
+          ? brokerLiveRoutedRoomRefusal(this.pendingIntentLoad(), kind + payload + requestedBy + (source?.impersonation ?? '')) !== null
           : this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
         if (full) return null;
         const id = platformRequestId.parse(this.mintIntentId());
@@ -12572,7 +12575,9 @@ function scopeClass(
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
           // B18: a scope whose intents its broker owns has the broker's back-pressure instead, and
           // refuses only at the ceiling and byte budget that bound the drain's unpaged read, over every
-          // pending row, this one's stored text included.
+          // pending row, this one's stored text included. Routed deliveries count there, but stop short
+          // of a reserve kept for this call (`brokerLiveRoutedRoomRefusal`), so a connector backlog
+          // still never refuses it.
           const payloadText = JSON.stringify(input.payload ?? null);
           const requestedBy = systemActor ?? derivedActor;
           const requestedByText = JSON.stringify(requestedBy);

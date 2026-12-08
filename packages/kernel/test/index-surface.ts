@@ -66,6 +66,9 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
   'BROKER_LAKE_BINDING',
+  // B18: the room a broker-live scope keeps for its own operations' intents, apart from routed deliveries.
+  'BROKER_LIVE_MODULE_RESERVE_BYTES',
+  'BROKER_LIVE_MODULE_RESERVE_ROWS',
   // #3877: how many waiting deliveries a queue read returns when it names no limit.
   'BROKER_QUEUE_DEFAULT_LIMIT',
   'BROKER_TELEMETRY_BINDING',
@@ -585,6 +588,8 @@ export const INDEX_VALUE_EXPORTS = [
   'brokerLakeRows',
   // B18: why a broker-live scope has no room for one more row, or null.
   'brokerLiveRoomRefusal',
+  // B18: the same for a routed connector delivery, which leaves the module reserve free.
+  'brokerLiveRoutedRoomRefusal',
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
