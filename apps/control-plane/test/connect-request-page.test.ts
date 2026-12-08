@@ -71,7 +71,11 @@ describe('the credential form', () => {
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     expect(res.headers.get('cache-control')).toBe('no-store');
+    // Under no-referrer a browser sends `Origin: null` on the form's POST, which the pairing refuses:
+    // the form's document says strict-origin, in the header and in the page, and so names no path.
+    expect(res.headers.get('referrer-policy')).toBe('strict-origin');
     const html = await res.text();
+    expect(html).toContain('<meta name="referrer" content="strict-origin">');
     expect(html).not.toContain('<script>');
     expect(html).toContain('Files &lt;script&gt;');
     expect(html).toContain('name="apiKey" type="password"');
@@ -79,10 +83,21 @@ describe('the credential form', () => {
     expect(html).toContain(`name="_token" value="${token}"`);
   });
 
+  it('keeps no-referrer on every answer but the form, the return redirect included', async () => {
+    const back = connectCredentialResponse({ kind: 'stored', location: 'https://files.acme.example/settings' }, { requestId, token });
+    expect(back.status).toBe(303);
+    expect(back.headers.get('referrer-policy')).toBe('no-referrer');
+    const refused = connectCredentialResponse({ kind: 'refused', refusal: 'connect_unknown', status: 404, location: null }, { requestId, token });
+    expect(refused.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(await refused.text()).toContain('<meta name="referrer" content="no-referrer">');
+  });
+
   it.each([
     ['the form it rendered, from its own origin', 'https://cp.test', true, token, true],
     ['another origin', 'https://evil.example', true, token, false],
     ['no origin', null, true, token, false],
+    // What a browser sends when the form's document is no-referrer: refused, so the form must not be.
+    ['an opaque origin', 'null', true, token, false],
     ['a browser holding no cookie for the request', 'https://cp.test', false, token, false],
     ['a token that is not the cookie', 'https://cp.test', true, 'b'.repeat(32), false],
   ] as const)('pairs a submission from %s', (_what, origin, withCookie, sent, paired) => {

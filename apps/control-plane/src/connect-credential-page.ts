@@ -12,8 +12,10 @@ import type { ConnectCredentialRefusal } from '@substrat-run/contracts';
  * - **Paired with the browser that opened it.** A GET that renders the form sets a cookie named for
  *   the request (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`) and writes the same random token
  *   into the form. A POST without both, or from another origin, stores nothing and spends nothing.
- * - **Not framed, not cached, no referrer.** `frame-ancestors 'none'` and `X-Frame-Options: DENY`,
- *   `no-store`, `no-referrer`; the form may post only to this origin, and the page runs no script.
+ * - **Not framed, not cached, no path in a referrer.** `frame-ancestors 'none'` and
+ *   `X-Frame-Options: DENY`, `no-store`; `no-referrer` on every answer and redirect but the form,
+ *   which is `strict-origin` so its POST carries the `Origin` the pairing needs. The form may post
+ *   only to this origin, and the page runs no script.
  */
 
 const COPY: Record<ConnectCredentialRefusal, { title: string; body: string }> = {
@@ -61,16 +63,31 @@ const COOKIE_MAX_AGE_SECONDS = 1800;
 const escapeHtml = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-function page(status: number, title: string, body: string, extra: Record<string, string> = {}): Response {
+/**
+ * The referrer policy of a page. `no-referrer` for every answer but the form itself. The form's
+ * document is `strict-origin`: under `no-referrer` a browser sends `Origin: null` on the form's own
+ * POST (Fetch, "append a request `Origin` header"), which the pairing check below would refuse every
+ * time. `strict-origin` gives the POST this page's origin and never the request's path, which is the
+ * part of the URL that names the request.
+ */
+type ReferrerPolicy = 'no-referrer' | 'strict-origin';
+
+function page(status: number, title: string, body: string, extra: Record<string, string> = {}, referrer: ReferrerPolicy = 'no-referrer'): Response {
   const html =
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-    '<meta name="referrer" content="no-referrer">' +
+    `<meta name="referrer" content="${referrer}">` +
     `<title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem">` +
     body +
     '</body></html>';
   return new Response(html, {
     status,
-    headers: { ...BASE_HEADERS, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, ...extra },
+    headers: {
+      ...BASE_HEADERS,
+      'referrer-policy': referrer,
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': CSP,
+      ...extra,
+    },
   });
 }
 
@@ -146,5 +163,6 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
     '<p><button type="submit" style="padding:.5rem 1rem;font:inherit">Connect</button></p></form>';
   const cookie =
     `${connectCredentialCookieName(pairing.requestId)}=${pairing.token}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict`;
-  return page(answer.error === 'missing' ? 400 : 200, title, body, { 'set-cookie': cookie });
+  // The form's document only: its POST must carry this origin (see `ReferrerPolicy`).
+  return page(answer.error === 'missing' ? 400 : 200, title, body, { 'set-cookie': cookie }, 'strict-origin');
 }
