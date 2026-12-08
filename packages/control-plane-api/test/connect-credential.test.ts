@@ -209,6 +209,29 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     expect(everyByteUnder(dir)).not.toContain(REFUSED);
   });
 
+  it.each([
+    // A settle that fails transiently is tried again, and the event lands with it.
+    ['a transient failure', Object.assign(new Error('reset'), { status: 503 }), 'event'],
+    // Only an app whose surface refuses to parse the event (a 400) has the row settled without it.
+    ['a parse refusal', Object.assign(new Error('bad request'), { status: 400 }), 'no event'],
+  ] as const)('after %s of the event-bearing settle, settles the row %s', async (_what, error, outcome) => {
+    const id = await ask({ provider: 'acme-files', fields: FIELDS });
+    const sent: boolean[] = [];
+    const flaky = {
+      listPlatformRequests: (t: typeof t1, s: typeof s1) => client.listPlatformRequests(t, s),
+      settlePlatformRequest: async (...args: Parameters<VerticalClient['settlePlatformRequest']>) => {
+        sent.push(args[3].event !== undefined);
+        if (sent.length === 1) throw error;
+        return client.settlePlatformRequest(...args);
+      },
+    };
+    expect(await submitConnectCredentialForm(deps({ clientFor: async () => flaky }), ids(id), values(PASTED))).toMatchObject({ kind: 'stored' });
+    expect(sent).toEqual(outcome === 'event' ? [true, true] : [true, false]);
+    expect((await intent(id)).status).toBe('done');
+    const events = (await heard()).filter((h) => JSON.parse(h.payload).request === id);
+    expect(events.map((h) => h.type)).toEqual(outcome === 'event' ? [CONNECTION_CREDENTIAL_STORED] : []);
+  });
+
   it('shows the form again for a required field left empty, spending nothing', async () => {
     const id = await ask({ provider: 'acme-files', fields: FIELDS });
     expect(await submitConnectCredentialForm(deps(), ids(id), values('   '))).toMatchObject({ kind: 'form', error: 'missing' });

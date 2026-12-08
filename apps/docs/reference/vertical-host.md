@@ -535,9 +535,13 @@ return Response.redirect(connectCredentialUrl(env.CONTROL_PLANE_URL, { tenantId,
 The form reads the request out of the scope that wrote it and asks for the fields it names. For a
 provider your app defines itself (`crm.acme`), leave `fields` out: the form asks for what the
 connector's declaration names, and its grants are the declaration's too. When the person sends the
-form, the platform asks the provider about the key first, as every door does, and stores it only if
-the provider accepts it. The key goes straight into the platform's connection store: it is never in
-your scope, its journal, its events, or a log line.
+form, the platform asks the provider about the key first, as every door does. A key the provider
+refuses is not stored. A provider that cannot be reached is a different answer: for a provider whose
+connection is keyed on the account the check names, nothing is stored, and for any other the key is
+stored unverified, as on every door, and the connection's own health shows it. The key is never in
+your scope, its journal, its events, or a log line. For a provider your app defines, your own
+connector's candidate check (`probeCandidate`) is handed the key to check it, as on every door: that
+is the one place your code sees it.
 
 Your app hears what happened as an event on the request:
 

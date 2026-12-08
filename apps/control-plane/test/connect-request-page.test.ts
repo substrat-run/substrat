@@ -6,6 +6,7 @@ import {
   connectCredentialCookieName,
   connectCredentialPostPaired,
   connectCredentialResponse,
+  connectCredentialUnconfirmed,
 } from '../src/connect-credential-page.js';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -81,6 +82,24 @@ describe('the credential form', () => {
     expect(html).toContain('name="apiKey" type="password"');
     expect(html).toContain('name="region" type="text"');
     expect(html).toContain(`name="_token" value="${token}"`);
+  });
+
+  it('says the app never sees the key only where no app code checks it', async () => {
+    const form = (provider: string) =>
+      connectCredentialResponse({ kind: 'form', provider, label: 'Files', fields: [{ key: 'apiKey', label: 'Key', secret: true }] }, { requestId, token }).text();
+    expect(await form('acme-files')).toContain('the app never sees it');
+    // A namespaced provider's candidate probe is the app's own connector, handed the key.
+    const namespaced = await form('files.store');
+    expect(namespaced).not.toContain('never sees');
+    expect(namespaced).toContain('own connector');
+  });
+
+  it('answers an unexpected submission failure as unconfirmed, never as nothing stored', async () => {
+    const res = connectCredentialUnconfirmed();
+    expect(res.status).toBe(503);
+    const html = await res.text();
+    expect(html).toContain('may or may not have been stored');
+    expect(html).not.toContain('Nothing was stored');
   });
 
   it('keeps no-referrer on every answer but the form, the return redirect included', async () => {

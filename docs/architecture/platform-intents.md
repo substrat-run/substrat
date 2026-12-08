@@ -505,7 +505,14 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   way: both end at the platform's one consent callback, which stores the tenant's connection.
 
 The value is never written to the intent row, its result, an event, an error or a log line: the
-page answers a failure it did not expect with a fixed sentence and logs only that it happened. A
+page answers a failure it did not expect with a fixed sentence (on a submission, that the outcome
+could not be confirmed, since the failure may follow the store) and logs only that it happened. A
+refused store leaves a fixed sentence per status on the row, never the provider's answer, which can
+quote the value. The settle carrying `connection.credential-stored` is retried while it fails
+transiently, and sent without its event only when the app's platform surface refuses the event (a
+`400`). A namespaced provider's candidate probe is the app's own connector code, handed the value
+to check it, as on the relay; an unreachable provider not keyed on its account is stored unverified,
+as on the relay (#605). A
 double submission stores twice, the second a rotation of the first with the same value, and one
 settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
 

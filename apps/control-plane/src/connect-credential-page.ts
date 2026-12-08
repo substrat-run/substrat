@@ -118,6 +118,19 @@ export function connectCredentialPostPaired(request: Request, requestId: string,
   return diff === 0;
 }
 
+/**
+ * The page for a submission that failed in a way the form did not expect. It may have failed after the
+ * key was stored, so it says the outcome is unknown rather than that nothing was stored.
+ */
+export function connectCredentialUnconfirmed(): Response {
+  return page(
+    503,
+    'The connection could not be confirmed',
+    '<h1 style="font-size:1.25rem">The connection could not be confirmed</h1>' +
+      '<p>Something went wrong, and the key may or may not have been stored. Go back to the app to see whether it is connected, and press Connect again if it is not.</p>',
+  );
+}
+
 /** The page for a POST that was not paired with its form: nothing stored, nothing spent. */
 export function connectCredentialUnpaired(): Response {
   return page(
@@ -156,7 +169,10 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
     .join('');
   const body =
     `<h1 style="font-size:1.25rem">${escapeHtml(title)}</h1>` +
-    '<p>Paste the key here. It goes straight to the platform’s connection store: the app never sees it.</p>' +
+    // A namespaced provider (a dot in its slug) is checked by the app's own connector before it is stored.
+    (answer.provider.includes('.')
+      ? '<p>Paste the key here. The app’s own connector for this provider checks it, then it is stored in the platform’s connection store.</p>'
+      : '<p>Paste the key here. It is checked with the provider, then stored in the platform’s connection store: the app never sees it.</p>') +
     (answer.error === 'missing' ? '<p role="alert"><strong>Fill in every field that is not marked optional.</strong></p>' : '') +
     `<form method="post" autocomplete="off">${inputs}` +
     `<input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +

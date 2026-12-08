@@ -39,8 +39,10 @@ import type { PlatformRequestHandler } from './platform-drain.js';
  * its harness sends the browser to the platform's page for it. The page reads the intent out of the
  * scope that wrote it, holds it to the checks below, and renders the form. The person types the key
  * into the PLATFORM's page; its submission is probed and sealed by the upsert relay's own core, and
- * the outcome goes back into the scope as an event. The vertical calls nothing and holds nothing: no
- * platform credential, and never the value.
+ * the outcome goes back into the scope as an event. The vertical calls nothing, and its operations and
+ * its scope never hold the value. A namespaced provider's candidate probe is the app's own connector
+ * code (`probeCandidate`), which is handed the value to check it, as on the relay; that is the only
+ * place app code meets it.
  *
  * ## Trust model
  *
@@ -372,15 +374,27 @@ export async function submitConnectCredentialForm(
     payload: { request: request.id, provider: payload.provider, connectionId: stored.connectionId, created: stored.created, code: null, status: null },
   };
   const result = { connectionId: stored.connectionId, created: stored.created, storedAt: new Date((deps.now ?? Date.now)()).toISOString() };
-  try {
-    await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result, event });
-  } catch {
-    // A deployment whose kernel predates the event refuses the settle that carries it: settle the
-    // row without it, so the outcome is still on the intent. Stored either way.
-    await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result }).catch(() => undefined);
+  // The event-bearing settle, retried while it fails transiently: the kernel writes the event only on
+  // the settle that moves the row out of `pending`, so a retry never writes it twice. Only a `400`, an
+  // app whose platform surface predates the event and refuses to parse it, settles the row without it,
+  // so the outcome is still on the intent. A settle that never lands leaves the request pending, and the
+  // connection, which is stored either way, is what the app's connection list shows.
+  for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++) {
+    try {
+      await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result, event });
+      break;
+    } catch (e) {
+      if ((e as { status?: unknown } | null)?.status === 400) {
+        await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result }).catch(() => undefined);
+        break;
+      }
+    }
   }
   return { kind: 'stored', location: returnTo ? returnWith(returnTo, null, payload.subjectRef) : null };
 }
+
+/** How many times the form tries the settle that carries a stored credential's event. */
+const SETTLE_ATTEMPTS = 3;
 
 /**
  * What a refused store leaves on the intent row: a fixed sentence per status, so nothing a provider

@@ -33,6 +33,7 @@ import {
   CONNECT_CREDENTIAL_TOKEN_FIELD,
   connectCredentialPostPaired,
   connectCredentialResponse,
+  connectCredentialUnconfirmed,
   connectCredentialUnpaired,
   newConnectCredentialToken,
 } from './connect-credential-page.js';
@@ -6497,8 +6498,8 @@ export default {
       scopeId: c.req.param('scopeId') ?? '',
       requestId: c.req.param('requestId') ?? '',
     });
-    // Whatever went wrong, the page says only that it did: an error's text is never echoed or logged
-    // here, since a provider's answer to a probe could quote what it was sent.
+    // Whatever went wrong opening the form, the page says only that it did (nothing is stored by a GET):
+    // an error's text is never echoed or logged here, since a provider's answer could quote a value.
     const connectCredentialFailed = () =>
       connectCredentialResponse({ kind: 'refused', refusal: 'connect_unavailable', status: 503, location: null }, { requestId: '', token: '' });
     app.get(`${CONNECT_CREDENTIAL_PATH_PREFIX}/:tenantId/:scopeId/:requestId`, async (c) => {
@@ -6524,8 +6525,10 @@ export default {
         const answer = await submitConnectCredentialForm(connectCredentialDeps(c.env, (p) => c.executionCtx.waitUntil(p)), ids, values);
         return connectCredentialResponse(answer, { requestId: ids.requestId, token: newConnectCredentialToken() });
       } catch {
+        // It may have failed after the store (a write the relay makes after sealing), so the page says
+        // the outcome is unknown, never that nothing was stored.
         console.error(JSON.stringify({ event: 'connect-credential.failed', step: 'submit' }));
-        return connectCredentialFailed();
+        return connectCredentialUnconfirmed();
       }
     });
 
