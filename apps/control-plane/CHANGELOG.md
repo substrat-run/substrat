@@ -1,5 +1,18 @@
 # @substrat-run/control-plane
 
+## 0.20.4
+
+### Patch Changes
+
+- 5054c19: A push's source goes to the builder as the control plane received it, rather than parsed, serialised again and encoded, so the deploy route holds the snapshot twice at its peak rather than three times. A push of about 34 MB or more went over the control plane's memory limit and failed with Cloudflare error 1102. `SourceBuildService.build` takes the received request as an optional fourth argument.
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/control-plane-api@0.252.0
+  - @substrat-run/kernel@0.252.0
+  - @substrat-run/adapter-cloudflare@0.252.0
+  - @substrat-run/vertical-host@0.252.0
+
 ## 0.20.3
 
 ### Patch Changes
