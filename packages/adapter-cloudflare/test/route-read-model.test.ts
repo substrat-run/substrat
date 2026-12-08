@@ -389,6 +389,70 @@ describe('#3395: the routing read model', () => {
     });
   });
 
+  it("records a delivery's sign-in only while the scope serves the version it went into, so an older push never overwrites a newer one's (#4134)", async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string, versionId?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [v1, v2] = [`${w.vertical}-v1`, `${w.vertical}-v2`];
+      const A = { issuer: 'https://issuer.example.com', clientId: 'a' };
+      const B = { ...A, clientId: 'b' };
+      const audit = (signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = (signIn: SignIn, version: string) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(null), version);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const record = (signIn: SignIn, hold: string, version: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold, version);
+      const bind = (version: string) => sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?`, version, w.scope);
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const audits = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ?`, w.scope).one()['n'];
+      const holds = () => sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds WHERE scope_id = ?`, w.scope).one()['n'];
+
+      // The issue's race: push A (v1) stalls, push B binds v2 and records B, then A delivers into v1's
+      // deployment. A's hold is detached: it clears nothing, holds nobody back, and its record writes nothing.
+      bind(v2);
+      expect(record(B, begin(B, v2), v2)).toBe(true);
+      expect(recorded()).toEqual(B);
+      const before = audits();
+      const stale = begin(A, v1);
+      expect(recorded()).toEqual(B);
+      expect(holds()).toBe(0);
+      expect(record(B, begin(B, v2), v2), 'a delivery for the served version is not held back').toBe(true);
+      expect(record(A, stale, v1)).toBe(true);
+      expect(recorded()).toEqual(B);
+      expect(audits()).toBe(before);
+
+      // A held delivery whose scope is rebound away before its record writes nothing more (its begin
+      // already cleared the sign-in it was replacing), and releases its hold.
+      const moved = begin(A, v2);
+      expect(recorded()).toBeNull();
+      bind(v1);
+      expect(record(A, moved, v2)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(holds()).toBe(0);
+
+      // A detached delivery whose version the scope is rebound to before its record records null: which
+      // delivery that version's instance applied last is not known.
+      expect(record(A, begin(A, v1), v1)).toBe(true);
+      expect(recorded()).toEqual(A);
+      const late = begin(B, v2);
+      bind(v2);
+      expect(record(B, late, v2)).toBe(true);
+      expect(recorded()).toBeNull();
+    });
+  });
+
   it('never publishes a residency-pinned route, and the directory still answers it (K-36)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory;

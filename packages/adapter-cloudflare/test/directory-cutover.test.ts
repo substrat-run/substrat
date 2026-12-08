@@ -1515,6 +1515,28 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     });
     expect(await holds()).toEqual([{ tainted: 1 }]);
   });
+
+  it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
+    const recorded = () =>
+      runInDurableObject(tenantObject(t), (_i, state) =>
+        state.storage.sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, world.scope).toArray(),
+      );
+    expect(await directory.recordScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toBe(true);
+    expect(await recorded()).toEqual([a]);
+    // An older push's delivery into its own version, which the scope no longer serves: nothing cleared, held or written.
+    const b = { ...a, clientId: 'client-b' };
+    const begun = await directory.beginScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, 'a-version-it-does-not-serve');
+    if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+    expect(await holds()).toEqual([]);
+    expect(await recorded()).toEqual([a]);
+    expect(await directory.recordScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, begun.hold, 'a-version-it-does-not-serve')).toBe(true);
+    expect(await recorded()).toEqual([a]);
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------

@@ -1264,9 +1264,9 @@ export interface ControlPlaneStub {
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
-  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string): Promise<boolean>;
-  /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`). */
-  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry): Promise<{ hold: string } | { refused: 'busy' | 'not_found' }>;
+  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string, versionId?: string): Promise<boolean>;
+  /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
+  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string): Promise<{ hold: string } | { refused: 'busy' | 'not_found' }>;
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
@@ -11018,19 +11018,19 @@ export class CloudflareScopeHost implements ScopeHost {
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
       },
-      recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold) => {
+      recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold, versionId) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
         // The directory judges the hold, compares with what is recorded (writing nothing, and leaving
         // no admin row, when they agree) and audits what it recorded: its before and after replace these.
         const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
-          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold);
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold, versionId);
         if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
-      beginScopeSignIn: async (actor, tenantId, scopeId, signIn) => {
+      beginScopeSignIn: async (actor, tenantId, scopeId, signIn, versionId) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
         // A delivery that changes the record clears it first (the directory's before replaces this one).
         const begun = await this.cp.beginScopeSignIn(tenantId, scopeId, next,
-          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }));
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }), versionId);
         if ('hold' in begun) return begun.hold;
         if (begun.refused === 'busy') return null;
         throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);

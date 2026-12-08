@@ -3065,6 +3065,14 @@ export interface HostAdmin {
      * instead of `signIn`: which of the two deliveries the instance applied last is not known.
      */
     hold?: string,
+    /**
+     * #4134: the version whose deployment the delivery went into, when it went into one version's
+     * own deployment rather than whatever the scope serves (a preview's push). Judged against the
+     * version the scope is bound to in the same directory call that writes the record: a delivery
+     * into a version the scope no longer serves records nothing, since the instance it reached is not
+     * the one the router dispatches to. Without it, the record is written as before.
+     */
+    versionId?: string,
   ): Promise<void>;
 
   /**
@@ -3077,8 +3085,19 @@ export interface HostAdmin {
    *
    * Optional, with `abandonScopeSignIn`: a host that records sign-ins and has no hold records them
    * in the order they arrive.
+   *
+   * #4134: with `versionId` (the version whose own deployment the delivery goes into) and a scope
+   * bound to another version, the delivery cannot change what the scope serves: nothing is cleared,
+   * nothing is held and nobody is refused. The hold answered is then detached, so the scope rebound
+   * to that version before the record records null.
    */
-  beginScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, signIn: ScopeSignIn | null): Promise<string | null>;
+  beginScopeSignIn?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    signIn: ScopeSignIn | null,
+    versionId?: string,
+  ): Promise<string | null>;
 
   /**
    * K-67: the delivery under `hold` failed. The hold lapses at once; the next delivery may start,

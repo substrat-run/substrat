@@ -1918,6 +1918,11 @@ export const SIGN_IN_HOLD_MS = 60_000;
  * delivery's own deadline (45 s) bounds the request; this bounds an instance that applies it late.
  */
 export const SIGN_IN_TAINT_MS = 10 * 60_000;
+/**
+ * #4134: the mark of a detached hold, the one `beginScopeSignIn` answers a delivery into a version the
+ * scope does not serve. Never stored, so it holds nobody back and settles nothing.
+ */
+const DETACHED_SIGN_IN_HOLD = 'detached:';
 
 /**
  * The actor a directory's own ops-failure rows carry: the directory DO acting for itself, with
@@ -6075,6 +6080,12 @@ export class ControlPlaneDO extends DurableObject {
    * a hold (recording off), the delivery may have replaced what a held one in flight delivered, so
    * every hold of the scope is tainted, and that one records null too.
    *
+   * #4134: with `versionId`, the delivery went into that version's own deployment. A scope bound to
+   * another version is not served by the instance it reached, so nothing is written and only the hold
+   * is released. A detached hold (`beginScopeSignIn` found the scope on another version) whose version
+   * the scope serves now records null, as a delivery without a hold does: it was rebound meanwhile, so
+   * which delivery the instance applied last is not known.
+   *
    * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the row is written in its own object
    * first (`setScopeSignInIn`, through `scopeFirst`), in one scope step with the hold's judgement here.
    * The hold is settled only once the object has written: a write that fails lapses the hold instead
@@ -6088,13 +6099,18 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     signIn: ScopeSignIn | null,
     audit: AdminEntryInput,
-    hold?: string,
+    heldAs?: string,
+    versionId?: string,
   ): boolean | Promise<boolean> {
     if (this.scopesCutOver(tenantId)) {
-      if (hold === undefined) this.taintSignInHolds(tenantId, scopeId);
+      if (heldAs === undefined) this.taintSignInHolds(tenantId, scopeId);
       return this.scopeStep(tenantId, async () => {
-        const { next, settle } = this.signInRecordOf(tenantId, scopeId, signIn, hold);
-        const before = await this.recordedSignInFirst(tenantId, scopeId);
+        const served = await this.recordedSignInFirst(tenantId, scopeId);
+        const elsewhere = this.signInElsewhere(served, heldAs, versionId);
+        if (elsewhere !== undefined) return elsewhere;
+        const { hold, signIn: recorded } = undetached(heldAs, signIn);
+        const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold);
+        const before = served?.signIn;
         if (before === undefined || sameSignIn(before, next)) {
           settle();
           return before !== undefined;
@@ -6115,8 +6131,12 @@ export class ControlPlaneDO extends DurableObject {
         return written;
       });
     }
-    const { next, settle } = this.signInRecordOf(tenantId, scopeId, signIn, hold);
-    const before = this.recordedSignIn(tenantId, scopeId);
+    const served = this.recordedSignIn(tenantId, scopeId);
+    const elsewhere = this.signInElsewhere(served, heldAs, versionId);
+    if (elsewhere !== undefined) return elsewhere;
+    const { hold, signIn: recorded } = undetached(heldAs, signIn);
+    const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold);
+    const before = served?.signIn;
     if (before === undefined) {
       settle();
       return false;
@@ -6130,6 +6150,25 @@ export class ControlPlaneDO extends DurableObject {
       settle();
       return this.writeSignIn(tenantId, scopeId, next);
     }, { ...audit, before: { signIn: before }, after: { signIn: next } });
+  }
+
+  /**
+   * #4134: a delivery into `versionId`'s own deployment, recorded for a scope bound to another version:
+   * true, having written nothing and released only its own hold (a detached one has none to release).
+   * Undefined when the record is to be judged as before: no version named, the scope's own version, or
+   * no such scope.
+   */
+  private signInElsewhere(
+    served: { signIn: ScopeSignIn | null; versionId: string | null } | undefined,
+    hold: string | undefined,
+    versionId: string | undefined,
+  ): true | undefined {
+    if (versionId === undefined || served === undefined || served.versionId === versionId) return undefined;
+    if (hold !== undefined && !hold.startsWith(DETACHED_SIGN_IN_HOLD)) {
+      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE token = ? AND (taint_until IS NULL OR taint_until <= ?)', hold, new Date().toISOString());
+      this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE token = ?", new Date().toISOString(), hold);
+    }
+    return true;
   }
 
   /**
@@ -6182,6 +6221,11 @@ export class ControlPlaneDO extends DurableObject {
    * recorded) may still land at the instance. Taking it over opens a window of `SIGN_IN_TAINT_MS`
    * in which every delivery is taken tainted and records null.
    *
+   * #4134: a delivery into `versionId`'s own deployment, for a scope bound to another version, cannot
+   * change what the scope serves: it gets a detached hold, which clears nothing, holds nobody back and
+   * is never stored. Its record writes nothing while the scope stays on another version, and records
+   * null if the scope was rebound to it meanwhile.
+   *
    * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the record is cleared in its own
    * object first, in one scope step with the hold's judgement here, and the hold is taken only once
    * it is: a clear that fails takes no hold, and the delivery is not made.
@@ -6191,11 +6235,14 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     signIn: ScopeSignIn | null,
     audit: AdminEntryInput,
+    versionId?: string,
   ): SignInBegun | Promise<SignInBegun> {
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async (): Promise<SignInBegun> => {
-        const before = await this.recordedSignInFirst(tenantId, scopeId);
-        if (before === undefined) return { refused: 'not_found' };
+        const served = await this.recordedSignInFirst(tenantId, scopeId);
+        if (served === undefined) return { refused: 'not_found' };
+        if (versionId !== undefined && served.versionId !== versionId) return { hold: `${DETACHED_SIGN_IN_HOLD}${ulid()}` };
+        const before = served.signIn;
         const taken = this.signInHoldOf(tenantId, scopeId);
         if ('refused' in taken) return taken;
         if (before !== null && !sameSignIn(before, signIn)) {
@@ -6208,8 +6255,10 @@ export class ControlPlaneDO extends DurableObject {
         return { hold: taken.hold };
       });
     }
-    const before = this.recordedSignIn(tenantId, scopeId);
-    if (before === undefined) return { refused: 'not_found' };
+    const served = this.recordedSignIn(tenantId, scopeId);
+    if (served === undefined) return { refused: 'not_found' };
+    if (versionId !== undefined && served.versionId !== versionId) return { hold: `${DETACHED_SIGN_IN_HOLD}${ulid()}` };
+    const before = served.signIn;
     const taken = this.signInHoldOf(tenantId, scopeId);
     if ('refused' in taken) return taken;
     if (before === null || sameSignIn(before, signIn)) {
@@ -6252,19 +6301,22 @@ export class ControlPlaneDO extends DurableObject {
       new Date(0).toISOString(), scopeId, tenantId, hold);
   }
 
-  /** K-67: the sign-in recorded for a scope the tenant holds and has not reaped: null for none, undefined for no such scope. */
-  private recordedSignIn(tenantId: string, scopeId: string): ScopeSignIn | null | undefined {
+  /**
+   * K-67: the sign-in recorded for a scope the tenant holds and has not reaped (null for none), with the
+   * version it is bound to (#4134); undefined for no such scope.
+   */
+  private recordedSignIn(tenantId: string, scopeId: string): RecordedSignIn | undefined {
     const scope = this.sql.exec(
-      "SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+      "SELECT sign_in_issuer, sign_in_client_id, vertical_version_id FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
       scopeId, tenantId,
-    ).toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id'> | undefined;
-    return scope ? signInOfRow(scope) : undefined;
+    ).toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id' | 'vertical_version_id'> | undefined;
+    return scope ? { signIn: signInOfRow(scope), versionId: scope.vertical_version_id } : undefined;
   }
 
   /** {@link recordedSignIn} for a cut-over tenant, read from its own object. */
-  private async recordedSignInFirst(tenantId: string, scopeId: string): Promise<ScopeSignIn | null | undefined> {
+  private async recordedSignInFirst(tenantId: string, scopeId: string): Promise<RecordedSignIn | undefined> {
     const row = await this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId });
-    return row && row.status !== 'reaped' ? signInOfRow(row) : undefined;
+    return row && row.status !== 'reaped' ? { signIn: signInOfRow(row), versionId: row.vertical_version_id } : undefined;
   }
 
   private writeSignIn(tenantId: string, scopeId: string, signIn: ScopeSignIn | null): boolean {
@@ -9679,6 +9731,17 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
 /** K-67: two recorded sign-ins (or none) are the same. */
 /** K-67: a sign-in delivery's hold, or why none was taken. */
 type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' };
+
+/** K-67: what a scope records, and (#4134) the version it is bound to. */
+type RecordedSignIn = { signIn: ScopeSignIn | null; versionId: string | null };
+
+/**
+ * #4134: a detached hold whose version the scope now serves is recorded as a delivery without a hold
+ * of null: the scope was rebound to it during the delivery, so what the instance applied last is not known.
+ */
+function undetached(hold: string | undefined, signIn: ScopeSignIn | null): { hold: string | undefined; signIn: ScopeSignIn | null } {
+  return hold?.startsWith(DETACHED_SIGN_IN_HOLD) ? { hold: undefined, signIn: null } : { hold, signIn };
+}
 
 function sameSignIn(a: ScopeSignIn | null, b: ScopeSignIn | null): boolean {
   return a?.issuer === b?.issuer && a?.clientId === b?.clientId;
