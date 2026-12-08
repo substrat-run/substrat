@@ -46,11 +46,11 @@ Arkitekturens *layer* heter **skikt** (de tre skikten), så att det aldrig krock
 | *tenant* | tenant | Kundföretaget, gränsen för isolering och fakturering. Aldrig "hyresgäst". |
 | *door* | dörr | Den enda vägen in i en app eller ett scope. |
 | *contract* | kontrakt | Det en app erbjuder över ett beroende. |
-| *master* | master | Den app eller modul som äger ett faktum, som i masterdata. |
+| *master* | huvudapp, ägare | Den app eller modul som äger ett faktum. Är det en app heter den huvudappen; i allmänhet, och när det är en modul, ägaren. |
 | *major* | huvudversion | Gränsen inom vilken allt bara ändras genom tillägg. |
 | *worker* | worker | Appens kod utanför scopen. Den har inget eget tillstånd. |
 | *plugin* | plugin | En app med ett beroende på sin värdapp. |
-| *engine*, *published module* | publicerad modul | En modul som publiceras för återanvändning. Katalogen `engines/` behåller ordet. |
+| *engine*, *published module* | publicerad modul | En modul som publiceras för återanvändning. Gäller överallt, också i rubriker: aldrig "motor". Katalogen `engines/` behåller ordet. |
 | *connector* | koppling | En modul med en nätverksdel: Fortnox-kopplingen. |
 | *connection* | anslutning | En tenants anslutning till en extern leverantör, med dess nycklar. |
 | *driver* | drivrutin | Koden bakom ett lager. |
