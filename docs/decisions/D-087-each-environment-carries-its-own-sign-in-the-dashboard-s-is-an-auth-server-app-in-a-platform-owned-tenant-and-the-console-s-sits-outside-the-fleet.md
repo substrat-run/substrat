@@ -112,7 +112,8 @@ does the same steps in its environment:
    (#1544), its branding and its languages.
 3. **Carry the people.** Copy the issuer's people with their subjects, so every link the dashboard
    holds still names the same person; if subjects cannot be kept, re-point the links in the same
-   window. A subject is never given to a different person than held it at the old issuer. TEST may instead let its few accounts sign up again, if the window's plan says so.
+   window, after recording each link it changes, as it was and as it becomes, so rollback can write
+   it back. A subject is never given to a different person than held it at the old issuer. TEST may instead let its few accounts sign up again, if the window's plan says so.
 4. **Switch the dashboard and its fellow clients together.** Register the dashboard's client, the
    control plane's and every other client step 1 found at the new issuer, point them all at it in
    one step (the
@@ -122,8 +123,8 @@ does the same steps in its environment:
    control plane mints a builder's `substrat login` token in the same form, and the dashboard takes
    the bare subject the control plane answers for it. Without this, a session from the old issuer
    stays valid against the new one, and where step 3 re-pointed subjects it can lose its team access
-   or, if a subject was reused, resolve to someone else. So each of those apps rotates the key it
-   signs its sessions with, and every browser session and every CLI token is refused until its
+   or, if a subject was reused, resolve to someone else. So each of those apps rotates its session
+   signing key, and every browser session and every CLI token is refused until its
    holder signs in again at the new issuer. Recording the issuer in the session and refusing one
    from another issuer would do the same without signing everyone out; that is a code change, built
    and released before the window if it is wanted. Then check sign-in, sign-out, an invite accepted,
@@ -137,12 +138,17 @@ does the same steps in its environment:
 
 ## Rollback
 
-Every step is a configuration switch, and nothing is deleted while the window is open.
+Rollback reverses the coordinated step as one step, and nothing is deleted while the window is open.
 
-- **The dashboard** is pointed back at the old issuer, which is kept running and unchanged until the
-  window closes, and the apps from step 4 rotate their session keys again, so a session minted
-  against the new issuer is refused and everyone signs in at the old one. An account first created
-  at the new issuer during the window is not carried back.
+- **Every client together.** The dashboard, the control plane and every other client step 4
+  switched are pointed back at the old issuer at once, never one at a time, since the dashboard
+  trusts the subject the control plane answers. The old issuer is kept running and unchanged until
+  the window closes.
+- **The links step 3 changed are restored** in the same step, from the record step 3 kept, so every
+  subject at the old issuer names the person it named before.
+- **Every session ends again.** The apps from step 4 rotate their session signing keys, so a session
+  or CLI token minted against the new issuer is refused and everyone signs in at the old one. An
+  account first created at the new issuer during the window is not carried back.
 - **The console's** current OIDC sign-in stays configured until the window closes. Turning the
   gateway off restores it.
 - A failure in TEST's window stops production's: it does not open until TEST's has closed cleanly.
