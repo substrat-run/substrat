@@ -14,9 +14,10 @@ import {
   type PermissionRegistry,
   type PermissionsInput,
 } from '../src/deploy.js';
-import { diffRegistries, hasRegistryChange, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
+import { delegationNote, diffRegistries, hasRegistryChange, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
+import { manifestDelegation } from '../src/manifest.js';
 
-type Delegation = { actor: string; permissions: string[]; channels?: ('mcp' | 'peer')[] };
+type Delegation = { actor: string; permissions: string[] | 'own'; channels?: ('mcp' | 'peer')[] };
 
 const KEYS = [
   { key: 'notes:read', description: 'Read a note' },
@@ -143,5 +144,77 @@ describe('the promote diff itemises a delegation', () => {
     const from = { ...reg(), delegations: [{ actor: 'todo', permissions: ['notes:read'], declaredBy: ['a'] }] };
     const to = { ...reg(), delegations: [{ actor: 'todo', permissions: ['notes:read'], declaredBy: ['b'] }] };
     expect(unitemisedRegistryChanges(from as never, to as never)).toEqual(['delegations']);
+  });
+});
+
+describe("the person's own keys as a declaration (#3360)", () => {
+  const BOTH = ['mcp', 'peer'] as ('mcp' | 'peer')[];
+  const base = { permissions: KEYS.map((k) => ({ ...k, declaredBy: ['@fixture/notes'] })), roles: [], entityGrants: [] };
+
+  it('is a form of its own on a manifest, never a key inside the list', () => {
+    expect(manifestDelegation.safeParse({ actor: 'todo', permissions: 'own', channels: BOTH }).success).toBe(true);
+    expect(manifestDelegation.safeParse({ actor: 'todo', permissions: ['own'] }).success).toBe(false);
+    expect(manifestDelegation.safeParse({ actor: 'todo', permissions: 'all' }).success).toBe(false);
+    // On peer alone it would admit nothing: the issuer refuses a peer exchange for it.
+    expect(manifestDelegation.safeParse({ actor: 'todo', permissions: 'own', channels: ['peer'] }).success).toBe(false);
+    expect(manifestDelegation.safeParse({ actor: 'todo', permissions: 'own' }).success).toBe(true);
+  });
+
+  it('merges with the same form across modules into one row the push boundary admits, and is carried to the reader as the form', () => {
+    const reg = buildPermissionRegistry(
+      surface([
+        { id: '@fixture/notes', delegations: [{ actor: 'todo', permissions: 'own', channels: BOTH }] },
+        { id: '@fixture/tags', delegations: [{ actor: 'todo', permissions: 'own', channels: BOTH }] },
+      ]),
+    );
+    expect(reg.delegations).toEqual([{ actor: 'todo', permissions: 'own', channels: BOTH, declaredBy: ['@fixture/notes', '@fixture/tags'] }]);
+    // No key to judge: nothing is undeclared or reserved, so the boundary admits it.
+    expect(pushedPermissionRegistry.safeParse(reg).success).toBe(true);
+    const modules = [{ id: '@fixture/notes', permissions: [], delegations: [{ actor: 'todo', permissions: 'own', channels: BOTH }] }] as never;
+    const row = { actor: 'todo', permissions: 'own', channels: BOTH, declaredBy: ['@fixture/notes'] } as never;
+    expect(pushedDelegationProblems(modules, { delegations: [row] })).toEqual([]);
+    const listed = { actor: 'todo', permissions: ['notes:read'], channels: BOTH, declaredBy: ['@fixture/notes'] } as never;
+    expect(pushedDelegationProblems(modules, { delegations: [listed] })).toEqual(["delegations 'todo': registry row disagrees with module declarations"]);
+    const current = [{ id: '@fixture/notes', permissions: [], delegations: [] }] as never;
+    const registry = permissionRegistry.parse({ ...base, delegations: [row] });
+    expect(delegationsOf({ modules: current, registry })).toEqual([{ actor: 'todo', permissions: 'own', channels: BOTH }]);
+  });
+
+  it("refuses the form beside a key list for one actor: one module's own would hand the actor the other's keys", () => {
+    expect(() =>
+      buildPermissionRegistry(
+        surface([
+          { id: '@fixture/notes', delegations: [{ actor: 'todo', permissions: ['notes:read'], channels: BOTH }] },
+          { id: '@fixture/tags', delegations: [{ actor: 'todo', permissions: 'own', channels: BOTH }] },
+        ]),
+      ),
+    ).toThrow(/delegations 'todo' \(@fixture\/tags\): declares the person's own keys where @fixture\/notes declares a key list/);
+  });
+
+  it('itemises a move onto the form as a widening and off it as a narrowing, in words a reader can act on', () => {
+    const reg = (permissions?: string[] | 'own'): RegistryLike => ({
+      permissions: KEYS,
+      roles: [],
+      entityGrants: [],
+      ...(permissions ? { delegations: [{ actor: 'todo', permissions, channels: BOTH }] } : {}),
+    });
+    const listed = reg(['notes:read']);
+    const own = reg('own');
+    const onto = diffRegistries(listed, own);
+    expect(onto.delegationChanges).toEqual([
+      { actor: 'todo', added: [], removed: [], addedChannels: [], removedChannels: [], isNew: false, isGone: false, ownKeys: 'gained', listed: ['notes:read'] },
+    ]);
+    expect(registryDirection(onto)).toBe('adds');
+    expect(delegationNote(onto.delegationChanges[0]!)).toBe(
+      "todo acting for a person here: now with the person's own keys (every key they hold here), in place of notes:read (a ceiling over the person's own keys, never a grant)",
+    );
+    const off = diffRegistries(own, listed);
+    expect(off.delegationChanges[0]).toMatchObject({ ownKeys: 'lost', listed: ['notes:read'], added: [], removed: [] });
+    expect(registryDirection(off)).toBe('removes');
+    const fresh = diffRegistries(reg(), own);
+    expect(fresh.delegationChanges[0]).toMatchObject({ isNew: true, ownKeys: 'gained', added: [] });
+    expect(registryDirection(fresh)).toBe('adds');
+    expect(delegationNote(fresh.delegationChanges[0]!)).toBe("todo may now act for a person here with the person's own keys (every key they hold here) over mcp, peer");
+    expect(hasRegistryChange(diffRegistries(own, reg('own')))).toBe(false);
   });
 });

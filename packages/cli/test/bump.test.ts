@@ -821,6 +821,23 @@ describe('PERMISSIONS.md', () => {
     expect(classifyPermissions(narrow, PERMS)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }] });
   });
 
+  it("a delegation moving onto the person's own keys is a flagged minor; moving off them is major (#3360)", () => {
+    const row = (keys: string) => `| \`todo\` | \`@acme/vertical\` | ${keys} | \`mcp\`, \`peer\` |\n`;
+    const delegations = (r: string) =>
+      `\n## 6. Delegations — which apps may act for a person here\n\n| Actor | Declared by | May act with | Channels |\n| --- | --- | --- | --- |\n${r}`;
+    const path = 'delegation todo (declared by @acme/vertical)';
+    const listed = PERMS + delegations(row('`list:read`'));
+    const own = PERMS + delegations(row("the person's own keys (`own`)"));
+    expect(classifyPermissions(listed, own)).toMatchObject({
+      bump: 'minor',
+      changes: [{ path, level: 'minor', flagged: true, detail: expect.stringMatching(/own keys, in place of list:read — widening/) }],
+    });
+    expect(classifyPermissions(own, listed)).toMatchObject({
+      bump: 'major',
+      changes: [{ path, level: 'major', flagged: true, detail: expect.stringMatching(/no longer act with the person's own keys, only with list:read/) }],
+    });
+  });
+
   /** PERMS with §1 as the emitter writes it once some key is reserved: a fourth cell, `yes` or `—`, on every row. */
   const withColumn = (t: string, cell: (key: string) => string) =>
     t

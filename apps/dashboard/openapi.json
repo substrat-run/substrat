@@ -16721,14 +16721,22 @@
                                     "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
                                   },
                                   "permissions": {
-                                    "minItems": 1,
-                                    "maxItems": 64,
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string",
-                                      "maxLength": 41,
-                                      "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
-                                    }
+                                    "anyOf": [
+                                      {
+                                        "minItems": 1,
+                                        "maxItems": 64,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "maxLength": 41,
+                                          "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                        }
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "own"
+                                      }
+                                    ]
                                   },
                                   "channels": {
                                     "minItems": 1,
@@ -17212,14 +17220,22 @@
                                     "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
                                   },
                                   "permissions": {
-                                    "minItems": 1,
-                                    "maxItems": 64,
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string",
-                                      "maxLength": 41,
-                                      "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
-                                    }
+                                    "anyOf": [
+                                      {
+                                        "minItems": 1,
+                                        "maxItems": 64,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "maxLength": 41,
+                                          "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                        }
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "own"
+                                      }
+                                    ]
                                   },
                                   "channels": {
                                     "minItems": 1,
