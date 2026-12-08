@@ -408,6 +408,8 @@ import {
   HOLDS_DATA_TABLES,
   SCOPE_RPC,
   SUPERVISOR_OWNED_METHODS,
+  type SCOPE_CALL_TENANT_ARG,
+  type SCOPE_TENANT_QUESTIONS,
   type ScopeRpcMethod,
   type SupervisorOwnedMethod,
   type LiveAdmission,
@@ -417,13 +419,14 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReply,
   type ScopeBrokerMethod,
+  type ScopeDirectoryMethod,
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
-import { meterScopeWorkEntries, ScopeWorkMeter } from './scope-work.js';
+import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter } from './scope-work.js';
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import {
   actorOf,
@@ -2275,6 +2278,36 @@ function scopeClass(
      * every switch reads off, as a facet's always did.
      */
     #platformCalls: ScopePlatformCall[] = [];
+    /**
+     * #3466: which call a read belongs to. Each supervised call and catch-up pass runs in its own
+     * async context holding what it carried, so a read made after an await uses its own call's handle
+     * even when another call (an alarm, a probe) entered meanwhile and is still inside. Emptied when
+     * the call ends, so work it left running reaches nothing. Without `AsyncLocalStorage` (a facet
+     * loaded with no node flag; the platform loads its own with `nodejs_compat`), the newest call
+     * inside, as before.
+     */
+    readonly #platformScope = (() => {
+      const Als = asyncLocalStorageClass();
+      return Als ? new Als<{ call: ScopePlatformCall | null }>() : null;
+    })();
+
+    /** Run `body` as the call that carried `live`, live for exactly as long as it runs. */
+    async #asPlatformCall<T>(live: ScopePlatformCall | null, body: () => Promise<T>): Promise<T> {
+      const held = { call: live };
+      if (live) this.#platformCalls.push(live);
+      try {
+        return await (this.#platformScope ? this.#platformScope.run(held, body) : body());
+      } finally {
+        held.call = null;
+        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
+      }
+    }
+
+    /** What the call this code runs for carried, else (outside any call's context) the newest inside. */
+    #currentPlatformCall(): ScopePlatformCall | null {
+      const held = this.#platformScope?.getStore();
+      return held !== undefined ? held.call : (this.#platformCalls.at(-1) ?? null);
+    }
 
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, env);
@@ -4821,13 +4854,9 @@ function scopeClass(
       if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
-      if (live) this.#platformCalls.push(live);
-      let value: unknown;
-      try {
-        value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
-      } finally {
-        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
-      }
+      const value: unknown = await this.#asPlatformCall(live, async () =>
+        (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []),
+      );
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
       return { value, wakeAt, tenant: this.facetTenant() };
@@ -4864,8 +4893,16 @@ function scopeClass(
      * may go out twice (a push lost after its send); the client reads a push as a hint to re-read,
      * so a duplicate costs a read and a gap would cost a stale screen.
      */
-    async liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp> {
+    async liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp> {
       this.assertFacet('liveCatchUp');
+      // The pass checks each socket as a call would, so it carries what a call carries (the directory
+      // a check reads, owner decision 2026-12-08), live for exactly as long as the pass runs.
+      const live = platform && typeof platform === 'object' ? platform : null;
+      return this.#asPlatformCall(live, () => this.liveCatchUpPass(sockets, handle));
+    }
+
+    /** `liveCatchUp`'s pass, with what the supervisor passed for it already in place. */
+    private async liveCatchUpPass(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp> {
       const cursors: Record<string, string> = {};
       let behind = false;
       const held = this.facetTenant();
@@ -4908,7 +4945,7 @@ function scopeClass(
      */
     private platformSwitches(): ScopePlatformSwitches {
       if (runtime === 'facet') {
-        return this.#platformCalls.at(-1)?.switches ?? { broker: false, sweeper: false, wake: false };
+        return this.#currentPlatformCall()?.switches ?? { broker: false, sweeper: false, wake: false };
       }
       const env = this.env;
       return {
@@ -4929,7 +4966,7 @@ function scopeClass(
 
     /** #3466: the supervisor's handle for the call inside, when its switches reach out. A facet's only reach. */
     private platformHandle() {
-      return runtime === 'facet' ? (this.#platformCalls.at(-1)?.handle ?? null) : null;
+      return runtime === 'facet' ? (this.#currentPlatformCall()?.handle ?? null) : null;
     }
 
     /**
@@ -12718,7 +12755,28 @@ function scopeClass(
      * choice `controlPlaneReader` makes per call, asked each time a live fan-out pass opens an epoch.
      */
     private permissionSourceIsRemote(): boolean {
-      return this.permissionSource() !== 'local' && Boolean(this.env.CONTROL_PLANE);
+      return this.permissionSource() !== 'local' && this.directoryCall() !== null;
+    }
+
+    /**
+     * How this scope reads the directory a permission check reads, or null when it cannot. As an
+     * object, its own `CONTROL_PLANE` over RPC, exactly as it always did. As a facet, whose env is
+     * empty, through its supervisor (`ScopePlatformHandle.directory`), which holds the binding and
+     * pins the tenant, and only while a call carrying the switch is inside (owner decision 2026-12-08,
+     * #3466). With neither, the check reads the scope's local projection.
+     */
+    private directoryCall(): ((method: ScopeDirectoryMethod, ...args: unknown[]) => Promise<unknown>) | null {
+      if (runtime === 'facet') {
+        const handle = this.platformSwitches().directory === true ? this.platformHandle() : null;
+        return handle ? (method, ...args) => handle.directory(method, args) : null;
+      }
+      const ns = this.env.CONTROL_PLANE;
+      if (!ns) return null;
+      const stub = ns.get(ns.idFromName('control-plane')) as unknown as Record<
+        ScopeDirectoryMethod,
+        (...a: unknown[]) => Promise<unknown>
+      >;
+      return (method, ...args) => stub[method](...args);
     }
 
     /**
@@ -12753,26 +12811,24 @@ function scopeClass(
      */
     private controlPlaneReader(): ControlPlaneReader {
       const pick = (): ControlPlaneReader => {
-        const ns = this.env.CONTROL_PLANE;
-        if (this.permissionSource() === 'local' || !ns) {
-          return createLocalControlPlaneReader(this.sql);
-        }
-        const stub = ns.get(ns.idFromName('control-plane')) as unknown as ControlPlaneReader;
-        // The CP DO's `listEntitlements` returns raw rows (all keys, incl. expired) — a
-        // different shape than the reader's view, so it is reached through a raw cast and
-        // filtered/mapped here. Expiry is applied at read, matching the local reader.
-        const rawStub = stub as unknown as {
-          listEntitlements(tenantId: string): Promise<
-            { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[]
-          >;
-        };
+        const call = this.permissionSource() === 'local' ? null : this.directoryCall();
+        if (!call) return createLocalControlPlaneReader(this.sql);
         return {
           tenantTuples: (tenantId, subject, relationPrefix) =>
-            stub.tenantTuples(tenantId, subject, relationPrefix),
-          getRole: (tenantId, key) => stub.getRole(tenantId, key),
+            call('tenantTuples', tenantId, subject, relationPrefix) as ReturnType<ControlPlaneReader['tenantTuples']>,
+          getRole: (tenantId, key) => call('getRole', tenantId, key) as ReturnType<ControlPlaneReader['getRole']>,
+          // The directory's `listEntitlements` returns raw rows (all keys, incl. expired) — a
+          // different shape than the reader's view, so it is filtered and mapped here. Expiry is
+          // applied at read, matching the local reader.
           listEntitlements: async (tenantId): Promise<EntitlementView[]> => {
             const now = new Date().toISOString();
-            return (await rawStub.listEntitlements(tenantId))
+            const rows = (await call('listEntitlements', tenantId)) as {
+              entitlement_key: string;
+              expires_at: string | null;
+              quota: number | null;
+              plan: string | null;
+            }[];
+            return rows
               .filter((r) => r.expires_at === null || r.expires_at > now)
               .map((r) => ({
                 key: r.entitlement_key,
@@ -13126,6 +13182,13 @@ function scopeClass(
     Exclude<PublicMethodOf<InstanceType<typeof ScopeDO>>, ScopeRpcMethod | SupervisorOwnedMethod>,
     Exclude<ScopeRpcMethod, PublicMethodOf<InstanceType<typeof ScopeDO>>>
   >);
+  // #3466: where each listed method takes its call's tenant (`SCOPE_CALL_TENANT_ARG`) is exactly
+  // where this class takes a `TenantId`, both ways: a position that is not one, or a listed method
+  // taking one that is in neither the table nor `SCOPE_TENANT_QUESTIONS`, fails this line, naming it.
+  void (null as unknown as CallTenantArgsAre<
+    MisplacedTenantArg<InstanceType<typeof ScopeDO>>,
+    UntabledTenantArg<InstanceType<typeof ScopeDO>>
+  >);
   return ScopeDO;
 }
 
@@ -13142,3 +13205,23 @@ type PublicMethodOf<T> = {
  * that is not a public scope method (`NotPublic`). Either names the offender in its error.
  */
 type RpcSurfaceIs<Unlisted extends never, NotPublic extends never> = [Unlisted, NotPublic];
+
+type CallTenantTable = typeof SCOPE_CALL_TENANT_ARG;
+type ParamsOf<T, M extends PropertyKey> = M extends keyof T ? (T[M] extends (...args: infer A) => unknown ? A : never) : never;
+
+/** The tabled methods whose parameter at the tabled position is not a `TenantId`. */
+type MisplacedTenantArg<T> = {
+  [M in keyof CallTenantTable]: [ParamsOf<T, M>[CallTenantTable[M]]] extends [TenantId] ? never : M;
+}[keyof CallTenantTable];
+
+/** The listed methods taking a `TenantId` that are in neither the table nor the questions. */
+type UntabledTenantArg<T> = {
+  [M in Exclude<ScopeRpcMethod, keyof CallTenantTable | (typeof SCOPE_TENANT_QUESTIONS)[number]>]: [
+    Extract<ParamsOf<T, M>[number], TenantId>,
+  ] extends [never]
+    ? never
+    : M;
+}[Exclude<ScopeRpcMethod, keyof CallTenantTable | (typeof SCOPE_TENANT_QUESTIONS)[number]>];
+
+/** Holds when both are `never`; either names the offender in its error. */
+type CallTenantArgsAre<Misplaced extends never, Untabled extends never> = [Misplaced, Untabled];

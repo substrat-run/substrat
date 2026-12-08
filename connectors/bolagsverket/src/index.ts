@@ -39,6 +39,7 @@ export {
   type BolagsverketCallDeps,
   type BolagsverketScopeDoor,
   type ScriptAnswer,
+  type ScriptCallAnswer,
 } from './remote.js';
 export {
   BOLAGSVERKET_ENVIRONMENTS,

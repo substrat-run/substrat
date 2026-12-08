@@ -158,6 +158,14 @@ describe('installReleaseNoticeOf', () => {
       expect(read(scope, s)).toBeNull();
     });
 
+    // prod rolled back 2.1.0 → 2.0.0: the script runs 2.0.0, and the pointer may still say 2.1.0.
+    it('names no update for a move back to an older release, from the pointer or from prod\'s history', () => {
+      const back: MajorsServed = { current: { ref: 'app_m2', versionId: 'v200', version: '2.0.0' }, earlier: served.earlier };
+      const rolledBack = [{ versionId: 'v200', fromVersionId: 'v210', at: '2026-11-22T00:00:00.000Z' }, ...history];
+      expect(read({ servingRef: 'app_m2', verticalVersionId: 'v210' }, back, rolledBack)).toBeNull();
+      expect(read({ servingRef: 'app_m2', verticalVersionId: 'v200' }, back, rolledBack)).toBeNull();
+    });
+
     it('reads the versions the notice may name, and no more', () => {
       expect(releaseNoticeVersionIds({ scope: { servingRef: 'app_m2', verticalVersionId: 'v210' }, served: on2, history }).sort())
         .toEqual(['v200', 'v210']);

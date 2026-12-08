@@ -98,10 +98,10 @@ export const model = emitModel(entities);
 
   Get this wrong in the open direction and the operation passes for anyone
   holding the key anywhere in the scope, with every test still green. Ask of
-  every operation: *does holding this key somewhere else in this workspace
+  every operation: *does holding this key somewhere else in this scope
   entitle you to do it HERE?* If not, it is narrowed.
   `checks` names THIS module's keys the per-entity walk evaluates (`[]` when it
-  walks only on a composed engine's key, which the engine declares). It is
+  walks only on a composed published module's key, which that module declares). It is
   required because a key reached only by a walk would otherwise vanish from the
   permission review.
 - **`entityIdFrom`** names a field of that operation's **`output`**. For a
@@ -279,7 +279,7 @@ that breaks them:
 - **Inviting someone to join, at a role, is a member invite.** The platform lets the person
   in: when they first sign in with the invited address, the door binds them to an account it
   made for the invite, holding the role, and then runs the join. Declare
-  `<ns>/invite-member` (input `{ principal, email, roleKey }`, checked with the vertical's own
+  `<ns>/invite-member` (input `{ principal, email, roleKey }`, checked with the app's own
   invite key: it records the invite for the screens and queues the mail, "sign in with this
   address", with no link), `<ns>/cancel-invite` (input `{ principal }`, answering an invite it
   already cancelled as a success, since a retried withdrawal runs it again) and a list of open
@@ -304,13 +304,13 @@ null (`todo/join` in `todo` `src/module.ts`).
 
 An entity is something the platform can *point at*: attachments hang off one,
 grants narrow to one, events are about one. A price list keyed by article — no
-id, never an `EntityRef`, never a permission-walk node — is a table this vertical
+id, never an `EntityRef`, never a permission-walk node — is a table this app
 owns, not an entity. Leave it out and declare its shape where it is used.
 
-## Composing engines
+## Composing published modules
 
-An engine's entities and row schemas are importable. Use them; never retype an
-engine's shape.
+A published module's entities and row schemas are importable. Use them; never retype
+its shape.
 
 ```ts
 import { protocolEntities, protocolInstanceRow } from '@substrat-run/engine-protocol';
@@ -318,30 +318,30 @@ import { workOrder, workorderEntities } from '@substrat-run/engine-workorder';
 
 ...manifestEntities(entities, {
   engines: [protocolEntities, workorderEntities],
-  // Edges involving an engine's entity. Local edges come from `parents` and do
+  // Edges involving a published module's entity (the field is named `engines`). Local edges come from `parents` and do
   // not belong here.
   relations: [{ entityType: 'workorder', parentType: 'site' }],
 })
 ```
 
-`workOrder` is what an operation **returns**; `workorderRow` is what the engine
+`workOrder` is what an operation **returns**; `workorderRow` is what the module
 **stores**, and they are different shapes. Return the published one.
 
-### Some engines are composed by EVENT, not by call
+### Some published modules are composed by EVENT, not by call
 
-Check whether the engine exports in-scope functions. If it does not — `invoicing`
+Check whether the module exports in-scope functions. If it does not — `invoicing`
 is the case — you **cannot call it**, and no amount of trying will work: its
-tables are private (rule 4) and a vertical cannot invoke another module's
+tables are private (rule 4) and an app cannot invoke another module's
 operation from inside its own.
 
 Compose it by *emitting* instead. Completing a work order is what makes an
-invoice basis appear; the vertical then reads it back through the engine's own
-operations, or consumes the engine's event into its own side table keyed by the
-engine's id.
+invoice basis appear; the app then reads it back through the invoicing module's own
+operations, or consumes its event into its own side table keyed by the
+module's id.
 
-So an operation like "issue the invoice" is the vertical's **sign-off on its own
-row**, not a call into the engine. Declare its `output` as something this
-vertical owns.
+So an operation like "issue the invoice" is the app's **sign-off on its own
+row**, not a call into the published module. Declare its `output` as something this
+app owns.
 
 ## When you are done
 
