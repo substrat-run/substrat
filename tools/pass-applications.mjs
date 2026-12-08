@@ -424,10 +424,30 @@ export async function deletePassApplications({ fetch, account, token, applicatio
   return results;
 }
 
+/** The application holding `name` after a 409, paged through: ours only if it is assigned to `namespaceId`. */
+async function heldFor({ fetch, base, token, name, namespaceId }) {
+  for (let page = 1; page <= APPLICATION_MAX_PAGES; page += 1) {
+    const res = await fetch(`${base}/containers/applications?page=${page}&per_page=${APPLICATION_PAGE_SIZE}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) return { ok: false, error: `POST answered 409, and listing the applications to see who holds the name answered ${res.status}` };
+    const apps = (await res.json())?.result ?? [];
+    const held = apps.find((x) => x?.name === name);
+    if (held) {
+      const ns = held.durable_objects?.namespace_id;
+      return ns === namespaceId
+        ? { ok: true, held: true }
+        : { ok: false, error: `the name is held by an application assigned to ${ns ? `namespace ${ns}` : 'no namespace'}, not ${namespaceId}` };
+    }
+    if (apps.length < APPLICATION_PAGE_SIZE) break;
+  }
+  return { ok: false, error: 'POST answered 409, and no application of that name was found' };
+}
+
 /**
  * #4107: make each application handed again, for its namespace, as the uploader makes it
  * (`ensurePassBoxApplication`, `packages/control-plane-api/src/wfp.ts`): the same name and the same
- * body. A 409 is success, since the name is then held, by a preview bind's own restore. Run by the
+ * body. A 409 is success only when the application holding the name is assigned to the namespace asked
+ * for (a preview bind's own restore made it), as the uploader's `assignPassBoxApplication` judges it;
+ * one assigned elsewhere, or none found, is a failure, since the scope still cannot start a pass. Run by the
  * cleanup after it deleted retired applications, for those a scope took while it ran, and on any run
  * for an application that is missing while a live scope needs it (`retiredPassApplications`' `restore`).
  */
@@ -445,7 +465,8 @@ export async function restorePassApplications({ fetch, account, token, applicati
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ name: a.name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: a.namespaceId } }),
       });
-      if (res.ok || res.status === 409) results.push({ name: a.name, ok: true, ...(res.status === 409 ? { held: true } : {}) });
+      if (res.ok) results.push({ name: a.name, ok: true });
+      else if (res.status === 409) results.push({ name: a.name, ...(await heldFor({ fetch, base, token, name: a.name, namespaceId: a.namespaceId })) });
       else results.push({ name: a.name, ok: false, error: `POST answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` });
     } catch (err) {
       results.push({ name: a.name, ok: false, error: `POST failed: ${err?.message ?? err}` });

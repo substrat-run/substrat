@@ -13,6 +13,7 @@ import {
   classifyPassApplications,
   deletePassApplications,
   readPassApplicationInventory,
+  restorePassApplications,
   retiredPassApplications,
 } from './pass-applications.mjs';
 
@@ -356,4 +357,21 @@ test('a later run restores an application missing while a live scope needs it, a
   assert.match(out, /restored pass-box application substrat-passes-ns-live/);
   // No scope needs it: the reap stands, and no run puts it back.
   assert.deepEqual(runCleanup(['--apply', '--reap-pass-applications', 'retired'], {}, gone).writes, [SCRIPT_DELETE, `DELETE ${CF}/containers/applications/app-ns-gone`]);
+});
+
+test('a restore that conflicts counts only when the application holding the name is assigned to the namespace asked for', async () => {
+  const want = { name: `${PASS_APPLICATION_PREFIX}ns-live`, namespaceId: 'ns-live' };
+  const cases = [
+    [[app('ns-live')], { ok: true, held: true }],
+    [[{ ...app('ns-live'), durable_objects: { namespace_id: 'ns-other' } }], { ok: false, error: /assigned to namespace ns-other, not ns-live/ }],
+    [[{ ...app('ns-live'), durable_objects: {} }], { ok: false, error: /assigned to no namespace/ }],
+    [[app('ns-gone')], { ok: false, error: /no application of that name was found/ }],
+  ];
+  for (const [listed, expected] of cases) {
+    const cf = cloudflare({ '/containers/applications': 409, '/containers/applications?page=1&per_page=100': ok(listed) });
+    const [r] = await restorePassApplications({ fetch: cf.fetch, account: ACCOUNT, token: 't', applications: [want] });
+    assert.equal(r.ok, expected.ok, JSON.stringify(listed));
+    if (expected.held) assert.equal(r.held, true);
+    if (expected.error) assert.match(r.error, expected.error);
+  }
 });
