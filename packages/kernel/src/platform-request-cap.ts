@@ -106,8 +106,8 @@ export const MAX_PENDING_BROKER_LIVE_REQUESTS = 256;
  * - The serialized string and the buffered body are each held once: at most 48 MiB, well under a
  *   Worker's 128 MB.
  *
- * The kind is bounded at the door (contracts' `MAX_PLATFORM_REQUEST_KIND_BYTES`); the payload is what
- * this budget is for. Goes with the row ceiling once the drain reads in pages bounded by encoded
+ * A kind a module names is bounded at `ctx.requestPlatform` (contracts' `MAX_PLATFORM_REQUEST_KIND_BYTES`);
+ * one the platform builds (`connector:`) is only counted here, like the payload this budget is for. Goes with the row ceiling once the drain reads in pages bounded by encoded
  * size (#4183; #4193 records the expansion).
  */
 export const MAX_PENDING_BROKER_LIVE_BYTES = 4 * 1024 * 1024;

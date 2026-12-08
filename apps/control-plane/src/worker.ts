@@ -1587,7 +1587,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
    * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
-   * production refuses at one ceiling of 256 pending rows or 16 MiB of them (`brokerLiveRoomRefusal`) instead
+   * production refuses at one ceiling of 256 pending rows or 4 MiB of them (`brokerLiveRoomRefusal`) instead
    * of the pending-intent caps (`intentCapsLifted`). Unset ⇒ none; there is
    * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
    * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.

@@ -101,7 +101,9 @@ read's largest form, not its stored one: the app's pending route serializes the 
 a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
 the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
 (#4193). A kind is a handler's name, so `ctx.requestPlatform` refuses one over 256 UTF-8 bytes
-(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. The ceiling and
+(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. A kind the
+platform builds itself, such as a `connector:` delivery's, does not pass that parse; it is counted
+toward the budget like any other column, not capped. The ceiling and
 the budget go once the drain reads in pages bounded by encoded size (#4183). The lift holds only with the platform's broker
 bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
 scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
