@@ -14,6 +14,9 @@ Därför är den här delen något annat. Femton kapitel som ska läsas i ordnin
 pärm, på en lång eftermiddag. Boken förutsätter bara att du har skrivit serverkod förut. Den
 upprepar lite: där en referenssida redan säger något bra länkar boken dit och går vidare.
 
+**[Ladda ner som e-bok](/sv/bok.epub)** (EPUB, för Apple Books, Kobo och andra läsplattor),
+eller läs den här, kapitel för kapitel.
+
 ## Det här vet du när du är klar
 
 ::: info Målarkitekturen
