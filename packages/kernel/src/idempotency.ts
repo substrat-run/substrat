@@ -117,7 +117,7 @@ export function idempotencySubject(subject: CheckSubject, delegation?: ScopeDele
   // #3161: a person acting through an app is a caller of its own, per actor and per ceiling. A
   // replay runs no check, so a recording made outside this ceiling must be out of its reach.
   return delegation
-    ? `${base}#delegated:${JSON.stringify([delegation.actor, [...new Set(delegation.scope)].sort()])}`
+    ? `${base}#delegated:${JSON.stringify([delegation.actor, delegation.ownKeys === true ? 'own' : [...new Set(delegation.scope)].sort()])}`
     : base;
 }
 

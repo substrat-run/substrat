@@ -78,6 +78,15 @@ type SurfaceUrl = { surface: string | null; label: string | null; hostname: stri
  * sorts first (it's the primary "Visit" target); the rest follow the vertical's declared
  * surface order.
  */
+/**
+ * The version this app's scope runs, or `null` when it names none. A scope on a serving script runs
+ * what the script runs, and its bound version is only a pointer, which stays ahead when prod moves
+ * back. `runningVersionId` is that; a server older than the field sends only the pointer.
+ */
+function runningPinOf(dep: AppDeployments): string | null {
+  return dep.runningVersionId !== undefined ? dep.runningVersionId : dep.boundVersionId;
+}
+
 function deriveSurfaceUrls(hostnames: AppHostnamesView | null, fallbackHostname: string | null): SurfaceUrl[] {
   const active = (hostnames?.bindings ?? []).filter((b) => b.status === 'active');
   if (hostnames && active.length > 0) {
@@ -659,13 +668,13 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
       setLoadingOlder(false);
     }
   };
-  // The version the app actually runs: its scope's bound version (fall back to the prod
-  // channel only when unpinned). '…' while loading; '—' when nothing is deployed.
+  // The version the app actually runs (`runningPinOf`), falling back to the prod channel only
+  // when the scope names none. '…' while loading; '—' when nothing is deployed.
   const prodVersionId = dep?.channels.find((c) => c.channel === 'prod')?.versionId;
-  // The EFFECTIVE running id: the pin, else the prod head — the same fallback the label
+  // The EFFECTIVE running id: what runs, else the prod head — the same fallback the label
   // uses, and the one `updateAvailable` must compare against. Comparing prod with the
   // raw pin made an unpinned scope read "running v3" and "update available" at once.
-  const runningId = dep ? (dep.boundVersionId ?? prodVersionId) : undefined;
+  const runningId = dep ? (runningPinOf(dep) ?? prodVersionId) : undefined;
   const runningVersion = dep ? dep.versions.find((v) => v.id === runningId) : undefined;
   const versionLabel = runningVersion ? `v${runningVersion.version}` : dep === undefined ? '…' : '—';
   const updateAvailable = !!dep && !!prodVersionId && prodVersionId !== runningId;
@@ -1029,18 +1038,22 @@ export function Deployments({
   const channelsOf = (versionId: string) => dep.channels.filter((c) => c.versionId === versionId).map((c) => c.channel);
   const prod = dep.channels.find((c) => c.channel === 'prod');
   const prodVersion = prod ? dep.versions.find((v) => v.id === prod.versionId) : undefined;
-  // What the app ACTUALLY runs is the version its scope is pinned to (the router dispatches
-  // on it), NOT the vertical's prod channel — they diverge when prod moved after install.
-  // Fall back to the prod version only when the scope is unpinned (static binding).
-  const bound = dep.boundVersionId ? dep.versions.find((v) => v.id === dep.boundVersionId) : undefined;
-  const running = bound ?? (dep.boundVersionId == null ? prodVersion : undefined);
+  // What the app ACTUALLY runs (`runningPinOf`), NOT the vertical's prod channel — they
+  // diverge when prod moved after install. Fall back to the prod version only when the scope
+  // names none (static binding).
+  const runningPin = runningPinOf(dep);
+  const pinned = runningPin ? dep.versions.find((v) => v.id === runningPin) : undefined;
+  const running = pinned ?? (runningPin == null ? prodVersion : undefined);
+  // "Pinned" is the scope's own pointer naming what runs; a scope whose serving script runs
+  // another version than its pointer follows prod.
+  const bound = !!pinned && dep.boundVersionId === pinned.id;
   // An update is offered when prod points somewhere other than where this scope is pinned.
   // Against the EFFECTIVE running version, not the raw pin: an unpinned scope runs the
   // prod head, and comparing prod with `null` offered it an update to what it runs.
   // K-65 (#3539 part 3): on an earlier major, prod names the newer major, which this app reaches only
   // by moving (the notice below); an Update to it would be refused, since its script runs its own major.
   const onEarlierMajor = !!notice?.newerMajor;
-  const updateAvailable = !onEarlierMajor && !!prod && prod.versionId !== (dep.boundVersionId ?? prod.versionId);
+  const updateAvailable = !onEarlierMajor && !!prod && prod.versionId !== (runningPin ?? prod.versionId);
   // Owned + private ⇒ prod promotion is self-serve (Verticals page); listed hands prod
   // back to staff, and someone else's vertical was never this team's to promote.
   const selfServe = !!dep.owned && !dep.listed;
@@ -1318,11 +1331,11 @@ export function Deployments({
           {dep.versions.map((v, i) => {
             const chans = channelsOf(v.id);
             return (
-              <div key={v.id} id={`version-${v.id}`} style={{ borderBottom: i === dep.versions.length - 1 ? 'none' : '1px solid var(--border-subtle)', background: v.id === dep.boundVersionId ? 'var(--surface-brand-subtle)' : 'transparent', boxShadow: v.id === picked ? 'inset 3px 0 0 var(--border-brand)' : undefined }}>
+              <div key={v.id} id={`version-${v.id}`} style={{ borderBottom: i === dep.versions.length - 1 ? 'none' : '1px solid var(--border-subtle)', background: v.id === runningPin ? 'var(--surface-brand-subtle)' : 'transparent', boxShadow: v.id === picked ? 'inset 3px 0 0 var(--border-brand)' : undefined }}>
               <div className="m-row" style={{ display: 'grid', gridTemplateColumns: COLS, alignItems: 'center', minHeight: 40, padding: '8px 16px', fontSize: 13 }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{v.version}</span>
-                  {v.id === dep.boundVersionId && <Pill kind="success">running</Pill>}
+                  {v.id === runningPin && <Pill kind="success">running</Pill>}
                   {v.schemaChange && <Pill kind="warning">schema change</Pill>}
                   {/* #3374 (c): the platform stops serving this version on the date staff set (K-58 step 7). */}
                   {v.retiresAt && <span title="This version holds back the retirement of the platform's shared credentials. Push the app again on a current release before then."><Pill kind="danger">retires {shortDate(v.retiresAt)}</Pill></span>}
@@ -1345,7 +1358,7 @@ export function Deployments({
                   {canPromote && v.admission === 'admitted' && !chans.includes('prod') ? (
                     <Button variant="ghost" size="sm" disabled={promoting} onClick={() => void promote(v.id)}>→ prod</Button>
                   ) : null}
-                  {canManageApp && v.admission === 'admitted' && v.id !== dep.boundVersionId ? (
+                  {canManageApp && v.admission === 'admitted' && v.id !== runningPin ? (
                     <Button variant="ghost" size="sm" disabled={updating} onClick={() => void doBind(v)}>Bind</Button>
                   ) : null}
                 </span>
