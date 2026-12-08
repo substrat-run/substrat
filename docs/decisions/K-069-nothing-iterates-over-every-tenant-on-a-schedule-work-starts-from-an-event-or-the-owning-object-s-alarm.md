@@ -14,6 +14,8 @@ tracking: ["#3324", "#3331", "#3376", "#3388", "#3367", "#3369", "#1653"]
 > **Proposed 2026-11-25, not ratified.** The design is in [rfc/tenant-scale.md](../rfc/tenant-scale.md)
 > (§7.4, §7.5). It builds on Design B of
 > [architecture/scheduler.md](../architecture/scheduler.md) (§4). Nothing in it is built.
+>
+> **Owner decision 2026-12-08: how a fixed cadence shows on a tenant's bill ([#3316](https://github.com/substrat-run/substrat/issues/3316)); the record stays proposed.** As a visible "scheduled wakes" line per app, counted from the cadence's share of scope work (#3908), priced at cost × (1 + percent / 100) at the markup schedule's default percent, as `priceOf` applies it (twice cost at today's 100 %). Not built.
 
 **No scheduled job wakes or writes every tenant's or every scope's state.** Work is started by the
 event that makes it due, and runs in the object that owns the state:

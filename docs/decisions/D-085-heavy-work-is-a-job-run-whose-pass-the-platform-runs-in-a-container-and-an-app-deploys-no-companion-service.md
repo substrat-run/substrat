@@ -23,10 +23,13 @@ tracking: ["#3752"]
 > at its last stamp in that transaction and announce it; a scope copy closes the records it carried
 > unannounced, since they are the source's passes. The control plane's pass ledger reads the events
 > back from the lake behind a setting that is off. **The price** is the owner's decision of 2026-12-08:
-> Cloudflare's list price for what the instance provisions for the pass's duration, times the markup
-> schedule's rate (100 % by default, 0 % for a preview), a per-pass reading of the usage the #3316
-> rollup already bills, never added to it. A preview bound to a version restores that script's pass
+> Cloudflare's list price for what the instance provisions for the pass's duration, marked up as
+> `priceOf` (`packages/contracts/src/markup.ts`) applies the markup schedule's rate, list price ×
+> (1 + percent / 100): twice list price at the default 100 %, list price for a preview at 0 %. It is a
+> per-pass reading of the usage the #3316 rollup already bills, never added to it. A preview bound to a version restores that script's pass
 > application if the operator's cleanup reaped it (#4107), behind a setting that is off.
+>
+> **Owner decision 2026-12-08: the 202 ([#3475](https://github.com/substrat-run/substrat/issues/3475)).** An operation that waits may answer 202 with a status address, and only an operation declared to wait does; every other operation answers as it does today ([rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) §5.4). No record is added for it: the answer is the one this record already gives the run.
 
 **Work an app's worker cannot do, such as an hour of ffmpeg, is a job run (#1577) whose pass the
 platform runs in a container.** The run is the record: the row in the scope's `_substrat_job_runs`,

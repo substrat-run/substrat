@@ -13,6 +13,8 @@ tracking: ["#3325", "#40", "#2868"]
 
 > **Proposed 2026-11-25, not ratified.** The reasoning is in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§13). Nothing in it is built.
+>
+> **Owner decision 2026-12-08, on what this record left to the owner; the record stays proposed.** The outside copy of a directory export goes to R2 in a second Cloudflare account: one copy now, and one per jurisdiction when the first jurisdiction opens. Exports are kept 35 days. None of it is configured, and nothing deletes an export yet.
 
 **Point-in-time recovery is the first recovery tool for every directory object.** A SQLite-backed
 Durable Object can be restored to any point in the past 30 days, in place, and the restore can be
@@ -30,9 +32,9 @@ so no export carries them. Restoring a tenant is an import into a fresh object u
 `importDump` does today.
 
 **A copy of the exports lives outside the account.** An export in the same account's R2 does not
-survive losing the account. The exports are therefore also copied to storage outside it, in another
-Cloudflare account or another provider, by a job that holds write-only credentials there; only the
-restore path reads it.
+survive losing the account. The exports are therefore also copied to storage outside it, R2 in a second
+Cloudflare account (owner decision 2026-12-08), by a job that holds write-only credentials there; only
+the restore path reads it.
 
 **Until the split**, the existing daily backup stops copying the whole directory into itself (#3325):
 append-only tables are carried by reference to the previous copy, and the logs are left out of it once
@@ -49,16 +51,15 @@ migration and a bug, within 30 days. It does not cover losing the object, the na
 account, anything older than 30 days, reading old rows without rewinding the live object (no restore
 into another object is documented), or a self-host. The export covers those, within its limits: a
 point older than 30 days can be recovered only as one of the exported points, at most one a day, and
-only for as long as exports are kept, which is an open choice below, so an older point is not
-guaranteed. The copy outside the account covers losing the account.
+only for as long as exports are kept, 35 days (owner decision 2026-12-08), so a point older than that
+is not recoverable. The copy outside the account covers losing the account.
 
 ## Open choices for the owner
 
-- Where the copy outside the account lives (another Cloudflare account or another provider), and
-  who may read it.
+- Who may read the copy outside the account. Where it lives is decided: R2 in a second Cloudflare
+  account (owner decision 2026-12-08).
 - The export cadence for a changed tenant (daily proposed) and for the registry.
 - Whether the registry also keeps a periodic full export besides the incremental one.
-- How long exports are kept in R2.
 
 ## Not built
 

@@ -13,14 +13,19 @@ tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
 
 > **Proposed 2026-11-25, not ratified.** The inventory and the numbers are in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§3, §5, §8.3, §8.4). Nothing in it is built.
+>
+> **Owner decision 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)); the record stays proposed.** Of the two logs, only the access log is windowed on its lake copy. The admin log is not windowed on a projection, so the directory keeps every admin row until the lake holds a whole archive of it; whether a window follows then is not decided. The two facts the prune cannot check (which lake a finished backfill went into, and whether the stream committed what it confirmed) are settled by a read-only census before anything is pruned. Not built.
 
-**No Durable Object or D1 database holds data that grows with tenants times time without a bound.**
-Each such data set is either bounded per object, with a retention, or kept where size is unbounded
+**No Durable Object or D1 database holds data that grows with tenants times time without a bound**,
+except, for now, the admin log. The owner decided on 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)) not to window it on the strength of
+its lake copy, which is a projection, so each object keeps every admin row until the lake holds a
+whole archive of it; whether the admin log gets a window then is an open choice below, not part of
+this decision. Every other such data set is either bounded per object, with a retention, or kept where size is unbounded
 by design: the lake on R2 (Iceberg, fed today by the outbox stream), Analytics Engine, or R2 objects.
 
 | Data | In the object | Kept for good in |
 |---|---|---|
-| Admin log | 35 days | the lake |
+| Admin log | every row, while the lake holds only a projection of it (owner decision 2026-12-08) | the lake, as a projected copy |
 | Staff access log (K-24) | until shipped, hours | the lake |
 | Ops failures | 14 days | the lake, 90 days |
 | Sweep outcomes | the last outcome per unit | the lake, history |
@@ -36,9 +41,11 @@ tenant's directory object for a tenant's change, the registry for a platform cha
 The object ships its rows through an outbox, as a scope ships its events, in batches at most five
 minutes apart (the freshness bound of
 [D-77 (five-minute bound)](./D-077-routing-changes-and-suspension-take-effect-within-five-minutes-through-the-edge-read-model.md)),
-and prunes only rows the lake has acknowledged. A change across two objects writes a row in each, linked by its intent id. A
-tenant's Activity page reads its own window; anything older, and every staff-wide query, reads the
-lake.
+and prunes only rows the lake has acknowledged, except the admin log's, which it keeps whole for now: the
+lake's copy of the admin log is a projection without some of its fields, not a whole archive, and
+the owner decided on 2026-12-08 not to window the admin log on a projection. A change
+across two objects writes a row in each, linked by its intent id. A tenant's Activity page reads its
+own object; every staff-wide query reads the lake.
 
 **An access-log row records a person reading a tenant's data**, written in that tenant's object. The
 platform's own bookkeeping reads are recorded as ONE row per pass, not one per read: the owner's
@@ -78,6 +85,8 @@ for every write; a row shipped from an outbox afterwards cannot be lost.
 
 - The window length (35 days proposed, to cover a billing period and a dispute).
 - ~~#3326's policy question~~ — decided 2026-11-26: one summary row per pass (K-73).
+- Whether the admin log gets a window in the object once the lake holds a whole archive of it, and how
+  long. The 2026-12-08 decision keeps every row only while the lake's copy is a projection.
 - The lake's retention per data set, and whether the admin log in the lake is kept forever.
 
 ## Not built

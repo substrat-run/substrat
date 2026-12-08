@@ -215,10 +215,11 @@ checkout row and its scope's binding, which restores the re-read the in-process 
 Stripe is read: an unbind, or a webhook landing the same checkout, while Stripe answers means nothing
 lands and the next pass reads the record again.
 
-Two roles remain that no answered landing covers. Both are **proposals below, not decided**: they
-are written down so a person can decide them, and no code in the repository builds either.
+Two roles remain that no answered landing covers. Both were written as **proposals below** so a
+person could decide them, and the owner accepted both as written on 2026-12-08. No code in the
+repository builds either yet.
 
-### 5.1 PROPOSAL (not decided): a signed callback door for Scrive's reconcile
+### 5.1 Decided 2026-12-08 (owner decision, as proposed): a signed callback door for Scrive's reconcile
 
 **Why an answered landing is not enough.** Scrive's reconcile does not land one input and stop. It
 branches on what each landing answers (a signature on a request already cancelled on the app's side
@@ -237,8 +238,8 @@ use against the call, and the door dies when the call answers.
 
 **Open questions.**
 
-1. Does a door that lands in an app's scope belong on the router (beside the dispatch, holding the
-   envelope keys) or on the control plane (beside the connection's credential)?
+1. *Decided 2026-12-08, with the proposal:* the door is on the router, beside the dispatch and the
+   envelope keys, not on the control plane.
 2. Is one token per call enough, or does each landing need its own nonce, so that a retried request
    lands once?
 3. Attachments: does the sealed PDF stream through the door, or is it uploaded to a staging object
@@ -246,7 +247,7 @@ use against the call, and the door dies when the call answers.
 4. Once a door exists, are answered landings (above) kept as the cheaper path for connectors that do
    not branch, or retired in its favour?
 
-### 5.2 PROPOSAL (not decided): a nonce for `send` over a hop
+### 5.2 Decided 2026-12-08 (owner decision, as proposed): a nonce for `send` over a hop
 
 **Why.** A `send` is connection-level: it names no scope, so no scope's store holds a nonce for it,
 and the wire signing of a call (K-58) has nowhere to spend one. In process that is harmless, because
@@ -267,8 +268,8 @@ prefix like the lease's.
 
 **Open questions.**
 
-1. Is the connection's state the right store, or should connection-level calls get a small nonce
-   store of their own on the control plane, which would be a new table and so a checkpoint?
+1. *Decided 2026-12-08, with the proposal:* the nonce lives in the connection's own state, under a
+   platform-reserved key; no nonce store of its own and no new table.
 2. How long is the window, and is it the same for every connection-level role (`send`, `activity`,
    `sweep-connection`) or only for those that cause an effect outside the platform?
 3. Should a send also carry an idempotency key the provider honours (where it has one), so a replay
@@ -277,5 +278,5 @@ prefix like the lease's.
    that round trip affordable, and who removes `spent` records once their window has passed (the
    connection's own alarm, or a sweep of the reserved prefix)?
 
-Until these are decided, `send` stays in process, and the call contract's `send` role is served only
+Until this is built, `send` stays in process, and the call contract's `send` role is served only
 where no wire is crossed.
