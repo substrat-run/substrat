@@ -245,13 +245,22 @@ describe('router', () => {
       CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
       DISPATCH,
     } as unknown as Env;
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
 
-    const res = await worker.fetch(get('https://acme.example.com/api/x'), env);
-    expect(res.status).toBe(200);
-    // It dispatched on the deploymentRef, not the slug.
-    expect(dispatched).toBe('fsm-01ky535a');
-    expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
-    expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+    try {
+      const res = await worker.fetch(get('https://acme.example.com/api/x'), env);
+      expect(res.status).toBe(200);
+      // It dispatched on the deploymentRef, not the slug.
+      expect(dispatched).toBe('fsm-01ky535a');
+      expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
+      expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+      // K-58, #3373: its line names the script it was handed to, which the readiness report compares
+      // with the `wire` lines that script's entry wrote.
+      expect(JSON.parse(logs.find((l) => l.includes('"router":"request"'))!)).toMatchObject({ deploymentRef: 'fsm-01ky535a', status: 200 });
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   // -- the outbound policy rides the dispatch (#303, D-46) -------------------
@@ -587,6 +596,33 @@ describe('router', () => {
     expect(fsm.attempts()).toBe(1);
   });
 
+  // K-58, #3373: the request line names the deployment only when an attempt reached it, so the
+  // readiness report never counts the propagation gap as traffic its entry should have judged.
+  it.each([
+    ['a retry that reaches it', 1, 'GET', 'fsm-01ky535a'],
+    ['both attempts not found', 99, 'GET', undefined],
+    ['a request with a body, not retried', 1, 'POST', undefined],
+  ] as const)('a namespace dispatch through the propagation gap: %s', async (_case, failures, method, named) => {
+    const fsm = flakyVertical(failures);
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
+      DISPATCH: { get: () => fsm.binding },
+    } as unknown as Env;
+    try {
+      const request = new Request('https://acme.example.com/api/orders', method === 'POST' ? { method, body: '{}' } : {});
+      await worker.fetch(request, env).catch(() => undefined);
+      const line = JSON.parse(logs.find((l) => l.includes('"router":"request"'))!) as Record<string, unknown>;
+      expect(line['deploymentRef']).toBe(named);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
   it('re-asserts the node on the retry, rather than reusing a consumed request', async () => {
     let seen: Request | undefined;
     let attempts = 0;
@@ -672,6 +708,8 @@ describe('router', () => {
         routeMode: 'off',
         routeSource: 'directory',
       });
+      // A static binding is no namespace script: the line names no deployment.
+      expect(line).not.toHaveProperty('deploymentRef');
     } finally {
       logSpy.mockRestore();
     }

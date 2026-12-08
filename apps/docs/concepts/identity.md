@@ -423,6 +423,10 @@ A plugin declares where its people come from in its `package.json`, and may shor
 }
 ```
 
+The same declaration can be one dependency on the other app, which `substrat push` reads as both
+fields above: `"dependencies": [{ "app": "todo", "people": { "ttlSeconds": 60 } }]`. Written in both
+places, the two must agree.
+
 `ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
 it, and refuses a `master` that `calls` does not name. The declaration is what the platform reads;
 the door does not read it at run time. The time an answer is actually kept is the door's own
@@ -476,7 +480,7 @@ Each side wires one thing more:
 - **The plugin declares who may act for its people, and with which of its keys**, in its manifest:
 
   ```ts
-  delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write'], channels: ['peer'] }],
+  delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }],
   ```
 
   `PERMISSIONS.md` renders it, so letting another app act for people is in the reviewed permission
@@ -499,9 +503,12 @@ What a call made this way can do:
   and rows and events are theirs.
 - **The plugin's keys are a ceiling, never a grant.** A key the delegation does not list is refused
   even when the person holds it; a key the person lacks stays refused whatever the delegation lists.
-  Keep out any operation that relies on the door having checked something first: Notes' item notes
-  trust the door to have asked Todo whether the person may see the item, and a call made for a
-  person does not pass that door, so they have keys of their own that Notes does not delegate.
+  Keep out any operation that relies on the door having checked something first, unless the
+  calling app asks that question itself: Notes' item notes trust the door to have asked Todo
+  whether the person may see the item, and a call made for a person does not pass that door. So
+  they have keys of their own. Notes delegates the read, because Todo is who the door would ask and
+  its routes ask it, as the person, before they answer; it keeps the write, which would record the
+  person as author on whatever list the caller named.
 - **The person is let in as their own sign-in would be.** Their kept answer must be fresh, or the
   other app asked again, and `active`. So the bound is unchanged: a member whose plugin access is
   taken away is refused within five minutes. The token the call carries lives five minutes too.

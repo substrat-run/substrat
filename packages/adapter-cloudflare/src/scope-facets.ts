@@ -20,6 +20,7 @@
  */
 import type { ControlPlaneRpcMethod } from './control-plane-object.js';
 import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
+import type { ScopeWorkCount } from './scope-work.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
 
 /**
@@ -160,6 +161,12 @@ export interface ScopePlatformSwitches {
    * as the object reads it over RPC. Absent, the facet reads its local projection, as it always did.
    */
   readonly directory?: boolean;
+  /**
+   * `SUBSTRAT_SCOPE_WORK` is bound (#3316): the facet counts each invocation's rows as the object
+   * does, and hands each count to the supervisor (`ScopePlatformHandle.scopeWork`), which writes the
+   * point. Absent, nothing is counted, as for an object with no dataset.
+   */
+  readonly scopeWork?: boolean;
 }
 
 /**
@@ -190,6 +197,13 @@ export interface ScopePlatformHandle {
    * the directory's own, unchanged.
    */
   directory(method: ScopeDirectoryMethod, args: unknown[]): Promise<unknown>;
+  /**
+   * #3316: one invocation's count of rows, as the facet's meter took it. The supervisor writes the
+   * point and stamps who ran it from its own pins and env (the tenant it pinned, the app, the scope
+   * and object, the release and the deployment kind); the facet names only the origin, the entry,
+   * the trigger and the counts, and a count of any other shape is refused.
+   */
+  scopeWork(count: ScopeWorkCount): Promise<void>;
 }
 
 /**
