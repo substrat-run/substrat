@@ -494,7 +494,9 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   before the store (#605) are the relay's. Stored, the intent settles `done` with
   `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
   refusal settles it `failed` with `connection.credential-refused`; a deployment that cannot store or
-  probe now (`503`) spends nothing.
+  probe now (`503`) spends nothing. Every outcome is a page of the form's own, with a link to the
+  vouched-for `returnUrl`, never a redirect: a browser holds a redirect answering the form's POST to
+  the form's `form-action 'self'`, so a 303 to the app's origin would be blocked.
 - **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
   event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
   its event (status `503`). Off, the page renders no form.

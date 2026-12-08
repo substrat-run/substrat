@@ -102,13 +102,31 @@ describe('the credential form', () => {
     expect(html).not.toContain('Nothing was stored');
   });
 
-  it('keeps no-referrer on every answer but the form, the return redirect included', async () => {
-    const back = connectCredentialResponse({ kind: 'stored', location: 'https://files.acme.example/settings' }, { requestId, token });
-    expect(back.status).toBe(303);
-    expect(back.headers.get('referrer-policy')).toBe('no-referrer');
+  // A browser holds a redirect answering the form's POST to `form-action 'self'`, so a 303 to the app's
+  // origin is blocked: every outcome is a page, and going back is a link, the app's return escaped into it.
+  it.each([
+    ['a stored key', { kind: 'stored', location: 'https://files.acme.example/settings?subjectRef=a&b' }, 200, 'Connected'],
+    [
+      'a refusal',
+      { kind: 'refused', refusal: 'connect_credential_refused', status: 422, location: 'https://files.acme.example/settings?error=connect_credential_refused' },
+      422,
+      'did not accept this key',
+    ],
+  ] as const)('answers %s with a page linking back to the app, never a redirect, and no referrer', async (_what, answer, status, says) => {
+    const res = connectCredentialResponse(answer, { requestId, token });
+    expect(res.status).toBe(status);
+    expect(res.headers.get('location')).toBeNull();
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await res.text();
+    expect(html).toContain(says);
+    expect(html).toContain('<meta name="referrer" content="no-referrer">');
+    expect(html).toContain(`<a href="${answer.location.replace(/&/g, '&amp;')}" rel="noreferrer">Back to the app</a>`);
+  });
+
+  it('links nowhere for an outcome with no vouched-for return', async () => {
     const refused = connectCredentialResponse({ kind: 'refused', refusal: 'connect_unknown', status: 404, location: null }, { requestId, token });
-    expect(refused.headers.get('referrer-policy')).toBe('no-referrer');
-    expect(await refused.text()).toContain('<meta name="referrer" content="no-referrer">');
+    expect(refused.status).toBe(404);
+    expect(await refused.text()).not.toContain('<a ');
   });
 
   it.each([

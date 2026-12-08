@@ -560,8 +560,9 @@ What the platform decides, not the app:
   again without spending the request.
 - **Once.** A stored key or a refusal spends the request. Press Connect again for a new one.
 - **Where the browser returns.** `returnUrl` must be an https surface bound to this scope, as for a
-  consent round. A stored key returns there with `subjectRef`; a refusal with `?error=` and the reason
-  (`connect_credential_refused` when the provider refused the key).
+  consent round. The form does not send the browser back by itself: it shows the outcome, with a
+  **Back to the app** link to `returnUrl`, carrying `subjectRef` for a stored key and `?error=` and the
+  reason for a refusal (`connect_credential_refused` when the provider refused the key).
 
 `owner: 'scope'` stores the scope's own connection, held to the same conditions as a consent round's.
 

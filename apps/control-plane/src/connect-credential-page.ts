@@ -13,9 +13,13 @@ import type { ConnectCredentialRefusal } from '@substrat-run/contracts';
  *   the request (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`) and writes the same random token
  *   into the form. A POST without both, or from another origin, stores nothing and spends nothing.
  * - **Not framed, not cached, no path in a referrer.** `frame-ancestors 'none'` and
- *   `X-Frame-Options: DENY`, `no-store`; `no-referrer` on every answer and redirect but the form,
- *   which is `strict-origin` so its POST carries the `Origin` the pairing needs. The form may post
- *   only to this origin, and the page runs no script.
+ *   `X-Frame-Options: DENY`, `no-store`; `no-referrer` on every answer but the form, which is
+ *   `strict-origin` so its POST carries the `Origin` the pairing needs. The form may post only to
+ *   this origin, and the page runs no script.
+ * - **No redirect back.** An outcome is a page of its own, with a link to the app's vouched-for
+ *   return. A browser holds a redirect answering the form's POST to the form's `form-action 'self'`
+ *   (Chromium does), so a 303 to the app's origin would be blocked and the person would see nothing;
+ *   following a link is a navigation of its own.
  */
 
 const COPY: Record<ConnectCredentialRefusal, { title: string; body: string }> = {
@@ -91,7 +95,6 @@ function page(status: number, title: string, body: string, extra: Record<string,
   });
 }
 
-const redirect = (location: string) => new Response(null, { status: 303, headers: { ...BASE_HEADERS, location } });
 
 /** A fresh pairing token: 128 random bits, hex. */
 export function newConnectCredentialToken(): string {
@@ -145,15 +148,20 @@ export function connectCredentialUnpaired(): Response {
  * its cookie and writes it into the form. `requestId` names the cookie.
  */
 export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairing: { requestId: string; token: string }): Response {
+  // Back to the app only on a return URL the hostname map vouched for, and only as a link (see above).
+  const back = (location: string | null) =>
+    location ? `<p><a href="${escapeHtml(location)}" rel="noreferrer">Back to the app</a></p>` : '';
   if (answer.kind === 'stored') {
-    if (answer.location) return redirect(answer.location);
-    return page(200, 'Connected', '<h1 style="font-size:1.25rem">Connected</h1><p>The key was stored. You can close this page and go back to the app.</p>');
+    const next = answer.location ? 'The key was stored.' : 'The key was stored. You can close this page and go back to the app.';
+    return page(200, 'Connected', `<h1 style="font-size:1.25rem">Connected</h1><p>${next}</p>${back(answer.location)}`);
   }
   if (answer.kind === 'refused') {
-    // Back to the app only on a return URL the hostname map vouched for.
-    if (answer.location) return redirect(answer.location);
     const copy = COPY[answer.refusal];
-    return page(answer.status, copy.title, `<h1 style="font-size:1.25rem">${escapeHtml(copy.title)}</h1><p>${escapeHtml(copy.body)}</p>`);
+    return page(
+      answer.status,
+      copy.title,
+      `<h1 style="font-size:1.25rem">${escapeHtml(copy.title)}</h1><p>${escapeHtml(copy.body)}</p>${back(answer.location)}`,
+    );
   }
   const title = `Connect ${answer.label}`;
   const inputs = answer.fields
