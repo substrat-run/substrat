@@ -26,9 +26,9 @@ eight minutes when the workspace's builder is busy. With `--async-build`, or
 once. The build then runs and is published without the push holding anything open, and the push
 follows it until it is published, printing the same result. If the push stops following first (you
 closed the terminal, the network went, or it gave up after its bound), the build goes on, and the push
-prints the command that picks it up again: `substrat push --follow <buildId>`, run in the app's
-directory, follows the same build to its version and prints what the push would have, without building
-or uploading anything again. `--promote` works with it too. A platform that cannot accept builds
+prints the command that picks it up again: `substrat push --follow` with the build's progress route
+(in the app's own directory, the build's id alone does too) follows the same build to its version and
+prints what the push would have, without building or uploading anything again. `--promote` works with it too. A platform that cannot accept builds
 this way builds while the push waits, as before, and so does a push whose source is over 8 MiB
 encoded, until the builder can keep a tree that size for a build nobody waits on.
 

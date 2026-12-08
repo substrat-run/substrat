@@ -2630,7 +2630,7 @@ async function sendSource(
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
       console.log(`build ${buildId} accepted; following it until it is published`);
-      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(buildId, status)}\` picks it up again`);
+      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
       return followAcceptedBuild(plane, buildId, status);
     }
     return parseJsonBody(body, url);
@@ -2645,14 +2645,12 @@ const progressPath = (slug: string, buildId: string): string =>
 const PROGRESS_PATH = /^\/verticals\/[^/?#]+\/deploy\/([^/?#]+)(\?tenantId=[^&#]+)?$/;
 
 /**
- * What `--follow` is told to pick build `buildId` up again: its id alone when the progress route is
- * the one a builder session reaches from the app's own slug, else the whole route the platform
- * answered (staff's names the workspace, and the slug may be the workspace's own).
+ * What `--follow` is told to pick a build up again by: the progress route the platform answered,
+ * whole. It names the slug the build was accepted for (a push's `--slug` included) and, for staff,
+ * the workspace, and a builder addressing its own full id is not prefixed twice, so it reads the
+ * same record whoever follows it and from wherever.
  */
-function resumeReference(buildId: string, status: string): string {
-  const slug = /^\/verticals\/([^/?#]+)\/deploy\//.exec(status)?.[1];
-  return slug !== undefined && status === progressPath(decodeURIComponent(slug), buildId) ? buildId : `'${status}'`;
-}
+const resumeReference = (status: string): string => `'${status}'`;
 
 /**
  * The build `substrat push --follow <ref>` names: a build id of the app in `slug`, or a progress route
@@ -2708,7 +2706,7 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  */
 async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
   // Said whenever the push stops following with the build's outcome still to come: the build goes on.
-  const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(buildId, status)}\` picks it up again`;
+  const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
   let seen: string = 'building';
   let failures = 0;

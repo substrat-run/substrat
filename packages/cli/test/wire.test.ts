@@ -694,7 +694,7 @@ describe('the source submission', () => {
       expect(out).toEqual([
         `submitting source → ${CP}/verticals/acme%2Fcrm/deploy`,
         'build b1 accepted; following it until it is published',
-        '  if this push stops before then, the build goes on: `substrat push --follow b1` picks it up again',
+        `  if this push stops before then, the build goes on: \`substrat push --follow '${status}'\` picks it up again`,
         'build b1 built; publishing its release',
       ]);
 
@@ -723,12 +723,12 @@ describe('the source submission', () => {
       await expect(settled(() => uploadSource(asked, source()))).resolves.toMatchObject({ id: 'v1', dataLoss: { status: 'skipped' } });
       plane(accepted(), problem(502, 'down', 'upstream'));
       expect(String(await settled(() => uploadSource(asked, source())))).toMatch(
-        /reading build b1 failed \(502[^]*; the build goes on, and `substrat push --follow b1` picks it up again$/,
+        /reading build b1 failed \(502[^]*; the build goes on, and `substrat push --follow '\/verticals\/acme%2Fcrm\/deploy\/b1'` picks it up again$/,
       );
       expect(seen).toHaveLength(11);
     });
 
-    it('names the whole progress route to resume by when the platform answered staff one', async () => {
+    it('names the whole progress route to resume by, the workspace a staff one names included', async () => {
       const staff = '/verticals/acme%2Fcrm/deploy/b1?tenantId=T1';
       plane(json({ buildId: 'b1', slug: 'acme/crm', status: staff }, 202), new TypeError('fetch failed'));
       expect(String(await settled(() => uploadSource(asked, source())))).toMatch(
