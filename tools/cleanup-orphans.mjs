@@ -52,7 +52,10 @@
  *                         that level (implies --pass-applications; deleting needs Containers Edit).
  *                         Unset, they are reported and never deleted. `retired` is not safe against a
  *                         preview a person later binds to such a version by naming it: it uploads
- *                         nothing, and its passes fail at start until that script is uploaded again.
+ *                         nothing, and its passes fail at start until that script is uploaded again,
+ *                         unless the control plane restores it on that bind (PASS_APPLICATION_RESTORE).
+ *                         With the setting at either level, --apply also restores an application that is
+ *                         missing while a live scope needs it, so a restore that failed is repaired on retry.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -255,6 +258,8 @@ if (!flag('--pass-applications') && REAP_PASSES === null) {
 const passReap = !passApplications || REAP_PASSES === null
   ? []
   : [...passApplications.orphaned, ...(REAP_PASSES === 'retired' ? passRetirement.retired : [])];
+/** #4107: what --apply restores in phase 4, under the same setting: an application missing while a live scope needs it. */
+const passRestore = !passApplications || REAP_PASSES === null ? [] : passRetirement.restore;
 
 // -- report -------------------------------------------------------------------
 
@@ -291,6 +296,8 @@ if (!passApplications) {
   list('  apparently orphaned (no script binds its namespace; every inventory read to the end)', p.orphaned,
     (a) => `${a.name} (namespace ${a.namespaceId})`);
   list('  unknown (ownership not established)', p.unknown, (a) => `${a.name} — ${a.reason}`);
+  list(`  missing while a live scope needs it (${REAP_PASSES === null ? 'reported only' : '--apply restores it'})`, passRetirement.restore,
+    (a) => `${a.name} — ${a.reason}`);
   if (!p.complete) {
     console.log('  inventory incomplete, so nothing is reported as orphaned:');
     for (const gap of p.gaps) console.log(`    - ${gap}`);
@@ -317,7 +324,7 @@ if (pinnedForks.length) {
 // -- apply --------------------------------------------------------------------
 
 // Pass-box applications (phase 4) count only as far as --reap-pass-applications reaches (`passReap`).
-const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length;
+const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length + passRestore.length;
 if (total === 0) {
   console.log('\nnothing to clean up.');
   process.exit(0);
@@ -364,6 +371,18 @@ if (orphanScripts.length) {
     });
   }
 }
+if (passRestore.length) {
+  // #4107: what an earlier run (or a bind's own restore) left undone: a failed read or write there is
+  // repaired here, since the application is read as missing for as long as a live scope needs it.
+  console.log('\nrestoring pass-box applications a live scope needs…');
+  for (const r of await restorePassApplications({ fetch, account: cfAccount, token: cfToken, applications: passRestore })) {
+    if (r.ok) console.log(`  restored pass-box application ${r.name}${r.held ? ' (already held)' : ''}`);
+    else {
+      failed += 1;
+      console.error(`  FAILED to restore pass-box application ${r.name}: ${r.error}`);
+    }
+  }
+}
 if (passReap.length) {
   // Only with --reap-pass-applications set: `passReap` is empty otherwise.
   console.log(`\nreaping pass-box applications (--reap-pass-applications ${REAP_PASSES})…`);
@@ -388,8 +407,8 @@ if (passReap.length) {
     } catch (err) {
       failed += 1;
       console.error(`  FAILED to re-read the scopes, so no deleted application was checked for a scope that took it while this ran: ${err.message}`);
-      console.error(`  deleted unchecked: ${retiredDeleted.map((a) => a.name).join(', ')}. A preview bound to one of their versions`);
-      console.error('  since gets its application back when it is created again with PASS_APPLICATION_RESTORE=on.');
+      console.error(`  deleted unchecked: ${retiredDeleted.map((a) => a.name).join(', ')}. A re-run with the same flags restores`);
+      console.error('  any of them a live scope needs (read as missing), as a preview created again with PASS_APPLICATION_RESTORE=on does.');
     }
   }
   if (rescopes) {

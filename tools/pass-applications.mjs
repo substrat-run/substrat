@@ -110,7 +110,17 @@ export function classifyPassApplications(inventory) {
       orphaned.push({ ...row, reason: "no script in the account's dispatch namespaces binds its namespace" });
     }
   }
-  return { account: inventory.account, complete: gaps.length === 0, gaps, active, orphaned, unknown };
+  // #4107: a namespace a script binds that no application names, read only from a whole inventory (an
+  // incomplete one cannot tell absent from unread). What a delete left behind, which a later run can see
+  // again, since the name is the uploader's own (`${PASS_APPLICATION_PREFIX}<namespace id>`).
+  const missing = [];
+  if (gaps.length === 0) {
+    const assigned = new Set(inventory.applications.entries.map((a) => a?.durable_objects?.namespace_id).filter(Boolean));
+    for (const [namespaceId, by] of binders) {
+      if (!assigned.has(namespaceId)) missing.push({ name: `${PASS_APPLICATION_PREFIX}${namespaceId}`, id: null, namespaceId, boundBy: by });
+    }
+  }
+  return { account: inventory.account, complete: gaps.length === 0, gaps, active, orphaned, unknown, missing };
 }
 
 /** True when a single-shot Cloudflare list answer is provably the whole list. */
@@ -328,6 +338,17 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
     }
   }
 
+  /** Why a live scope needs `script`'s application: it is served from it, or runs one of its versions. */
+  const scopeOn = (script) => {
+    const scope = onScript.get(script);
+    if (scope) return `the scope ${scope.id} (${scope.status}) is served from it`;
+    for (const v of versionsByRef.get(script) ?? []) {
+      const bound = onVersion.get(v.id);
+      if (bound) return `the scope ${bound.id} (${bound.status}) runs its version ${v.id} on per-version dispatch`;
+    }
+    return null;
+  };
+
   /** Why `binder` keeps its application, or null when it is a retired version script. */
   const keeps = ({ namespace: ns, script }) => {
     if (ns !== namespace) return `'${ns}/${script}' binds it, and '${ns}' is not the dispatch namespace this directory describes ('${namespace}')`;
@@ -343,13 +364,8 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
       const why = reusable.get(v.id);
       if (why) return `'${script}' binds it, and its version ${v.id} is ${why}, which the studio's Run may bind a preview to`;
     }
-    const scope = onScript.get(script);
-    if (scope) return `'${script}' binds it, and the scope ${scope.id} (${scope.status}) is served from it`;
-    for (const v of recorded) {
-      const bound = onVersion.get(v.id);
-      if (bound) return `'${script}' binds it, and the scope ${bound.id} (${bound.status}) runs its version ${v.id} on per-version dispatch`;
-    }
-    return null;
+    const scope = scopeOn(script);
+    return scope ? `'${script}' binds it, and ${scope}` : null;
   };
 
   const retired = [];
@@ -367,7 +383,18 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
     if (reason) kept.push({ ...a, reason });
     else retired.push({ ...a, reason: `only retired version scripts bind it (${a.boundBy.map((b) => b.script).join(', ')})` });
   }
-  return { retired, kept };
+  // #4107: an application gone while a live scope still needs it, which is what a delete leaves when a
+  // preview bound its version meanwhile and neither the bind's restore nor the cleanup's own re-read
+  // put it back (a failed read or write). Restored by any later run, so a retry repairs it.
+  const restore = [];
+  for (const m of classified.missing ?? []) {
+    const reason = m.boundBy.filter((b) => b.namespace === namespace).map((b) => {
+      const scope = scopeOn(b.script);
+      return scope ? `'${b.script}' binds its namespace, and ${scope}` : null;
+    }).find((r) => r !== null);
+    if (reason) restore.push({ ...m, reason });
+  }
+  return { retired, kept, restore };
 }
 
 /**
@@ -401,7 +428,8 @@ export async function deletePassApplications({ fetch, account, token, applicatio
  * #4107: make each application handed again, for its namespace, as the uploader makes it
  * (`ensurePassBoxApplication`, `packages/control-plane-api/src/wfp.ts`): the same name and the same
  * body. A 409 is success, since the name is then held, by a preview bind's own restore. Run by the
- * cleanup after it deleted retired applications, for those a scope took while it ran.
+ * cleanup after it deleted retired applications, for those a scope took while it ran, and on any run
+ * for an application that is missing while a live scope needs it (`retiredPassApplications`' `restore`).
  */
 export async function restorePassApplications({ fetch, account, token, applications }) {
   const base = `https://api.cloudflare.com/client/v4/accounts/${account}`;

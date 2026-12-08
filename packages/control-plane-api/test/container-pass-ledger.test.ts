@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { JOB_PASS_ENDED, platformActorId, scopeId, tenantId, type ContainerPassLedger } from '@substrat-run/contracts';
+import { CONTAINER_PASS_LEDGER_LIMIT_MAX, JOB_PASS_ENDED, platformActorId, scopeId, tenantId, type ContainerPassLedger } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
   mintTenantToken,
@@ -153,9 +153,9 @@ describe('GET /tenants/:tenantId/container-passes (D-85)', () => {
     expect((await apiWith(true).request(`/tenants/${B}/container-passes?${window}`, { headers: asTenant })).status).toBe(403);
   });
 
-  it('refuses a window over 31 days, or backwards, before the lake is asked', async () => {
+  it('refuses a window over 31 days, or backwards, or a page past the cap, before the lake is asked', async () => {
     const before = asked.length;
-    for (const q of ['since=2026-10-01&until=2026-12-08', 'since=2026-12-08&until=2026-12-01', 'since=2026-12-01']) {
+    for (const q of ['since=2026-10-01&until=2026-12-08', 'since=2026-12-08&until=2026-12-01', 'since=2026-12-01', `${window}&limit=${CONTAINER_PASS_LEDGER_LIMIT_MAX + 1}`]) {
       expect((await apiWith(true).request(`/tenants/${A}/container-passes?${q}`, { headers: asStaff })).status, q).toBe(400);
     }
     expect(asked.length).toBe(before);
@@ -170,6 +170,21 @@ describe('GET /tenants/:tenantId/container-passes (D-85)', () => {
     const ledger = apiWith(true, { query: async () => [{ ...row, payload: JSON.stringify(row.payload) }] });
     const passes = ((await (await ledger.request(`/tenants/${A}/container-passes?${window}`, { headers: asStaff })).json()) as ContainerPassLedger).passes;
     expect(passes).toEqual([expect.objectContaining({ passId: 'pass-5', scopeId: gone, kind: null, priceUsd: null, costUsd: '0.129024' })]);
+  });
+
+  it("keeps a page's worst-case lake read inside R2 SQL's 4 MiB response, with room to spare", () => {
+    // The read asks one row past the page. Each row at its largest: 101 egress rows of 255-character hosts
+    // (the kernel's cut) with the largest counts, and every unbounded name at 256 characters. R2 SQL
+    // answers the payload as a JSON string, so its quotes come back escaped.
+    const x = (n: number) => 'x'.repeat(n);
+    const big = Number.MAX_SAFE_INTEGER;
+    const worst = passEnded(0, { id: ulid(), tenant_id: A, scope_id: live }, {
+      passId: ulid(), runId: ulid(), module: x(256), job: x(256), instance: x(256), app: x(256), version: x(256), runtime: x(256),
+      definitionVersion: big, durationMs: big, instanceType: 'standard-4',
+      egress: Array.from({ length: 101 }, () => ({ host: x(255), requests: big, bytes: big })),
+    });
+    const row = JSON.stringify({ id: worst.id, tenant_id: worst.tenant_id, scope_id: worst.scope_id, occurred_at: worst.occurred_at, payload: JSON.stringify(worst.payload) });
+    expect((CONTAINER_PASS_LEDGER_LIMIT_MAX + 1) * new TextEncoder().encode(row).length).toBeLessThan(2.5 * 1024 * 1024);
   });
 
   it('answers 500 with nothing in it when the engine crosses tenants', async () => {

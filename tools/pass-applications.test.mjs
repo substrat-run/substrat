@@ -149,7 +149,7 @@ const PADDING = Array.from({ length: BUILT_VERSION_WINDOW }, (_, i) => ({ id: `v
  * `ns-live` and is an old version's archive script no scope lives in, so it is retired; `ns-gone` is
  * apparently orphaned; `stray` is a dispatch script with no recorded version.
  */
-const runCleanup = (args, after = {}) => {
+const runCleanup = (args, after = {}, before = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'pass-apps-'));
   const log = join(dir, 'requests.log');
   const scenario = {
@@ -170,6 +170,7 @@ const runCleanup = (args, after = {}) => {
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}/stray?force=true`]: ok(null),
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/containers/applications/app-ns-gone`]: ok(null),
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/containers/applications/app-ns-live`]: ok(null),
+    ...before,
   };
   const stub = join(dir, 'fetch-stub.mjs');
   writeFileSync(stub, `
@@ -340,4 +341,19 @@ test('the delete deletes exactly what it is handed, counts one already gone, and
 test("the window of reusable versions is the control plane's own (BUILT_VERSION_WINDOW)", () => {
   const source = readFileSync(join(root, 'packages/control-plane-api/src/built-version.ts'), 'utf8');
   assert.equal(Number(/export const BUILT_VERSION_WINDOW = (\d+);/.exec(source)?.[1]), BUILT_VERSION_WINDOW);
+});
+
+test('a later run restores an application missing while a live scope needs it, and leaves a retired one deleted (#4107)', () => {
+  // An earlier run deleted `app-ns-live`; a preview bound `ver-1` and neither restore went through.
+  const gone = { [`${CF}/containers/applications?page=1&per_page=100`]: ok([app('ns-gone')]), [`${CF}/containers/applications`]: ok(null) };
+  const bound = { entries: [{ id: 's-1', tenantId: 't-1', status: 'active', forkedFrom: null, expiresAt: null, servingRef: null, verticalVersionId: 'ver-1' }], nextCursor: null };
+  const needed = { ...gone, 'http://cp.test/api/scopes?limit=200': bound };
+  const dry = runCleanup(['--reap-pass-applications', 'retired'], {}, needed);
+  assert.deepEqual(dry.writes, []);
+  assert.match(dry.out, /missing while a live scope needs it \(--apply restores it\): 1\n {2}- substrat-passes-ns-live — 'v-1' binds its namespace, and the scope s-1/);
+  const { out, writes } = runCleanup(['--apply', '--reap-pass-applications', 'retired'], {}, needed);
+  assert.deepEqual(writes, [SCRIPT_DELETE, `POST ${CF}/containers/applications`, `DELETE ${CF}/containers/applications/app-ns-gone`]);
+  assert.match(out, /restored pass-box application substrat-passes-ns-live/);
+  // No scope needs it: the reap stands, and no run puts it back.
+  assert.deepEqual(runCleanup(['--apply', '--reap-pass-applications', 'retired'], {}, gone).writes, [SCRIPT_DELETE, `DELETE ${CF}/containers/applications/app-ns-gone`]);
 });

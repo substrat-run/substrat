@@ -202,7 +202,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   it is not priced until the platform decides who pays for a listed app's lines.
 - **Tenant container passes** — `GET /tenants/:tenantId/container-passes?since=&until=` is
   path-pinned like platform usage: one page of the team's [container passes](/concepts/platform#container-passes),
-  newest first, over at most 31 UTC days (`since` and `until` inclusive; `limit` 1–500, default 100;
+  newest first, over at most 31 UTC days (`since` and `until` inclusive; `limit` 1–64, default 50;
   `cursor`, the `nextCursor` of the page before). Each pass carries its run, scope, app and version,
   job, runtime and instance size, start, end, duration, outcome (`committed`, `failed` or `lost`),
   `live` or `preview`, the bytes its public reads carried, and its price: Cloudflare's list price for

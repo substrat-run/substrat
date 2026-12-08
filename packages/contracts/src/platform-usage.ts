@@ -407,8 +407,14 @@ export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
 /** Re-exported for the fold: the attributions a residual splits by. */
 export const RESIDUAL_ATTRIBUTIONS = ['unmapped', 'platform', 'unknown'] as const satisfies readonly z.infer<typeof costAttribution>[];
 
-/** D-85: the most passes one page of the pass ledger returns. */
-export const CONTAINER_PASS_LEDGER_LIMIT_MAX = 500;
+/**
+ * D-85: the most passes one page of the pass ledger returns. The page is one lake read, and R2 SQL caps
+ * a response at 4 MiB. A pass's payload keeps up to 101 egress rows, each host cut to 255 characters,
+ * so one row of the read can reach about 35 KB (names at 256 characters each), and the read asks for
+ * one row past the page. 65 such rows are about 2.2 MiB: half the cap, the rest headroom for names
+ * longer than that.
+ */
+export const CONTAINER_PASS_LEDGER_LIMIT_MAX = 64;
 
 /** D-85: what a pass ledger read takes: a window of UTC days, inclusive, and a page. */
 export const containerPassLedgerInput = z
@@ -417,7 +423,7 @@ export const containerPassLedgerInput = z
     until: utcDay,
     /** The last event id of the previous page: the read goes on below it (newest first). */
     cursor: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/).optional(),
-    limit: z.coerce.number().int().min(1).max(CONTAINER_PASS_LEDGER_LIMIT_MAX).default(100),
+    limit: z.coerce.number().int().min(1).max(CONTAINER_PASS_LEDGER_LIMIT_MAX).default(50),
   })
   .strict();
 export type ContainerPassLedgerInput = z.infer<typeof containerPassLedgerInput>;
