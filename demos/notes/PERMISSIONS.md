@@ -60,7 +60,7 @@ takes; `peer` lets the app act for anyone signed in to it, on a peer call, with 
 
 | Actor | Declared by | May act with | Channels |
 | --- | --- | --- | --- |
-| `todo` | `@substrat-run/demo-notes` | `note:read`, `note:write` | `peer` |
+| `todo` | `@substrat-run/demo-notes` | `item-note:read`, `note:read`, `note:write` | `peer` |
 
 ## 6. Operations — which key each checks
 

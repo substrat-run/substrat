@@ -262,6 +262,21 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     http: { method: 'GET', path: '/lists' },
   },
 
+  /**
+   * One list, if the caller reaches it: the same key the list's items are read under, checked on
+   * that list, so a list nobody shared with the caller, one in the bin and an id that is nothing
+   * are refused alike. Kernel-composed, and it reads the one row: no page and no count. What Todo's
+   * routes to the Notes plugin ask before they read a list's notes (`src/notes-plugin-routes.ts`).
+   */
+  'todo/get-list': {
+    summary: 'One list you own or have been shared',
+    derive: 'get',
+    permission: { key: 'list:contribute', entity: 'list', idFrom: 'listId' },
+    input: z.object({ listId: z.string() }),
+    output: todoEntities.list.fields,
+    http: { method: 'GET', path: '/lists/{listId}' },
+  },
+
   'todo/rename-list': {
     summary: 'Rename a list',
     permission: { key: 'list:manage', entity: 'list', idFrom: 'listId' },

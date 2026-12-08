@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { ConnectorCallTransportResult } from '@substrat-run/contracts';
-import { handleConnectorCall, handleConnectorScriptCall, type Env } from './worker.js';
+import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from './worker.js';
 
 /**
  * The connector-call entrypoint (vertical-connectors.md §6.3). Only the control plane binds it
@@ -16,5 +16,10 @@ export class ConnectorCalls extends WorkerEntrypoint<Env> {
   /** A first-party connector deployed as its own script (docs/rfc/connector-scripts.md). */
   callScript(target: unknown, request: unknown, context?: unknown): Promise<ConnectorCallTransportResult> {
     return handleConnectorScriptCall(this.env, target, request, context);
+  }
+
+  /** B16: what a first-party connector script's version declares, asked before a credential is sent to it. */
+  describeScript(target: unknown, context?: unknown): Promise<ConnectorCallTransportResult> {
+    return handleConnectorScriptDescribe(this.env, target, context);
   }
 }

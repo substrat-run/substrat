@@ -1274,6 +1274,50 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       }
       return { since, until, rows: [...byGroup.values()], sampled: estimated, complete: byGroup.size < GROUP_PAGE };
     },
+    /**
+     * K-58, #3373: for the scripts named, the `wire` lines each one's entry wrote (by the script that
+     * wrote them) and the requests the router dispatched to each (its `request` lines, from the
+     * router's own scripts only, by the `deploymentRef` they name), over the window. Lines a router
+     * wrote before it named the deployment, or for a route with no `deploymentRef`, are not counted.
+     */
+    async wireDeploymentCounts({ since, until, deploymentRefs }) {
+      if (deploymentRefs.length === 0) return { since, until, rows: [], sampled: false, complete: true };
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const anyOf = (key: string, values: readonly string[]): TelemetryFilter => {
+        const leaves = values.map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
+        return leaves.length === 1 ? leaves[0]! : { kind: 'group', filterCombination: 'or', filters: leaves };
+      };
+      const grouped = async (filters: TelemetryFilter[], by: string) => {
+        const calc = await queryCalculation(filters, timeframe, { groupBys: [{ type: 'string', value: by }], granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, number>();
+        let estimated = false;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const ref = (d.groups ?? []).find((g) => g.key === by)?.value ?? d.groups?.[0]?.value;
+            if (typeof ref !== 'string' || ref === '') continue;
+            counts.set(ref, (counts.get(ref) ?? 0) + n);
+          }
+        }
+        return { counts, estimated, complete: counts.size < GROUP_PAGE };
+      };
+      const [judged, routed] = await Promise.all([
+        grouped([{ key: 'substrat', operation: 'eq', type: 'string', value: 'wire' }, anyOf('$metadata.service', deploymentRefs)], '$metadata.service'),
+        grouped(
+          [{ key: 'router', operation: 'eq', type: 'string', value: 'request' }, anyOf('$metadata.service', ROUTER_SCRIPT_NAMES), anyOf('deploymentRef', deploymentRefs)],
+          'deploymentRef',
+        ),
+      ]);
+      return {
+        since,
+        until,
+        rows: deploymentRefs.map((deploymentRef) => ({ deploymentRef, routed: routed.counts.get(deploymentRef) ?? 0, judged: judged.counts.get(deploymentRef) ?? 0 })),
+        sampled: judged.estimated || routed.estimated,
+        complete: judged.complete && routed.complete,
+      };
+    },
     async serviceMetrics({ hours }) {
       const to = new Date();
       const from = new Date(to.getTime() - hours * 3_600_000);

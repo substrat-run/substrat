@@ -45,3 +45,11 @@ export const connectorScriptCallTarget = z
   })
   .strict();
 export type ConnectorScriptCallTarget = z.infer<typeof connectorScriptCallTarget>;
+
+/**
+ * Where the router asks a first-party connector script what its version declares (B16,
+ * `CONNECTOR_DESCRIBE_PATH`): the script alone. No tenant is metered and no host is admitted, since
+ * the question carries no credential and the script calls nothing to answer it.
+ */
+export const connectorScriptDescribeTarget = connectorScriptCallTarget.pick({ script: true }).strict();
+export type ConnectorScriptDescribeTarget = z.infer<typeof connectorScriptDescribeTarget>;

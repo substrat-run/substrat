@@ -586,6 +586,47 @@ export const connectorScriptConfig = z
     message: `a connector script's configuration carries at most ${CONNECTOR_SCRIPT_CONFIG_MAX_KEYS} keys`,
   });
 
+/** Bound fields one script call may carry a binding for. */
+export const CONNECTOR_SCRIPT_BINDING_MAX_FIELDS = 16;
+
+/**
+ * D-81 inside a connector's own script (owner decision 2026-12-08, B16): the credential binding the
+ * script ENFORCES on the call's `fetch`, by secret field, as the control plane's registration reads it
+ * for this deployment and this credential (`credentialHosts`). A request carrying a bound value
+ * somewhere its binding does not admit is refused before it is sent, and a redirect is judged hop by
+ * hop, exactly as the control plane's own guard enforces in process.
+ *
+ * Carried on a probe only where this environment enforces the provider's binding
+ * (`CREDENTIAL_BINDING_ENFORCE`) AND the deployed script has declared that it reads one
+ * ({@link connectorScriptDescription}). A script built before the field existed refuses a call carrying
+ * it (the contract is strict) before anything is sent, so a rollback between the declaration and the
+ * call leaves the credential nowhere but the script. A call that carries none is served as before.
+ */
+export const connectorScriptCredentialBinding = z
+  .record(z.string().min(1).max(64), credentialBinding)
+  .refine((b) => Object.keys(b).length <= CONNECTOR_SCRIPT_BINDING_MAX_FIELDS, {
+    message: `a connector script call carries a binding for at most ${CONNECTOR_SCRIPT_BINDING_MAX_FIELDS} fields`,
+  });
+export type ConnectorScriptCredentialBinding = z.infer<typeof connectorScriptCredentialBinding>;
+
+/**
+ * The door a first-party connector script answers what its version declares on (B16): a `GET`, which
+ * the router sends with no credential, no body and no egress host. A script built before the door
+ * existed answers 404 or 405, which declares nothing.
+ */
+export const CONNECTOR_DESCRIBE_PATH = '/internal/connector-describe';
+
+/**
+ * What a connector script's version declares, read before a credential is sent to it. `credentialBinding`:
+ * it enforces a {@link connectorScriptCredentialBinding} its probes carry. Not strict, so a later version
+ * may declare more and an older control plane still reads this.
+ */
+export const connectorScriptDescription = z.object({
+  provider: firstPartyConnectorProvider,
+  credentialBinding: z.boolean(),
+});
+export type ConnectorScriptDescription = z.infer<typeof connectorScriptDescription>;
+
 /**
  * The same call, made to a first-party connector deployed as its own platform script rather than
  * run inside the control plane (docs/rfc/connector-scripts.md). The response is
@@ -609,7 +650,8 @@ export const connectorScriptConfig = z
  */
 const firstPartyCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
-  { config: connectorScriptConfig.optional() },
+  // B16: only a probe (and the `activity` read, which takes the probes' extras) is sent to a script.
+  { config: connectorScriptConfig.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
 );
