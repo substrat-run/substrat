@@ -16,12 +16,17 @@ tracking: ["#3752"]
 > 2026-12-03**, with the three departures **As ratified** records at the end, which the build and the
 > spike ([spikes/container-passes](../../spikes/container-passes/README.md)) settled. Built in #3752:
 > the placement, the detached pass and its door, the supplied pass box, the curated runtimes and the
-> release's pass bundle. The pass record is built in the scope, behind a switch that is off, at a
-> placeholder price of 0. Its way to the usage ledger is built to the lake behind the same switch: each
-> close is a kernel-authored `job.pass-ended` event in the transaction that writes it, with the pass's
-> egress per host, and the claim that takes a vanished pass's run over closes its record as `lost` at
-> its last stamp in that transaction. A pass whose run an erasure or a scope copy ended is not closed
-> by any write and is only read as `lost`, with no event. The ledger's read of the events is not built.
+> release's pass bundle. The pass record is built in the scope, behind a switch that is off. Its way to
+> the usage ledger is built to the lake behind the same switch: each close is a kernel-authored
+> `job.pass-ended` event in the transaction that writes it, with the pass's egress per host; the claim
+> that takes a vanished pass's run over, and an erasure that settles its run, close its record as `lost`
+> at its last stamp in that transaction and announce it; a scope copy closes the records it carried
+> unannounced, since they are the source's passes. The control plane's pass ledger reads the events
+> back from the lake behind a setting that is off. **The price** is the owner's decision of 2026-12-08:
+> Cloudflare's list price for what the instance provisions for the pass's duration, times the markup
+> schedule's rate (100 % by default, 0 % for a preview), a per-pass reading of the usage the #3316
+> rollup already bills, never added to it. A preview bound to a version restores that script's pass
+> application if the operator's cleanup reaped it (#4107), behind a setting that is off.
 
 **Work an app's worker cannot do, such as an hour of ffmpeg, is a job run (#1577) whose pass the
 platform runs in a container.** The run is the record: the row in the scope's `_substrat_job_runs`,

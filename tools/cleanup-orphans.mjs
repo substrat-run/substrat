@@ -52,7 +52,10 @@
  *                         that level (implies --pass-applications; deleting needs Containers Edit).
  *                         Unset, they are reported and never deleted. `retired` is not safe against a
  *                         preview a person later binds to such a version by naming it: it uploads
- *                         nothing, and its passes fail at start until that script is uploaded again.
+ *                         nothing, and its passes fail at start until that script is uploaded again,
+ *                         unless the control plane restores it on that bind (PASS_APPLICATION_RESTORE).
+ *                         With the setting at either level, --apply also restores an application that is
+ *                         missing while a live scope needs it, so a restore that failed is repaired on retry.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -62,6 +65,7 @@ import {
   classifyPassApplications,
   deletePassApplications,
   readPassApplicationInventory,
+  restorePassApplications,
   retiredPassApplications,
 } from './pass-applications.mjs';
 
@@ -230,6 +234,8 @@ if (flag('--skip-wfp')) {
 
 let passApplications = null;
 let passRetirement = null;
+let passChannels = [];
+let passChannelsGap;
 let passNote = '';
 if (!flag('--pass-applications') && REAP_PASSES === null) {
   passNote = 'not read (pass --pass-applications)';
@@ -241,19 +247,19 @@ if (!flag('--pass-applications') && REAP_PASSES === null) {
   );
   const { verticals, versions } = await recordedVersions();
   // Only the retired judgement reads channels. A failed read retires nothing (`channelsGap`).
-  let channels = [];
-  let channelsGap;
   try {
-    channels = (await perVertical(verticals, 'channels')).flat();
+    passChannels = (await perVertical(verticals, 'channels')).flat();
   } catch (err) {
-    channelsGap = err.message;
+    passChannelsGap = err.message;
   }
-  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels, channelsGap, scopes, now });
+  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels: passChannels, channelsGap: passChannelsGap, scopes, now });
 }
 /** What --apply deletes in phase 4: nothing, unless the setting names a level. */
 const passReap = !passApplications || REAP_PASSES === null
   ? []
   : [...passApplications.orphaned, ...(REAP_PASSES === 'retired' ? passRetirement.retired : [])];
+/** #4107: what --apply restores in phase 4, under the same setting: an application missing while a live scope needs it. */
+const passRestore = !passApplications || REAP_PASSES === null ? [] : passRetirement.restore;
 
 // -- report -------------------------------------------------------------------
 
@@ -278,8 +284,9 @@ if (!passApplications) {
     : `--apply reaps the ${REAP_PASSES === 'retired' ? 'apparently orphaned and the retired' : 'apparently orphaned'} ones`;
   console.log(`\npass-box applications in account ${p.account} — ${reaps}:`);
   if (REAP_PASSES === 'retired') {
-    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing, so its passes');
-    console.log('  fail at start until that script is uploaded again. Nothing restores an application on a bind.');
+    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing. Unless the');
+    console.log('  control plane runs with PASS_APPLICATION_RESTORE=on, which restores the application on that bind, its');
+    console.log('  passes fail at start until that script is uploaded again.');
   }
   console.log(`  active (bound by a script): ${p.active.length}`);
   list('    retired (only retired version scripts bind it)', passRetirement.retired,
@@ -289,6 +296,8 @@ if (!passApplications) {
   list('  apparently orphaned (no script binds its namespace; every inventory read to the end)', p.orphaned,
     (a) => `${a.name} (namespace ${a.namespaceId})`);
   list('  unknown (ownership not established)', p.unknown, (a) => `${a.name} — ${a.reason}`);
+  list(`  missing while a live scope needs it (${REAP_PASSES === null ? 'reported only' : '--apply restores it'})`, passRetirement.restore,
+    (a) => `${a.name} — ${a.reason}`);
   if (!p.complete) {
     console.log('  inventory incomplete, so nothing is reported as orphaned:');
     for (const gap of p.gaps) console.log(`    - ${gap}`);
@@ -315,7 +324,7 @@ if (pinnedForks.length) {
 // -- apply --------------------------------------------------------------------
 
 // Pass-box applications (phase 4) count only as far as --reap-pass-applications reaches (`passReap`).
-const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length;
+const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length + passRestore.length;
 if (total === 0) {
   console.log('\nnothing to clean up.');
   process.exit(0);
@@ -362,14 +371,60 @@ if (orphanScripts.length) {
     });
   }
 }
+if (passRestore.length) {
+  // #4107: what an earlier run (or a bind's own restore) left undone: a failed read or write there is
+  // repaired here, since the application is read as missing for as long as a live scope needs it.
+  console.log('\nrestoring pass-box applications a live scope needs…');
+  for (const r of await restorePassApplications({ fetch, account: cfAccount, token: cfToken, applications: passRestore })) {
+    if (r.ok) console.log(`  restored pass-box application ${r.name}${r.held ? ' (already held)' : ''}`);
+    else {
+      failed += 1;
+      console.error(`  FAILED to restore pass-box application ${r.name}: ${r.error}`);
+    }
+  }
+}
 if (passReap.length) {
   // Only with --reap-pass-applications set: `passReap` is empty otherwise.
   console.log(`\nreaping pass-box applications (--reap-pass-applications ${REAP_PASSES})…`);
+  const deleted = [];
   for (const r of await deletePassApplications({ fetch, account: cfAccount, token: cfToken, applications: passReap })) {
-    if (r.ok) console.log(`  deleted pass-box application ${r.name}${r.gone ? ' (already gone)' : ''}`);
-    else {
+    if (r.ok) {
+      deleted.push(r.name);
+      console.log(`  deleted pass-box application ${r.name}${r.gone ? ' (already gone)' : ''}`);
+    } else {
       failed += 1;
       console.error(`  FAILED pass-box application ${r.name}: ${r.error}`);
+    }
+  }
+  // #4107: a preview may have bound one of those versions while this ran. Its bind restores the
+  // application only if it ran after the delete, so re-read the scopes now and restore every retired
+  // one a scope took since: whichever of the two acts last leaves the application in place.
+  const retiredDeleted = passRetirement.retired.filter((a) => deleted.includes(a.name));
+  let rescopes = null;
+  if (retiredDeleted.length > 0) {
+    try {
+      rescopes = await cpAll('/scopes');
+    } catch (err) {
+      failed += 1;
+      console.error(`  FAILED to re-read the scopes, so no deleted application was checked for a scope that took it while this ran: ${err.message}`);
+      console.error(`  deleted unchecked: ${retiredDeleted.map((a) => a.name).join(', ')}. A re-run with the same flags restores`);
+      console.error('  any of them a live scope needs (read as missing), as a preview created again with PASS_APPLICATION_RESTORE=on does.');
+    }
+  }
+  if (rescopes) {
+    const { verticals, versions } = await recordedVersions();
+    const fresh = retiredPassApplications({
+      classified: passApplications, namespace, verticals, versions, channels: passChannels, channelsGap: passChannelsGap,
+      scopes: rescopes, now: new Date().toISOString(),
+    });
+    const stillRetired = new Set(fresh.retired.map((a) => a.name));
+    const taken = retiredDeleted.filter((a) => !stillRetired.has(a.name));
+    for (const r of await restorePassApplications({ fetch, account: cfAccount, token: cfToken, applications: taken })) {
+      if (r.ok) console.log(`  restored pass-box application ${r.name}: a scope took its version while this ran`);
+      else {
+        failed += 1;
+        console.error(`  FAILED to restore pass-box application ${r.name}, which a scope took while this ran: ${r.error}`);
+      }
     }
   }
 }

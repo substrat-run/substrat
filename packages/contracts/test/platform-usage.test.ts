@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { containerPassPriceOf, listCostOf, listRatesOn, mulDivDecimal, platformQuantityOf } from '../src/index.js';
+import { MARKUP_SEED, containerPassCostOf, containerPassPriceOf, listCostOf, listRatesOn, mulDivDecimal, platformQuantityOf, type MarkupRow } from '../src/index.js';
 
 describe('mulDivDecimal (#3316)', () => {
   it('rounds once, at the end, half-up', () => {
@@ -34,9 +34,38 @@ describe('list cost (#3316)', () => {
     expect(listCostOf('rows-written', '1', '1999-12-31')).toBeNull();
   });
 
-  it('prices a container pass at the placeholder of 0, and nothing it cannot name (D-85)', () => {
-    expect(containerPassPriceOf('standard-2', 3_600_000, '2026-12-07')).toBe('0');
-    expect(containerPassPriceOf('huge', 1_000, '2026-12-07')).toBeNull();
-    expect(containerPassPriceOf('lite', 1_000, '1999-12-31')).toBeNull();
+  it('costs a container pass at list price for what its instance provisions, and nothing it cannot name (D-85)', () => {
+    // standard-2 for an hour: 3600 vCPU-s, 21600 GiB-s, 43200 GB-s.
+    expect(containerPassCostOf('standard-2', 3_600_000, '2026-12-08')).toEqual([
+      { dimension: 'container-cpu', quantity: '3600', costUsd: '0.072' },
+      { dimension: 'container-memory', quantity: '21600', costUsd: '0.054' },
+      { dimension: 'container-disk', quantity: '43200', costUsd: '0.003024' },
+    ]);
+    expect(containerPassCostOf('huge', 1_000, '2026-12-08')).toBeNull();
+    expect(containerPassCostOf('lite', 1_000, '1999-12-31')).toBeNull();
+    expect(() => containerPassCostOf('lite', 1.5, '2026-12-08')).toThrow(RangeError);
+  });
+
+  it('prices a pass at the markup in force: the default 100 %, a preview at cost, a tenant row over both (owner decision 2026-12-08)', () => {
+    const tenantId = '01KTENANT0000000000000000A';
+    expect(containerPassPriceOf('standard-2', 3_600_000, '2026-12-08', { schedule: MARKUP_SEED, tenantId, kind: 'live' })).toMatchObject({
+      costUsd: '0.129024',
+      priceUsd: '0.258048',
+    });
+    expect(containerPassPriceOf('standard-2', 3_600_000, '2026-12-08', { schedule: MARKUP_SEED, tenantId, kind: 'preview' })).toMatchObject({
+      costUsd: '0.129024',
+      priceUsd: '0.129024',
+    });
+    const own: MarkupRow = {
+      ...MARKUP_SEED[0]!, id: 'own-cpu', tenantId: tenantId as MarkupRow['tenantId'], dimension: 'container-cpu', effectiveFrom: '2026-12-08', percent: 50,
+    };
+    const priced = containerPassPriceOf('standard-2', 3_600_000, '2026-12-08', { schedule: [...MARKUP_SEED, own], tenantId, kind: 'live' });
+    expect(priced!.lines.map((l) => [l.dimension, l.markupPercent, l.priceUsd])).toEqual([
+      ['container-cpu', 50, '0.108'],
+      ['container-memory', 100, '0.108'],
+      ['container-disk', 100, '0.006048'],
+    ]);
+    // No row in force: the price is unknown, never guessed.
+    expect(containerPassPriceOf('lite', 60_000, '2026-12-08', { schedule: [], tenantId, kind: 'live' })).toMatchObject({ priceUsd: null });
   });
 });
