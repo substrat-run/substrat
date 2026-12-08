@@ -91,7 +91,8 @@ import {
   errorCodeOf,
 } from '@substrat-run/contracts';
 import { externalInput, externalResult } from './wire.js';
-import { PermissionDenied, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
+import { globalFetch, PermissionDenied, type FetchLike, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
+import { appsCall, appsSearch, MCP_APPS_CALL_TOOL, MCP_APPS_SEARCH_TOOL, MCP_APPS_TOOL_NAMES, type McpAppRoute, type McpAppsLine } from './mcp-apps.js';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
@@ -125,6 +126,11 @@ interface McpInvocation {
   clientPolicy?: McpClientPolicy;
   /** The endpoint's `instructions` for this request, resolved only when it carries `initialize`. */
   instructions?: string;
+  /**
+   * #3360: the person's other apps, on `/api/mcp` when the mount is given `apps` and the caller is
+   * not itself delegated. Absent: neither `apps_search` nor `apps_call` is listed or answered.
+   */
+  apps?: McpAppsLine;
 }
 
 /**
@@ -531,6 +537,24 @@ export interface MountMcpOptions {
    * (`code.instructions`).
    */
   readonly instructions?: McpInstructions;
+  /**
+   * The person's other apps through this endpoint (#3360, decision 3), **off unless given**. With
+   * it, `/api/mcp` lists `apps_search` and `apps_call` beside this app's own tools, and serves them
+   * over the platform's internal MCP line (`mcp-apps.ts`). Only to a caller acting as themselves:
+   * a delegated caller is offered neither.
+   *
+   * `routes` is this app's register, read per request: the apps the caller reaches, each with its
+   * MCP resource. `token` gets a token for one of those resources as the caller, typically
+   * vertical-auth's `personToken` with the request's bearer. The app named in a call must be one of
+   * `routes`, and its resource is the route's, never the caller's. No operation of this app may
+   * take either tool's name.
+   */
+  readonly apps?: {
+    readonly routes: (c: Context) => readonly McpAppRoute[] | Promise<readonly McpAppRoute[]>;
+    readonly token: (c: Context, resource: string) => Promise<string>;
+    /** The runtime's fetch. Defaults to `globalFetch`; in a worker, the platform's egress delivers the line. */
+    readonly fetch?: FetchLike;
+  };
   /**
    * The code-mode endpoint (#3705, `docs/rfc/mcp-code-mode.md`), **off unless given**. Mounted
    * beside this one, it lists a single tool, `search`, which finds the app's reads the caller may
@@ -978,6 +1002,10 @@ export function mountMcp(
     assertMcpPathFree(app, codePath, 'mountMcp');
   }
   const byName = new Map(tools.map((t) => [t.name, t]));
+  if (options.apps) {
+    const taken = MCP_APPS_TOOL_NAMES.filter((n) => byName.has(n));
+    if (taken.length > 0) throw new Error(`mountMcp: an operation's tool is named ${taken.join(', ')}, which \`apps\` lists`);
+  }
   const serverInfo = {
     name: options.serverInfo?.name ?? serverNameOf(tools),
     version: options.serverInfo?.version ?? '0',
@@ -1136,7 +1164,7 @@ export function mountMcp(
    * endpoint brings its own tool list and tool call.
    */
   const handlerFor = (
-    listTools: (stub: ScopeStub, ceiling: McpCeiling) => Promise<readonly object[]>,
+    listTools: (stub: ScopeStub, ceiling: McpCeiling, invocation: McpInvocation) => Promise<readonly object[]>,
     callTool: typeof call,
   ): McpHandler => async (msg, stub, invocation, ceiling) => {
     const id = msg.id ?? null;
@@ -1164,7 +1192,7 @@ export function mountMcp(
       case 'ping':
         return isNotification ? null : rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: await listTools(stub, ceiling) });
+        return rpcResult(id, { tools: await listTools(stub, ceiling, invocation) });
       case 'tools/call':
         return await callTool(id, msg.params, stub, invocation, ceiling);
       default:
@@ -1173,14 +1201,22 @@ export function mountMcp(
   };
 
   const handle = handlerFor(
-    async (stub, ceiling) =>
-      (await visibleTools(tools, stub, ceiling)).map((t) => ({
+    async (stub, ceiling, invocation) => [
+      ...(await visibleTools(tools, stub, ceiling)).map((t) => ({
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
         annotations: t.annotations,
       })),
-    call,
+      // #3360: the person's other apps, only where this request was given them.
+      ...(invocation.apps ? [MCP_APPS_SEARCH_TOOL, MCP_APPS_CALL_TOOL] : []),
+    ],
+    async (id, params, stub, invocation, ceiling) => {
+      const name = params?.['name'];
+      if (invocation.apps && name === MCP_APPS_SEARCH_TOOL.name) return rpcResult(id, await appsSearch(invocation.apps, params));
+      if (invocation.apps && name === MCP_APPS_CALL_TOOL.name) return rpcResult(id, await appsCall(invocation.apps, params));
+      return call(id, params, stub, invocation, ceiling);
+    },
   );
 
   /**
@@ -1264,6 +1300,7 @@ export function mountMcp(
     root: boolean,
     instructions: McpInstructions | undefined,
     clientPolicy?: NonNullable<MountMcpOptions['code']>['clientPolicy'],
+    apps?: MountMcpOptions['apps'],
   ): void => {
     const wellKnown = wellKnownOf(path);
     /**
@@ -1422,6 +1459,18 @@ export function mountMcp(
         if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
         // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
         const ceiling = ceilingOf(c);
+        // #3360: only to a caller acting as themselves. A delegated token is never exchanged again,
+        // and the issuer would refuse it, so a delegated caller is not offered the tools at all.
+        if (apps !== undefined && ceiling === undefined) {
+          let routes: Promise<readonly McpAppRoute[]> | undefined;
+          invocation.apps = {
+            // Read once per request, however many calls a batch makes.
+            routes: () => (routes ??= Promise.resolve(apps.routes(c))),
+            token: (resource) => apps.token(c, resource),
+            fetch: apps.fetch ?? globalFetch,
+            protocolVersion: pinned ?? MCP_PROTOCOL_VERSIONS[0],
+          };
+        }
         for (const msg of messages) {
           if (!msg || typeof msg !== 'object') {
             replies.push(rpcError(null, -32600, 'Invalid Request'));
@@ -1486,7 +1535,7 @@ export function mountMcp(
     });
   };
 
-  serve(path, pr.resource, handle, true, options.instructions);
+  serve(path, pr.resource, handle, true, options.instructions, undefined, options.apps);
   if (codePath !== undefined && options.code) {
     serve(codePath, options.code.resource, codeHandler(), false, options.code.instructions, options.code.clientPolicy);
   }
