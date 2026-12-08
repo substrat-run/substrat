@@ -1,5 +1,12 @@
 # @substrat-run/vertical-host
 
+## 0.252.1
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
 ## 0.252.0
 
 ### Patch Changes

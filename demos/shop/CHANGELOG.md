@@ -1,5 +1,12 @@
 # @substrat-run/demo-shop
 
+## 0.2.165
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
 ## 0.2.164
 
 ### Patch Changes

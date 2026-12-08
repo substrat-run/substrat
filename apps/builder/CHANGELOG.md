@@ -1,5 +1,22 @@
 # @substrat-run/builder
 
+## 0.16.27
+
+### Patch Changes
+
+- d504f6a: A push's snapshot no longer passes through the control plane's memory. `substrat push` writes the snapshot as the request's last key and says so (`x-substrat-snapshot: last`). The control plane then reads and judges only the fields before it, and streams the rest on to the builder, refusing the request as it streams if it leaves that shape: a key twice, a key after the snapshot, anything after the closing brace, or more than `SOURCE_REQUEST_BYTES_MAX` bytes. The builder refuses a request whose fields differ from the ones the control plane judged. A push of about 35 MB failed with Cloudflare error 1102 because the control plane held its snapshot as text and parsed at once. A CLI that does not send the header is read whole, as before. `@substrat-run/contracts` adds `sourceBuildScalars`, `sameSourceBuildScalars`, the header constants, `SOURCE_REQUEST_BYTES_MAX` and the optional `SourceBuildService.buildStream`.
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+  - @substrat-run/cli@0.85.2
+  - @substrat-run/control-plane-api@0.252.1
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/adapter-cloudflare@0.252.1
+  - @substrat-run/builder-workspace@0.14.27
+  - @substrat-run/kernel@0.252.1
+  - @substrat-run/model-providers@0.6.31
+  - @substrat-run/builder-generator@0.12.63
+
 ## 0.16.26
 
 ### Patch Changes
