@@ -3,7 +3,7 @@
  * contract suite holds the adapters to it on a live and a shadow scope; this holds every other
  * combination, the switch left off among them.
  */
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
   assertBrokerLiveRoom,
@@ -49,7 +49,7 @@ describe('the broker-live ceiling', () => {
 
 describe('the broker-live byte budget', () => {
   it('counts UTF-8 bytes of every growing column of pending rows only, on a real SQLite', () => {
-    const db = new Database(':memory:');
+    const db = new DatabaseSync(':memory:');
     db.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
       requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
       last_error TEXT, last_failure TEXT, result TEXT, requested_at TEXT NOT NULL, settled_at TEXT)`);
@@ -85,7 +85,7 @@ describe('the broker-live byte budget', () => {
   });
 
   it('refuses the next row once large stored payloads near the budget, far under the row ceiling', () => {
-    const db = new Database(':memory:');
+    const db = new DatabaseSync(':memory:');
     db.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
       requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
       last_error TEXT, last_failure TEXT, result TEXT, requested_at TEXT NOT NULL, settled_at TEXT)`);
