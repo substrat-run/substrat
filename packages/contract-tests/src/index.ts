@@ -43,6 +43,8 @@ export { capabilityExpiryContractSuite } from './capability-expiry-suite.js';
 export type { CapabilityExpiryFixture } from './capability-expiry-suite.js';
 export { searchContractSuite } from './search-suite.js';
 export { entityVersionContractSuite } from './entity-version-suite.js';
+export { entityContractSpikeSuite } from './entity-contract-suite.js';
+export { ecMod } from './entity-contract-module.js';
 export { timelineContractSuite } from './timeline-suite.js';
 export { concurrencyContractSuite } from './concurrency-suite.js';
 export { emittedReportContractSuite } from './emitted-suite.js';

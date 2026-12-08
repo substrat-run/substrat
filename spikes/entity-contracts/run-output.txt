@@ -1,0 +1,31 @@
+# 2026-12-08T09:46:29Z, origin/main 92b687e12, node v24.13.1, load average ~20-45
+## packages/adapter-sqlite: NODE_OPTIONS="$(node ../../tools/vitest/node-options.mjs)" pnpm exec vitest run test/entity-contract-spike.test.ts --silent=false
+[ec] adapter-sqlite first-page: 10 events streamed; payload seq vs derived seq mismatches: 0
+[ec] adapter-sqlite first-page payload: state equal; gaps none
+[ec] adapter-sqlite first-page derived: state equal; gaps none
+[ec] adapter-sqlite first-page version: state equal; gaps none
+[ec] adapter-sqlite after-list payload: wrong a (has a0, truth a1), d (has d0, truth gone); gaps b: 0 -> 3 (ec.renamed)
+[ec] adapter-sqlite after-list derived: wrong a (has a0, truth a1), d (has d0, truth gone); gaps b: 0 -> 3 (ec.renamed)
+[ec] adapter-sqlite after-list version: wrong a (has a0, truth a1), d (has d0, truth gone); gaps none
+[ec] adapter-sqlite erasure: payloads after the shred: null, null, kept
+[ec] adapter-sqlite erasure payload: state {"p":"p2"}; gaps p: 0 -> 3 (ec.renamed); unordered p: ec.created carries no sequence (payload erased); p: ec.renamed carries no sequence (payload erased)
+[ec] adapter-sqlite erasure derived: state {"p":"p2"}; gaps none; unordered none
+[ec] adapter-sqlite erasure version: state {"p":"p2"}; gaps none; unordered none
+[ec] adapter-sqlite redelivery: 9 events delivered twice; every consumer equal, no gaps
+      Tests  4 passed (4)
+   Duration  2.00s (transform 48%, import 42%, tests 10%)
+## packages/adapter-cloudflare: pnpm exec vitest run test/entity-contract-spike.test.ts --silent=false --disableConsoleIntercept
+[ec] adapter-cloudflare first-page: 10 events streamed; payload seq vs derived seq mismatches: 0
+[ec] adapter-cloudflare first-page payload: state equal; gaps none
+[ec] adapter-cloudflare first-page derived: state equal; gaps none
+[ec] adapter-cloudflare first-page version: state equal; gaps none
+[ec] adapter-cloudflare after-list payload: wrong a (has a0, truth a1), d (has d0, truth gone); gaps b: 0 -> 3 (ec.renamed)
+[ec] adapter-cloudflare after-list derived: wrong a (has a0, truth a1), d (has d0, truth gone); gaps b: 0 -> 3 (ec.renamed)
+[ec] adapter-cloudflare after-list version: wrong a (has a0, truth a1), d (has d0, truth gone); gaps none
+[ec] adapter-cloudflare erasure: payloads after the shred: null, null, kept
+[ec] adapter-cloudflare erasure payload: state {"p":"p2"}; gaps p: 0 -> 3 (ec.renamed); unordered p: ec.created carries no sequence (payload erased); p: ec.renamed carries no sequence (payload erased)
+[ec] adapter-cloudflare erasure derived: state {"p":"p2"}; gaps none; unordered none
+[ec] adapter-cloudflare erasure version: state {"p":"p2"}; gaps none; unordered none
+[ec] adapter-cloudflare redelivery: 9 events delivered twice; every consumer equal, no gaps
+      Tests  4 passed (4)
+   Duration  29.12s (transform 56%, tests 36%, import 9%)

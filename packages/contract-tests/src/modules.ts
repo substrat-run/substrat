@@ -43,6 +43,7 @@ import { jobStartMod } from './job-start-module.js';
 import { processMod } from './process-module.js';
 import { containerPassMod } from './container-pass-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
+import { ecMod } from './entity-contract-module.js';
 import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
 import { storeProofMod } from './store-proof-module.js';
@@ -3245,6 +3246,8 @@ export const contractTestModules: ModuleRegistration[] = [
   atomicMod,
   searchMod,
   listMod,
+  // SPIKE (entity contracts): inert for every other suite.
+  ecMod,
   // #119: the archive/trash suite's module. Inert for every other suite — nothing else reads
   // its tables or invokes a `state/*` operation.
   stateMod,
