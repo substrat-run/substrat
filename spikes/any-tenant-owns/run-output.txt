@@ -1,0 +1,34 @@
+# 2026-12-08T09:52:30Z, origin/main 92b687e12, node v24.13.1
+## packages/control-plane-api: NODE_OPTIONS="$(node ../../tools/vitest/node-options.mjs)" pnpm exec vitest run test/any-tenant-owns-spike.test.ts --silent=false
+[d80] managed tenant: provisionedByTenant=the manager
+[d80] POST /push-tokens for the managed tenant (staff): 201
+[d80] POST /verticals as the managed tenant's builder: 201, slug tenant-a/field-notes, owner the managed tenant
+[d80] GET /verticals/:slug/owners: managed (open)
+[d80] GET /verticals?ownerTenant=managed as the managed tenant: 200 ["tenant-a/field-notes"]; as the manager: 403 "{\"type\":\"https://substrat.net/errors/forbidden\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"forbidden: outside this credential’s tenant\",\"error\":\"forbidden: outside this credential’s tenant\",\"code\":\"forbidden\"}"
+[d80] GET /verticals?ownerTenant=manager as the manager: 200 []
+[d80] POST /verticals with the managed tenant's slug as the manager's builder: 400 (the input did not parse)
+[d80] the managed tenant's person: platform pool -> 0 tenant(s); manager's issuer pool -> the managed tenant
+[d80] GET /tenants/managed/metered-usage as the managed tenant: 200; as the manager: 403
+[d80] a manager ('acme/back-office') declaring 'builder': refused
+[d80] a manager ('acme/back-office') declaring 'review': refused
+[d80] a manager ('acme/back-office') declaring 'dashboard': refused
+      Tests  3 passed (3)
+   Duration  6.60s (transform 53%, setup 39%, import 6%, tests 3%)
+## git grep -l provisionedByTenant (packages, apps; tests and changelogs excluded)
+apps/console/src/App.tsx
+apps/console/src/views/TenantDetail.tsx
+apps/console/src/views/Tenants.tsx
+apps/docs/book/08-apps-made-of-apps.md
+apps/docs/concepts/tenancy.md
+apps/docs/guide/building-a-platform.md
+packages/adapter-cloudflare/src/control-plane-do.ts
+packages/adapter-cloudflare/src/directory-placement.ts
+packages/adapter-cloudflare/src/host.ts
+packages/adapter-sqlite/src/index.ts
+packages/contract-tests/src/directory-restore-suite.ts
+packages/contract-tests/src/directory-shapes.ts
+packages/contracts/src/tenancy.ts
+packages/control-plane-api/src/api.ts
+packages/control-plane-api/src/managed-sign-in.ts
+packages/control-plane-api/src/platform-drain.ts
+packages/kernel/src/directory-lake-keep.ts
