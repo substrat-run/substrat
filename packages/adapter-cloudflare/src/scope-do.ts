@@ -11862,24 +11862,34 @@ function scopeClass(
         const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
         if (record?.class !== 'supervised') {
           if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
-          await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
-          // A move the platform ran settles one this scope's wake still owed.
-          await this.ctx.storage.delete(FACET_MOVE_KEY);
         }
-        // A live read held here would hear nothing again, whoever moved the scope: closed, so its
-        // client reconnects through the route. Again on a repeat, which finds none or a straggler.
-        for (const ws of this.ctx.getWebSockets()) {
-          try {
-            ws.close(1012, 'the scope moved; reconnect');
-          } catch {
-            // Already closing.
-          }
-        }
+        await this.recordSupervised();
         return { class: 'supervised' };
       }
       if (away !== null) return { refused: 'no-rows' };
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
       return { class: 'object' };
+    }
+
+    /**
+     * Record that the facet serves this scope: the record written (once), the move this scope's wake
+     * still owed settled, and the live reads held here closed. A live read held here would hear nothing
+     * again, whoever moved the scope: closed, so its client reconnects through the route. Again on a
+     * repeat, which finds none or a straggler. Only past a move's seal (its callers check).
+     */
+    private async recordSupervised(): Promise<void> {
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class !== 'supervised') {
+        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+        await this.ctx.storage.delete(FACET_MOVE_KEY);
+      }
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(1012, 'the scope moved; reconnect');
+        } catch {
+          // Already closing.
+        }
+      }
     }
 
     /**
@@ -11902,6 +11912,10 @@ function scopeClass(
       // move's sealed tombstone the record has not caught up with (the route reads both).
       const refused = to === 'supervised' ? record?.class === 'supervised' : (await this.scopeClassHere()) !== 'supervised';
       if (refused) return { refused: 'not-serving' };
+      // A rollback admitted past a move's seal that was never recorded: the seal is all that routes to
+      // the facet, and the rollback's own load into this object replaces it. The record is written
+      // first, so the route stays on the facet until the rollback moves it back itself.
+      if (to === 'object' && record?.class !== 'supervised') await this.recordSupervised();
       // A renewal keeps its token; a new claim, a lapsed one's successor included, takes the next.
       // The token is what fences the attempt's load, tombstone and route (`transitionFence`), so one
       // that resumes after its lease was taken over cannot write over what a later claim did.

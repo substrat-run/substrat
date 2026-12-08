@@ -378,7 +378,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
   });
 
-  it('finishes a move whose seal committed before its record, on the next wake, and admits a rollback meanwhile', async () => {
+  it('finishes a move whose seal committed before its record, on the next wake', async () => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
     const response = await objectOnly.liveReads.subscribe({
@@ -402,10 +402,6 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       return state.storage.get(SCOPE_CLASS_KEY);
     });
     expect(unrecorded).toBeUndefined();
-    // A rollback is admitted in that state: the facet serves, by the seal the route reads.
-    const rollbackClaim = ulid();
-    expect(await objectStub(s).claimScopeTransition(rollbackClaim, 'object')).toMatchObject({ claimed: true });
-    await objectStub(s).releaseScopeTransition(rollbackClaim);
 
     // The next wake records the move, settles the owed one and closes the live read held here.
     await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
@@ -415,6 +411,39 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     await vi.waitFor(() => expect(closes).toEqual([1012]));
     expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object' });
     expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it('rolls back from a move sealed before its record with the route on the facet until the rollback cuts over, keeping every write', async () => {
+    const { t, s } = await existingScope();
+    // The move's run stopped after its seal and before its record: only the seal routes to the facet.
+    await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' });
+    await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => state.storage.deleteAlarm());
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'on-the-facet' });
+
+    const claim = ulid();
+    const claimed = await objectStub(s).claimScopeTransition(claim, 'object');
+    if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+    const facet = side(e.SCOPE, s);
+    let paused = 0;
+    const pausedFacet: FacetMoveSide = {
+      ...bound(facet),
+      async wipeCarried(...args: Parameters<FacetMoveSide['wipeCarried']>) {
+        if (paused++ === 0) {
+          // The rollback has loaded the object, which replaced the seal there, and has not sealed the
+          // facet: the route still reads the facet, and a write through it lands there.
+          expect(await routed.scopeClassLocal(s)).toBe('supervised');
+          await invoke(routed, t, s, 'facets/touch', { noteId: 'before-the-cut-over' });
+        }
+        return facet.wipeCarried(...args);
+      },
+    };
+    const back = await copyAndSeal({ scopeId: s, tenantId: t, from: pausedFacet, to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: claimed.fence });
+    // That write moved the facet, so its first tombstone was refused and the copy ran again.
+    expect(back.attempt).toBe(2);
+    expect(await objectStub(s).setScopeClassHere('object', claimed.fence)).toEqual({ class: 'object' });
+    await objectStub(s).releaseScopeTransition(claim);
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await count(routed, t, s)).toBe(4);
   });
 
   it("rolls back into the scope's own object, the route held on the facet until the facet is sealed", async () => {

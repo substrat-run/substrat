@@ -231,7 +231,9 @@ deadline and the alarm's ordinary work runs. A move whose run stopped after its 
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
 and closes the live reads held here. Meanwhile the route reads the seal, and a rollback may claim
 the scope, since a claim judges a rollback by what the route reads (the record or a move's seal),
-not by the record alone. An object a facet serves does no alarm work of its own. Inert unless
+not by the record alone. A rollback admitted that way writes the record first, as the wake would:
+its own load into the object replaces the seal there, and the record is what keeps the route on the
+facet until the rollback moves it back itself. An object a facet serves does no alarm work of its own. Inert unless
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SUBSTRAT_SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 
