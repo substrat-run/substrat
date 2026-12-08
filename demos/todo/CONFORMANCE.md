@@ -5,7 +5,7 @@
 
 # Conformance receipt — @substrat-run/demo-todo
 
-29 operations · 17 narrowed checks · 13 conformance pairs driven
+30 operations · 18 narrowed checks · 14 conformance pairs driven
 
 ## 1. Kernel-enforced properties
 
@@ -37,7 +37,7 @@ scope-wide. Case 1 grants on A and invokes against A, and requires no denial —
 check fails this, because a narrowed grant does not widen. Case 2 grants on A and invokes
 against B, and requires a permission denial specifically.
 
-**13 pairs driven** across 13 of this package's 17 narrowed checks.
+**14 pairs driven** across 14 of this package's 18 narrowed checks.
 
 | Operation | Permission | Narrows to | Driven |
 | --- | --- | --- | --- |
@@ -46,6 +46,7 @@ against B, and requires a permission denial specifically.
 | `todo/cancel-invite` | `list:manage` | `list`, resolved in the handler | — see §3 — |
 | `todo/delete-item` | `list:manage` | `list`, resolved in the handler | — see §3 — |
 | `todo/delete-list` | `list:manage` | `list`, id from `listId` | `list` |
+| `todo/get-list` | `list:contribute` | `list`, id from `listId` | `list` |
 | `todo/invite` | `list:manage` | `list`, id from `listId` | `list` |
 | `todo/list-invites` | `list:manage` | `list`, id from `listId` | `list` |
 | `todo/list-items` | `list:contribute` | `list`, id from `listId` | `list` |

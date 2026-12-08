@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm run web\"",
-    "web": "NOTES_API_PORT=${PORT:-8881} PORT=${TODO_PORT:-8882} WEB_PORT=${TODO_WEB_PORT:-5278} pnpm --dir ../todo/app dev",
+    "web": "PORT=${TODO_PORT:-8882} WEB_PORT=${TODO_WEB_PORT:-5278} pnpm --dir ../todo/app dev",
     "emit:migrations": "tsx tools/emit-migrations.mts",
     "server": "substrat serve --port ${PORT:-8881} --peer ../todo=${TODO_PORT:-8882}",
     "demo": "pnpm run dev",
