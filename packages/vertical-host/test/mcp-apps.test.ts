@@ -95,7 +95,7 @@ describe("the person's other apps on the master's MCP endpoint (#3360)", () => {
   it('lists apps_search and apps_call beside its own tools, and offers neither to a delegated caller', async () => {
     const names = async (app: Hono) => (await rpc(app, 'tools/list', {})).result.tools.map((t: { name: string }) => t.name);
     expect(await names(hub().app)).toEqual(['hub_whoami', 'apps_search', 'apps_call']);
-    const delegated = hub({ delegation: { scope: ['hub:read'] } });
+    const delegated = hub({ delegation: { actor: 'helpdesk', scope: ['hub:read'] } });
     expect(await names(delegated.app)).toEqual(['hub_whoami']);
     expect((await callTool(delegated.app, 'apps_call', { app: 'crm', tool: 'crm_list-customers' })).error.message).toBe('Unknown tool: apps_call');
     expect(delegated.tokens).toEqual([]);
