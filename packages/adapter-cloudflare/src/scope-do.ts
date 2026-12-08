@@ -408,6 +408,8 @@ import {
   HOLDS_DATA_TABLES,
   SCOPE_RPC,
   SUPERVISOR_OWNED_METHODS,
+  type SCOPE_CALL_TENANT_ARG,
+  type SCOPE_TENANT_QUESTIONS,
   type ScopeRpcMethod,
   type SupervisorOwnedMethod,
   type LiveAdmission,
@@ -13221,6 +13223,13 @@ function scopeClass(
     Exclude<PublicMethodOf<InstanceType<typeof ScopeDO>>, ScopeRpcMethod | SupervisorOwnedMethod>,
     Exclude<ScopeRpcMethod, PublicMethodOf<InstanceType<typeof ScopeDO>>>
   >);
+  // #3466: where each listed method takes its call's tenant (`SCOPE_CALL_TENANT_ARG`) is exactly
+  // where this class takes a `TenantId`, both ways: a position that is not one, or a listed method
+  // taking one that is in neither the table nor `SCOPE_TENANT_QUESTIONS`, fails this line, naming it.
+  void (null as unknown as CallTenantArgsAre<
+    MisplacedTenantArg<InstanceType<typeof ScopeDO>>,
+    UntabledTenantArg<InstanceType<typeof ScopeDO>>
+  >);
   return ScopeDO;
 }
 
@@ -13237,3 +13246,23 @@ type PublicMethodOf<T> = {
  * that is not a public scope method (`NotPublic`). Either names the offender in its error.
  */
 type RpcSurfaceIs<Unlisted extends never, NotPublic extends never> = [Unlisted, NotPublic];
+
+type CallTenantTable = typeof SCOPE_CALL_TENANT_ARG;
+type ParamsOf<T, M extends PropertyKey> = M extends keyof T ? (T[M] extends (...args: infer A) => unknown ? A : never) : never;
+
+/** The tabled methods whose parameter at the tabled position is not a `TenantId`. */
+type MisplacedTenantArg<T> = {
+  [M in keyof CallTenantTable]: [ParamsOf<T, M>[CallTenantTable[M]]] extends [TenantId] ? never : M;
+}[keyof CallTenantTable];
+
+/** The listed methods taking a `TenantId` that are in neither the table nor the questions. */
+type UntabledTenantArg<T> = {
+  [M in Exclude<ScopeRpcMethod, keyof CallTenantTable | (typeof SCOPE_TENANT_QUESTIONS)[number]>]: [
+    Extract<ParamsOf<T, M>[number], TenantId>,
+  ] extends [never]
+    ? never
+    : M;
+}[Exclude<ScopeRpcMethod, keyof CallTenantTable | (typeof SCOPE_TENANT_QUESTIONS)[number]>];
+
+/** Holds when both are `never`; either names the offender in its error. */
+type CallTenantArgsAre<Misplaced extends never, Untabled extends never> = [Misplaced, Untabled];

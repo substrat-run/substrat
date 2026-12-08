@@ -317,5 +317,75 @@ export const SCOPE_RPC_METHODS = [
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
 
+/**
+ * #3466: where each listed method takes the tenant the platform's host resolved for the call, by
+ * argument position. On a scope with no pin yet, a directory read made inside such a call is answered
+ * for that tenant (the supervisor's per-call tenant), as an invocation's is. Every listed method
+ * with a `TenantId` parameter is here, except those whose tenant is what they judge
+ * (`SCOPE_TENANT_QUESTIONS`). A type check beside the scope class holds the table to the class both
+ * ways: each position is a `TenantId`, and no other listed method takes one. A tenant typed as a plain
+ * string is outside it, as the four that read or write only the scope's own rows do
+ * (`applyProjection`, `hasEffectiveRoleGrantFor`, `topUpEntityGrantShapes`, `resolveProjectedIdentity`).
+ */
+export const SCOPE_CALL_TENANT_ARG = {
+  admission: 0,
+  applyDeliveryMode: 0,
+  assignScopeRoleBoundedFor: 0,
+  attachmentAdd: 2,
+  attachmentAddReply: 2,
+  attachmentAuthorize: 3,
+  attachmentAuthorizeReply: 3,
+  attachmentCheckWriteReply: 2,
+  attachmentList: 2,
+  attachmentListReply: 2,
+  attachmentRedeemUploadLinkReply: 2,
+  attachmentRemove: 2,
+  attachmentRemoveReply: 2,
+  attachmentSearch: 3,
+  becomeLinkStatesFor: 0,
+  canAssignFor: 0,
+  capabilityAttachmentList: 2,
+  capabilityAttachmentOpen: 2,
+  capabilityAttachmentRefuseWrite: 1,
+  capabilityAttachmentSearch: 3,
+  changeScopeRoleBoundedFor: 0,
+  downloadLinkResolveReply: 2,
+  dueScheduleGate: 1,
+  exchangeBecomeLinkById: 1,
+  exchangeCapability: 1,
+  exportedEventsRead: 1,
+  importApply: 1,
+  importPushed: 1,
+  invoke: 3,
+  invokeApprovedProcess: 3,
+  mintBecomeCapabilityBoundedFor: 0,
+  mintBindLinkBoundedFor: 0,
+  orphanAttachmentsReply: 2,
+  orphanSweepLicenceReply: 3,
+  peerCovers: 0,
+  principalHoldings: 1,
+  processStepCheck: 1,
+  reservedRoleRefusalFor: 0,
+  revokeBecomeCapabilityFor: 0,
+  revokeScopeRolesBoundedFor: 0,
+  roleStateHere: 0,
+  runPurgeSweep: 1,
+  seatTuplesFor: 0,
+  settlePlatformRequestWithEvent: 0,
+  systemAttachmentAddReply: 2,
+  systemAttachmentAuthorize: 2,
+  systemAttachmentAuthorizeReply: 2,
+  systemAttachmentRemove: 2,
+  systemAttachmentRemoveReply: 2,
+  unbindEntityHolderBoundedFor: 0,
+  uploadLinkInspectReply: 1,
+} as const satisfies Partial<Record<ScopeRpcMethod, number>>;
+
+/**
+ * The listed methods whose tenant is what they judge, never the call's own tenant: whether this scope
+ * serves or seats it, and the tenant a lifecycle was delivered for, held against the scope's receipt.
+ */
+export const SCOPE_TENANT_QUESTIONS = ['servesTenant', 'seatsTenant', 'setLifecycle'] as const satisfies readonly ScopeRpcMethod[];
+
 /** `SCOPE_RPC_METHODS`, for a lookup. */
 export const SCOPE_RPC: ReadonlySet<string> = new Set(SCOPE_RPC_METHODS);
