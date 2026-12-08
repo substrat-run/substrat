@@ -57,6 +57,7 @@ import type {
   PrincipalId,
   PeerGrantsStatusEntry,
   PeerBinding,
+  PeopleMasterBinding,
   EdgeHealthReport,
   FindingEntry,
   FindingKind,
@@ -2495,6 +2496,15 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/peer-bindings`, {
       method: 'PUT', body: JSON.stringify({ vertical, targetScopeId }),
     });
+  }
+
+  /**
+   * Bind a dependent install to its master (K-63): the control plane reads the scope's running
+   * version's `people.master` and binds the tenant's one install of it, writing nothing when there
+   * is none, several, or a binding already held. Tenant-pinned like the binding it writes.
+   */
+  bindPeopleMaster(scopeId: ScopeId): Promise<PeopleMasterBinding> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, { method: 'POST' });
   }
 
   /** Move one peer's switch on a scope of this tenant (#1706). `reason` is required. */

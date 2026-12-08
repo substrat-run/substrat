@@ -11,6 +11,7 @@ import {
   scopeId,
   tenantId,
   type Page,
+  type PeopleMasterBinding,
   type PermissionKey,
   type Vertical,
 } from '@substrat-run/contracts';
@@ -957,6 +958,47 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // ('identity') — those steps never ran, so they honestly have no row.
     expect(steps.map((s) => s.step)).toEqual(['directory', 'activate', 'hostname']);
     expect(steps.every((s) => s.status === 'done' && s.attempts === 1 && s.last_error === null)).toBe(true);
+  });
+
+  it("binds a dependent to its master as the install's last step, and an unbound one still installs (K-63)", async () => {
+    const acme = await bootstrap('acme-people-step');
+    const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
+    const master = scopeId.parse(ulid());
+    const cases: Array<[PeopleMasterBinding, { status: string; error: RegExp | null } | null]> = [
+      [{ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, { status: 'done', error: null }],
+      [{ outcome: 'not-installed', master: 'todo' }, { status: 'failed', error: /takes its people from 'todo', which this team has not installed/ }],
+      [{ outcome: 'no-master' }, null],
+    ];
+    for (const [binding, expected] of cases) {
+      const appScopeId = scopeId.parse(ulid());
+      const asked: string[] = [];
+      const cp = {
+        tenantId: acme.tenantId,
+        ensureTenant: async () => {},
+        grantEntitlement: async () => {},
+        provisionScope: async () => {},
+        provisionInstance: async () => {},
+        activateScope: async () => {},
+        listChannels: async () => [],
+        bindHostname: async () => {},
+        setHostnameStatus: async () => {},
+        bindPeopleMaster: async (s: string) => {
+          asked.push(s);
+          return binding;
+        },
+      } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+      const app = await createApp(host, {
+        node: acme, appScopeId, verticalSlug: 'meridian', name: `People ${binding.outcome}`,
+        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: cp,
+      });
+      expect(app.status).toBe('active');
+      expect(asked).toEqual([appScopeId]);
+      const row = (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'people');
+      if (expected === null) expect(row).toBeUndefined();
+      else expect({ status: row?.status, error: row?.last_error ?? null }).toEqual({
+        status: expected.status, error: expected.error ? expect.stringMatching(expected.error) : null,
+      });
+    }
   });
 
   it('re-running a step bumps attempts on ITS OWN row and keeps a failure verbatim until it settles', async () => {

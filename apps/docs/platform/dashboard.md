@@ -102,7 +102,11 @@ names the outstanding one's expiry). A **claimed** seat shows its owner and offe
 app refuses to mint one for a seat that is no longer pending. An app that keeps no
 owner seat says that instead of a state. An app that takes its people from another app of the
 team (a plugin, [Identity](/concepts/identity)) has no seat of its own either: the card names the
-app its people come from and offers no link, since its door would refuse one. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
+app its people come from and offers no link, since its door would refuse one. Installing such an
+app binds it to the team's install of that app, as the install's last step (**Bind where its
+people come from**), so it keeps asking that install even after a second one is added. When the
+team has none, or several, the step says so and the app installs unbound: install the app its
+people come from, or choose one under the app's peers. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
 seat — is on the [vertical-auth reference](/reference/vertical-auth); the two hooks an app
 wires to answer the card are in [Deploying](/guide/deploying#ship-it-substrat-push).
 

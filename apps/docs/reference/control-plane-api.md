@@ -304,6 +304,16 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   an intent and outcome in the admin log, and responds with its operation id. A target
   archived after binding remains invalidated even if later unarchived; an admin must bind it
   again. Queued peer calls read the binding when they execute.
+- **People master binding** — `POST /tenants/:t/scopes/:s/people-master` (K-63): binds an
+  app that takes its people from another (its running version declares `people.master`) to
+  the one install of that app the tenant has, as the scope's peer binding for the master's
+  app, so the person question always reaches that install. The dashboard's install runs it
+  as its `people` step. Answers `{ "outcome": … }`: `bound` (with `master`, `targetScopeId`,
+  `changed` and the admin log's operation id), or, writing nothing, `kept` (the scope already
+  holds a live binding, the tenant's choice), `bound-unavailable` (it holds one whose install
+  went away, and nothing moves it to another), `not-installed`, `ambiguous` (with the
+  `candidates` to choose between with `PUT …/peer-bindings`), `no-master` and `no-version`.
+  The tenant's own credential only; staff are refused 403.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
   *mutations*, the K-24 access log staff *reads*, and this one the operations that were
