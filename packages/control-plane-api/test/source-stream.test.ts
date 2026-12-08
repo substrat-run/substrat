@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, platformActorId, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, tenantId, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { createControlPlaneApi, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { SourceBodyScanner } from '../src/source-stream.js';
 
@@ -132,6 +133,14 @@ describe('a push sent with its snapshot last', () => {
     expect(response.status).toBe(413);
     expect(current.pulls).toBe(0);
     expect(buildStream).not.toHaveBeenCalled();
+  });
+
+  it('is read to its end when the build service fails before taking it, so its client reads the answer', async () => {
+    buildStream.mockRejectedValueOnce(new ControlPlaneError(503, 'platform source builds are not configured'));
+    const parts = ['{"version":"1.0.0","snapshot":', '{"files":[', file, ']}', '}'];
+    const response = await push(parts);
+    expect(response.status).toBe(503);
+    expect(current.pulls).toBe(parts.length + 1);
   });
 
   it('is capped at the snapshot cap and room for its paths by default', () => {

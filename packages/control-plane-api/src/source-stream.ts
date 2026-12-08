@@ -322,6 +322,19 @@ export async function streamedSourceBody(body: ReadableStream<Uint8Array> | null
       return reader.cancel(reason);
     },
   });
+  /** Reads what is left and drops it, so a client still uploading reads the answer it is given. */
+  const drain = async () => {
+    read = [];
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        scanner.push(value);
+      }
+    } catch {
+      await reader.cancel().catch(() => {});
+    }
+  };
   return {
     scalars,
     build(send) {
@@ -331,7 +344,9 @@ export async function streamedSourceBody(body: ReadableStream<Uint8Array> | null
           if (refused) throw refused;
           return built;
         },
-        (e: unknown) => {
+        async (e: unknown) => {
+          // A service that failed before it took the body (one not configured) left it unread.
+          if (!stream.locked) await drain();
           throw refused ?? e;
         },
       );
@@ -339,16 +354,7 @@ export async function streamedSourceBody(body: ReadableStream<Uint8Array> | null
     async discard() {
       if (handedOver) return;
       handedOver = true;
-      read = [];
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          scanner.push(value);
-        }
-      } catch {
-        await reader.cancel().catch(() => {});
-      }
+      await drain();
     },
   };
 }
