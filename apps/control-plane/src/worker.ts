@@ -193,6 +193,7 @@ import {
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
   createWfpScriptDeleter,
+  restorePassBoxApplication,
   loaderMigrationExtractor,
   createWfpWireSettingsApi,
   createCfObservabilityReader,
@@ -1483,6 +1484,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** `lake` lets the existing trace route read delivery events when asked under the lake's gate. */
   BROKER_TRACE_DELIVERIES?: string;
   /**
+   * D-85: `on` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`), each pass
+   * read back from the lake's `job.pass-ended` rows and priced at list price with the markup in force.
+   * Unset in every environment, so the route answers 501; it needs the lake's query engine as well.
+   */
+  CONTAINER_PASS_LEDGER?: string;
+  /**
+   * #4107 (D-85): `on` has a preview create make sure the script it binds has its pass-box container
+   * application, making it again if the operator's cleanup reaped it. Unset in every environment: a
+   * create checks nothing, as before.
+   */
+  PASS_APPLICATION_RESTORE?: string;
+  /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
    * whole and starts none. Starts only: a job a pair started is continued, finished and read after
@@ -2120,6 +2133,13 @@ function fetchVerticalModulesFor(env: Env) {
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
   });
+}
+
+/** #4107: the preview create's pass-box application restore, when `PASS_APPLICATION_RESTORE` is on. */
+function restorePassApplicationFor(env: Env): ((script: string) => Promise<'created' | 'present' | 'none'>) | undefined {
+  if (env.PASS_APPLICATION_RESTORE?.trim() !== 'on') return undefined;
+  const options = wfpUploaderOptionsFor(env);
+  return options ? (script) => restorePassBoxApplication(options, script) : undefined;
 }
 
 /** Deletes a named environment's own script from the namespace (D-83, #3530), past the API's guard. */
@@ -6844,6 +6864,8 @@ export default {
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
+        // #4107: off unless the environment turns it on, and only with the platform's CF credential.
+        ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
@@ -6858,6 +6880,8 @@ export default {
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
+        // D-85: the container pass ledger, off unless the environment turns it on.
+        ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),
         // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
         // drain writes only into a stream provisioned with the column: the same setting gates both.
         traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
