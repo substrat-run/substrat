@@ -1,0 +1,65 @@
+# pnpm exec tsx spikes/one-dependency/run.mts — 2026-12-08T09:38:47Z, node v24.13.1, origin/main 92b687e12
+## Today
+
+auth-server  provides
+handlebar    (nothing between apps)
+manyfold     (nothing between apps)
+meridian     requires
+notes        calls, people, entryPeople, peers, delegations
+shop         (nothing between apps)
+ticket0      requires
+tock         (nothing between apps)
+todo         calls, refreshTokens, peers
+
+text scan outside src/manifest.ts: nothing
+engines declaring peers or delegations: none
+
+## Reading A: each app keeps its half, one entry per other app
+
+auth-server  pairs: -; byte-identical: yes; not between a pair: provides
+handlebar    pairs: -; byte-identical: yes
+manyfold     pairs: -; byte-identical: yes
+meridian     pairs: -; byte-identical: yes; not between a pair: requires
+notes        pairs: todo; byte-identical: yes
+  {"dependencies":{"todo":{"calls":true,"people":{"ttlSeconds":30,"resolve":"todo/resolve-person","profile":"todo/person-profile"},"admits":{"operations":[],"permissions":["todo-peer:admit"]},"asPerson":{"permissions":["note:read","note:write"],"channels":["peer"]}}}}
+shop         pairs: -; byte-identical: yes
+ticket0      pairs: -; byte-identical: yes; not between a pair: requires
+tock         pairs: -; byte-identical: yes
+todo         pairs: notes; byte-identical: yes
+  {"dependencies":{"notes":{"calls":true,"admits":{"operations":["todo/person-profile","todo/resolve-person","todo/vouch-access"],"permissions":["people:resolve","people:vouch"]}}}}
+
+## Reading B: one side declares the pair, the other side is derived
+
+todo.peers        derived from the dependents: byte-identical
+  today:   [{"vertical":"notes","operations":["todo/person-profile","todo/resolve-person","todo/vouch-access"],"permissions":["people:resolve","people:vouch"]}]
+  derived: [{"vertical":"notes","operations":["todo/person-profile","todo/resolve-person","todo/vouch-access"],"permissions":["people:resolve","people:vouch"]}]
+todo.delegations  derived from the dependents: byte-identical
+  today:   []
+  derived: []
+notes.peers        derived from the dependents: byte-identical
+  today:   [{"vertical":"todo","operations":[],"permissions":["todo-peer:admit"]}]
+  derived: [] + server-owned switch [{"vertical":"todo","operations":[],"permissions":["todo-peer:admit"]}]
+notes.delegations  derived from the dependents: byte-identical
+  today:   [{"actor":"todo","permissions":["note:read","note:write"],"channels":["peer"]}]
+  derived: [{"actor":"todo","permissions":["note:read","note:write"],"channels":["peer"]}]
+
+## The shapes the pair exchanges, against app-contracts §4 (and #3977)
+
+notes/list-notes input         none declared
+todo/resolve-person input      outside: anyOf, minLength, (anyOf: 2/2 nullable)
+todo/resolve-person output     outside: anyOf, minLength, (anyOf: 1/1 nullable)
+todo/person-profile input      outside: minLength
+todo/person-profile output     outside: anyOf, minLength, (anyOf: 1/1 nullable)
+todo/vouch-access input        outside: minLength
+todo/vouch-access output       outside: anyOf, (anyOf: 1/1 nullable)
+notes/add-note input           outside: minLength
+notes/add-note output          inside the subset
+notes/list-notes output        inside the subset
+
+keywords outside the subset, and where:
+  anyOf                  4× (todo/resolve-person input; todo/resolve-person output; todo/person-profile output; todo/vouch-access output)
+  minLength              6× (todo/resolve-person input; todo/resolve-person output; todo/person-profile input; todo/person-profile output; todo/vouch-access input; notes/add-note input)
+  (anyOf: 2/2 nullable)  1× (todo/resolve-person input)
+  (anyOf: 1/1 nullable)  3× (todo/resolve-person output; todo/person-profile output; todo/vouch-access output)
+
+reading A failures: 0
