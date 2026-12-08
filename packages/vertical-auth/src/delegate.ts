@@ -252,6 +252,10 @@ export async function sessionToken(deps: DelegatedTokenDeps, request: { sid: str
   if (keptIdToken && clock() < keptIdToken.until) {
     return { token: keptIdToken.token, expiresAt: new Date(keptIdToken.until + EXPIRY_MARGIN_MS).toISOString() };
   }
+  // A session that keeps no refresh token signs in again, whether or not the issuer answers now.
+  if (!(await deps.store.get(request.sid))) {
+    throw new DelegatedTokenError('reauth', 'refresh', null, 'session token: this session keeps no refresh token');
+  }
   const fresh = await refreshedIdToken(deps, await tokenEndpointOf(deps.issuer), key, request.sid);
   if (fresh.expiresAt === null) {
     throw new DelegatedTokenError('unavailable', 'refresh', null, 'session token: the refreshed id_token states no expiry');

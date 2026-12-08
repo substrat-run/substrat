@@ -316,4 +316,11 @@ describe('sessionToken (K-67)', () => {
     w.state.refresh = { status: 200, body: { id_token: await new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(ISSUER).setSubject('ada').sign(key) } };
     expect(await failure(sessionToken(w.deps, { sid }))).toEqual({ kind: 'unavailable', step: 'refresh', code: null });
   });
+
+  it('is reauth for a session that keeps no refresh token, before the issuer is asked anything', async () => {
+    // An issuer that cannot be discovered: still sign in again, not unavailable.
+    const down = { ...w.deps, issuer: 'https://down-issuer.test' };
+    expect(await failure(sessionToken(down, { sid: 'sid-never-kept' }))).toEqual({ kind: 'reauth', step: 'refresh', code: null });
+    expect(w.state.seen).toEqual([]);
+  });
 });

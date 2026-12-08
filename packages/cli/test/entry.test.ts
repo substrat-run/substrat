@@ -113,6 +113,19 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).routes).toBe('./routes.js');
   });
 
+  it.each([
+    ['a scope store and routes', true, true],
+    ['a scope store and no routes', false, false],
+  ])("lets the platform's switch say who a route's store call is for, given %s (K-67)", async (_name, routes, storeCalls) => {
+    if (routes) declareRoutes();
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.runtimeNeeds.scopeStores = [{ binding: 'GRAPH', driver: 'graph' }];
+    write(root, 'package.json', JSON.stringify(pkg));
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).storeCalls).toBe(storeCalls ? true : undefined);
+  });
+
   it('refuses a pinned emitter that would drop the declared routes', async () => {
     declareRoutes();
     pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no routes\\n"; }\n');

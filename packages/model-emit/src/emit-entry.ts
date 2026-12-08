@@ -34,7 +34,7 @@
  * path or machine in it (D-76: an emitter's output is part of its contract).
  */
 
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS } from '@substrat-run/contracts';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS, STORE_CALL_PERSON_BINDING, STORE_CALL_PERSON_ON } from '@substrat-run/contracts';
 
 /** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
 export class EntryEmitError extends Error {
@@ -123,6 +123,14 @@ export interface EntryConfig {
    * contract.
    */
   readonly refreshTokens?: boolean;
+  /**
+   * The app declares scope stores (`runtimeNeeds.scopeStores`), so its routes may call one with
+   * `door.storeCall` (K-67, #3567). The door then makes such a call that names no `onBehalf` the
+   * signed-in person's while the platform's `SUBSTRAT_STORE_CALL_PERSON` is `on`, and the app's
+   * otherwise; while it is on, sessions keep their refresh token, which a person's call needs. Only
+   * with `routes`: a store call is made from a route of the app's own.
+   */
+  readonly storeCalls?: boolean;
   /**
    * Open sign-up (#3378, `substrat.entry.signUp`): someone signed in whom neither the owner seat nor
    * an invite admits, with a verified address, is admitted holding `role`, and `record`, the
@@ -252,6 +260,7 @@ export function renderEntry(config: EntryConfig): string {
     if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
     if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
   }
+  if (config.storeCalls && config.routes === undefined) fail('storeCalls: a store call is made from a route of the app\'s own, and it declares no routes');
   const supervisor = config.supervisor;
   if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not an app slug`);
   // K-63: a facet's env is empty, so module code there could not read the profile copy and would see
@@ -405,6 +414,10 @@ export function renderEntry(config: EntryConfig): string {
   line('  ALLOW_DEV_NODE?: string;');
   line('  ROUTER_SECRET?: string;');
   line('  PLATFORM_SECRET?: string;');
+  if (config.storeCalls) {
+    line(`  /** The platform's switch (K-67): \`${STORE_CALL_PERSON_ON}\` makes a route's store call the signed-in person's. Bound at upload. */`);
+    line(`  ${STORE_CALL_PERSON_BINDING}?: string;`);
+  }
   line('}');
   line();
   line('interface Node {');
@@ -433,6 +446,8 @@ export function renderEntry(config: EntryConfig): string {
     // `signUp` too (#3378): who may let themselves in is the reviewed declaration's to say, never a module's.
     const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'refreshTokens', 'signUp'];
     if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
+    // Who a route's store call is for follows the platform's switch, never a module (K-67).
+    if (config.storeCalls) omitted.push('storeCalls');
     line('/** What this app\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
@@ -519,6 +534,11 @@ export function renderEntry(config: EntryConfig): string {
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');
     line('  refreshTokens: true,');
+  }
+  if (config.storeCalls) {
+    line('  // K-67: a store call from a route of this app\'s own is the signed-in person\'s once the platform turns it on,');
+    line('  // and the app\'s until then. While it is on, sessions keep the refresh token a person\'s call needs.');
+    line(`  storeCalls: (env) => (env.${STORE_CALL_PERSON_BINDING} === ${lit(STORE_CALL_PERSON_ON)} ? 'person' : 'app'),`);
   }
   line('});');
   line();

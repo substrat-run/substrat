@@ -163,6 +163,16 @@ describe('renderEntry', () => {
     expect(out).not.toContain('people:');
   });
 
+  it("lets the platform's switch say who a route's store call is for, only for an app with a store and routes (K-67)", () => {
+    expect(renderEntry({ ...BASE, routes: './routes.js' })).not.toMatch(/storeCalls|SUBSTRAT_STORE_CALL_PERSON/);
+    const out = renderEntry({ ...BASE, routes: './routes.js', door: './door.js', storeCalls: true });
+    expect(out).toContain("  storeCalls: (env) => (env.SUBSTRAT_STORE_CALL_PERSON === 'on' ? 'person' : 'app'),\n});");
+    expect(out).toContain('  SUBSTRAT_STORE_CALL_PERSON?: string;\n}');
+    // The entry's to write: a door module setting it is a compile error.
+    expect(out).toContain("| 'refreshTokens' | 'signUp' | 'storeCalls'>;");
+    expect(() => renderEntry({ ...BASE, storeCalls: true })).toThrow(/declares no routes/);
+  });
+
   it('opens sign-up only where declared, with the role and the record operation it names (#3378)', () => {
     expect(renderEntry(BASE)).not.toContain('signUp:');
     expect(renderEntry({ ...BASE, signUp: { role: 'member', record: 'todo/sign-up' } })).toContain(

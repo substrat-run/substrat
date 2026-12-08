@@ -106,6 +106,8 @@ export async function instanceAuthFor(opts: {
   delegation?: InstanceDelegation;
   /** Keep each session's refresh token, to act for the person at a plugin (#3161) — see `OidcRpConfig.refreshStore`. */
   refreshStore?: RefreshStore;
+  /** `false`: keep nothing new, while logout still deletes a kept row — see `OidcRpConfig.keepRefreshTokens`. */
+  keepRefreshTokens?: false;
 }): Promise<InstanceAuth> {
   const wiring = await opts.directory.authWiring(opts.scopeId);
   const identity = parseAuthChoice(wiring.config[AUTH_CONFIG_KEY]);
@@ -124,6 +126,7 @@ export async function instanceAuthFor(opts: {
         sharedIssuer: wiring.config[SHARED_ISSUER_CONFIG_KEY] === 'true',
         ...(opts.delegation ? { delegation: resolveDelegation(opts.delegation, { identity, config: wiring.config }) } : {}),
         ...(opts.refreshStore ? { refreshStore: opts.refreshStore } : {}),
+        ...(opts.keepRefreshTokens === false ? { keepRefreshTokens: false as const } : {}),
         platformBaseDomains: parsePlatformBaseDomains(
           typeof opts.env.PLATFORM_BASE_DOMAINS === 'string' ? opts.env.PLATFORM_BASE_DOMAINS : undefined,
         ),
@@ -290,6 +293,8 @@ export function selectAuthProvider(opts: {
   delegation?: DelegationOption;
   /** Keep each session's refresh token (#3161). Applies to the delivered choice only, which is the one with a login. */
   refreshStore?: RefreshStore;
+  /** `false`: keep nothing new, while logout still deletes a kept row (`OidcRpConfig.keepRefreshTokens`). */
+  keepRefreshTokens?: false;
   platformBaseDomains?: readonly string[];
 }): AuthProvider {
   const { identity, settings } = opts;
@@ -316,6 +321,7 @@ export function selectAuthProvider(opts: {
       ...(opts.sharedIssuer ? { sharedIssuer: true } : {}),
       ...(opts.delegation ? { delegation: opts.delegation } : {}),
       ...(opts.refreshStore ? { refreshStore: opts.refreshStore } : {}),
+      ...(opts.keepRefreshTokens === false ? { keepRefreshTokens: false as const } : {}),
       platformBaseDomains: opts.platformBaseDomains,
     });
   }
