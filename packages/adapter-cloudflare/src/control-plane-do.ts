@@ -6614,19 +6614,13 @@ export class ControlPlaneDO extends DurableObject {
         ).toArray().length > 0;
         if (!held) return false;
       }
-      if (set.versionId !== undefined && this.detachedInFlight(scopeId, set.versionId)) {
-        // #4134: cleared before the move, in this step, so a clear that fails moves nothing, and a move
-        // that then fails leaves the record cleared, which only fails closed.
-        const before = (await this.recordedSignInFirst(tenantId, scopeId))?.signIn ?? null;
-        if (before !== null) {
-          await this.scopeFirst<boolean>(tenantId, {
-            kind: 'signIn', scopeId, signIn: null,
-            audit: (audit ? detachedClearAudit(audit, before) : null) as unknown as ScopeAdminEntry | null,
-          });
-        }
-      }
+      // #4134: the version now served may still take a detached delivery's late write: the tenant's object
+      // clears the recorded sign-in with the move, in its compare-and-set's transaction, so a refused move clears nothing.
+      const clearSignIn = set.versionId !== undefined && this.detachedInFlight(scopeId, set.versionId)
+        ? { audit: (audit ? detachedClearEntry(audit) : null) as unknown as ScopeAdminEntry | null }
+        : undefined;
       return this.scopeFirst<boolean>(tenantId, {
-        kind: 'move', scopeId, set,
+        kind: 'move', scopeId, set, ...(clearSignIn === undefined ? {} : { clearSignIn }),
         cond: {
           ...(cond.expectedVersionId === undefined ? {} : { expectedVersionId: cond.expectedVersionId }),
           ...(cond.expectedErasureEpoch === undefined ? {} : { expectedErasureEpoch: cond.expectedErasureEpoch }),
@@ -9809,7 +9803,12 @@ type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' };
  * detached delivery's late write: the move's own entry, as a `recordScopeSignIn` from the record to none.
  */
 function detachedClearAudit(audit: AdminEntryInput, before: ScopeSignIn): AdminEntryInput {
-  return { ...audit, id: ulid(), action: 'recordScopeSignIn', before: { signIn: before }, after: { signIn: null } };
+  return { ...detachedClearEntry(audit), before: { signIn: before }, after: { signIn: null } };
+}
+
+/** The same row before it knows the record: a cut-over tenant's object fills `before` and `after` (`moveScopeIn`). */
+function detachedClearEntry(audit: AdminEntryInput): AdminEntryInput {
+  return { ...audit, id: ulid(), action: 'recordScopeSignIn' };
 }
 
 /** K-67: what a scope records, and (#4134) the version it is bound to. */

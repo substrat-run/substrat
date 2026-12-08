@@ -1541,6 +1541,28 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await recorded()).toEqual([a]);
     expect(await detached()).toEqual([]);
   });
+
+  it('clears a cut-over tenant’s recorded sign-in with a bind onto a version a detached delivery may still land in, and only if the bind moves (#4134)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const b = { ...a, clientId: 'client-b' };
+    const row = () =>
+      runInDurableObject(tenantObject(t), (_i, state) =>
+        state.storage.sql.exec(`SELECT vertical_version_id AS version, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, world.scope).one(),
+      );
+    expect(await directory.bindScopeVersion(world.scope, 'v2', 'cutover-app')).toBe(true);
+    expect(await directory.recordScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toBe(true);
+    const begun = await directory.beginScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, 'v1');
+    if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+    // A bind onto v1 whose compare-and-set fails moves nothing and clears nothing: v2 serves with its record.
+    expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'a-stale-version', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(false);
+    expect(await row()).toEqual({ version: 'v2', clientId: 'client-a' });
+    // The bind that moves clears it in the same write, since b may still land in v1.
+    expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'v2', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await row()).toEqual({ version: 'v1', clientId: null });
+  });
 });
 
 // -- the tenth family: the tenant's hostname bindings -----------------------------------------------
