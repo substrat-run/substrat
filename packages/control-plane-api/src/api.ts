@@ -5,7 +5,7 @@ import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } fr
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -14831,8 +14831,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       // The snapshot can be tens of MB, and a build runs for minutes. An async frame keeps a
       // local alive across every later await, used or not, so the request is read past Hono's
-      // body cache and `input` is dropped once handed over: only its scalars outlive the build.
-      let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
+      // body cache, judged without keeping what it parses to (`input` has no snapshot), and the
+      // body is dropped once handed over: only the scalars outlive the build. The body goes to the
+      // builder as it came rather than serialised again, since the parsed snapshot, its
+      // serialisation and their encoding at once took a push of about 34 MB past this worker's
+      // memory limit.
+      let received: string | undefined = await c.req.raw.text();
+      const { request: input, submittedBytes } = judgedSourceBuildRequest(received);
       const { tenant: pin, allowFork } = input;
       const bare = c.req.param('slug');
       let sourceSlug = bare;
@@ -14862,17 +14867,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
       // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
       // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
-      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC) && submittedSourceBytes(input) <= acceptedSourceBytesMax) {
-        const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, input);
-        input = undefined;
+      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC) && submittedBytes <= acceptedSourceBytesMax) {
+        // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
+        const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
+        received = undefined;
         const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
         const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
           (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
         c.header('Preference-Applied', RESPOND_ASYNC);
         return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
       }
-      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
-      input = undefined;
+      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input, received);
+      received = undefined;
       built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
       // A metering failure never fails the deploy: the release is built and the caller wants it.
       if (built.usage && sourceTenant) {

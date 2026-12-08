@@ -1,4 +1,4 @@
-import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -16,6 +16,18 @@ export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 /** What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's base64, 0 for a pinned revision. */
 export function submittedSourceBytes(request: SourceBuildRequest): number {
   return request.snapshot?.files.reduce((bytes, file) => bytes + file.base64.length, 0) ?? 0;
+}
+
+/**
+ * A submitted request body judged by the contract, without keeping what it parsed to: the request
+ * with its snapshot left out, and the snapshot's size as {@link submittedSourceBytes} counts it.
+ * The body itself still holds the snapshot, and is what a build forwards (`SourceBuildService.build`'s
+ * `received`), so the deploy route holds a snapshot of tens of MB once rather than twice. Not async,
+ * so the parsed copy is garbage the moment it returns.
+ */
+export function judgedSourceBuildRequest(received: string): { request: SourceBuildRequest; submittedBytes: number } {
+  const parsed = sourceBuildRequest.parse(JSON.parse(received));
+  return { request: { ...parsed, snapshot: undefined }, submittedBytes: submittedSourceBytes(parsed) };
 }
 
 /**
@@ -74,12 +86,17 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
   };
   return {
     // Not async: an async frame keeps its locals alive across every await, so `input` and its
-    // serialisation would be held for the whole build. Here the request, snapshot and all, is
-    // serialised once into the outgoing body, and only the response and the revision wait.
-    build(tenantId, slug, input): Promise<BuiltSource> {
-      const sent = request(tenantId, 'build', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
-      });
+    // serialisation would be held for the whole build. Here the request, snapshot and all, goes into
+    // the outgoing body once, and only the response and the revision wait. Given the request as it was
+    // received, those bytes go on as they came, inside the envelope, in one Blob, and `input` is read
+    // for its revision alone: serialising a parsed snapshot again held it three times over at once,
+    // which a push of about 34 MB took past the control plane's memory limit. The builder parses the
+    // body with the same schema, so it builds what serialising `input` would have sent.
+    build(tenantId, slug, input, received): Promise<BuiltSource> {
+      const body = received === undefined
+        ? JSON.stringify({ slug, request: input })
+        : new Blob([`{"slug":${JSON.stringify(slug)},"request":`, received, '}']);
+      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
       return release(tenantId, sent, input.revision);
     },
     async accept(tenantId, slug, input) {

@@ -258,7 +258,14 @@ export interface SourceBuildService {
    * before #3503). Optional for the same reason on the control plane's side.
    */
   toolchain?(): Promise<SourceBuilderToolchain | null>;
-  build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
+  /**
+   * `received` is the request JSON exactly as the client sent it, `request` being what it parsed to.
+   * Given it, the service forwards those bytes rather than serialising `request` again, and reads
+   * `request` for its `revision` alone, so a caller may leave the parsed snapshot out of it. A
+   * snapshot runs to tens of MB, and the control plane holding it parsed, serialised again and
+   * encoded all at once went over its isolate's memory limit on a push.
+   */
+  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
    * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
