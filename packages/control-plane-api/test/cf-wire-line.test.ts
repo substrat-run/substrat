@@ -435,3 +435,49 @@ describe('a page is as full as it would be without the wire line', () => {
     });
   });
 });
+
+describe('the per-deployment counts (K-58, #3373): the entry’s wire lines by script beside the router’s dispatches to it', () => {
+  type Leaf = { key: string; operation: string; value: unknown };
+  type Filter = Leaf | { kind: 'group'; filterCombination: string; filters: Filter[] };
+  const leaves = (filters: Filter[]): Leaf[] => filters.flatMap((f) => ('kind' in f ? leaves(f.filters) : [f]));
+
+  it('asks for the scripts named alone, trusts only the router’s own lines, and answers a row per script', async () => {
+    const bodies: Array<{ parameters: { filters: Filter[]; groupBys: Array<{ value: string }> } }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const body = JSON.parse(init.body) as (typeof bodies)[number];
+        bodies.push(body);
+        const isWire = leaves(body.parameters.filters).some((l) => l.key === 'substrat' && l.value === 'wire');
+        const by = body.parameters.groupBys[0]!.value;
+        const data = (isWire ? [['acme-a', 7]] : [['acme-a', 7], ['acme-b', 3]]).map(([value, n]) => ({ value: n, groups: [{ key: by, value }] }));
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series: [{ time: '2026-10-01T00:00:00.000Z', data }] }] } }), { status: 200 });
+      }),
+    );
+    const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 't' });
+    const answer = await reader.wireDeploymentCounts!({ since: '2026-10-01T00:00:00.000Z', until: '2026-10-08T00:00:00.000Z', deploymentRefs: ['acme-a', 'acme-b', 'acme-c'] });
+    expect(answer).toEqual({
+      since: '2026-10-01T00:00:00.000Z',
+      until: '2026-10-08T00:00:00.000Z',
+      rows: [
+        { deploymentRef: 'acme-a', routed: 7, judged: 7 },
+        { deploymentRef: 'acme-b', routed: 3, judged: 0 },
+        { deploymentRef: 'acme-c', routed: 0, judged: 0 },
+      ],
+      sampled: false,
+      complete: true,
+    });
+    expect(bodies).toHaveLength(2);
+    const isWire = (b: (typeof bodies)[number]) => leaves(b.parameters.filters).some((l) => l.key === 'substrat' && l.value === 'wire');
+    const [wire, router] = [bodies.find(isWire), bodies.find((b) => !isWire(b))];
+    // The entry's lines, by the script that wrote them, for the scripts named.
+    expect(wire!.parameters.groupBys).toEqual([{ type: 'string', value: '$metadata.service' }]);
+    expect(leaves(wire!.parameters.filters).filter((l) => l.key === '$metadata.service').map((l) => l.value)).toEqual(['acme-a', 'acme-b', 'acme-c']);
+    // The router's request lines, from its own scripts only, by the deployment they name.
+    expect(router!.parameters.groupBys).toEqual([{ type: 'string', value: 'deploymentRef' }]);
+    const r = leaves(router!.parameters.filters);
+    expect(r.filter((l) => l.key === '$metadata.service').map((l) => l.value)).toEqual(['substrat-router', 'substrat-router-test']);
+    expect(r.filter((l) => l.key === 'deploymentRef').map((l) => l.value)).toEqual(['acme-a', 'acme-b', 'acme-c']);
+    expect(r).toContainEqual(expect.objectContaining({ key: 'router', value: 'request' }));
+  });
+});

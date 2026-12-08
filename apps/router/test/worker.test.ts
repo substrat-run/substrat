@@ -245,13 +245,22 @@ describe('router', () => {
       CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
       DISPATCH,
     } as unknown as Env;
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
 
-    const res = await worker.fetch(get('https://acme.example.com/api/x'), env);
-    expect(res.status).toBe(200);
-    // It dispatched on the deploymentRef, not the slug.
-    expect(dispatched).toBe('fsm-01ky535a');
-    expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
-    expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+    try {
+      const res = await worker.fetch(get('https://acme.example.com/api/x'), env);
+      expect(res.status).toBe(200);
+      // It dispatched on the deploymentRef, not the slug.
+      expect(dispatched).toBe('fsm-01ky535a');
+      expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
+      expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+      // K-58, #3373: its line names the script it was handed to, which the readiness report compares
+      // with the `wire` lines that script's entry wrote.
+      expect(JSON.parse(logs.find((l) => l.includes('"router":"request"'))!)).toMatchObject({ deploymentRef: 'fsm-01ky535a', status: 200 });
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   // -- the outbound policy rides the dispatch (#303, D-46) -------------------
@@ -672,6 +681,8 @@ describe('router', () => {
         routeMode: 'off',
         routeSource: 'directory',
       });
+      // A static binding is no namespace script: the line names no deployment.
+      expect(line).not.toHaveProperty('deploymentRef');
     } finally {
       logSpy.mockRestore();
     }

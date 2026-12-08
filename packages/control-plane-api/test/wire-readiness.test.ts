@@ -31,7 +31,7 @@ import {
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
-import { WIRE_DOWN_CHANNEL_HOLDS as F, type WireCountRow } from '../src/wire-down-channel.js';
+import { WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, type WireCountRow } from '../src/wire-down-channel.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
@@ -282,6 +282,7 @@ describe('the readiness report', () => {
     expect(r.first.advisory).toMatch(/^the signed-only gate is enforced: .* \(follow-on 7\)/);
     expect(r.first.downChannel).toEqual({ asked: 'dual', admitted: false, give: 'dual', held: [] });
     expect(r.first.counts).toEqual({ unread: F.noReader });
+    expect(r.first.traffic).toEqual({ unread: R.trafficNoReader });
     expect(r.first.confirmation).toMatchObject({ status: 'confirmed' });
     expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.state, s.confirmed])).toEqual(v.scripts.map((s) => [s, 'verifies', 'dual', true]));
     expect([r.signedOnly, r.withdrawal, r.version2]).toEqual([[], [], []]);
@@ -289,9 +290,10 @@ describe('the readiness report', () => {
     expect(r.fleetWide((p) => p.blockers.version2)).toEqual([]);
     // No standing blocker of signed-only is left: the streamed upload is signed with a stream marker and
     // each record says whether its bundle keeps nonces (RFC §3.6, §4). What is left is fleet-wide: no
-    // counts to judge here (no reader), and, for the withdrawal, a down-channel nobody flipped.
-    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => [b.kind, b.reason])).toEqual([['counters', F.noReader]]);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([F.noReader, R.notSignedOnly]);
+    // counts to judge here (no reader, cutover or per deployment), and, for the withdrawal, a
+    // down-channel nobody flipped.
+    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => [b.kind, b.reason])).toEqual([['counters', F.noReader], ['counters', R.trafficNoReader]]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([F.noReader, R.trafficNoReader, R.notSignedOnly]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.
@@ -556,7 +558,8 @@ describe('the readiness report', () => {
     expect(await lastRow()).toMatchObject({ downChannel: 'dual', downChannelHeld: [expect.stringMatching(/^2 legacy acceptances/), expect.stringMatching(/^2 refused envelopes/)] });
     for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['dual', 'dual']);
     const held = await report(app);
-    expect(held.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters')).toHaveLength(2);
+    // The two cutover holds, and the per-deployment counts this reader does not read.
+    expect(held.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters')).toHaveLength(3);
     expect(held.first.counts).toMatchObject({ tally: { signedAccepted: 40, legacyAccepted: 2, refused: 2 } });
     // Clean counts (the noise of a client that sent nothing is not counted): the walk gives signed-only.
     rows = [line('signed-accepted', 'valid', 40), line('refused', 'absent', 5, 'missing')];
@@ -616,6 +619,58 @@ describe('the readiness report', () => {
     for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).toBe('signed-only');
   });
 
+  it('names a script the router dispatched to whose entry wrote no wire line, from the page’s own per-deployment counts; unread or partial counts hold signed-only', async () => {
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; routed: number; judged: number }[]; complete?: boolean } = () => ({ rows: [] });
+    const asked: string[][] = [];
+    const observability = {
+      wireDeploymentCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
+        asked.push([...deploymentRefs]);
+        const { rows, complete = true } = answer(deploymentRefs);
+        return { since, until, rows, sampled: false, complete };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith(fleet(), observability);
+    const v = await vertical(app, 'ready-traffic');
+    await confirmWalk(app);
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    const counts: Record<string, [routed: number, judged: number]> = { [serving]: [12, 12], [served]: [5, 0] };
+    answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ? [{ deploymentRef: ref, routed: counts[ref]![0], judged: counts[ref]![1] }] : [])) });
+    const r = await report(app);
+    // Asked once per page, for that page's scripts alone.
+    expect(asked).toEqual([[serving, served], [preview]]);
+    expect(r.first.traffic).toEqual({ since: expect.any(String), until: expect.any(String), sampled: false, complete: true });
+    expect(r.scripts.map((s) => [s.deploymentRef, s.traffic])).toEqual([
+      [serving, { routed: 12, judged: 12 }],
+      [served, { routed: 5, judged: 0 }],
+      [preview, { routed: 0, judged: 0 }],
+    ]);
+    const unjudged = `${R.unjudged} (5 routed in the last ${WIRE_CUTOVER_WINDOW_DAYS} days)`;
+    expect([reasonsFor(r.signedOnly, serving), reasonsFor(r.signedOnly, served), reasonsFor(r.signedOnly, preview)]).toEqual([[], [unjudged], []]);
+    expect(reasonsFor(r.withdrawal, served)).toEqual([unjudged]);
+    // Nothing fleet-wide but the cutover counts this reader does not read.
+    expect(r.pages.flatMap((p) => p.blockers.signedOnly.filter((b) => b.kind === 'counters').map((b) => b.reason))).toEqual([F.noReader, F.noReader]);
+    expectNothingSecret(r.pages);
+    // A script that verifies nothing writes no line by design: it is not asked about.
+    await rewrite(await recordOf(v.slug, served), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined });
+    asked.length = 0;
+    const unwrapped = await report(app);
+    expect(asked).toEqual([[serving], [preview]]);
+    expect(reasonsFor(unwrapped.signedOnly, served)).toEqual([R.noEntry]);
+    // Counts that do not hold the whole page, or that cannot be read, hold signed-only and name nobody.
+    answer = () => ({ rows: [], complete: false });
+    const partial = await report(app);
+    expect(partial.first.traffic).toMatchObject({ complete: false });
+    expect(partial.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficIncomplete);
+    expect(partial.scripts.every((s) => s.traffic === undefined)).toBe(true);
+    answer = () => {
+      throw new Error('the log store answered 504: upstream detail');
+    };
+    const unread = await report(app);
+    expect(unread.first.traffic).toEqual({ unread: R.trafficUnread });
+    expect(unread.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficUnread);
+    expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
+  });
+
   it('answers 501 on a host that keeps no capability records', async () => {
     const admin = { ...host.admin, listWireAuth: undefined };
     const bare = new Proxy(host, { get: (target, key) => (key === 'admin' ? admin : Reflect.get(target, key, target)) });
@@ -648,7 +703,7 @@ describe('the readiness report', () => {
     expect(one.scripts.map((s) => s.deploymentRef).sort()).toEqual([...a.scripts, ...b.scripts].sort());
     expect(one.pages.at(-1)!.next).toBeNull();
     // What is fleet-wide rides every page: here, the counts no reader gave.
-    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'counters').map((x) => x.reason)).toEqual([F.noReader]);
+    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'counters').map((x) => x.reason)).toEqual([F.noReader, R.trafficNoReader]);
   });
 
   it('a key drop’s since is refused missing, unreadable or in the future, with its fixed sentence; staff only, never a service token', async () => {

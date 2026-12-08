@@ -588,6 +588,11 @@ function record(
     size: ResponseSize;
     /** #3707: the mode the route was read in, and what answered it. */
     resolution?: RouteResolution;
+    /**
+     * K-58, #3373: the dispatch-namespace script the request was handed to, when it was. Absent for a
+     * request refused before the dispatch and for a route served by a static binding.
+     */
+    deploymentRef?: string;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -638,6 +643,9 @@ function record(
       ...(m.traceId ? { traceId: m.traceId } : {}),
       // #3707: how the route was read: `on` with what answered it, or `off` where `ROUTES` is unbound.
       ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
+      // K-58, #3373: the script dispatched to, so the readiness report can compare the requests each
+      // deployment was handed with the `wire` lines its entry wrote, and name one that wrote none.
+      ...(m.deploymentRef ? { deploymentRef: m.deploymentRef } : {}),
     }),
   );
 }
@@ -943,6 +951,8 @@ async function serveRouted(
   // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
   // id on this router's line and the vertical's, never anything a decision reads.
   const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
+  /** K-58, #3373: set once the request is handed to a dispatch-namespace script, for the request line. */
+  let dispatchedTo: string | undefined;
   try {
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
@@ -954,6 +964,8 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
+    // The same choice `dispatch`'s fetcher makes: the namespace's script, when it is bound and the route names one.
+    if (target.deploymentRef && env.DISPATCH) dispatchedTo = target.deploymentRef;
     let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly);
     status = response.status;
     threw = false;
@@ -1006,6 +1018,7 @@ async function serveRouted(
       traceId: trace.traceId,
       size,
       resolution: opts.resolution,
+      ...(dispatchedTo ? { deploymentRef: dispatchedTo } : {}),
     });
   }
 }

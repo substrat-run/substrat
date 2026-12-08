@@ -37,6 +37,8 @@ const route = (tenant: string, scope: string, surface = 'app') => ({
   surface,
   region: null,
   status: 'active',
+  // Dispatched on only where a test binds the namespace; every other test serves through `VERTICAL_FSM`.
+  deployment_ref: 'fsm-01ky535a',
 });
 
 function envWith(over: Partial<Env> = {}) {
@@ -102,12 +104,18 @@ describe('router rate limiting (#130)', () => {
 
   it('records a refusal under the tenant, with its problem code', async () => {
     const points: { indexes: string[]; blobs: string[]; doubles: number[] }[] = [];
+    const logged: string[] = [];
     const { env } = envWith({
       RATE_LIMIT_CREDENTIAL: counter(0).limiter,
       ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) } as unknown as AnalyticsEngineDataset,
+      DISPATCH: { get: () => ({ fetch: async () => new Response('ok') }) } as unknown as Env['DISPATCH'],
     });
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation((line: string) => void logged.push(line));
     expect((await call(env, 'acme.example.com')).status).toBe(429);
+    // K-58, #3373: refused before the dispatch, so the line names no deployment it was handed to.
+    const line = JSON.parse(logged.find((l) => l.includes('"router":"request"'))!) as Record<string, unknown>;
+    expect(line).toMatchObject({ tenantId: T1, status: 429 });
+    expect(line).not.toHaveProperty('deploymentRef');
     expect(points).toHaveLength(1);
     expect(points[0]!.indexes).toEqual([T1]);
     expect(points[0]!.blobs[6]).toBe('rate_limited');

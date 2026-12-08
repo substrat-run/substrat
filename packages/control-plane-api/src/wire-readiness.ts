@@ -13,8 +13,9 @@
  * holds, and the script's own bundle can serve it, so this report shows a person what that gate will
  * say, script by script, with the cutover counts it judged. The other gates stay **advisory**: nothing
  * in the tooling enforces a key drop or the credential's withdrawal yet. It is **read-only** by
- * construction: it reads the registry, the capability records, the fleet walk's admin rows and the
- * counts it is handed, and calls nothing else. It never reads a script, never walks, and writes
+ * construction: it reads the registry, the capability records, the fleet walk's admin rows, the
+ * counts it is handed and the per-deployment counts its reader answers for the page, and calls
+ * nothing else. It never reads a script, never walks, and writes
  * nothing; the record reads it makes leave their own access-log rows.
  *
  * **Unknown is never read as fact.** A script with no record, a record the walk holds (`walkHold`),
@@ -23,13 +24,22 @@
  * last confirming walk began (`wireConfirmation`); when that walk cannot be found whole in the admin
  * log, confirmation is unknown, and every gate that needs it is blocked.
  *
+ * **Traffic the entry never saw (#3373).** The cutover counts are fleet-wide, so a version whose
+ * entry writes nothing is invisible in them: one whose default export has no `fetch`, which the
+ * entry hands on ungated (`withWireGate`), checks no envelope and writes no `wire` line. So each page
+ * compares, per deployment, the requests the router dispatched to it (its `request` line names the
+ * `deploymentRef`) with the `wire` lines its entry wrote, over the cutover window, for every script
+ * whose record says it verifies in `dual` or `signed-only`, and names one the router reached whose
+ * entry wrote nothing. Counts it cannot read, or that do not hold every script of the page, block
+ * `signed-only` rather than read as zero.
+ *
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
  */
 import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireCutoverHolds, wireCutoverTally, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { wireCutoverHolds, wireCutoverTally, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -89,6 +99,50 @@ export interface WireReadinessScript {
    * states them. Absent when that is unknown: no record, or a record written before uploads read them.
    */
   readonly upCalls?: readonly WireUpCall[];
+  /**
+   * #3373: over the cutover window, the requests the router dispatched to it and the `wire` lines its
+   * entry wrote. Present only for a script compared: one whose record says it verifies in `dual` or
+   * `signed-only`, on a page whose per-deployment counts were read whole.
+   */
+  readonly traffic?: { readonly routed: number; readonly judged: number };
+}
+
+/** #3373: one deployment over a window: the requests the router dispatched to it, and the `wire` lines its entry wrote. */
+export interface WireDeploymentCountRow {
+  readonly deploymentRef: string;
+  readonly routed: number;
+  readonly judged: number;
+}
+
+/** #3373: the per-deployment counts for the scripts asked about, over a window. */
+export interface WireDeploymentCounts {
+  readonly since: string;
+  readonly until: string;
+  readonly rows: readonly WireDeploymentCountRow[];
+  /** Whether a count is an estimate from sampled lines. */
+  readonly sampled: boolean;
+  /** Whether the answer holds every group, rather than the first page of them. */
+  readonly complete: boolean;
+}
+
+/** Reads the per-deployment counts of the scripts named, over a window. */
+export type WireDeploymentCountsReader = (input: { readonly since: string; readonly until: string; readonly deploymentRefs: readonly string[] }) => Promise<WireDeploymentCounts>;
+
+/** The per-deployment counts of the scripts named, over the cutover window ending at `now`, or why they could not be read. Never throws. */
+export async function readWireDeploymentCounts(
+  reader: WireDeploymentCountsReader | undefined,
+  deploymentRefs: readonly string[],
+  now: Date,
+): Promise<WireDeploymentCounts | { readonly unread: string }> {
+  if (!reader) return { unread: WIRE_READINESS_REASONS.trafficNoReader };
+  const until = now.toISOString();
+  const since = new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString();
+  try {
+    return await reader({ since, until, deploymentRefs });
+  } catch {
+    // The log store's own text is not echoed: it is not ours to vouch for.
+    return { unread: WIRE_READINESS_REASONS.trafficUnread };
+  }
 }
 
 /** The key a person asks to drop, and when the control plane's list stopped naming it. */
@@ -112,6 +166,13 @@ export interface WireReadinessReport {
   readonly downChannel?: { readonly asked: WireDownChannelReading['asked']; readonly admitted: boolean; readonly give: 'dual' | 'signed-only'; readonly held: readonly string[] };
   /** The cutover counts this page judged (RFC §8), or why they could not be read. */
   readonly counts?: WireDownChannelReading['counts'];
+  /**
+   * #3373: the per-deployment counts this page compared, or why they could not be read. Absent when
+   * the page holds no script to compare.
+   */
+  readonly traffic?:
+    | { readonly since: string; readonly until: string; readonly sampled: boolean; readonly complete: boolean }
+    | { readonly unread: string };
   /** The key drop asked about, echoed: its issuer and `since`. */
   readonly keyDrop?: { readonly issuer: WireKeyDrop['issuer']; readonly since: string };
   readonly scripts: readonly WireReadinessScript[];
@@ -158,6 +219,11 @@ export const WIRE_READINESS_REASONS = {
   versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, since a fleet walk changes no code and records the same entry',
   noStreamMarker:
     'its record does not say its entry verifies the stream marker, so it refuses the signed streamed attachment upload as malformed, which in signed-only fails every streamed connector upload into it: push it again, since a fleet walk changes no code and records the same entry',
+  unjudged:
+    'the router dispatched requests to it and its entry wrote no wire line for any of them, though an entry writes one for every request it judges: most likely its default export has no fetch, which the entry hands on ungated, so no envelope is checked and the legacy credential still serves it: push it again with a default export that has fetch',
+  trafficNoReader: 'this control plane reads no per-deployment counts, so a version whose entry wrote nothing where the router routed traffic cannot be named',
+  trafficUnread: 'the per-deployment counts could not be read',
+  trafficIncomplete: 'the per-deployment counts do not hold every script of this page',
 } as const;
 
 const R = WIRE_READINESS_REASONS;
@@ -243,6 +309,11 @@ export async function wireReadinessReport(
     readonly downChannel?: WireDownChannelReading;
     /** The cutover counts (`readWireCounts`); absent, the counts read as unread, and hold the flip. */
     readonly counts?: WireCounts | { readonly unread: string };
+    /**
+     * #3373: the per-deployment counts of the scripts named (`readWireDeploymentCounts`), asked once
+     * per page; absent, they read as unread, and hold `signed-only`.
+     */
+    readonly traffic?: (deploymentRefs: readonly string[]) => Promise<WireDeploymentCounts | { readonly unread: string }>;
   },
   input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
 ): Promise<WireReadinessReport> {
@@ -377,6 +448,39 @@ export async function wireReadinessReport(
 
   const scripts: WireReadinessScript[] = [];
   const next = await wireInventoryPass(wireInventory(admin, actor, input.cursor), input.limit, judge, scripts);
+  // #3373: the router's dispatches to each script that should be writing `wire` lines, beside the lines
+  // its entry wrote. One the router reached whose entry wrote none is named: its entry gates nothing.
+  const compared = scripts.flatMap((s, i) => (s.status === 'verifies' && (s.state === 'dual' || s.state === 'signed-only') ? [i] : []));
+  let traffic: WireReadinessReport['traffic'];
+  if (compared.length > 0) {
+    const read = deps.traffic ? await deps.traffic(compared.map((i) => scripts[i]!.deploymentRef)) : { unread: R.trafficNoReader };
+    if ('unread' in read) {
+      traffic = read;
+      signedOnly.push({ kind: 'counters', reason: read.unread });
+    } else {
+      traffic = { since: read.since, until: read.until, sampled: read.sampled, complete: read.complete };
+      if (!read.complete) {
+        signedOnly.push({ kind: 'counters', reason: R.trafficIncomplete });
+      } else {
+        const rows = new Map(read.rows.map((r) => [r.deploymentRef, r]));
+        for (const i of compared) {
+          const script = scripts[i]!;
+          const row = rows.get(script.deploymentRef);
+          const routed = row && Number.isFinite(row.routed) && row.routed > 0 ? row.routed : 0;
+          const judged = row && Number.isFinite(row.judged) && row.judged > 0 ? row.judged : 0;
+          scripts[i] = { ...script, traffic: { routed, judged } };
+          if (routed > 0 && judged === 0) {
+            signedOnly.push({
+              kind: 'script',
+              deploymentRef: script.deploymentRef,
+              vertical: script.vertical,
+              reason: `${R.unjudged} (${routed} routed in the last ${WIRE_CUTOVER_WINDOW_DAYS} days)`,
+            });
+          }
+        }
+      }
+    }
+  }
   // Everything that blocks signed-only but its standing blockers blocks the withdrawal too: a script
   // that does not carry and verify signed calls still needs the shared credential. Then every script
   // that is not signed-only yet, whose legacy credential still admits a call down to it; and every
@@ -394,6 +498,7 @@ export async function wireReadinessReport(
       ? { downChannel: { asked: reading.asked, admitted: reading.admitted, give: reading.verdict.give, held: reading.verdict.give === 'dual' ? reading.verdict.held : [] } }
       : {}),
     counts: 'unread' in counts ? counts : { since: counts.since, until: counts.until, tally: wireCutoverTally(counts.rows), sampled: counts.sampled, complete: counts.complete },
+    ...(traffic ? { traffic } : {}),
     ...(keyDrop ? { keyDrop: { issuer: keyDrop.issuer, since: keyDrop.since } } : {}),
     scripts,
     blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2 },
