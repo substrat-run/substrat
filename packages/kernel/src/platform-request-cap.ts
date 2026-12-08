@@ -25,6 +25,9 @@ import { MAX_PENDING_PLATFORM_REQUESTS } from '@substrat-run/contracts';
 
 const refusals = new WeakSet<object>();
 
+// The kernel compiles with no DOM lib: every runtime it ships to has the Web standard one (as sweep-budget.ts).
+declare const TextEncoder: new () => { encode(input: string): Uint8Array };
+
 /**
  * Refuse a request for a platform intent the scope has no room for, given how many it holds
  * `pending`. `retry` finishes the message; the module-facing `ctx.requestPlatform` keeps the
