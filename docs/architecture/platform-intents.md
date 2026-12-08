@@ -96,7 +96,7 @@ the payload, at every writer. The drain lists every pending row and its payload 
 RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
 go through that read. A payload may be any size, so a row count alone would not keep that read
 bounded, and past its limits neither path could settle a single row. The budget is sized for the
-read's largest form, not its stored one: the vertical's pending route serializes the list with
+read's largest form, not its stored one: the app's pending route serializes the list with
 `c.json()` and the control plane's `VerticalClient` buffers the body with `res.text()`. JSON escapes
 a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
 the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
