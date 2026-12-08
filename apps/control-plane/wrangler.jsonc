@@ -474,7 +474,13 @@
 				// stays unset. Never take the mirror off while a tenant is on or draining.
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
-				"DIRECTORY_VERIFY": "on"
+				"DIRECTORY_VERIFY": "on",
+				// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
+				// 404 for any other. TEST only until checked there; prod sets neither of these two.
+				"MANAGED_TENANT_USAGE": "on", // differs
+				// D-85, #4107: a preview create remakes the pass-box container application a cleanup reaped.
+				// Needs the Containers permission on this environment's Cloudflare token (secrets/README.md).
+				"PASS_APPLICATION_RESTORE": "on" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
