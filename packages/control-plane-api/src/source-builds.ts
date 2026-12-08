@@ -13,6 +13,19 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
  */
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
+/**
+ * With `SOURCE_BUILD_STREAM` on, the most of a request's body, as sent, read before a build is
+ * accepted: twice the accepted snapshot and a MiB for its paths and the other members. The body is
+ * passed to the builder as it is read, so a build is accepted only if its whole body arrived within
+ * this, and a larger one builds while its caller waits, as a snapshot over the bound does. Counted
+ * as sent, not decoded: JSON written with `\u` escapes can take six times its characters, so such a
+ * body builds while its caller waits even when its decoded snapshot is within the bound. `substrat
+ * push` writes base64 unescaped, so its requests are within this whenever their snapshot is.
+ */
+export function acceptedSourceWireBytes(acceptedSourceBytesMax: number): number {
+  return 2 * acceptedSourceBytesMax + 1024 * 1024;
+}
+
 /** What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's base64, 0 for a pinned revision. */
 export function submittedSourceBytes(request: SourceBuildRequest): number {
   return request.snapshot?.files.reduce((bytes, file) => bytes + file.base64.length, 0) ?? 0;

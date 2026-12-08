@@ -5,7 +5,7 @@ import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } fr
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes, type SourceBuildForwarding } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, acceptedSourceWireBytes, SourceBuildInterrupted, submittedSourceBytes, type SourceBuildForwarding } from './source-builds.js';
 import { readSourceBody, SourceBodyAbandoned, type SourceBodyHead } from './source-build-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
@@ -14672,16 +14672,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // body cache and `input` is dropped once handed over: only its scalars outlive the build.
       // Streamed (`SOURCE_BUILD_STREAM`), the snapshot is never a value here: the body is read as
       // far as the members the CLI sends before its snapshot, or, for a client asking to be answered
-      // at once, far enough to judge a build that can be accepted whole, then passed to the builder
-      // as the builder reads it.
+      // at once, as far as a body that can be accepted runs as sent (`acceptedSourceWireBytes`),
+      // then passed to the builder as the builder reads it.
       const asksAsync = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const acceptedWireBytes = acceptedSourceWireBytes(acceptedSourceBytesMax);
       let streamed = options.sourceBuildStream && options.sourceBuilds.buildFrom
-        ? await readSourceBody(c.req.raw.body, asksAsync && options.sourceBuilds.acceptFrom ? 2 * acceptedSourceBytesMax + 1024 * 1024 : 0)
+        ? await readSourceBody(c.req.raw.body, asksAsync && options.sourceBuilds.acceptFrom ? acceptedWireBytes : 0)
         : undefined;
       // Staff name the workspace they push for, and one named after the snapshot, or none, is known only once it is all read.
       if (streamed && !streamed.head && p.kind !== 'builder' && streamed.seen.tenant === undefined) await streamed.finish();
       let input: SourceBuildRequest | undefined = streamed ? undefined : sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
       let { tenant: pin, allowFork, version } = streamed ? streamed.head ?? streamed.seen : input!;
+      // A streamed body is accepted only if it was read whole, which the read-ahead stops past the
+      // wire bound, whatever it decodes to: the snapshot has begun by then, as all but 1 MiB of it is.
       const submitted = streamed ? (streamed.head ? streamed.submittedBytes : Infinity) : submittedSourceBytes(input!);
       const pinRefused = (named: string | undefined) => p.kind === 'builder' && named && named !== p.tenantId && named !== p.tenantSlug
         ? `push is pinned to workspace '${named}' but this session acts for '${p.tenantSlug}'`
@@ -14713,7 +14716,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
       // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
       // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep, and a
-      // streamed body not read whole, which is larger than that.
+      // streamed body over `acceptedSourceWireBytes` as sent, which is not read before it is passed on.
       const canAccept = Boolean(streamed ? options.sourceBuilds.acceptFrom : options.sourceBuilds.accept);
       if (canAccept && sourceTenant && asksAsync && submitted <= acceptedSourceBytesMax) {
         const accepting = streamed

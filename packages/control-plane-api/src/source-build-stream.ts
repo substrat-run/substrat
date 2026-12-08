@@ -26,7 +26,7 @@ export interface SourceBody {
   readonly seen: Partial<SourceBodyHead>;
   /** Every member but `snapshot`, validated as the buffered route validates the request; once the whole body is read. */
   readonly head: SourceBodyHead | undefined;
-  /** As `submittedSourceBytes` counts it, once `head` is: the snapshot's files' base64, 0 for a pinned revision. */
+  /** As `submittedSourceBytes` counts it, once `head` is: the snapshot's files' base64, decoded, 0 for a pinned revision. */
   readonly submittedBytes: number;
   /** Reads the rest of the body, for a caller that must judge all of it before any of it is passed on. */
   finish(): Promise<SourceBodyHead>;
@@ -54,8 +54,17 @@ const sourceBodyHead = z.object({ ...headShape, snapshot: z.literal(true).option
 
 /** The largest body read, past which it is refused: the snapshot's cap plus a full tree's paths. */
 export const SOURCE_BODY_BYTES_MAX = SOURCE_BYTES_MAX + SOURCE_FILES_MAX * 1_200 + 1024 * 1024;
-/** The members other than `snapshot` together; each is small, and one this size is not a request. */
+/**
+ * Everything in a body but the snapshot's value (the other members, keys, whitespace); each member is
+ * small, and this much is not a request. It is held before the snapshot starts, so it is bounded.
+ */
 const HEAD_BYTES_MAX = 1024 * 1024;
+/**
+ * The deepest a source request nests: `snapshot.files[].{…}` and `origin.checks.ran[]` are both
+ * four containers down, and every level of the schema is strict, so a deeper one is no request.
+ * Refused before its container is allocated: the scan keeps one entry per open container.
+ */
+export const SOURCE_BODY_DEPTH_MAX = 4;
 /** A key longer than this is no key the route reads, so it is not kept. */
 const KEY_BYTES_MAX = 64;
 
@@ -107,6 +116,10 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
   let member: Uint8Array[] | null = null;
   let memberFrom = 0;
   let chunk: Uint8Array = new Uint8Array(0);
+  let chunkFrom = 0;
+  // Where the snapshot's value began while it is open, and its length once closed.
+  let snapshotFrom = -1;
+  let snapshotBytes = 0;
 
   const level = () => stack[stack.length - 1];
   const roleOfValue = (array: boolean): Role => {
@@ -124,7 +137,7 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
   };
   const valueStarts = (at: number) => {
     if (stack.length !== 1 || memberKey === null) return;
-    if (memberKey === 'snapshot') snapshotted = true;
+    if (memberKey === 'snapshot') { snapshotted = true; snapshotFrom = chunkFrom + at; }
     else { member = []; memberFrom = at; }
   };
   const valueEnds = (at: number) => {
@@ -138,6 +151,9 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
         raw[memberKey] = value;
         Object.assign(seen, { [memberKey]: (sourceBodyMember.parse({ [memberKey]: value }) as Record<string, unknown>)[memberKey] });
         member = null;
+      } else if (memberKey === 'snapshot') {
+        snapshotBytes = chunkFrom + at - snapshotFrom;
+        snapshotFrom = -1;
       }
       memberKey = null;
     }
@@ -161,8 +177,15 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
 
   const scan = (bytes: Uint8Array) => {
     chunk = bytes;
+    chunkFrom = offset - bytes.length;
     const n = bytes.length;
     let i = 0;
+    // The next quote and backslash at or after `i`, kept until the scan passes them, so a string of
+    // many escapes is searched once per chunk rather than to its end at every escape. -1: none left.
+    let quoteAt = -2;
+    let slashAt = -2;
+    const nextQuote = () => (quoteAt !== -1 && quoteAt < i ? (quoteAt = bytes.indexOf(QUOTE, i)) : quoteAt);
+    const nextSlash = () => (slashAt !== -1 && slashAt < i ? (slashAt = bytes.indexOf(BACKSLASH, i)) : slashAt);
     while (i < n) {
       if (inString) {
         if (escapeLeft !== 0) {
@@ -179,10 +202,11 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
           i += take;
           continue;
         }
-        const quote = bytes.indexOf(QUOTE, i);
+        const quote = nextQuote();
         const end = quote < 0 ? n : quote;
-        const slash = bytes.subarray(i, end).indexOf(BACKSLASH);
-        const run = slash < 0 ? end : i + slash;
+        const slashFound = nextSlash();
+        const slash = slashFound >= 0 && slashFound < end ? slashFound : -1;
+        const run = slash < 0 ? end : slash;
         if (stringCounts) submittedBytes += run - i;
         if (key) {
           if (key.length + (run - i) > KEY_BYTES_MAX) key = null;
@@ -243,6 +267,7 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
           if (stack.length === 0 && byte !== 0x7b) throw malformed('the request is not an object');
           valueStarts(i);
           if (byte === 0x7b || byte === 0x5b) {
+            if (stack.length >= SOURCE_BODY_DEPTH_MAX) throw new ControlPlaneError(400, 'the source request nests deeper than a source request does');
             const array = byte === 0x5b;
             stack.push({ array, role: roleOfValue(array), key: null });
             expect = array ? 'value-or-end' : 'key-or-end';
@@ -267,6 +292,8 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
     }
     // A member's value that runs on into the next chunk keeps what this one held of it.
     if (member) { keep(bytes.subarray(memberFrom)); memberFrom = 0; }
+    const outside = offset - snapshotBytes - (snapshotFrom >= 0 ? offset - snapshotFrom : 0);
+    if (outside > HEAD_BYTES_MAX) throw new ControlPlaneError(413, 'the source request\'s members other than snapshot are too large');
   };
 
   /** The next chunk, scanned; undefined once the body has ended and its head is judged. */

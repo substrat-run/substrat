@@ -88,6 +88,19 @@ describe('a source deploy body read without parsing its snapshot (SOURCE_BUILD_S
     await expect(read(text)).rejects.toBeInstanceOf(z.ZodError);
   });
 
+  it('reads the deepest request the schema allows, and refuses deeper nesting before it is held', async () => {
+    const checked = await read(`{"version":"1.0.0","snapshot":{"files":[{"path":"package.json","base64":"e30="}]},"origin":{"source":"cli","checks":{"status":"passed","ran":["test"]}}}`);
+    expect(checked.head?.origin).toEqual({ source: 'cli', checks: { status: 'passed', ran: ['test'] } });
+    // Four MiB of brackets where a file should be: under the body cap, one stack entry each if allowed.
+    const deep = `{"version":"1.0.0","snapshot":{"files":[${'['.repeat(4 * 1024 * 1024)}`;
+    await expect(read(deep, 64 * 1024)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/nests deeper/) });
+  });
+
+  it('refuses more than a MiB outside the snapshot, which is held before the snapshot starts', async () => {
+    const padded = `{"version":"1.0.0",${' '.repeat(2 * 1024 * 1024)}"snapshot":{"files":[{"path":"package.json","base64":"e30="}]}}`;
+    await expect(read(padded, 64 * 1024)).rejects.toMatchObject({ status: 413 });
+  });
+
   it('refuses a snapshot over the upload limit while it is read', async () => {
     const over = 'A'.repeat(SOURCE_BYTES_MAX + 4);
     await expect(read(`{"version":"1.0.0","snapshot":{"files":[{"path":"a","base64":"${over}"}]}}`, 1024 * 1024)).rejects.toMatchObject({ status: 413 });
@@ -202,6 +215,24 @@ describe('the deploy route with SOURCE_BUILD_STREAM on', () => {
     expect(response.status).toBe(502);
     expect(await response.json()).toMatchObject({ detail: 'the build service connection failed before it answered' });
     log.mockRestore();
+  });
+
+  it('accepts a body only if it arrives whole within the wire bound, so an escaped snapshot within the decoded bound builds while its caller waits', async () => {
+    const sent: Sent[] = [];
+    // A 1 MiB bound accepts up to 3 MiB as sent (`acceptedSourceWireBytes`).
+    const app = appWith(sent, 1024 * 1024);
+    const base64 = 'QUJD'.repeat(256 * 1024);
+    const escaped = [...base64].map((ch) => `\\u00${ch.charCodeAt(0).toString(16)}`).join('');
+    const push = (written: string) => app.request('/verticals/demo/deploy', {
+      method: 'POST', headers: { ...headers, prefer: 'respond-async' },
+      body: `{"version":"1.0.0","snapshot":{"files":[{"path":"package.json","base64":"${written}"}]}}`,
+    });
+    const plain = await push(base64);
+    expect(plain.status, await plain.clone().text()).toBe(202);
+    const inflated = await push(escaped);
+    expect(inflated.status, await inflated.clone().text()).toBe(201);
+    expect(inflated.headers.get('preference-applied')).toBeNull();
+    expect(sent.map(({ path }) => path)).toEqual(['/internal/builds', '/internal/build']);
   });
 
   it('accepts a snapshot under the bound when its client asks, judges the pin first, and builds one over it', async () => {
