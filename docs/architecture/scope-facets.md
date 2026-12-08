@@ -46,12 +46,26 @@ addresses a scope object, and `forward` adds a fixture's or an app's own methods
 ## 2. The isolate, the network and the env
 
 The supervisor loads the facet with `globalOutbound: null` and `env: {}`. A `fetch` from the facet
-is refused by the runtime ("not permitted to access the internet"), and the ambient `env` from
+is refused by the runtime ("not permitted to access the internet"), unless the deployment switches
+the facet's network onto the egress gate (below), and the ambient `env` from
 `cloudflare:workers` is empty inside it. What the scope class reads from its env, the release id
 and the app slug, reaches it as frozen constants in a generated entry module
 (`facetEntrySource`), never as bindings. The Worker Loader caches an isolate's env under its id, so
 a value that differs per scope must never be passed that way. The platform's switches, and the
 facet's only way to reach the platform, come with each call instead (§7).
+
+The facet's network is the platform's egress gate (#3476) when the supervisor's
+`SUBSTRAT_FACET_EGRESS` is `gate` and the script binds the gate (`SUBSTRAT_EGRESS_GATE`, with the
+version's static props: app, version, declared hosts). Off in every environment (owner decision
+2026-12-08). Its `globalOutbound` is then the script's own exit, `SubstratFacetEgress`
+(`FacetEgressEntrypoint`, `src/facet-egress.ts`), whose props carry the pinned tenant, read when the
+facet loads; a pin changes the isolate id, so the facet reloads with it. The exit writes that tenant
+on each call as a claim (`x-substrat-egress-tenant`), replacing any the bundle wrote and writing none
+before a pin, and hands the call to the gate. The gate judges with the static props alone and keys
+only its rate limit and its log line by the claim, marking the line claimed, and removes it before the
+call goes on. The claim is forgeable until the script's isolate runs no app code (broker RFC §6.4):
+app code there can call the gate's binding naming any tenant of its own app. So nothing judged or
+billed reads it. A script with the switch on that exports no exit leaves the facet with no network.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,

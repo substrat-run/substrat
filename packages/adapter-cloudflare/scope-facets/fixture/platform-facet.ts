@@ -132,6 +132,19 @@ export class ScopeFacet extends Base {
     }
   }
 
+  /**
+   * #3476: one call to the internet from the facet, with headers of the bundle's choosing: what came
+   * back, or what the runtime threw (a facet with no network cannot fetch at all).
+   */
+  async egressFetch(url: string, headers: Record<string, string>): Promise<{ status: number; body: string } | { error: string }> {
+    try {
+      const response = await fetch(url, { headers });
+      return { status: response.status, body: await response.text() };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
   async wakeNow(): Promise<boolean> {
     const wake = await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY);
