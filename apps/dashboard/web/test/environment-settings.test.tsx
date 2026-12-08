@@ -1,0 +1,66 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AppEnvironmentRow, AppRow } from '../src/lib/api';
+import { MOCK_APP_ENV } from '../src/lib/demo';
+import { EnvironmentSettings } from '../src/views/AppDetail';
+import { button, type } from './wa';
+
+/**
+ * A named environment's own settings (#3530) on its Settings tab: each declared, non-secret setting
+ * with production's value beside it, saved to the environment alone, and a secret one left as
+ * production's. A refusal from the plane is shown in its words.
+ */
+
+const client = vi.hoisted(() => ({ getAppEnv: vi.fn(), setAppEnvironmentSetting: vi.fn(), deleteAppEnvironmentSetting: vi.fn() }));
+vi.mock('../src/lib/api', async (original) => ({
+  ...(await original<typeof import('../src/lib/api')>()), teamApi: () => client,
+}));
+
+const staging = {
+  name: 'staging', production: false, scopeId: 'staging-scope', versionId: 'v2', hostname: null, url: null,
+  effects: 'none', ownScript: false, settings: { PUBLIC_ORIGIN: 'https://staging.acme.com' }, createdAt: null,
+} satisfies AppEnvironmentRow;
+
+let container: HTMLDivElement, root: Root;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  client.getAppEnv.mockResolvedValue(MOCK_APP_ENV);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.resetAllMocks();
+});
+
+const row = (key: string) => container.querySelector<HTMLElement>(`[data-environment-setting="${key}"]`)!;
+
+it('saves an environment’s own value, follows production again, and leaves secrets to production', async () => {
+  await act(async () => root.render(<EnvironmentSettings teamId="team" app={{ app_scope_id: 'prod-scope', name: 'HR' } as AppRow} env={staging} onProduction={() => undefined} />));
+  expect(client.getAppEnv).toHaveBeenCalledWith({ scopeId: 'prod-scope' });
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('own value');
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('https://hr.acme.com');
+  expect(row('EMAIL_FROM').textContent).toContain('follows production');
+  expect(row('SMTP_PASSWORD')).toBeNull();
+  expect(container.textContent).toContain('SMTP_PASSWORD is a secret or model setting');
+
+  client.setAppEnvironmentSetting.mockResolvedValue({ key: 'EMAIL_FROM', changed: true, delivered: true });
+  await act(async () => type(row('EMAIL_FROM').querySelector('wa-input')!, 'staging@acme.com'));
+  await act(async () => button('Save', row('EMAIL_FROM'))!.click());
+  expect(client.setAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'EMAIL_FROM', value: 'staging@acme.com' });
+  expect(row('EMAIL_FROM').textContent).toContain('own value');
+
+  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true });
+  await act(async () => button('Follow production', row('PUBLIC_ORIGIN'))!.click());
+  expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
+
+  client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
+  await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));
+  await act(async () => button('Save', row('PUBLIC_ORIGIN'))!.click());
+  expect(container.textContent).toContain('is not declared by the version staging serves');
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
+});

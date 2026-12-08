@@ -2232,6 +2232,23 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Give a named environment its own value for a declared setting, or stop delivering it with `null`
+   * (D-83, #3530): the plane's `PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`. The plane
+   * judges the key against the version the environment serves and answers the vertical's owner alone.
+   */
+  setEnvironmentSetting(
+    verticalSlug: string,
+    name: string,
+    key: string,
+    value: string | null,
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }> {
+    const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
+    return value === null
+      ? this.call(path, { method: 'DELETE' })
+      : this.call(path, { method: 'PUT', body: JSON.stringify({ value }), headers: { 'content-type': 'application/json' } });
+  }
+
+  /**
    * Create (or reuse, per `tag`) a preview of an already-pushed version — the builder
    * surface behind the dashboard's Previews/Environments panel. The browser doesn't build,
    * so it names an existing `versionId` rather than pushing a tree the way `substrat preview

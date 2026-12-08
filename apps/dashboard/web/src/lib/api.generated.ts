@@ -773,6 +773,13 @@ export interface DashboardClient {
   deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string }>;
 
   /**
+   * Stop giving a named environment its own value for one setting, so production's carried value applies again
+   *
+   * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
+   */
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean }>;
+
+  /**
    * Delete one archive fork belonging to this app
    *
    * `DELETE /apps/{scopeId}/snapshots/{snapshotId}` — `dashboard/delete-app-snapshot`
@@ -1155,7 +1162,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/environments` — `dashboard/list-app-environments`
    */
-  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; createdAt: string | null })[]>;
+  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; settings: Record<string, string>; createdAt: string | null })[]>;
 
   /**
    * One page of an app's lifecycle trail (Activity panel), newest first
@@ -1601,6 +1608,13 @@ export interface DashboardClient {
   setAppEnv(input: { scopeId: string; entries?: { key: string; value: string; secret?: boolean }[] }): Promise<{ saved: number; delivered: boolean; note?: string }>;
 
   /**
+   * Give a named environment its own value for one declared setting, delivered over production's at once
+   *
+   * `PUT /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/set-app-environment-setting`
+   */
+  setAppEnvironmentSetting(input: { scopeId: string; name: string; key: string; value: string }): Promise<{ key: string; changed: boolean; delivered: boolean; note?: string }>;
+
+  /**
    * Request, rotate or revoke one app's mail-in address; an allowlist replaces the address's senders
    *
    * `POST /apps/{scopeId}/mail-in` — `dashboard/set-app-mail-in`
@@ -1853,6 +1867,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/previews`, "POST", omit(input, ["slug"]), undefined),
     deleteAppEnv: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/env/${encodeURIComponent(String(input.key))}`, "DELETE", undefined, omit(input, ["scopeId","key"])),
+    deleteAppEnvironmentSetting: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/settings/${encodeURIComponent(String(input.key))}`, "DELETE", undefined, omit(input, ["scopeId","name","key"])),
     deleteAppSnapshot: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/snapshots/${encodeURIComponent(String(input.snapshotId))}`, "DELETE", undefined, omit(input, ["scopeId","snapshotId"])),
     deleteDeployment: (input: Args) =>
@@ -2089,6 +2105,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "POST", omit(input, ["scopeId"]), undefined),
     setAppEnv: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/env`, "PUT", omit(input, ["scopeId"]), undefined),
+    setAppEnvironmentSetting: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/settings/${encodeURIComponent(String(input.key))}`, "PUT", omit(input, ["scopeId","name","key"]), undefined),
     setAppMailIn: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "POST", omit(input, ["scopeId"]), undefined),
     setAppPeerBinding: (input: Args) =>

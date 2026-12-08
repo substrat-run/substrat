@@ -355,7 +355,143 @@ function EnvironmentTab({
       />
     );
   }
+  if (main === 'settings' && (sub === undefined || sub === 'environment')) {
+    return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} />;
+  }
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
+}
+
+/**
+ * A named environment's own settings (#3530): a declared, non-secret setting given a value here is
+ * delivered to the environment over the one production carries onto it, at once and on every serve.
+ * Production's values are read beside it, so what the environment runs with is plain; a secret or a
+ * model setting is production's alone until an environment can hold one. The plane judges the key
+ * against the version the environment serves, and its refusal is shown as it said it.
+ */
+export function EnvironmentSettings({ teamId, app, env, onProduction }: { teamId: string; app: AppRow; env: AppEnvironmentRow; onProduction: () => void }) {
+  const [view, setView] = useState<AppEnvView | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [own, setOwn] = useState<Record<string, string>>(env.settings);
+  const [inputs, setInputs] = useState<Record<string, string>>(env.settings);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (DEV_MOCK) {
+      setView(MOCK_APP_ENV);
+      return;
+    }
+    let live = true;
+    teamApi(teamId)
+      .getAppEnv({ scopeId: app.app_scope_id })
+      .then((v) => live && setView(v))
+      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [teamId, app.app_scope_id]);
+
+  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the declared settings — {err}</div>;
+  if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading settings…</div>;
+
+  const settable = view.spec.filter((s) => !s.secret && s.kind !== 'model');
+  const productions = view.spec.filter((s) => s.secret || s.kind === 'model');
+  const declared = new Set(view.spec.map((s) => s.key));
+  const undeclared = Object.keys(own).filter((k) => !declared.has(k));
+  const productionValue = (key: string) => view.values.find((v) => v.key === key && !v.isSecret)?.value ?? null;
+
+  const write = async (key: string, value: string | null) => {
+    setBusy(key);
+    setNote(null);
+    try {
+      if (value === null) {
+        if (!DEV_MOCK) await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
+        setOwn(({ [key]: _gone, ...rest }) => rest);
+        setInputs(({ [key]: _gone, ...rest }) => rest);
+        setNote(`${key} now follows production in ${environmentLabel(env.name)}.`);
+      } else {
+        const r = DEV_MOCK
+          ? { key, changed: true, delivered: true }
+          : await teamApi(teamId).setAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key, value });
+        setOwn((m) => ({ ...m, [key]: value }));
+        setNote(r.delivered ? `Saved ${key} and applied it to ${environmentLabel(env.name)}.` : (('note' in r ? r.note : undefined) ?? `Saved ${key}; it applies on the environment’s next serve.`));
+      }
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const row = (key: string, opts: { label?: string; description?: string; placeholder?: string; declared: boolean }) => {
+    const held = key in own;
+    const prod = productionValue(key);
+    const input = inputs[key] ?? '';
+    return (
+      <div key={key} data-environment-setting={key} style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
+          <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>{opts.label ?? key}</span>
+          <MonoTag color="var(--text-tertiary)">{key}</MonoTag>
+          <Pill kind={held ? 'info' : 'neutral'}>{held ? 'own value' : 'follows production'}</Pill>
+          {!opts.declared && <span style={{ fontSize: 11, color: 'var(--status-warning-fg)' }}>no longer declared</span>}
+        </div>
+        {opts.description && <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8, lineHeight: 1.5 }}>{opts.description}</div>}
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+          Production: {prod !== null ? <MonoTag>{prod}</MonoTag> : <span>no value</span>}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {opts.declared && (
+            <Input
+              mono
+              value={input}
+              onChange={(e) => setInputs((m) => ({ ...m, [key]: e.target.value }))}
+              placeholder={prod ?? opts.placeholder ?? ''}
+              style={{ maxWidth: 460, flex: 1 }}
+            />
+          )}
+          {opts.declared && (
+            <Button size="sm" disabled={busy !== null || input === '' || input === own[key]} onClick={() => write(key, input)}>
+              {busy === key ? 'Saving…' : 'Save'}
+            </Button>
+          )}
+          {held && (
+            <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => write(key, null)}>Follow production</Button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div data-environment-settings={env.name} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <HonestyBanner>
+        A value saved here is {environmentLabel(env.name)}’s own: it is delivered to the environment at once and again on every
+        serve, over the value production carries onto it. Production is unchanged by anything done here.
+      </HonestyBanner>
+      {settable.length === 0 && undeclared.length === 0 ? (
+        <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>{app.name} declares no setting an environment can hold.</div>
+      ) : (
+        <div style={{ ...card, overflow: 'hidden' }}>
+          {settable.map((s) => row(s.key, {
+            ...(s.label !== undefined ? { label: s.label } : {}),
+            description: s.description,
+            ...(s.placeholder !== undefined ? { placeholder: s.placeholder } : {}),
+            declared: true,
+          }))}
+          {undeclared.map((k) => row(k, { declared: false }))}
+        </div>
+      )}
+      {productions.length > 0 && (
+        <div style={{ ...card, padding: 16, fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 240 }}>
+            {productions.map((s) => s.key).join(', ')} {productions.length === 1 ? 'is a secret or model setting, which stays' : 'are secret or model settings, which stay'} production’s: an environment cannot hold one of its own yet.
+          </span>
+          <Button size="sm" variant="secondary" onClick={onProduction}>Show production</Button>
+        </div>
+      )}
+      {note && <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{note}</span>}
+    </div>
+  );
 }
 
 /** What a named environment is: its address, the version it runs, where it runs and what it may cause. */
