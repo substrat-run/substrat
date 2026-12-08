@@ -1,5 +1,32 @@
 # @substrat-run/control-plane-api
 
+## 0.251.0
+
+### Minor Changes
+
+- 88eafb3: A pasted connection credential is typed into a form the platform owns, so the app never holds it (#3374 decision (b), the write-only door, #3476). An operation calls `requestConnectCredential(ctx, { provider, fields })` from `@substrat-run/kernel` after its own check, and its worker sends the browser to `connectCredentialUrl` (re-exported from `@substrat-run/vertical-host`). The control plane's form probes and seals what the person types with the upsert relay's own core and answers with `connection.credential-stored` or `connection.credential-refused`. It runs behind a switch that is off by default (`CONNECT_CREDENTIAL_FORM=on`); off, the form stores nothing and each request is refused with its event. `openConnectCredentialForm`, `submitConnectCredentialForm` and `connectCredentialDrainHandler` are the control-plane-api half. vertical-host's `upsertConnection` deprecation note names the replacement.
+- 8d25208: D-85: a container pass is priced at Cloudflare's list price for what its instance holds, times the markup in force (100 % by default, 0 % for a preview); `containerPassCostOf` and `containerPassPriceOf` replace the placeholder `CONTAINER_PASS_RATES`. A subject erasure that ends a pass's run now closes and announces its record (`job.pass-ended`, `lost`), and a scope copy closes the records it carried without announcing them. Behind settings that are off, the control plane serves a tenant's priced passes from the lake (`GET /tenants/:tenantId/container-passes`) and a preview create restores a reaped pass-box application (#4107).
+- d38d8d2: A manager can read the usage of a tenant it provisioned, as amounts only, behind the `managedTenantUsage` option (off by default; `MANAGED_TENANT_USAGE=on` in the control plane).
+- 5b732ab: `substrat.dependencies`: one entry per other app an app depends on (`{ app, people? }`), which push folds into `calls` and `people` and records on the deploy manifest.
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+- 1ce79a1: The wire readiness report compares, per deployment, the requests the router dispatched with the `wire` lines its entry wrote, and names a version whose entry wrote none; the router's request line names the deployment it dispatched to.
+
+### Patch Changes
+
+- 072f479: A supervised scope's facet can reach the internet through the egress gate, behind a setting that is off by default, and the gate reads a claimed tenant for its rate limit and log line alone.
+- 7740fd7: K-66 amended (#4149): a router route delivered on the internal MCP line to `/api/mcp` may name its caller — the master app, its scope and the person (`person:` and the bearer's digest) — and the platform entry records it for the receiver (`wireVerifiedCallerOf`). Anywhere else a route naming a caller is still refused as `caller`. New in contracts: `wireCallerShapesOf`, the rows the signer and the verifier hold an envelope to. The router signs the row only when `MCP_LINE_CALLER` is `on`, off by default, because an entry built before this refuses it.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+
 ## 0.250.0
 
 ### Minor Changes

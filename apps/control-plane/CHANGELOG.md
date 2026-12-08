@@ -1,5 +1,35 @@
 # @substrat-run/control-plane
 
+## 0.20.3
+
+### Patch Changes
+
+- 88eafb3: A pasted connection credential is typed into a form the platform owns, so the app never holds it (#3374 decision (b), the write-only door, #3476). An operation calls `requestConnectCredential(ctx, { provider, fields })` from `@substrat-run/kernel` after its own check, and its worker sends the browser to `connectCredentialUrl` (re-exported from `@substrat-run/vertical-host`). The control plane's form probes and seals what the person types with the upsert relay's own core and answers with `connection.credential-stored` or `connection.credential-refused`. It runs behind a switch that is off by default (`CONNECT_CREDENTIAL_FORM=on`); off, the form stores nothing and each request is refused with its event. `openConnectCredentialForm`, `submitConnectCredentialForm` and `connectCredentialDrainHandler` are the control-plane-api half. vertical-host's `upsertConnection` deprecation note names the replacement.
+- 7c6b266: D-81 inside a connector's own script (B16), off by default: a probe to a first-party connector script may carry the connection's credential binding (`credentialBinding`, `connectorScriptCredentialBinding`), which the script enforces. The router's `ConnectorCalls.describeScript` asks a script what its version declares (`CONNECTOR_DESCRIBE_PATH`, `connectorScriptDescription`, `connectorScriptDescribeTarget`) with no credential and no egress host; the control plane sends an enforced provider's probe to its script only when the script declares it, and keeps it in process otherwise.
+- 8d25208: D-85: a container pass is priced at Cloudflare's list price for what its instance holds, times the markup in force (100 % by default, 0 % for a preview); `containerPassCostOf` and `containerPassPriceOf` replace the placeholder `CONTAINER_PASS_RATES`. A subject erasure that ends a pass's run now closes and announces its record (`job.pass-ended`, `lost`), and a scope copy closes the records it carried without announcing them. Behind settings that are off, the control plane serves a tenant's priced passes from the lake (`GET /tenants/:tenantId/container-passes`) and a preview create restores a reaped pass-box application (#4107).
+- d38d8d2: A manager can read the usage of a tenant it provisioned, as amounts only, behind the `managedTenantUsage` option (off by default; `MANAGED_TENANT_USAGE=on` in the control plane).
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [87cefa0]
+- Updated dependencies [072f479]
+- Updated dependencies [5f8679a]
+- Updated dependencies [d38d8d2]
+- Updated dependencies [4cf9780]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+- Updated dependencies [1b1a5e5]
+- Updated dependencies [1ce79a1]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/control-plane-api@0.251.0
+  - @substrat-run/vertical-host@0.251.0
+  - @substrat-run/adapter-cloudflare@0.251.0
+
 ## 0.20.2
 
 ### Patch Changes
