@@ -3,7 +3,7 @@ id: D-80
 date: 2026-11-27
 layer: plan
 title: "Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager"
-status: proposed
+status: accepted
 aliases: []
 amends: [D-33]
 tracking: ["#3439"]
@@ -11,12 +11,12 @@ tracking: ["#3439"]
 
 # D-80 — Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager
 
-> **Proposed 2026-11-27, not ratified.** It comes from #3439: a back office built on Substrat whose
+> **Proposed 2026-11-27, ratified 2026-12-08.** It comes from #3439: a back office built on Substrat whose
 > customers want to add modules of their own, written with an agent in the builder studio. The owner
 > gave two leans on that thread: a tenant may own apps, and a managed tenant pays through the host's
-> team. This entry writes those down. Nothing in it is built.
+> team. This entry writes those down.
 >
-> **Owner decision 2026-12-08: when this record is ratified.** After lane 4's spike reports, not before; it stays proposed until then. The plugin's Q1 ([rfc/plugin-listing.md](../rfc/plugin-listing.md) §9) is answered through the one dependency declaration instead.
+> **Ratified 2026-12-08 by the owner, after the spike** ([spikes/any-tenant-owns](../../spikes/any-tenant-owns/README.md)), as the owner decided that day. The spike drove the control-plane API with a managed tenant as owner. The registry, push, cost attribution and a private app's installs already take any tenant as owner, and a host already cannot co-own: its credential is refused on the managed tenant's apps and usage, and its own prefix makes the slug unparseable. Not built: a managed tenant's people acting as its builders and reaching an owner's screens, and billing through the manager. Both hinge on `provisionedByTenant`, which no billing, usage or builder code reads. The plugin's Q1 ([rfc/plugin-listing.md](../rfc/plugin-listing.md) §9) is answered through the one dependency declaration.
 
 **Any tenant may own apps.** Owning an app is a property of a tenant, not of how the tenant came to
 exist. A team that signed up on the dashboard is a tenant ([dashboard-teams.md](../architecture/dashboard-teams.md)
