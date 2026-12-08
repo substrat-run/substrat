@@ -10,6 +10,8 @@
  *   - a check in the facet reads the directory, so a role held there and nowhere else allows, and a
  *     revoke there, which writes nothing in the scope, refuses the next call;
  *   - a live catch-up pass decides each socket by the same read;
+ *   - the host's role doors, which name their tenant first, read it on a scope with no pin yet;
+ *   - after an await, a call reaches the platform with its own handle, whatever call entered since;
  *   - the facet never holds the binding, and a read naming another tenant, or a directory method a
  *     check does not make, is refused at the supervisor.
  *
@@ -32,6 +34,9 @@ const ROLE = 'directory-reader';
 interface DirectoryStub {
   reach(): Promise<{ envKeys: string[]; ambientEnvKeys: string[]; switches: Record<string, unknown>; handle: boolean }>;
   directoryAsk(method: string, args: unknown[]): Promise<{ value: unknown; error: string | null }>;
+  ownHandleAfterGate(): Promise<{ carried: boolean; own: boolean }>;
+  gateArrived(): Promise<boolean>;
+  gateRelease(lingerMs: number): Promise<boolean>;
 }
 const stub = (s: ScopeId) => e.DIRECTORY_SCOPE.get(e.DIRECTORY_SCOPE.idFromName(s)) as DurableObjectStub & DirectoryStub;
 const directory = () =>
@@ -150,6 +155,24 @@ describe("a supervised scope's permission checks read the directory through its 
     } finally {
       await dropRole(t);
     }
+  });
+
+  it("answers the host's role doors on a scope with no pin, for the tenant the host names", async () => {
+    // A directory-provisioned scope holds no pin; the host's role doors name their tenant first.
+    const { t, s } = await directoryScope();
+    await holdRole(t);
+    expect(await host.canAssign(t, s, member, ROLE)).toMatchObject({ covered: true });
+    expect(await host.assignScopeRoleBounded(t, s, member, principalId.parse(ulid()), ROLE)).toMatchObject({ covered: true });
+  });
+
+  it('reaches the platform with its own call after an await, while a later call is still inside', async () => {
+    const s = scopeId.parse(ulid());
+    // The first call waits in the facet; a second (as an alarm would) enters, opens the gate and stays
+    // inside while the first reaches for the platform again.
+    const first = stub(s).ownHandleAfterGate();
+    expect(await until(() => stub(s).gateArrived(), (v) => v)).toBe(true);
+    expect(await stub(s).gateRelease(300)).toBe(true);
+    expect(await first).toEqual({ carried: true, own: true });
   });
 
   it("refuses a read of another tenant's directory, or a method no check makes, at the supervisor", async () => {

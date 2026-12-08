@@ -175,7 +175,7 @@ const DirectoryBase = defineScopeSupervisorDO({
   }),
   app: DIRECTORY_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'directoryAsk'],
+  forward: ['reach', 'directoryAsk', 'ownHandleAfterGate', 'gateArrived', 'gateRelease'],
 });
 export class DirectoryScopeDO extends DirectoryBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -197,6 +197,11 @@ export const scopeWorkPoints: { indexes?: string[]; blobs?: string[]; doubles?: 
  * scope class (owner decision 2026-12-08, #3466): the facet counts, the supervisor writes. Nothing
  * else is switched on.
  */
+/**
+ * How many times each `ScopeWorkScopeDO` read its tenant marker from storage, by scope name: the pin
+ * is read once and kept, so a point does not cost a billed row read.
+ */
+export const tenantMarkerReads = new Map<string, number>();
 export const SCOPE_WORK_APP = 'facets-scope-work';
 export const SCOPE_WORK_SCRIPT_KIND = 'live';
 const ScopeWorkBase = defineScopeSupervisorDO({
@@ -212,6 +217,15 @@ const ScopeWorkBase = defineScopeSupervisorDO({
 });
 export class ScopeWorkScopeDO extends ScopeWorkBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const sql = ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const name = ctx.id.name ?? ctx.id.toString();
+    (sql as { exec: typeof sql.exec }).exec = ((query: string, ...bindings: unknown[]) => {
+      if (query.startsWith('SELECT value FROM _substrat_supervisor') && bindings[0] === 'tenant') {
+        tenantMarkerReads.set(name, (tenantMarkerReads.get(name) ?? 0) + 1);
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
     super(ctx, {
       ...env,
       SUBSTRAT_VERTICAL: SCOPE_WORK_APP,
