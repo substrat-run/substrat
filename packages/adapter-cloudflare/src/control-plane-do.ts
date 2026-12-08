@@ -1248,6 +1248,18 @@ const DIRECTORY_DDL = `
     tainted INTEGER NOT NULL DEFAULT 0,
     taint_until TEXT
   );
+  -- #4134: a detached sign-in delivery in flight, one into a version's own deployment begun while the
+  -- scope served another (beginScopeSignIn). Until taint_until (SIGN_IN_HOLD_MS + SIGN_IN_TAINT_MS
+  -- from its begin), a delivery into that version the scope then serves records null, since the
+  -- detached one may land after it. Its record deletes the row; one abandoned keeps it to its window.
+  CREATE TABLE IF NOT EXISTS scope_sign_in_detached (
+    token TEXT PRIMARY KEY,
+    scope_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    taint_until TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS scope_sign_in_detached_scope ON scope_sign_in_detached (scope_id, version_id, taint_until);
   ${PEER_BINDINGS_DDL}
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
   ${APP_ENVIRONMENTS_DDL}
@@ -1920,7 +1932,8 @@ export const SIGN_IN_HOLD_MS = 60_000;
 export const SIGN_IN_TAINT_MS = 10 * 60_000;
 /**
  * #4134: the mark of a detached hold, the one `beginScopeSignIn` answers a delivery into a version the
- * scope does not serve. Never stored, so it holds nobody back and settles nothing.
+ * scope does not serve. It holds nobody back; its row (`scope_sign_in_detached`) only makes that version,
+ * once served, record null while the delivery may still land in it.
  */
 const DETACHED_SIGN_IN_HOLD = 'detached:';
 
@@ -4742,6 +4755,7 @@ export class ControlPlaneDO extends DurableObject {
       // K-67: a reaped scope signs nobody in, and its tombstone keeps no issuer.
       this.sql.exec('UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?', scopeId);
       this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
+      this.sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ?', scopeId);
       forgetSwitchesOf(this.kernelSql, scopeId);
       this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
       retireScopeStorage(doRedactionSql(this.sql), scopeId);
@@ -6109,7 +6123,7 @@ export class ControlPlaneDO extends DurableObject {
         const elsewhere = this.signInElsewhere(served, heldAs, versionId);
         if (elsewhere !== undefined) return elsewhere;
         const { hold, signIn: recorded } = undetached(heldAs, signIn);
-        const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold);
+        const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold, served?.versionId ?? null);
         const before = served?.signIn;
         if (before === undefined || sameSignIn(before, next)) {
           settle();
@@ -6135,7 +6149,7 @@ export class ControlPlaneDO extends DurableObject {
     const elsewhere = this.signInElsewhere(served, heldAs, versionId);
     if (elsewhere !== undefined) return elsewhere;
     const { hold, signIn: recorded } = undetached(heldAs, signIn);
-    const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold);
+    const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold, served?.versionId ?? null);
     const before = served?.signIn;
     if (before === undefined) {
       settle();
@@ -6163,6 +6177,8 @@ export class ControlPlaneDO extends DurableObject {
     hold: string | undefined,
     versionId: string | undefined,
   ): true | undefined {
+    // A detached delivery that records has finished delivering, so it can no longer land late: its row goes.
+    if (hold?.startsWith(DETACHED_SIGN_IN_HOLD)) this.sql.exec('DELETE FROM scope_sign_in_detached WHERE token = ?', hold);
     if (versionId === undefined || served === undefined || served.versionId === versionId) return undefined;
     if (hold !== undefined && !hold.startsWith(DETACHED_SIGN_IN_HOLD)) {
       this.sql.exec('DELETE FROM scope_sign_in_holds WHERE token = ? AND (taint_until IS NULL OR taint_until <= ?)', hold, new Date().toISOString());
@@ -6180,12 +6196,16 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     signIn: ScopeSignIn | null,
     hold: string | undefined,
+    servedVersion: string | null,
   ): { next: ScopeSignIn | null; settle: () => void } {
     const now = new Date();
     const at = now.toISOString();
     const held = hold === undefined ? undefined : this.sql.exec('SELECT token, until, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
       .toArray()[0] as { token: string; until: string; tainted: number } | undefined;
-    const next = hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0) ? signIn : null;
+    // #4134: a detached delivery into the served version that may still land there makes it unknown which came last.
+    const next = (hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0)) && !this.detachedInFlight(scopeId, servedVersion)
+      ? signIn
+      : null;
     const settle = () => {
       if (hold === undefined) {
         this.taintSignInHolds(tenantId, scopeId);
@@ -6222,9 +6242,11 @@ export class ControlPlaneDO extends DurableObject {
    * in which every delivery is taken tainted and records null.
    *
    * #4134: a delivery into `versionId`'s own deployment, for a scope bound to another version, cannot
-   * change what the scope serves: it gets a detached hold, which clears nothing, holds nobody back and
-   * is never stored. Its record writes nothing while the scope stays on another version, and records
-   * null if the scope was rebound to it meanwhile.
+   * change what the scope serves: it gets a detached hold, which clears nothing and holds nobody back.
+   * Its record writes nothing while the scope stays on another version, and records null if the scope
+   * was rebound to it meanwhile. Until it records, and for `SIGN_IN_TAINT_MS` after one abandoned or
+   * past its minute, every other delivery into that version the scope serves records null too: this
+   * one may land after it (`scope_sign_in_detached`).
    *
    * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the record is cleared in its own
    * object first, in one scope step with the hold's judgement here, and the hold is taken only once
@@ -6241,9 +6263,9 @@ export class ControlPlaneDO extends DurableObject {
       return this.scopeStep(tenantId, async (): Promise<SignInBegun> => {
         const served = await this.recordedSignInFirst(tenantId, scopeId);
         if (served === undefined) return { refused: 'not_found' };
-        if (versionId !== undefined && served.versionId !== versionId) return { hold: `${DETACHED_SIGN_IN_HOLD}${ulid()}` };
+        if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
         const before = served.signIn;
-        const taken = this.signInHoldOf(tenantId, scopeId);
+        const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
         if ('refused' in taken) return taken;
         if (before !== null && !sameSignIn(before, signIn)) {
           await this.scopeFirst<boolean>(tenantId, {
@@ -6257,9 +6279,9 @@ export class ControlPlaneDO extends DurableObject {
     }
     const served = this.recordedSignIn(tenantId, scopeId);
     if (served === undefined) return { refused: 'not_found' };
-    if (versionId !== undefined && served.versionId !== versionId) return { hold: `${DETACHED_SIGN_IN_HOLD}${ulid()}` };
+    if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
     const before = served.signIn;
-    const taken = this.signInHoldOf(tenantId, scopeId);
+    const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
     if ('refused' in taken) return taken;
     if (before === null || sameSignIn(before, signIn)) {
       taken.take();
@@ -6272,8 +6294,11 @@ export class ControlPlaneDO extends DurableObject {
     return { hold: taken.hold };
   }
 
-  /** K-67: a new hold on the scope's sign-in, and its write; `busy` while another delivery's hold is live. */
-  private signInHoldOf(tenantId: string, scopeId: string): { refused: 'busy' } | { hold: string; take: () => void } {
+  /**
+   * K-67: a new hold on the scope's sign-in, and its write; `busy` while another delivery's hold is live.
+   * #4134: taken tainted while a detached delivery into `servedVersion` may still land there.
+   */
+  private signInHoldOf(tenantId: string, scopeId: string, servedVersion: string | null): { refused: 'busy' } | { hold: string; take: () => void } {
     const now = new Date();
     const at = now.toISOString();
     const row = this.sql.exec('SELECT token, until, taint_until FROM scope_sign_in_holds WHERE scope_id = ?', scopeId)
@@ -6286,7 +6311,8 @@ export class ControlPlaneDO extends DurableObject {
       `INSERT INTO scope_sign_in_holds (scope_id, tenant_id, token, until, tainted, taint_until) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, token = excluded.token,
            until = excluded.until, tainted = excluded.tainted, taint_until = excluded.taint_until`,
-      scopeId, tenantId, hold, new Date(now.getTime() + SIGN_IN_HOLD_MS).toISOString(), taintUntil !== null && taintUntil > at ? 1 : 0, taintUntil,
+      scopeId, tenantId, hold, new Date(now.getTime() + SIGN_IN_HOLD_MS).toISOString(),
+      (taintUntil !== null && taintUntil > at) || this.detachedInFlight(scopeId, servedVersion) ? 1 : 0, taintUntil,
     );
     return { hold, take };
   }
@@ -6299,6 +6325,32 @@ export class ControlPlaneDO extends DurableObject {
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void {
     this.sql.exec('UPDATE scope_sign_in_holds SET until = ? WHERE scope_id = ? AND tenant_id = ? AND token = ?',
       new Date(0).toISOString(), scopeId, tenantId, hold);
+    // #4134: an abandoned detached delivery may still land in its version: its row stands for the window from now.
+    this.sql.exec('UPDATE scope_sign_in_detached SET taint_until = MAX(taint_until, ?) WHERE token = ? AND scope_id = ? AND tenant_id = ?',
+      new Date(Date.now() + SIGN_IN_TAINT_MS).toISOString(), hold, scopeId, tenantId);
+  }
+
+  /**
+   * #4134: a detached hold for a delivery into `versionId`, which the scope does not serve: held back by
+   * nothing and holding nothing back, but recorded, so that version, once served, records null while this
+   * delivery may still land in it. Rows past their window go as a new one is written.
+   */
+  private detachedSignInOf(tenantId: string, scopeId: string, versionId: string): string {
+    const now = Date.now();
+    const token = `${DETACHED_SIGN_IN_HOLD}${ulid()}`;
+    this.sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND taint_until <= ?', scopeId, new Date(now).toISOString());
+    this.sql.exec(
+      'INSERT INTO scope_sign_in_detached (token, scope_id, tenant_id, version_id, taint_until) VALUES (?, ?, ?, ?, ?)',
+      token, scopeId, tenantId, versionId, new Date(now + SIGN_IN_HOLD_MS + SIGN_IN_TAINT_MS).toISOString(),
+    );
+    return token;
+  }
+
+  /** #4134: whether a detached delivery into `versionId` may still land there. */
+  private detachedInFlight(scopeId: string, versionId: string | null): boolean {
+    if (versionId === null) return false;
+    return this.sql.exec('SELECT 1 FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = ? AND taint_until > ? LIMIT 1',
+      scopeId, versionId, new Date().toISOString()).toArray().length > 0;
   }
 
   /**

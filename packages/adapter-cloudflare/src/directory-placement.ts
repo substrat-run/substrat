@@ -53,6 +53,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'not covered (K-67, after the RFC)',
     ambiguous: 'A transient hold on one scope’s sign-in delivery, beside the scope row it records on. Assumed: D, and never mirrored.',
   },
+  scope_sign_in_detached: {
+    to: 'tenant',
+    rfc: 'not covered (#4134, after the RFC)',
+    ambiguous: 'A transient record of a detached sign-in delivery in flight, beside the holds. Assumed: D, and never mirrored.',
+  },
   hostnames: {
     to: 'tenant',
     rfc: 'G owns uniqueness; D owns the binding; KV serves it',

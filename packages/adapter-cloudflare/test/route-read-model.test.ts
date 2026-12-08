@@ -418,6 +418,7 @@ describe('#3395: the routing read model', () => {
       };
       const audits = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ?`, w.scope).one()['n'];
       const holds = () => sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds WHERE scope_id = ?`, w.scope).one()['n'];
+      const detached = () => sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_detached WHERE scope_id = ?`, w.scope).one()['n'];
 
       // The issue's race: push A (v1) stalls, push B binds v2 and records B, then A delivers into v1's
       // deployment. A's hold is detached: it clears nothing, holds nobody back, and its record writes nothing.
@@ -450,6 +451,72 @@ describe('#3395: the routing read model', () => {
       bind(v2);
       expect(record(B, late, v2)).toBe(true);
       expect(recorded()).toBeNull();
+      expect(detached()).toBe(0);
+    });
+  });
+
+  it('records null for a version while a detached delivery into it may still land, and lets other versions record meanwhile (#4134)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string, versionId?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
+        abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [v1, v2] = [`${w.vertical}-v1`, `${w.vertical}-v2`];
+      const A = { issuer: 'https://issuer.example.com', clientId: 'a' };
+      const B = { ...A, clientId: 'b' };
+      const audit = (signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = (signIn: SignIn, version: string) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(null), version);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const record = (signIn: SignIn, hold: string, version: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold, version);
+      const deliver = (signIn: SignIn, version: string) => record(signIn, begin(signIn, version), version);
+      const bind = (version: string) => sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?`, version, w.scope);
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const windowEnds = () => sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+
+      // The review's interleaving: a delivery into v1 starts detached while v2 serves, the scope is bound
+      // back to v1, and a second delivery into v1 records; the detached one times out and is abandoned,
+      // and may still land after it. The second records null, and so does every v1 delivery in the window.
+      bind(v2);
+      const lost = begin(A, v1);
+      expect(deliver(B, v2), 'another version records meanwhile').toBe(true);
+      expect(recorded()).toEqual(B);
+      bind(v1);
+      expect(deliver(B, v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      dir.abandonScopeSignIn(w.tenant, w.scope, lost);
+      expect(deliver(B, v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(B, v1)).toBe(true);
+      expect(recorded()).toEqual(B);
+
+      // Judged at the record too: a held delivery of what v1 records (so its begin cleared nothing),
+      // overtaken by a detached one into v1 begun while v2 served, records null; the detached one's
+      // record ends it, and v1 records again.
+      const held = begin(B, v1);
+      expect(recorded()).toEqual(B);
+      bind(v2);
+      const overtaking = begin(A, v1);
+      bind(v1);
+      expect(record(B, held, v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(record(A, overtaking, v1)).toBe(true);
+      expect(deliver(A, v1)).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_detached WHERE scope_id = ?`, w.scope).one()['n']).toBe(0);
     });
   });
 

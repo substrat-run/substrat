@@ -1534,8 +1534,12 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
     expect(await holds()).toEqual([]);
     expect(await recorded()).toEqual([a]);
+    // Kept here, beside the holds, so that version records null once served while this one may land.
+    const detached = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT version_id FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray());
+    expect(await detached()).toEqual([{ version_id: 'a-version-it-does-not-serve' }]);
     expect(await directory.recordScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, begun.hold, 'a-version-it-does-not-serve')).toBe(true);
     expect(await recorded()).toEqual([a]);
+    expect(await detached()).toEqual([]);
   });
 });
 

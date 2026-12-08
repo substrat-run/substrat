@@ -3089,7 +3089,8 @@ export interface HostAdmin {
    * #4134: with `versionId` (the version whose own deployment the delivery goes into) and a scope
    * bound to another version, the delivery cannot change what the scope serves: nothing is cleared,
    * nothing is held and nobody is refused. The hold answered is then detached, so the scope rebound
-   * to that version before the record records null.
+   * to that version before the record records null, and so does every other delivery into that version
+   * while this one may still land there: until it records, and for ten minutes after it is abandoned.
    */
   beginScopeSignIn?(
     actor: PlatformActorId,
