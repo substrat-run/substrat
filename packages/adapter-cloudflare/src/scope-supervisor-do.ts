@@ -87,6 +87,8 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
+import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
+import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
 import { isSystemDoorMoved } from './system-door.js';
 
@@ -137,6 +139,13 @@ export interface ScopeSupervisorEnv {
    * scope's tenant (owner decision 2026-12-08, #3466); never handed on.
    */
   CONTROL_PLANE?: DurableObjectNamespace;
+  /**
+   * #3316: the dataset each invocation's rows are counted into (`ScopeDoEnv.SUBSTRAT_SCOPE_WORK`),
+   * and the deployment kind each point names. The facet counts and the supervisor writes, stamping
+   * who ran it itself (owner decision 2026-12-08, #3466); never handed on.
+   */
+  SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
+  SUBSTRAT_SCRIPT_KIND?: string;
   /**
    * #3466: the mark of a local run of `substrat serve` with a supervised broker (contracts'
    * `LOCAL_SERVE_MARKER_VAR`), read only by `localServeStandalone`. No upload sets it.
@@ -400,6 +409,8 @@ interface PlatformPins {
   readonly callTenant: string | null;
   /** The scope the object is named for (`idFromName(scopeId)`), or null for an unnamed object. */
   readonly scopeId: string | null;
+  /** The supervisor's own object id: the one Cloudflare bills this scope's rows under. */
+  readonly objectId: string;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
   /**
@@ -545,6 +556,32 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     >;
     return stub[method](tenant, ...list.slice(1));
   }
+
+  /**
+   * #3316: write one of the facet's counts as the object would have written it, with who ran it
+   * stamped here: the tenant pinned (absent until one is), this app, the scope and object this
+   * supervisor is, the release and deployment kind its env names. The facet's word is taken for the
+   * counts alone, as an object's own meter is.
+   */
+  async scopeWork(count: ScopeWorkCount): Promise<void> {
+    const dataset = this.#pins.env.SUBSTRAT_SCOPE_WORK;
+    if (!dataset) throw new Error('scope supervisor: a scope-work count refused: no dataset is bound');
+    const checked = scopeWorkCountOf(count);
+    if (!checked) throw new Error('scope supervisor: a scope-work count refused: it is not a count the meter writes');
+    const env = this.#pins.env;
+    dataset.writeDataPoint(
+      scopeWorkDataPoint(
+        scopeWorkRecordOf(checked, {
+          tenant: this.#pins.tenant(),
+          vertical: this.#pins.app,
+          scopeId: this.#pins.scopeId,
+          objectId: this.#pins.objectId,
+          versionId: env.SUBSTRAT_VERSION_ID ?? null,
+          kind: env.SUBSTRAT_SCRIPT_KIND ?? null,
+        }),
+      ),
+    );
+  }
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
@@ -577,6 +614,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     sweeper: env.SWEEPER !== undefined,
     wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
     ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
+    ...(env.SUBSTRAT_SCOPE_WORK !== undefined ? { scopeWork: true } : {}),
   };
 }
 
@@ -682,6 +720,19 @@ export function defineScopeSupervisorDO(
 
     // -- the supervisor's own table ---------------------------------------------------------
 
+    /**
+     * The pinned tenant, once read: the pin is written once and never cleared, so after the first
+     * non-null read every later one (the isolate id, each handle, each scope-work point) is served
+     * here instead of costing a billed row read. Null is not cached, so a scope not pinned yet reads
+     * the marker until `#pinTenant` writes it.
+     */
+    #pinned: string | null = null;
+
+    #tenant(): string | null {
+      if (this.#pinned === null) this.#pinned = this.#read(KEY_TENANT);
+      return this.#pinned;
+    }
+
     #read(key: string): string | null {
       const row = this.ctx.storage.sql
         .exec(`SELECT value FROM _substrat_supervisor WHERE key = ?`, key)
@@ -721,7 +772,7 @@ export function defineScopeSupervisorDO(
 
     /** `(release, tenant, app)`, or this object alone until the facet has reported its tenant. */
     #isolateId(): string {
-      const tenant = this.#read(KEY_TENANT);
+      const tenant = this.#tenant();
       return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
     }
 
@@ -731,13 +782,16 @@ export function defineScopeSupervisorDO(
      */
     #platformCall(callTenant: string | null = null): ScopePlatformCall {
       const switches = platformSwitchesOf(this.env);
-      if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true) return { switches };
+      if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
+        return { switches };
+      }
       return {
         switches,
         handle: new ScopePlatform({
-          tenant: () => this.#read(KEY_TENANT),
+          tenant: () => this.#tenant(),
           callTenant,
           scopeId: this.ctx.id.name ?? null,
+          objectId: this.ctx.id.toString(),
           app: this.#app(),
           env: this.env,
           brokerEnvironment: () => {
@@ -753,7 +807,7 @@ export function defineScopeSupervisorDO(
             const standalone =
               env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
               !env.CONTROL_PLANE_URL &&
-              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#read(KEY_TENANT), this.ctx.id.name));
+              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#tenant(), this.ctx.id.name));
             return standalone ? { environment: undefined, standalone: true } : null;
           },
           brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,
@@ -864,7 +918,7 @@ export function defineScopeSupervisorDO(
      * per object (`unbound-<id>`), which shares with no other scope at all.
      */
     #pinTenant(reported: string | null, platformTenant: string | undefined): void {
-      const pinned = this.#read(KEY_TENANT);
+      const pinned = this.#tenant();
       if (pinned !== null) {
         if (reported !== null && reported !== pinned) {
           console.error(`substrat: scope facet reported tenant '${reported}', pinned '${pinned}'; kept`);
@@ -877,6 +931,7 @@ export function defineScopeSupervisorDO(
         return;
       }
       this.#write(KEY_TENANT, platformTenant);
+      this.#pinned = platformTenant;
     }
 
     /** One call into the facet, under the pre-arm. */
@@ -975,7 +1030,7 @@ export function defineScopeSupervisorDO(
       const failure = (code: 'forbidden' | 'unavailable', message: string) => ({
         refused: { result: null, platformRequests: 0, failure: toWireFailure(substratError(code, message)) },
       });
-      const tenantId = this.#read(KEY_TENANT);
+      const tenantId = this.#tenant();
       const scopeId = this.ctx.id.name;
       if (tenantId === null || !scopeId) {
         return failure('unavailable', 'scope supervisor: a peer call refused for now: no tenant is pinned for this scope yet');
@@ -1060,7 +1115,7 @@ export function defineScopeSupervisorDO(
       if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_RELAY)) {
         throw new Error('scope supervisor: a signed relay refused: this deployment does not take relays at the supervisor');
       }
-      const tenantId = this.#read(KEY_TENANT);
+      const tenantId = this.#tenant();
       const scopeId = this.ctx.id.name;
       if (tenantId === null || !scopeId) {
         throw new Error('scope supervisor: a signed relay refused for now: no tenant is pinned for this scope yet');
