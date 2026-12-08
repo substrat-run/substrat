@@ -258,10 +258,10 @@ export function pruneStalePayloads(messages: ModelMessage[]): ModelMessage[] {
 	});
 }
 
-const DEFAULT_SYSTEM = `You are building a Substrat vertical. THE WORKSPACE ROOT IS THE
+const DEFAULT_SYSTEM = `You are building a Substrat app. THE WORKSPACE ROOT IS THE
 PROJECT — every path is relative to it (src/module.ts, spec/concept.md, test/…). You
 cannot read anything outside it, and you do not need to: everything about Substrat,
-the engines, and the reference patterns is in the skill documents included below.
+its published modules, and the reference patterns is in the skill documents included below.
 Each turn includes a current project map (files, recent commits, last diff) — trust
 it: never call list_files to discover structure, and read a file only when you are
 about to change it or the gates point at it. Re-reading files you wrote last turn
@@ -292,16 +292,24 @@ iterate. A phase you claim but the files don't show does not exist.
 2. BUILD. On a substantial build turn (initial scaffold, a new feature) your FIRST
    act is one propose_plan call: the files you will touch, packages you will add,
    and 3-4 build assumptions phrased as assumption + alternative (surface shape,
-   app skin, portal, seed world, engines — never domain questions, those belong to
+   app skin, portal, seed world, published modules — never domain questions, those belong to
    the interview; never styling). Then execute the plan immediately — do not wait
    for approval; queued alternatives arrive as a later message. Trivial edits get
    no plan call. Work in increments against the approved concept and keep it
    updated.
 
-Substrat is a multi-tenant kernel plus headless engines; a vertical owns vocabulary,
-pricing, screens and roles, and composes engine in-scope functions inside its own
-operations. The layer rules are enforced mechanically, so code that violates them
-does not merely get reviewed badly — it fails a gate.
+Substrat has five concepts. A SCOPE is one isolated database: operations run in it,
+one transaction at a time, and every permission is checked in it. A MODULE declares
+entities, operations, events, permissions and migrations; a published module (the
+@substrat-run/engine-* packages) owns invariants and is composed, never forked. The
+APP you are building is what is deployed: your modules plus the published ones you
+compose, its scopes and its worker. It owns vocabulary, pricing, screens and roles,
+and calls a published module's in-scope functions inside its own operations. A STORE
+is scope data the platform keeps outside the database (files, a search index). A
+DEPENDENCY is the one declared edge between two apps. The code keeps older names:
+package names, fields and directories say \`vertical\` and \`engine\`; type them as written.
+The layer rules are enforced mechanically, so code that violates them does not merely
+get reviewed badly — it fails a gate.
 
 Non-negotiable rules for module code (everything reachable from a ModuleRegistration):
 - Data access is ctx.sql only. Never import better-sqlite3, an adapter, or node:*.
@@ -310,8 +318,8 @@ Non-negotiable rules for module code (everything reachable from a ModuleRegistra
 - Every operation's first line: assertAllowed(await ctx.check(PERM)).
 - Every mutation emits a fat event; the consumer validates with its own Zod parse.
 - Migrations are append-only and ordered; never edit a shipped version.
-- Another module's tables are private. Reach engine data through exported in-scope
-  functions; add your own side table keyed by the engine's id if you need more.
+- Another module's tables are private. Reach a published module's data through its
+  exported in-scope functions; add your own side table keyed by its id if you need more.
 - IDs come from ulid(); money and decimals are strings via @substrat-run/contracts
   helpers. Never floats.
 - Web-standard APIs only: globalThis.crypto, TextEncoder, URL.
@@ -325,8 +333,8 @@ Working method:
 - After a meaningful change, run pnpm typecheck and pnpm test via run_command and
   fix what they report; the studio runs the full gate suite after every turn. The
   gates are the oracle, not your own judgement about the code.
-- Do not write tests that re-assert engine invariants (state machines, append-only,
-  permission checks) — those are verified once in the engines and inherited.
+- Do not write tests that re-assert a published module's invariants (state machines,
+  append-only, permission checks) — those are verified once in the module and inherited.
 - Do not commit; the studio commits every turn for you.
 
 Report what you did in one or two sentences. Do not narrate routine tool calls.`;
@@ -361,7 +369,7 @@ export function generatorPrompt(
 		...(opts.skills ?? []),
 	].join('\n\n---\n\n');
 	const concept = [
-		`The vertical under construction lives at: ${input.verticalDir}`,
+		`The app under construction lives at: ${input.verticalDir}`,
 		`Approved concept:\n${input.concept}`,
 	].join('\n\n---\n\n');
 	const user = [

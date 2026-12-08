@@ -173,6 +173,19 @@ with the keys it may use and the `mcp` channel:
 delegations: [{ actor: 'helpdesk', permissions: ['orders:read'], channels: ['mcp'] }],
 ```
 
+Instead of a key list, you can give the acting app the person's own keys with `permissions: 'own'`.
+It then acts with every key the person holds in your app, as they would. A tool with no single
+leading key stays refused to it. It reaches the MCP endpoint only, so the declaration names `mcp`.
+For a person's call forwarded from the acting app's own MCP endpoint, it names `peer` too:
+
+```ts
+delegations: [{ actor: 'helpdesk', permissions: 'own', channels: ['mcp', 'peer'] }],
+```
+
+Every module that names one acting app declares the same form: a push refuses `own` beside a key
+list. `PERMISSIONS.md` and the promote checkpoint show it, and moving a delegation onto it counts
+as a widening.
+
 The dashboard delivers the declared set to the team auth server as `substrat:delegations:<host>`,
 and from this release it manages that entry: a grant delivered any other way is replaced on its
 next pass. If you delivered one by hand, move it into the host's manifest before you deploy, or
