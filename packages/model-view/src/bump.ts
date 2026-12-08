@@ -1174,12 +1174,26 @@ export function classifyPermissions(baseText: string | null, headText: string | 
     removed: (name, d) => push('major', `delegation ${name}`, `removed (acted with: ${d.keys.join(', ')}) — the acting app's calls are refused`, true),
     added: (name, d) => flag(`delegation ${name}`, `added (may act with: ${d.keys.join(', ')}; over ${d.channels.join(', ')}) — widening`),
     both: (name, bd, hd) => {
-      const keys = setDiff(bd.keys, hd.keys);
+      // #3360: `own` (the person's own keys) is a form, not a key. Moving onto it widens the
+      // ceiling to everything the person holds; moving off it narrows it to the listed keys.
+      const own = (keys: string[]) => keys.length === 1 && keys[0] === 'own';
+      if (own(bd.keys) !== own(hd.keys)) {
+        if (own(hd.keys)) flag(`delegation ${name}`, `may now act with the person's own keys, in place of ${bd.keys.join(', ')} — widening`);
+        else push('major', `delegation ${name}`, `may no longer act with the person's own keys, only with ${hd.keys.join(', ')} — the acting app's calls with any other key are refused`, true);
+      }
+      const keys = own(bd.keys) !== own(hd.keys) ? { removed: [], added: [] } : setDiff(bd.keys, hd.keys);
       const channels = setDiff(bd.channels, hd.channels);
       if (keys.removed.length) push('major', `delegation ${name}`, `may no longer act with ${keys.removed.join(', ')} — the acting app's calls with it are refused`, true);
       if (channels.removed.length) push('major', `delegation ${name}`, `no longer over ${channels.removed.join(', ')} — the acting app's calls over it are refused`, true);
       if (keys.added.length) flag(`delegation ${name}`, `may now act with ${keys.added.join(', ')} — widening`);
       if (channels.added.length) flag(`delegation ${name}`, `now over ${channels.added.join(', ')} — widening`);
+      // #3360: the person's own keys reach no peer call (every peer door refuses the form; `peer`
+      // beside it admits only the person exchange), so with `peer` declared on both sides a move
+      // onto them ends the acting app's peer calls, and a move off them starts them again.
+      if (own(bd.keys) !== own(hd.keys) && bd.channels.includes('peer') && hd.channels.includes('peer')) {
+        if (own(hd.keys)) push('major', `delegation ${name}`, `its peer calls are refused: the person's own keys reach none — the acting app's peer calls are refused`, true);
+        else flag(`delegation ${name}`, `its peer calls are admitted again, with ${hd.keys.join(', ')} — widening`);
+      }
     },
   });
 

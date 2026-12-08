@@ -8,6 +8,8 @@ import {
   WIRE_ROUTER_KEYS_VAR,
   WIRE_SIGNATURE_HEADER,
   WIRE_STATE_VAR,
+  wirePersonActor,
+  wireVerifiedCallerOf,
   type WireVerificationLine,
 } from '@substrat-run/contracts/wire-signing';
 import { readRoutedNode } from '@substrat-run/vertical-host';
@@ -248,12 +250,48 @@ describe('handleMcpLine (#3360)', () => {
     expect(request.headers.get(MCP_LINE_RESOURCE_HEADER)).toBeNull();
   });
 
+  it('names the master app, its scope and the person on the delivery only behind its switch (K-66 amended, #4149)', async () => {
+    const token = bearer({ aud: CRM });
+    // On: the envelope carries the caller lines, the target's entry verifies them against the
+    // amended row and records them on the request it hands the vertical.
+    const on = world();
+    expect((await handleMcpLine({ ...on.env, MCP_LINE_CALLER: 'on' } as Env, caller(), forward(CRM, token))).status).toBe(200);
+    expect(on.lines[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
+    expect(decodeWireEnvelope(on.sent[0]!.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({
+      kind: 'route',
+      callerApp: 'acme/hub',
+      callerScope: HUB_SCOPE,
+    });
+    expect(wireVerifiedCallerOf(on.handed[0]!.request)).toEqual({
+      iss: 'router',
+      callerApp: 'acme/hub',
+      callerScope: HUB_SCOPE,
+      actor: await wirePersonActor(token.replace(/^Bearer /, '')),
+    });
+    // Off (the default): a caller-free route, exactly as an older entry admits it.
+    const off = world();
+    expect((await handleMcpLine(off.env, caller(), forward(CRM, token))).status).toBe(200);
+    expect(decodeWireEnvelope(off.sent[0]!.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({ callerApp: null, actor: null });
+    expect(wireVerifiedCallerOf(off.handed[0]!.request)).toBeNull();
+  });
+
   it('a delivery the router cannot sign is refused, never sent on the legacy credential', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logged: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => void logged.push(line));
+    const requestLine = () => JSON.parse(logged.find((l) => l.includes('"router":"request"'))!) as Record<string, unknown>;
     const w = world();
     const res = await handleMcpLine({ ...w.env, WIRE_ROUTER_KEY: 'not-a-key' } as Env, caller(), forward(CRM, bearer({ aud: CRM })));
     expect(res.status).toBe(503);
     expect(w.sent).toHaveLength(0);
+    // K-58, #3373: no deployment was handed it, so its line names none, and the readiness report does
+    // not count it as traffic the target's entry should have judged.
+    expect(requestLine()).toMatchObject({ status: 503 });
+    expect(requestLine()).not.toHaveProperty('deploymentRef');
+    // Its twin: the same delivery signed is handed to the deployment, and its line names it.
+    logged.length = 0;
+    expect((await handleMcpLine(world().env, caller(), forward(CRM, bearer({ aud: CRM })))).status).toBe(200);
+    expect(requestLine()).toMatchObject({ deploymentRef: 'crm-01', status: 200 });
   });
 
   it('refuses another tenant’s app and dispatches nothing', async () => {

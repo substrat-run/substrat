@@ -86,8 +86,8 @@ import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/c
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
-import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
-import { decideMcpLine } from './mcp-line.js';
+import { routerCall, routerWireVersionOf, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
   /**
@@ -119,6 +119,13 @@ export interface Env {
    * line is refused before anything is read or resolved, so the fleet runs as it did before the line.
    */
   MCP_LINE?: string;
+  /**
+   * #4149 (K-66 amended): `on` makes a line delivery's route envelope name its caller, the master's
+   * app and scope and the person whose bearer it carries. Unset (the default) or anything else, a
+   * delivery's envelope names none, as a route off the internet does. Turn it on only once every
+   * deployment's entry verifies the row: an entry built before it refuses the envelope as malformed.
+   */
+  MCP_LINE_CALLER?: string;
   /**
    * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
    * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
@@ -588,6 +595,11 @@ function record(
     size: ResponseSize;
     /** #3707: the mode the route was read in, and what answered it. */
     resolution?: RouteResolution;
+    /**
+     * K-58, #3373: the dispatch-namespace script the request was handed to, when it was. Absent for a
+     * request refused before the dispatch and for a route served by a static binding.
+     */
+    deploymentRef?: string;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -638,6 +650,9 @@ function record(
       ...(m.traceId ? { traceId: m.traceId } : {}),
       // #3707: how the route was read: `on` with what answered it, or `off` where `ROUTES` is unbound.
       ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
+      // K-58, #3373: the script dispatched to, so the readiness report can compare the requests each
+      // deployment was handed with the `wire` lines its entry wrote, and name one that wrote none.
+      ...(m.deploymentRef ? { deploymentRef: m.deploymentRef } : {}),
     }),
   );
 }
@@ -794,6 +809,17 @@ async function dispatch(
    * signed so is never sent: no fallback to the legacy headers, and no version 1.
    */
   signedOnly = false,
+  /**
+   * #4149: the caller a line delivery's route names (K-66 amended), only on a signed-only request.
+   * Absent, the route names none.
+   */
+  lineCaller?: RouterCallIdentity,
+  /**
+   * K-58, #3373: set to the namespace script once an attempt reached it, and never for a request
+   * refused here first (one that cannot be signed, no binding) or one every attempt of which met
+   * `Worker not found`, so the request line counts only what a deployment's entry was given to judge.
+   */
+  handed: { deploymentRef?: string } = {},
 ): Promise<Response> {
   const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
@@ -836,6 +862,8 @@ async function dispatch(
       scopeId: target.scopeId,
       surface: target.surface,
       vertical: target.verticalSlug,
+      // Only ever beside `signedOnly`, which is version 2 whatever the setting.
+      ...(signedOnly && lineCaller ? await wireCallerLinesOf(lineCaller) : {}),
     });
     signing.outcome = result.outcome;
     if (signedOnly && result.outcome === 'failed') {
@@ -852,12 +880,27 @@ async function dispatch(
     return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
   }
 
+  /**
+   * One attempt at the deployment. K-58, #3373: it was handed the request, and so its entry ran,
+   * unless the namespace answered `Worker not found` first (the propagation gap), so only an attempt
+   * that answered or failed some other way marks it. A retry that reaches it marks it as well.
+   */
+  const attempt = async (req: Request): Promise<Response> => {
+    try {
+      const response = await vertical.fetch(req);
+      if (aud !== null) handed.deploymentRef = aud;
+      return response;
+    } catch (e) {
+      if (aud !== null && !isTransientDispatchFailure(e)) handed.deploymentRef = aud;
+      throw e;
+    }
+  };
   try {
-    return await vertical.fetch(forwarded);
+    return await attempt(forwarded);
   } catch (e) {
     if (!isTransientDispatchFailure(e) || !isReplayable(request)) throw e;
     try {
-      return await vertical.fetch(await forward());
+      return await attempt(await forward());
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       // Twice is enough to distinguish a propagation gap from a script that is
@@ -923,6 +966,8 @@ async function serveRouted(
     address?: string;
     /** #3360: on the envelope alone, never the shared credential (`dispatch`). */
     signedOnly?: boolean;
+    /** #4149: the caller a line delivery's route envelope names (`dispatch`). */
+    lineCaller?: RouterCallIdentity;
   } = {},
 ): Promise<Response> {
   const startedAt = Date.now();
@@ -943,6 +988,8 @@ async function serveRouted(
   // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
   // id on this router's line and the vertical's, never anything a decision reads.
   const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
+  /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
+  const handed: { deploymentRef?: string } = {};
   try {
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
@@ -954,7 +1001,7 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
-    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly);
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller, handed);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1006,6 +1053,7 @@ async function serveRouted(
       traceId: trace.traceId,
       size,
       resolution: opts.resolution,
+      ...(handed.deploymentRef ? { deploymentRef: handed.deploymentRef } : {}),
     });
   }
 }
@@ -1329,11 +1377,20 @@ export async function handleMcpLine(
   }
   // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
   const delivered = new Request(decision.resource, { method: 'POST', headers, body: request.body, duplex: 'half' } as RequestInit);
+  // #4149 (K-66 amended): the envelope names the master's app and scope as the dispatch proved them,
+  // and the person as the digest of the very bearer delivered, so the target can hold the envelope
+  // to its token. Behind its own switch: an entry that predates the row refuses it.
+  const token = bearerTokenOf(request.headers.get('authorization'));
+  const lineCaller: RouterCallIdentity | undefined =
+    env.MCP_LINE_CALLER === 'on' && token !== null
+      ? { row: 'peer', callerApp: caller.data.vertical, callerScope: caller.data.scopeId, onBehalfToken: token }
+      : undefined;
   return serveRouted(env, delivered, decision.target, decision.hostname, ctx, {
     depth: decision.depth,
     // Counted per calling instance, never in the target's one anonymous budget.
     address: `mcp-line:${caller.data.tenantId}:${caller.data.scopeId}`,
     signedOnly: true,
+    ...(lineCaller ? { lineCaller } : {}),
   });
 }
 
