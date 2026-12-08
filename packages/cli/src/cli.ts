@@ -847,8 +847,14 @@ async function cmdPushFollow(dir: string): Promise<void> {
   const slug = flag('slug') ?? meta.slug;
   const target = followTarget(ref, slug);
   // The workspace the session acts for, as the push resolved it: the project's, never the machine's default.
-  const tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  // An unpinned session is asked which workspace, as the push asked it (its pick may not have been saved).
+  let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
+  let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  if (auth.kind === 'session' && !tenant) {
+    tenant = await pickWorkspace(auth, dir);
+    auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  }
+  const { controlPlaneUrl, header, as } = auth;
   console.log(`authenticating with ${as}`);
   const v = await followSourceBuild({ controlPlaneUrl, authHeader: header }, target);
   await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
