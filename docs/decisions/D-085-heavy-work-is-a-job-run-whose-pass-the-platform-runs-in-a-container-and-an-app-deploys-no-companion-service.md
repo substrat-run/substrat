@@ -23,7 +23,7 @@ tracking: ["#3752"]
 > its last stamp in that transaction. A pass whose run an erasure or a scope copy ended is not closed
 > by any write and is only read as `lost`, with no event. The ledger's read of the events is not built.
 >
-> **Owner decision 2026-12-08: the price of a pass ([#3316](https://github.com/substrat-run/substrat/issues/3316)).** A pass costs its tenant Cloudflare's list price for the container it ran in, times the default markup of the markup schedule (100 %). A pass in a preview is priced at a 0 % markup, as a preview fork already is. The pass record keeps its placeholder price of 0 until the usage ledger reads it, which is not built.
+> **Owner decision 2026-12-08: the price of a pass ([#3316](https://github.com/substrat-run/substrat/issues/3316)).** A pass costs its tenant Cloudflare's list price for the container it ran in, marked up by the markup schedule as `priceOf` (`packages/contracts/src/markup.ts`) applies it: list price × (1 + percent / 100). At the default markup of 100 % that is twice list price. A pass in a preview is priced at a 0 % markup, as a preview fork already is, so it costs list price. The pass record keeps its placeholder price of 0 until the usage ledger reads it, which is not built.
 >
 > **Owner decision 2026-12-08: the 202 ([#3475](https://github.com/substrat-run/substrat/issues/3475)).** An operation that waits may answer 202 with a status address, and only an operation declared to wait does; every other operation answers as it does today ([rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) §5.4). No record is added for it: the answer is the one this record already gives the run.
 
