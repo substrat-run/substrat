@@ -279,7 +279,7 @@ export const SCOPE_RPC_METHODS = [
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
-  'storeProofRedeemReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
+  'storeProofRedeemReply', 'storeProofConfirmReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
   'systemAttachmentAuthorize', 'systemAttachmentAuthorizeReply', 'attachmentRemove', 'attachmentRemoveReply',
   'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
   'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',

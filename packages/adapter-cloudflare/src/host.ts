@@ -2340,6 +2340,8 @@ interface ScopeStubRpc {
   downloadLinkResolveReply(secret: string, attachmentId: string, tenantId: TenantId, scopeId: ScopeId): Promise<DoReply<PrincipalId>>;
   /** #2996 (K-64): spend a store proof on one call; refused `forbidden` unless it is live and matches. */
   storeProofRedeemReply(secret: string, binding: string, operation: string, principal: string): Promise<DoReply<null>>;
+  /** B5: the router's ask whether a store proof is one this scope's door spent; confirmed once, refused `forbidden` otherwise. */
+  storeProofConfirmReply(secret: string, binding: string, operation: string): Promise<DoReply<null>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -15096,6 +15098,16 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async roleStateLocal(tenantId: TenantId, scopeId: ScopeId): Promise<RoleState> {
     return this.scopeStub(scopeId).roleStateHere(tenantId);
+  }
+
+  /**
+   * B5 (owner decision 2026-12-08): whether a store call's proof is one `scopeId`'s door spent for
+   * `binding` and `operation`, inside its minute, confirmed once (`confirmStoreProof`). The router asks
+   * it through `/internal/store-proof-confirm` before it signs the call to the store. Throws the door's
+   * `store_proof_refused` otherwise.
+   */
+  async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
+    unwrapReply(await this.scopeStub(scopeId).storeProofConfirmReply(input.proof, input.binding, input.operation));
   }
 
   /**

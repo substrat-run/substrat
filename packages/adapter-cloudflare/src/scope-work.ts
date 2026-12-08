@@ -66,7 +66,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  */
 export const SCOPE_WORK_ORIGINS = {
   operation: ['invoke'],
-  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'resolveProjectedIdentity', 'freshnessProbe', 'servesTenant', 'seatsTenant'],
+  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'resolveProjectedIdentity', 'freshnessProbe', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],
   migration: ['migrate', 'retryMigrations', 'migrationAttemptsOnInstance', 'migrationFailure', 'appliedMigrations', 'appliedMigrationsIfHeld'],
