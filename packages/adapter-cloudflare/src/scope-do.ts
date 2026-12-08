@@ -429,6 +429,8 @@ import {
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
+  facetMoveDueAt,
+  SEALED_SOURCE_CAPTURE_REFUSAL,
   type FacetMoveCheck,
   type FacetMoveRegistration,
   type FacetMoveSide,
@@ -10098,7 +10100,7 @@ function scopeClass(
      */
     exportDumpPage(
       cursor: string | null,
-      opts: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample } = {},
+      opts: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample; refuseSealed?: boolean } = {},
     ): Promise<DoReply<ScopeDumpPage>> {
       // Answered as data, so a refusal's code survives the hop (#113).
       return replyOf(() => this.dumpPage(cursor, opts));
@@ -10106,8 +10108,9 @@ function scopeClass(
 
     private dumpPage(
       cursor: string | null,
-      { stamp = false, maxBytes = SCOPE_DUMP_PAGE_MAX_BYTES, capture, sample }: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample },
+      { stamp = false, maxBytes = SCOPE_DUMP_PAGE_MAX_BYTES, capture, sample, refuseSealed = false }: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample; refuseSealed?: boolean },
     ): ScopeDumpPage {
+      if (capture !== undefined && refuseSealed) this.refuseSealedCapture(capture);
       let loadStamp = this.loadStamp();
       if (stamp && cursor === null && !loadStamp && !this.carriedAwayCopy) {
         loadStamp = ulid();
@@ -10372,9 +10375,25 @@ function scopeClass(
     exportDumpChanges(
       copyId: string,
       seq: number,
-      opts: { maxBytes?: number; sample?: ScopeDumpSample } = {},
+      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean } = {},
     ): Promise<DoReply<ScopeDumpChanges>> {
-      return replyOf(() => this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample));
+      return replyOf(() => {
+        if (opts.refuseSealed) this.refuseSealedCapture(copyId);
+        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample);
+      });
+    }
+
+    /**
+     * A capture asked with `refuseSealed` (a scope class move, scope-facets.md §6) is refused on a
+     * sealed copy, at its first page and at every later page and change batch, and ends there: the
+     * copy serves nothing, so its tombstone is never served to be staged. Checked before the capture
+     * is looked up, since a wipe may have taken it. A carry or a fork asks without it, and reads the
+     * tombstone out of the pages to answer that the scope was already carried (#1722).
+     */
+    private refuseSealedCapture(copyId: string): void {
+      if (!this.carriedAwayCopy) return;
+      this.endCapture(copyId);
+      throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
     }
 
     private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample): ScopeDumpChanges {
@@ -11811,6 +11830,13 @@ function scopeClass(
       const target = this.facetMoveTarget();
       const tenant = this.provisionedFor();
       if (!target || !tenant) return false;
+      // The alarm is shared: a wake the live reaper, the scope's wake or a handoff armed earlier is not
+      // this move's retry. Not due yet, it re-arms for its own time and the ordinary work runs.
+      const dueAt = facetMoveDueAt(registration);
+      if (Date.now() < dueAt) {
+        await this.armAlarmBy(dueAt);
+        return false;
+      }
       const scope = registration.scopeId as ScopeId;
       const claim = ulid();
       const claimed = await this.claimScopeTransition(claim, 'supervised');

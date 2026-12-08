@@ -172,9 +172,12 @@ serves:
    is fenced on the target's load marker read before the attempt began, so a second move of the same
    scope running at once (the platform's beside the scope's own wake) cannot replace a target the
    first has loaded, sealed and served since; refused, it starts again and finds the source sealed.
-   A page that carries the source's tombstone is never staged, and the source is read again after
-   the final batch: a source sealed since the attempt read it (another move finished first) is not
-   loaded, and the next attempt finds the seal.
+   A sealed source refuses the move's capture (`refuseSealed`), at the first page and at every later
+   page and change batch, and the capture ends with the refusal, so its tombstone is never staged (a
+   carry's or a fork's capture still reads the tombstone, which is how they answer that the scope
+   was already carried, #1722); the source is read again
+   after the final batch as well. A source sealed since the attempt read it (another move or a carry
+   finished first) is not loaded, and the next attempt finds the seal.
    The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
    the empty target from the source's before its load.
 5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
@@ -203,7 +206,9 @@ platform registers a move on one scope (`requestFacetMoveLocal`), which arms its
 form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe
 in place and the supervisor's object as the target. A move that does not finish leaves the scope
 where it was, whole, records why and how often it tried (`facetMoveState`), and tries again after a
-backoff. An object a facet serves does no alarm work of its own. Inert unless
+backoff. The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
+deadline and the alarm's ordinary work runs. An object a facet serves does no alarm work of its own. Inert unless
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SUBSTRAT_SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 

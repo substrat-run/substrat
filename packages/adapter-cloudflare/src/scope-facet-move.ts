@@ -111,6 +111,16 @@ export const FACET_MOVE_BACKOFF_MS: readonly number[] = [5_000, 30_000, 2 * 60_0
 export const facetMoveBackoffMs = (attempts: number): number =>
   FACET_MOVE_BACKOFF_MS[Math.min(Math.max(attempts - 1, 0), FACET_MOVE_BACKOFF_MS.length - 1)]!;
 
+/**
+ * When a registered move may next be tried (epoch ms): at once if it never failed, else its last try
+ * plus the backoff its attempts earned. The scope's one alarm is shared, so a wake another user
+ * armed earlier reads this rather than copying again.
+ */
+export function facetMoveDueAt(registration: FacetMoveRegistration): number {
+  if (registration.attempts === 0 || !registration.lastTriedAt) return 0;
+  return Date.parse(registration.lastTriedAt) + facetMoveBackoffMs(registration.attempts);
+}
+
 /** What a scope answers for the check: what a dump of it moves, its newest outbox id, and its tombstone. */
 export interface FacetMoveCheck {
   tables: { name: string; rows: number }[];
@@ -138,8 +148,11 @@ type CheckedLoadAnswer =
  * forwards each to its facet), or the object form itself when its own wake runs the move.
  */
 export interface FacetMoveSide {
-  exportDumpPage(cursor: string | null, opts?: { stamp?: boolean; maxBytes?: number; capture?: string }): Promise<DoReply<ScopeDumpPage>>;
-  exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number }): Promise<DoReply<ScopeDumpChanges>>;
+  exportDumpPage(
+    cursor: string | null,
+    opts?: { stamp?: boolean; maxBytes?: number; capture?: string; refuseSealed?: boolean },
+  ): Promise<DoReply<ScopeDumpPage>>;
+  exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number; refuseSealed?: boolean }): Promise<DoReply<ScopeDumpChanges>>;
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
   stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
@@ -165,6 +178,15 @@ export interface FacetMoveSide {
 
 /** Inside `copyAndSeal`: the source turned out sealed, so the attempt stops before any load. */
 class SourceSealed extends Error {}
+
+/**
+ * A capture a move asks of a sealed source (`refuseSealed`; a carry or a move tombstoned it): it
+ * serves nothing, so a copy opened or continued on it would stage the tombstone. The source refuses,
+ * and a move reads this sentence as "sealed since it was read".
+ */
+export const SEALED_SOURCE_CAPTURE_REFUSAL = 'this scope was sealed (carried or moved away) and serves nothing; no capture is read from it';
+
+const isSealedRefusal = (err: unknown): boolean => err instanceof Error && err.message.includes(SEALED_SOURCE_CAPTURE_REFUSAL);
 
 /** A move that did not finish. The source still serves the scope, whole. */
 export class FacetMoveError extends Error {
@@ -295,7 +317,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
     let sourceSealed = false;
     try {
       do {
-        const page: ScopeDumpPage = unwrapReply(await from.exportDumpPage(cursor, { ...pageOpts, stamp: true, capture: copyId }));
+        const page: ScopeDumpPage = unwrapReply(
+          await from.exportDumpPage(cursor, { ...pageOpts, stamp: true, capture: copyId, refuseSealed: true }),
+        );
         if (pages === 0) loadStamp = page.loadStamp ?? null;
         // A source sealed since this attempt read it (another move finished first) serves nothing:
         // its tombstone is never staged, so it can never be loaded over the live target.
@@ -309,7 +333,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       } while (cursor !== null && pages < MAX_PAGES);
       if (!sourceSealed && cursor !== null) throw new FacetMoveError(`the scope did not fit in ${MAX_PAGES} pages; nothing was loaded`);
       for (; !sourceSealed && !final && batches < MAX_BATCHES; batches++) {
-        const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, pageOpts));
+        const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true }));
         unwrapReply(await to.stageDumpChanges(stageId, seq++, changes.tables));
         final = changes.final;
         revision = changes.revision;
@@ -335,7 +359,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       }
       else loaded = true;
     } catch (err) {
-      if (!(err instanceof SourceSealed)) throw err;
+      if (isSealedRefusal(err)) sourceSealed = true;
+      else if (!(err instanceof SourceSealed)) throw err;
     } finally {
       if (!final) await from.endDumpCapture(copyId).catch(() => undefined);
       if (!loaded) await to.discardStagedDump(stageId).catch(() => undefined);

@@ -13,7 +13,15 @@ import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@su
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
-import { copyAndSeal, type CopyAndSealAnswer, type FacetMoveSide } from '../src/scope-facet-move.js';
+import {
+  copyAndSeal,
+  FACET_MOVE_KEY,
+  facetMoveBackoffMs,
+  SEALED_SOURCE_CAPTURE_REFUSAL,
+  type CopyAndSealAnswer,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+} from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions, typedPermissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
@@ -163,6 +171,48 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(routed, t, s)).toBe(3);
   });
 
+  it('refuses a capture from a source sealed between its pages and its change batches, and loads nothing', async () => {
+    const { t, s } = await existingScope();
+    const from = side(e.OBJECT_SCOPE, s);
+    const to = side(e.SCOPE, s);
+    let raced = 0;
+    let batch: Awaited<ReturnType<FacetMoveSide['exportDumpChanges']>> | undefined;
+    // The move has read its first page under a capture; before its change batches, a carry seals the
+    // source on the stamp that page minted. The source refuses the capture rather than serve a tombstone.
+    const racedFrom: FacetMoveSide = {
+      ...bound(from),
+      async exportDumpChanges(copyId, seq, opts) {
+        if (raced++ === 0) {
+          const marker = await from.loadMarker();
+          const sealed = await from.wipeCarried(s, marker.loadStamp, { to: 'another-version', at: new Date().toISOString() }, {
+            expectRevision: marker.revision,
+          });
+          expect(sealed).toBe(true);
+        }
+        batch = await from.exportDumpChanges(copyId, seq, opts);
+        return batch;
+      },
+    };
+    await expect(copyAndSeal({ scopeId: s, tenantId: t, from: racedFrom, to, toClass: 'supervised' })).rejects.toThrow(
+      'the source is a tombstone of another move (to another-version)',
+    );
+    expect(raced).toBe(1);
+    // The batch itself was refused: the tombstone was never served to be staged.
+    expect(batch?.failure).toMatchObject({ code: 'precondition_failed', message: expect.stringContaining(SEALED_SOURCE_CAPTURE_REFUSAL) });
+    // Nothing reached the target. A move's capture asked of the sealed source afresh is refused before
+    // anything is read; a carry's (no `refuseSealed`) still reads the tombstone, which it answers by (#1722).
+    const target = await to.moveCheck();
+    expect(target.failure).toBeUndefined();
+    expect(!target.failure && target.value.tables.every((x) => x.rows === 0)).toBe(true);
+    const fresh = await from.exportDumpPage(null, { stamp: true, capture: ulid(), refuseSealed: true });
+    expect(fresh.failure).toMatchObject({ code: 'precondition_failed', message: expect.stringContaining(SEALED_SOURCE_CAPTURE_REFUSAL) });
+    const carryCapture = ulid();
+    const carried = await from.exportDumpPage(null, { stamp: true, capture: carryCapture, maxBytes: 1 << 20 });
+    expect(carried.failure).toBeUndefined();
+    expect(!carried.failure && carried.value.tables.some((x) => x.name === '_substrat_meta' && JSON.stringify(x.rows).includes('another-version'))).toBe(true);
+    await from.endDumpCapture(carryCapture);
+  });
+
   it('holds one move or rollback per scope, and moves only from the class that serves it', async () => {
     const { s } = await existingScope();
     const claims = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
@@ -252,6 +302,35 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     const offHost = hostOver(e.OBJECT_SCOPE_OFF);
     await offHost.provisionScopeLocal({ tenantId: t, scopeId: off, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
     expect(await offHost.requestFacetMoveLocal(off)).toEqual({ refused: 'switched-off' });
+  });
+
+  it('waits out a failed move\'s backoff when another use of the shared alarm wakes the scope first', async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const triedAt = Date.now();
+    const failed: FacetMoveRegistration = {
+      scopeId: s, requestedAt: new Date(triedAt).toISOString(), attempts: 1,
+      lastError: 'an earlier try failed', lastTriedAt: new Date(triedAt).toISOString(),
+    };
+    // The alarm is armed for now by something else (a live expiry, a scope wake): not this move's retry.
+    await runInDurableObject(stub, async (_i, state) => {
+      await state.storage.put(FACET_MOVE_KEY, failed);
+      await state.storage.setAlarm(Date.now());
+    });
+    await runDurableObjectAlarm(stub);
+    expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: failed });
+    const armed = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+    expect(armed).toBeGreaterThanOrEqual(triedAt + facetMoveBackoffMs(1));
+    expect(await count(routed, t, s)).toBe(2);
+
+    // Once due, the next wake copies.
+    const due: FacetMoveRegistration = { ...failed, lastTriedAt: new Date(triedAt - facetMoveBackoffMs(1)).toISOString() };
+    await runInDurableObject(stub, async (_i, state) => {
+      await state.storage.put(FACET_MOVE_KEY, due);
+      await state.storage.setAlarm(Date.now());
+    });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
   });
 
   it("rolls back into the scope's own object, the route held on the facet until the facet is sealed", async () => {
